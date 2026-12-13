@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
+#[inline]
 pub fn metal_to_bson(m: &str) -> &str {
     match m {
         "Gold" => "G",
@@ -11,6 +13,7 @@ pub fn metal_to_bson(m: &str) -> &str {
     }
 }
 
+#[inline]
 pub fn metal_from_bson(s: &str) -> String {
     match s {
         "G" => "Gold".to_string(),
@@ -19,9 +22,11 @@ pub fn metal_from_bson(s: &str) -> String {
     }
 }
 
-pub fn is_zero_f64(v: &f64) -> bool {
-    *v == 0.0
-}
+#[inline] pub fn is_zero_f64(v: &f64) -> bool { *v == 0.0 }
+#[inline] pub fn is_zero_i64(v: &i64) -> bool { *v == 0 }
+#[inline] pub fn is_zero_usize(v: &usize) -> bool { *v == 0 }
+#[inline] fn is_zero_i32(v: &i32) -> bool { *v == 0 }
+#[inline] fn is_false(v: &bool) -> bool { !*v }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -89,7 +94,7 @@ pub struct AiErrorPoint {
     pub achieved: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiStatisticsReport {
     pub database: String,
@@ -116,12 +121,7 @@ pub struct AiCalibration {
 }
 
 impl Default for AiCalibration {
-    fn default() -> Self {
-        Self {
-            bias: 1.0,
-            scale: 1.0,
-        }
-    }
+    fn default() -> Self { Self { bias: 1.0, scale: 1.0 } }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -129,20 +129,14 @@ impl Default for AiCalibration {
 pub struct Session {
     pub user_id: String,
     pub tenant_id: String,
-    #[serde(default)]
-    pub csrf: String,
-    #[serde(default)]
-    pub device: String,
-    #[serde(default)]
-    pub agent: String,
-    #[serde(default)]
-    pub ip: String,
+    #[serde(default)] pub csrf: String,
+    #[serde(default)] pub device: String,
+    #[serde(default)] pub agent: String,
+    #[serde(default)] pub ip: String,
     pub at: DateTime<Utc>,
     pub seen: DateTime<Utc>,
-    #[serde(default)]
-    pub home: bool,
-    #[serde(default)]
-    pub master: bool,
+    #[serde(default)] pub home: bool,
+    #[serde(default)] pub master: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -184,20 +178,9 @@ pub struct Access {
     pub suspended: String,
 }
 
-fn is_zero_i32(v: &i32) -> bool {
-    *v == 0
-}
-
-fn is_false(v: &bool) -> bool {
-    !*v
-}
-
 impl Access {
     pub fn has(&self, feature: &str) -> bool {
-        if feature.is_empty() || self.full {
-            return true;
-        }
-        self.features.iter().any(|f| f == feature)
+        feature.is_empty() || self.full || self.features.iter().any(|f| f == feature)
     }
 }
 
@@ -230,15 +213,12 @@ pub struct RangeGroup {
     pub max_touch_bps: i64,
     pub min_stock_mg: i64,
     pub product_ids: Vec<String>,
-    pub product_mins: HashMap<String, i64>,
+    pub product_mins: FxHashMap<String, i64>,
 }
 
 impl RangeGroup {
     pub fn min_of(&self, product_id: &str) -> i64 {
-        self.product_mins
-            .get(product_id)
-            .copied()
-            .unwrap_or(self.min_stock_mg)
+        self.product_mins.get(product_id).copied().unwrap_or(self.min_stock_mg)
     }
 }
 
@@ -256,54 +236,43 @@ pub struct Company {
 }
 
 impl Company {
-    pub fn effective_metals(&self) -> Vec<MetalSetting> {
-        if self.metals.is_empty() {
-            return vec![
-                MetalSetting {
-                    name: "Gold".into(),
-                    kind: "precious".into(),
-                    ..Default::default()
-                },
-                MetalSetting {
-                    name: "Silver".into(),
-                    kind: "precious".into(),
-                    ..Default::default()
-                },
-            ];
-        }
-        self.metals
-            .iter()
-            .cloned()
-            .map(|mut m| {
-                if m.name == "Gold" || m.name == "Silver" {
-                    m.kind = "precious".into();
-                }
-                m
-            })
-            .collect()
-    }
-
     pub fn metal_def(&self, metal: &str) -> Option<MetalSetting> {
-        self.effective_metals().into_iter().find(|m| m.name == metal)
+        if self.metals.is_empty() {
+            return matches!(metal, "Gold" | "Silver").then(|| MetalSetting {
+                name: metal.to_string(),
+                kind: "precious".into(),
+                ..Default::default()
+            });
+        }
+        self.metals.iter().find(|m| m.name == metal).cloned().map(|mut m| {
+            if m.name == "Gold" || m.name == "Silver" {
+                m.kind = "precious".into();
+            }
+            m
+        })
     }
 
     pub fn known_metal(&self, metal: &str) -> bool {
-        self.metal_def(metal).is_some()
+        if self.metals.is_empty() {
+            matches!(metal, "Gold" | "Silver")
+        } else {
+            self.metals.iter().any(|m| m.name == metal)
+        }
     }
 
     pub fn is_imitation(&self, metal: &str) -> bool {
-        self.metal_def(metal)
-            .map(|m| m.kind == "imitation")
-            .unwrap_or(false)
+        if matches!(metal, "Gold" | "Silver") {
+            return false;
+        }
+        self.metals.iter().find(|m| m.name == metal).is_some_and(|m| m.kind == "imitation")
     }
 
     pub fn unit_for(&self, metal: &str) -> String {
-        for m in &self.metals {
-            if m.name == metal && !m.unit.is_empty() {
-                return m.unit.clone();
-            }
-        }
-        "g".into()
+        self.metals
+            .iter()
+            .find(|m| m.name == metal && !m.unit.is_empty())
+            .map(|m| m.unit.clone())
+            .unwrap_or_else(|| "g".into())
     }
 }
 
@@ -344,37 +313,12 @@ pub struct Line {
 }
 
 impl Line {
-    pub fn net_mg(&self) -> i64 {
-        if self.net_weight_mg != 0 {
-            self.net_weight_mg
-        } else {
-            self.weight_mg
-        }
+    #[inline] pub fn net_mg(&self) -> i64 { if self.net_weight_mg != 0 { self.net_weight_mg } else { self.weight_mg } }
+    #[inline] pub fn fine_mg_eff(&self) -> i64 {
+        if self.fine_mg > 0 { self.fine_mg } else { (self.net_mg() * (self.touch_bps + self.wastage_bps) + 5000) / 10000 }
     }
-
-    pub fn fine_mg_eff(&self) -> i64 {
-        if self.fine_mg > 0 {
-            self.fine_mg
-        } else {
-            (self.net_mg() * (self.touch_bps + self.wastage_bps) + 5000) / 10000
-        }
-    }
-
-    pub fn stock_touch(&self) -> i64 {
-        if self.stock_touch_bps > 0 {
-            self.stock_touch_bps
-        } else {
-            self.touch_bps
-        }
-    }
-
-    pub fn order_touch(&self) -> i64 {
-        if self.touch_to_bps > 0 {
-            self.touch_to_bps
-        } else {
-            self.touch_bps
-        }
-    }
+    #[inline] pub fn stock_touch(&self) -> i64 { if self.stock_touch_bps > 0 { self.stock_touch_bps } else { self.touch_bps } }
+    #[inline] pub fn order_touch(&self) -> i64 { if self.touch_to_bps > 0 { self.touch_to_bps } else { self.touch_bps } }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -409,6 +353,7 @@ pub struct Record {
     pub type_field: String,
     pub status: String,
     pub date: String,
+    pub date_day: Option<i32>,
     pub due: String,
     pub converted_id: String,
     pub invoice_id: String,
@@ -426,7 +371,6 @@ pub struct Record {
     pub lines: Vec<Line>,
     pub parts: Vec<PayPart>,
     pub pay_dates: Vec<String>,
-    // Product & rack fields
     pub group: String,
     pub stocks: Vec<Stock>,
     pub min_stock_mg: i64,
@@ -441,7 +385,6 @@ pub struct Record {
     pub profit_sale_wastage_bps: i64,
     pub profit_purchase_wastage_bps: i64,
     pub processes: Vec<ProcessStep>,
-    // Work fields
     pub weight_mg: i64,
     pub net_mg: i64,
     pub fine_mg: i64,
@@ -457,7 +400,6 @@ pub struct Record {
     pub process_pieces: i64,
     pub process_piece_rate: i64,
     pub process_piece_rate_milli: i64,
-    // Meta
     pub created_at: Option<DateTime<Utc>>,
     pub is_settle: bool,
     pub is_delete: bool,
@@ -489,8 +431,7 @@ pub struct McxExpiryDoc {
 #[serde(rename_all = "camelCase")]
 pub struct FcPredDoc {
     pub id: String,
-    #[serde(skip)]
-    pub tenant_id: String,
+    #[serde(skip)] pub tenant_id: String,
     pub metal: String,
     pub kind: String,
     pub measure: String,
@@ -502,21 +443,16 @@ pub struct FcPredDoc {
     pub low: f64,
     pub high: f64,
     pub raw: f64,
-    #[serde(skip)]
-    pub models: HashMap<String, f64>,
+    #[serde(skip)] pub models: HashMap<String, f64>,
     pub status: String,
-    #[serde(default, skip_serializing_if = "is_zero_f64")]
-    pub actual: f64,
-    #[serde(default, skip_serializing_if = "is_zero_f64")]
-    pub error: f64,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub hit: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub judged_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "is_zero_f64")] pub actual: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f64")] pub error: f64,
+    #[serde(default, skip_serializing_if = "is_false")] pub hit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub judged_at: Option<DateTime<Utc>>,
 }
 
 /// Wire payload for `POST /internal/stats/evaluate`.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BookActualsPayload {
     pub today: i32,
@@ -532,10 +468,8 @@ pub struct BookActualsPayload {
 pub struct EvaluateRequest {
     pub tid: String,
     pub metal: String,
-    #[serde(default)]
-    pub imitation: bool,
-    #[serde(default)]
-    pub actuals: Option<BookActualsPayload>,
+    #[serde(default)] pub imitation: bool,
+    #[serde(default)] pub actuals: Option<BookActualsPayload>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -547,40 +481,29 @@ pub struct EvaluateResponse {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RangeInput {
-    pub value: f64,
-    pub low: f64,
-    pub high: f64,
-}
+pub struct RangeInput { pub value: f64, pub low: f64, pub high: f64 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DayInput {
     pub date: String,
     pub value: f64,
-    #[serde(default)]
-    pub low: f64,
-    #[serde(default)]
-    pub high: f64,
+    #[serde(default)] pub low: f64,
+    #[serde(default)] pub high: f64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ForecastInput {
     pub ready: bool,
-    #[serde(default)]
-    pub days: Vec<DayInput>,
+    #[serde(default)] pub days: Vec<DayInput>,
     pub next7: RangeInput,
     pub next30: RangeInput,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DemandInput {
-    pub id: String,
-    pub name: String,
-    pub next30: f64,
-}
+pub struct DemandInput { pub id: String, pub name: String, pub next30: f64 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -597,17 +520,13 @@ pub struct PersistInsightsRequest {
     pub customers_total: i64,
     pub customers_total_value12_amount: f64,
     pub customers_raw_value12: f64,
-    pub snapshot_json: serde_json::Value,
+    #[serde(default)]
+    pub snapshot_json: Option<Box<serde_json::value::RawValue>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ReorderItemInput {
-    pub id: String,
-    pub name: String,
-    pub daily: f64,
-    pub qty: i64,
-}
+pub struct ReorderItemInput { pub id: String, pub name: String, pub daily: f64, pub qty: i64 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

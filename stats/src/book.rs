@@ -1,11 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use anyhow::Result;
-use bson::{Bson, Document};
-use chrono::{DateTime, FixedOffset, Utc};
+use bson::raw::{RawBsonRef, RawDocument};
+use bson::spec::ElementType;
+use chrono::Utc;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::auth::{load_company, AuthState};
-use crate::docdb::{doc_dt, doc_i64, DocDb};
+use crate::docdb::{raw_dt, raw_i64, DocDb, DocRow};
 use crate::models::{
     metal_from_bson, metal_to_bson, BookActualsPayload, Company, Line, MetalSetting, PayPart,
     ProcessStep, RangeGroup, Record, Stock, WorkPiece,
@@ -14,31 +16,100 @@ use crate::models::{
 const MAX_MONEY: i64 = 1_000_000_000_000;
 pub const SELF_CUSTOMER: &str = "self";
 
-pub fn ist_zone() -> FixedOffset {
-    FixedOffset::east_opt(19800).unwrap()
+#[inline]
+fn is_leap(y: i64) -> bool {
+    y.rem_euclid(4) == 0 && (y.rem_euclid(100) != 0 || y.rem_euclid(400) == 0)
 }
 
+#[inline]
 pub fn day_number(d: &str) -> Option<i32> {
-    let nd = chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()?;
-    let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-    Some((nd - epoch).num_days() as i32)
+    let b = d.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let dig = |i: usize| -> Option<i64> {
+        let c = b[i];
+        c.is_ascii_digit().then_some((c - b'0') as i64)
+    };
+    let y = dig(0)? * 1000 + dig(1)? * 100 + dig(2)? * 10 + dig(3)?;
+    let m = dig(5)? * 10 + dig(6)?;
+    let day = dig(8)? * 10 + dig(9)?;
+    if !(1..=12).contains(&m) {
+        return None;
+    }
+    let max_d = match m {
+        2 => if is_leap(y) { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if day < 1 || day > max_d {
+        return None;
+    }
+    let yy = y - i64::from(m <= 2);
+    let era = yy.div_euclid(400);
+    let yoe = yy.rem_euclid(400);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((era * 146097 + doe - 719468) as i32)
 }
 
+#[inline]
+pub fn ymd_of_day(n: i32) -> (i32, u32, u32) {
+    let z = n as i64 + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    ((y + i64::from(m <= 2)) as i32, m as u32, d as u32)
+}
+
+#[inline]
+pub fn ordinal0_of_day(n: i32) -> usize {
+    const CUM: [u32; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    let (y, m, d) = ymd_of_day(n);
+    let leap = u32::from(m > 2 && is_leap(y as i64));
+    (CUM[(m - 1) as usize] + leap + d - 1) as usize
+}
+
+#[inline]
 pub fn day_string(n: i32) -> String {
-    DateTime::from_timestamp(n as i64 * 86400, 0)
-        .unwrap_or_else(Utc::now)
-        .format("%Y-%m-%d")
-        .to_string()
+    let (y, m, d) = ymd_of_day(n);
+    if (0..=9999).contains(&y) {
+        let yu = y as u32;
+        let bytes = [
+            b'0' + (yu / 1000) as u8,
+            b'0' + ((yu / 100) % 10) as u8,
+            b'0' + ((yu / 10) % 10) as u8,
+            b'0' + (yu % 10) as u8,
+            b'-',
+            b'0' + (m / 10) as u8,
+            b'0' + (m % 10) as u8,
+            b'-',
+            b'0' + (d / 10) as u8,
+            b'0' + (d % 10) as u8,
+        ];
+        // All bytes are ASCII digits and '-'.
+        unsafe { String::from_utf8_unchecked(bytes.to_vec()) }
+    } else {
+        format!("{y:04}-{m:02}-{d:02}")
+    }
 }
 
 pub fn today_number() -> i32 {
-    let today_str = Utc::now()
-        .with_timezone(&ist_zone())
-        .format("%Y-%m-%d")
-        .to_string();
-    day_number(&today_str).unwrap_or(0)
+    let ts = Utc::now().timestamp() + 19800;
+    ts.div_euclid(86400) as i32
 }
 
+#[inline]
+pub fn ist_day_of_millis(ms: i64) -> i32 {
+    (ms.div_euclid(1000) + 19800).div_euclid(86400) as i32
+}
+
+#[inline]
 pub fn sale_sign(r: &Record) -> f64 {
     if (r.kind != "invoices" && r.kind != "retail") || r.status == "draft" {
         return 0.0;
@@ -50,56 +121,49 @@ pub fn sale_sign(r: &Record) -> f64 {
     }
 }
 
+#[inline]
 pub fn measure_of(r: &Record, measure: &str) -> f64 {
-    let mut s = 0i64;
     match measure {
-        "weight" => {
-            for l in &r.lines {
-                s += l.net_mg();
-            }
-        }
-        "fine" => {
-            for l in &r.lines {
-                s += l.fine_mg_eff();
-            }
-        }
-        _ => s = r.amount_paise,
+        "weight" => r.lines.iter().map(Line::net_mg).sum::<i64>() as f64,
+        "fine" => r.lines.iter().map(Line::fine_mg_eff).sum::<i64>() as f64,
+        _ => r.amount_paise as f64,
     }
-    s as f64
 }
 
 pub fn phone_key(s: &str) -> String {
-    let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    let mut digits = String::with_capacity(s.len().min(16));
+    for b in s.bytes() {
+        if b.is_ascii_digit() {
+            digits.push(b as char);
+        }
+    }
     if digits.len() > 10 {
-        digits[digits.len() - 10..].to_string()
+        digits.split_off(digits.len() - 10)
     } else {
         digits
     }
 }
 
 pub fn group_path_of(groups: &[RangeGroup], g: &RangeGroup) -> String {
-    let mut parts = vec![g.name.clone()];
-    let mut seen: HashSet<&str> = HashSet::new();
+    let mut parts = vec![g.name.as_str()];
+    let mut seen: FxHashSet<&str> = FxHashSet::default();
     seen.insert(&g.id);
     let mut par_id = g.parent.as_str();
     for _ in 0..8 {
         if par_id.is_empty() || seen.contains(par_id) {
             break;
         }
-        if let Some(pg) = groups.iter().find(|x| x.id == par_id) {
-            seen.insert(&pg.id);
-            parts.push(pg.name.clone());
-            par_id = pg.parent.as_str();
-        } else {
-            break;
-        }
+        let Some(pg) = groups.iter().find(|x| x.id == par_id) else { break };
+        seen.insert(&pg.id);
+        parts.push(pg.name.as_str());
+        par_id = pg.parent.as_str();
     }
     parts.reverse();
     parts.join(" / ")
 }
 
-pub fn product_group_names(company: &Company) -> HashMap<String, String> {
-    let mut out: HashMap<String, String> = HashMap::new();
+pub fn product_group_names(company: &Company) -> FxHashMap<String, String> {
+    let mut out: FxHashMap<String, String> = FxHashMap::default();
     for g in &company.range_groups {
         let path = group_path_of(&company.range_groups, g);
         for id in &g.product_ids {
@@ -128,96 +192,81 @@ pub struct AiBook {
     pub orders: Vec<Record>,
     pub racks: Vec<Record>,
     pub aes_bills: Vec<Record>,
-    pub customers: HashMap<String, Record>,
-    pub by_product: HashMap<String, usize>,
-    pub phone_customer: HashMap<String, String>,
-    pub invoice_on: HashMap<String, i32>,
-    pub group_of: HashMap<String, String>,
+    pub customers: FxHashMap<String, Record>,
+    pub by_product: FxHashMap<String, usize>,
+    pub phone_customer: FxHashMap<String, String>,
+    pub invoice_on: FxHashMap<String, i32>,
+    pub group_of: FxHashMap<String, String>,
     pub fine_rate: i64,
 }
 
+fn decode_rows(kind: &str, rows: Vec<DocRow>, filter_m: Option<&str>) -> Vec<Record> {
+    let mut out = Vec::with_capacity(rows.len());
+    for (_, raw, _) in rows {
+        if let Ok(r) = decode_record_bson(kind, &raw, filter_m) {
+            if !r.is_delete {
+                out.push(r);
+            }
+        }
+    }
+    out
+}
+
 impl AiBook {
-    pub async fn load(
-        db: &DocDb,
-        auth: &AuthState,
-        tid: &str,
-        metal: &str,
-        imitation: bool,
-    ) -> Result<Self> {
-        let m_bson = metal_to_bson(metal).to_string();
+    pub async fn load(db: &DocDb, auth: &AuthState, tid: &str, metal: &str, imitation: bool) -> Result<Self> {
+        let m_bson = metal_to_bson(metal);
         let ks = &db.main_ks;
 
-        let (
-            inv_raw,
-            ret_raw,
-            prod_raw,
-            work_raw,
-            cust_raw,
-            ord_raw,
-            pay_raw,
-            rack_raw,
-            aes_raw,
-            company,
-        ) = tokio::try_join!(
-            db.find_by_tid(ks, "invoices", tid),
-            db.find_by_tid(ks, "retail", tid),
-            db.find_by_tid(ks, "products", tid),
-            db.find_by_tid(ks, "works", tid),
-            db.find_by_tid(ks, "customers", tid),
-            db.find_by_tid(ks, "orders", tid),
-            db.find_by_tid(ks, "payments", tid),
-            db.find_by_tid(ks, "racks", tid),
-            db.find_aes_invoices_to(tid),
-            load_company(db, auth, tid),
-        )?;
+        // Decode each collection concurrently as soon as its Scylla query resolves.
+        let (inv_recs, ret_recs, prod_recs, work_recs, cust_recs, ord_recs, pay_recs, rack_recs, aes_bills, company) =
+            tokio::try_join!(
+                async { Ok::<_, anyhow::Error>(decode_rows("invoices", db.find_by_tid(ks, "invoices", tid).await?, Some(m_bson))) },
+                async { Ok::<_, anyhow::Error>(decode_rows("retail", db.find_by_tid(ks, "retail", tid).await?, Some(m_bson))) },
+                async { Ok::<_, anyhow::Error>(decode_rows("products", db.find_by_tid(ks, "products", tid).await?, Some(m_bson))) },
+                async { Ok::<_, anyhow::Error>(decode_rows("works", db.find_by_tid(ks, "works", tid).await?, Some(m_bson))) },
+                async { Ok::<_, anyhow::Error>(decode_rows("customers", db.find_by_tid(ks, "customers", tid).await?, None)) },
+                async { Ok::<_, anyhow::Error>(decode_rows("orders", db.find_by_tid(ks, "orders", tid).await?, Some(m_bson))) },
+                async { Ok::<_, anyhow::Error>(decode_rows("payments", db.find_by_tid(ks, "payments", tid).await?, Some(m_bson))) },
+                async { Ok::<_, anyhow::Error>(decode_rows("racks", db.find_by_tid(ks, "racks", tid).await?, Some(m_bson))) },
+                async { Ok::<_, anyhow::Error>(decode_rows("invoices", db.find_aes_invoices_to(tid).await?, Some(m_bson))) },
+                load_company(db, auth, tid),
+            )?;
 
-        let mut bills = Vec::with_capacity(inv_raw.len() + ret_raw.len());
+        let mut bills = Vec::with_capacity(inv_recs.len() + ret_recs.len());
         let mut purchases = Vec::new();
-        let mut invoice_on = HashMap::new();
-        for (_, raw, _) in inv_raw {
-            if let Ok(r) = decode_record_bson("invoices", &raw, Some(&m_bson)) {
-                if !r.is_delete && r.status != "draft" {
-                    if let Some(d) = day_number(&r.date) {
-                        invoice_on.insert(r.id.clone(), d);
-                    }
-                    if r.type_field == "purchase" {
-                        purchases.push(r);
-                    } else if sale_sign(&r) != 0.0 {
-                        bills.push(r);
-                    }
+        let mut invoice_on = FxHashMap::with_capacity_and_hasher(inv_recs.len(), FxBuildHasher);
+        for r in inv_recs {
+            if r.status != "draft" {
+                if let Some(d) = r.date_day {
+                    invoice_on.insert(r.id.clone(), d);
+                }
+                if r.type_field == "purchase" {
+                    purchases.push(r);
+                } else if sale_sign(&r) != 0.0 {
+                    bills.push(r);
                 }
             }
         }
 
         let mut rate_day = String::new();
         let mut fine_rate = 0i64;
-        for (_, raw, _) in ret_raw {
-            if let Ok(r) = decode_record_bson("retail", &raw, Some(&m_bson)) {
-                if !r.is_delete {
-                    for l in &r.lines {
-                        if l.fine_rate_paise > 0 && r.date >= rate_day {
-                            rate_day = r.date.clone();
-                            fine_rate = l.fine_rate_paise;
-                        }
-                    }
-                    if sale_sign(&r) != 0.0 {
-                        bills.push(r);
-                    }
+        for r in ret_recs {
+            for l in &r.lines {
+                if l.fine_rate_paise > 0 && r.date >= rate_day {
+                    rate_day = r.date.clone();
+                    fine_rate = l.fine_rate_paise;
                 }
+            }
+            if sale_sign(&r) != 0.0 {
+                bills.push(r);
             }
         }
 
-        let mut payments = Vec::with_capacity(pay_raw.len());
         let mut cuts: Vec<(String, i64)> = Vec::new();
-        for (_, raw, _) in pay_raw {
-            if let Ok(r) = decode_record_bson("payments", &raw, Some(&m_bson)) {
-                if !r.is_delete {
-                    for p in &r.parts {
-                        if p.mode == "cut" && p.rate_paise > 0 {
-                            cuts.push((r.date.clone(), p.rate_paise));
-                        }
-                    }
-                    payments.push(r);
+        for r in &pay_recs {
+            for p in &r.parts {
+                if p.mode == "cut" && p.rate_paise > 0 {
+                    cuts.push((r.date.clone(), p.rate_paise));
                 }
             }
         }
@@ -229,68 +278,21 @@ impl AiBook {
             }
         }
 
-        let mut products = Vec::with_capacity(prod_raw.len());
-        let mut by_product = HashMap::with_capacity(prod_raw.len());
-        for (_, raw, _) in prod_raw {
-            if let Ok(r) = decode_record_bson("products", &raw, Some(&m_bson)) {
-                if !r.is_delete {
-                    let idx = products.len();
-                    by_product.insert(r.id.clone(), idx);
-                    products.push(r);
-                }
-            }
+        let mut by_product = FxHashMap::with_capacity_and_hasher(prod_recs.len(), FxBuildHasher);
+        for (idx, p) in prod_recs.iter().enumerate() {
+            by_product.insert(p.id.clone(), idx);
         }
 
-        let mut works = Vec::with_capacity(work_raw.len());
-        for (_, raw, _) in work_raw {
-            if let Ok(r) = decode_record_bson("works", &raw, Some(&m_bson)) {
-                if !r.is_delete {
-                    works.push(r);
+        let mut customers = FxHashMap::with_capacity_and_hasher(cust_recs.len(), FxBuildHasher);
+        let mut phone_customer = FxHashMap::default();
+        for r in cust_recs {
+            for p in &r.phones {
+                let pk = phone_key(p);
+                if !pk.is_empty() {
+                    phone_customer.entry(pk).or_insert_with(|| r.id.clone());
                 }
             }
-        }
-
-        let mut customers = HashMap::with_capacity(cust_raw.len());
-        let mut phone_customer = HashMap::new();
-        for (_, raw, _) in cust_raw {
-            if let Ok(r) = decode_record_bson("customers", &raw, None) {
-                if !r.is_delete {
-                    for p in &r.phones {
-                        let pk = phone_key(p);
-                        if !pk.is_empty() {
-                            phone_customer.entry(pk).or_insert_with(|| r.id.clone());
-                        }
-                    }
-                    customers.insert(r.id.clone(), r);
-                }
-            }
-        }
-
-        let mut orders = Vec::with_capacity(ord_raw.len());
-        for (_, raw, _) in ord_raw {
-            if let Ok(r) = decode_record_bson("orders", &raw, Some(&m_bson)) {
-                if !r.is_delete {
-                    orders.push(r);
-                }
-            }
-        }
-
-        let mut racks = Vec::with_capacity(rack_raw.len());
-        for (_, raw, _) in rack_raw {
-            if let Ok(r) = decode_record_bson("racks", &raw, Some(&m_bson)) {
-                if !r.is_delete {
-                    racks.push(r);
-                }
-            }
-        }
-
-        let mut aes_bills = Vec::new();
-        for (_, raw, _) in aes_raw {
-            if let Ok(r) = decode_record_bson("invoices", &raw, Some(&m_bson)) {
-                if !r.is_delete {
-                    aes_bills.push(r);
-                }
-            }
+            customers.insert(r.id.clone(), r);
         }
 
         let metal_def = company.metal_def(metal).unwrap_or_default();
@@ -304,11 +306,11 @@ impl AiBook {
             metal_def,
             bills,
             purchases,
-            products,
-            works,
-            payments,
-            orders,
-            racks,
+            products: prod_recs,
+            works: work_recs,
+            payments: pay_recs,
+            orders: ord_recs,
+            racks: rack_recs,
             aes_bills,
             customers,
             by_product,
@@ -322,7 +324,7 @@ impl AiBook {
     pub fn data_start(&self) -> i32 {
         let mut first = self.today;
         for r in self.bills.iter().chain(self.purchases.iter()) {
-            if let Some(d) = day_number(&r.date) {
+            if let Some(d) = r.date_day {
                 if d < first {
                     first = d;
                 }
@@ -334,10 +336,7 @@ impl AiBook {
     pub fn party_identity(&self, r: &Record) -> (String, String, String) {
         if !r.customer_id.is_empty() {
             let c = self.customers.get(&r.customer_id);
-            let phone = c
-                .and_then(|cu| cu.phones.first())
-                .cloned()
-                .unwrap_or_default();
+            let phone = c.and_then(|cu| cu.phones.first()).cloned().unwrap_or_default();
             let name = c
                 .map(|cu| cu.name.as_str())
                 .filter(|s| !s.is_empty())
@@ -361,11 +360,7 @@ impl AiBook {
                         .to_string();
                     return (format!("c:{cid}"), name, first_phone.clone());
                 }
-                let name = if r.name.is_empty() {
-                    "Walk-in buyer".to_string()
-                } else {
-                    r.name.clone()
-                };
+                let name = if r.name.is_empty() { "Walk-in buyer" } else { r.name.as_str() }.to_string();
                 return (format!("p:{pk}"), name, first_phone.clone());
             }
         }
@@ -377,7 +372,23 @@ impl AiBook {
     }
 
     pub fn party_key(&self, r: &Record) -> String {
-        self.party_identity(r).0
+        if !r.customer_id.is_empty() {
+            return format!("c:{}", r.customer_id);
+        }
+        if let Some(first_phone) = r.phones.first() {
+            let pk = phone_key(first_phone);
+            if !pk.is_empty() {
+                if let Some(cid) = self.phone_customer.get(&pk) {
+                    return format!("c:{cid}");
+                }
+                return format!("p:{pk}");
+            }
+        }
+        let n = r.name.trim();
+        if !n.is_empty() {
+            return format!("n:{}", n.to_lowercase());
+        }
+        String::new()
     }
 
     pub fn bill_profit(&self, r: &Record) -> (f64, f64, bool) {
@@ -388,11 +399,17 @@ impl AiBook {
         let mut amount = 0i64;
         let mut fine = 0i64;
         let mut any = false;
+        let cost_by = |rate_type: &str, net_wt: i64, pieces: i64, rate: i64| -> i64 {
+            match rate_type {
+                "qty" | "piece" if net_wt == 0 && pieces > 0 => pieces * rate,
+                "qty" => (net_wt * rate + 500) / 1000,
+                _ => (net_wt * rate + 500_000) / 1_000_000,
+            }
+        };
         for l in &r.lines {
-            let Some(&p_idx) = self.by_product.get(&l.product_id) else {
-                continue;
-            };
+            let Some(&p_idx) = self.by_product.get(&l.product_id) else { continue };
             let p = &self.products[p_idx];
+            let net_wt = l.net_mg();
             if self.imitation {
                 let s_rate = first_nonzero(&[p.profit_sale_rate_paise, self.metal_def.sale_rate_paise, p.sale_rate_paise]);
                 let p_rate = first_nonzero(&[p.profit_purchase_rate_paise, self.metal_def.purchase_rate_paise, p.purchase_rate_paise]);
@@ -400,12 +417,7 @@ impl AiBook {
                 if bill_rate == 0 && p_rate == 0 {
                     continue;
                 }
-                let net_wt = if l.net_weight_mg != 0 { l.net_weight_mg } else { l.weight_mg };
-                let sold = if l.amount_paise != 0 {
-                    l.amount_paise - l.discount_paise
-                } else {
-                    (net_wt * bill_rate + 500_000) / 1_000_000 - l.discount_paise
-                };
+                let sold = if l.amount_paise != 0 { l.amount_paise } else { (net_wt * bill_rate + 500_000) / 1_000_000 } - l.discount_paise;
                 let cost = match l.rate_type.as_str() {
                     "qty" | "piece" if net_wt == 0 && l.pieces > 0 => l.pieces * p_rate,
                     "qty" => (net_wt * p_rate + 500) / 1000,
@@ -416,20 +428,14 @@ impl AiBook {
             } else if l.rate_type == "retail" {
                 let sold_rate = retail_rate(l);
                 let p_wst = first_nonzero(&[p.profit_purchase_wastage_bps, self.metal_def.purchase_wastage_bps, p.purchase_wastage_bps]);
-                let touch = if l.stock_touch_bps > 0 { l.stock_touch_bps } else { l.touch_bps };
+                let touch = l.stock_touch();
                 let f_rate = rate_milli_of(l.fine_rate_paise, l.fine_rate_milli);
-                let net_wt = if l.net_weight_mg != 0 { l.net_weight_mg } else { l.weight_mg };
                 if touch > 0 && f_rate > 0 {
                     let bought_rate = (f_rate * (touch + p_wst) + 5000) / 10000;
-                    let labour = if l.amount_paise > 0 && l.retail_unit != "fixed" {
-                        let metal_paise = (net_wt * sold_rate + 5000) / 10000;
-                        l.amount_paise - metal_paise
-                    } else {
-                        l.amount_paise
-                    };
                     let val = if l.retail_unit == "fixed" {
                         l.amount_paise - (net_wt * bought_rate + 5000) / 10000 - l.discount_paise
                     } else {
+                        let labour = if l.amount_paise > 0 { l.amount_paise - (net_wt * sold_rate + 5000) / 10000 } else { 0 };
                         ((net_wt * (sold_rate - bought_rate) + 5000) / 10000) + labour - l.discount_paise
                     };
                     amount += val;
@@ -443,46 +449,26 @@ impl AiBook {
                 if s_rate == 0 && p_rate == 0 && s_wst == 0 && p_wst == 0 {
                     continue;
                 }
-                let touch = if l.stock_touch_bps > 0 { l.stock_touch_bps } else { l.touch_bps };
-                let net_wt = if l.net_weight_mg != 0 { l.net_weight_mg } else { l.weight_mg };
+                let touch = l.stock_touch();
                 let bill_rate = if l.rate_paise != 0 { l.rate_paise } else { s_rate };
                 let bill_wst = if l.wastage_bps != 0 { l.wastage_bps } else { s_wst };
-                let cost_paise = match l.rate_type.as_str() {
-                    "qty" | "piece" if net_wt == 0 && l.pieces > 0 => l.pieces * p_rate,
-                    "qty" => (net_wt * p_rate + 500) / 1000,
-                    _ => (net_wt * p_rate + 500_000) / 1_000_000,
-                };
-                let sold_amt = if l.amount_paise != 0 {
-                    l.amount_paise - l.discount_paise
-                } else {
-                    match l.rate_type.as_str() {
-                        "qty" | "piece" if net_wt == 0 && l.pieces > 0 => l.pieces * bill_rate - l.discount_paise,
-                        "qty" => (net_wt * bill_rate + 500) / 1000 - l.discount_paise,
-                        _ => (net_wt * bill_rate + 500_000) / 1_000_000 - l.discount_paise,
-                    }
-                };
+                let cost_paise = cost_by(&l.rate_type, net_wt, l.pieces, p_rate);
+                let sold_amt = if l.amount_paise != 0 { l.amount_paise } else { cost_by(&l.rate_type, net_wt, l.pieces, bill_rate) } - l.discount_paise;
                 amount += sold_amt - cost_paise;
-                let sold_fine = if l.fine_mg != 0 {
-                    l.fine_mg
-                } else {
-                    (net_wt * (touch + bill_wst) + 5000) / 10000
-                };
-                let cost_fine = (net_wt * (touch + p_wst) + 5000) / 10000;
-                fine += sold_fine - cost_fine;
+                let sold_fine = if l.fine_mg != 0 { l.fine_mg } else { (net_wt * (touch + bill_wst) + 5000) / 10000 };
+                fine += sold_fine - (net_wt * (touch + p_wst) + 5000) / 10000;
                 any = true;
             }
         }
         (sgn * amount as f64, sgn * fine as f64, any)
     }
 
-    pub fn profit_daily_series(&self) -> (HashMap<i32, f64>, HashMap<i32, f64>) {
-        let mut by_amount: HashMap<i32, f64> = HashMap::new();
-        let mut by_fine: HashMap<i32, f64> = HashMap::new();
+    pub fn profit_daily_series(&self) -> (FxHashMap<i32, f64>, FxHashMap<i32, f64>) {
+        let mut by_amount: FxHashMap<i32, f64> = FxHashMap::default();
+        let mut by_fine: FxHashMap<i32, f64> = FxHashMap::default();
 
         for r in &self.bills {
-            let Some(d) = day_number(&r.date) else {
-                continue;
-            };
+            let Some(d) = r.date_day else { continue };
             let (amt, fine, any) = self.bill_profit(r);
             if any {
                 *by_amount.entry(d).or_insert(0.0) += amt;
@@ -492,116 +478,96 @@ impl AiBook {
             }
         }
 
-        // Work profit (only works tied to a non-self process step)
-        let mut step_by_id: HashMap<&str, &ProcessStep> = HashMap::new();
+        let mut step_by_id: FxHashMap<&str, &ProcessStep> = FxHashMap::default();
         for p in &self.products {
             for s in &p.processes {
                 step_by_id.insert(s.id.as_str(), s);
             }
         }
-        let mut works_by_step: HashMap<&str, Vec<&Record>> = HashMap::new();
+        let mut first_non_own: FxHashMap<&str, &str> = FxHashMap::default();
         for w in &self.works {
-            if !w.process_id.is_empty() && !w.is_settle {
-                works_by_step.entry(w.process_id.as_str()).or_default().push(w);
+            if !w.process_id.is_empty() && !w.is_settle && !w.process_own {
+                first_non_own.entry(w.process_id.as_str()).or_insert(w.id.as_str());
             }
         }
-
         for w in &self.works {
             if w.process_id.is_empty() || w.is_settle {
                 continue;
             }
-            let Some(&s) = step_by_id.get(w.process_id.as_str()) else {
-                continue;
-            };
+            let Some(&s) = step_by_id.get(w.process_id.as_str()) else { continue };
             if s.customer_id == SELF_CUSTOMER {
                 continue;
             }
-            let Some(d) = day_number(&w.date) else {
-                continue;
-            };
-            let step_works = works_by_step
-                .get(w.process_id.as_str())
-                .map(|v| v.as_slice())
-                .unwrap_or(&[]);
-            let mut non_own = 0usize;
-            let mut first = false;
-            for x in step_works {
-                if !x.process_own {
-                    if non_own == 0 && x.id == w.id {
-                        first = true;
-                    }
-                    non_own += 1;
-                }
-            }
+            let Some(d) = w.date_day else { continue };
+            let first = first_non_own.get(w.process_id.as_str()).is_some_and(|&fid| fid == w.id);
             let billed = work_charge(&self.company, s, w, first);
             *by_amount.entry(d).or_insert(0.0) += (billed - w.amount_paise) as f64;
         }
-
         (by_amount, by_fine)
     }
 
     pub fn build_actual_lookup(&self) -> BookActualsPayload {
-        let mut sales_daily: HashMap<String, HashMap<i32, f64>> = HashMap::new();
-        sales_daily.insert("amount".into(), HashMap::new());
-        sales_daily.insert("weight".into(), HashMap::new());
-        if !self.imitation {
-            sales_daily.insert("fine".into(), HashMap::new());
-        }
+        let mut sales_amt: HashMap<i32, f64> = HashMap::new();
+        let mut sales_wt: HashMap<i32, f64> = HashMap::new();
+        let mut sales_fine: HashMap<i32, f64> = HashMap::new();
         let mut party_sales: HashMap<i32, f64> = HashMap::new();
         let mut prod_daily: HashMap<String, HashMap<i32, f64>> = HashMap::new();
-        let mut cust_days_set: HashMap<String, HashMap<i32, ()>> = HashMap::new();
+        let mut cust_days_set: FxHashMap<String, FxHashSet<i32>> = FxHashMap::default();
 
         for r in &self.bills {
             let s = sale_sign(r);
             if s == 0.0 {
                 continue;
             }
-            let Some(d) = day_number(&r.date) else {
-                continue;
-            };
-            let amt = s * measure_of(r, "amount");
-            *sales_daily.get_mut("amount").unwrap().entry(d).or_insert(0.0) += amt;
-            *sales_daily.get_mut("weight").unwrap().entry(d).or_insert(0.0) +=
-                s * measure_of(r, "weight");
-            if !self.imitation {
-                *sales_daily.get_mut("fine").unwrap().entry(d).or_insert(0.0) +=
-                    s * measure_of(r, "fine");
-            }
-            let key = self.party_key(r);
-            if !key.is_empty() && s > 0.0 && amt > 0.0 {
-                *party_sales.entry(d).or_insert(0.0) += amt;
-                cust_days_set.entry(key).or_default().insert(d, ());
-            }
+            let Some(d) = r.date_day else { continue };
+            let amt = s * r.amount_paise as f64;
+            *sales_amt.entry(d).or_insert(0.0) += amt;
+            let (mut w_sum, mut f_sum) = (0i64, 0i64);
             for l in &r.lines {
+                let net = l.net_mg();
+                w_sum += net;
+                if !self.imitation {
+                    f_sum += l.fine_mg_eff();
+                }
                 if !l.product_id.is_empty() {
-                    let entry = prod_daily.entry(l.product_id.clone()).or_default();
-                    *entry.entry(d).or_insert(0.0) += s * l.net_mg() as f64;
+                    *prod_daily.entry(l.product_id.clone()).or_default().entry(d).or_insert(0.0) += s * net as f64;
+                }
+            }
+            *sales_wt.entry(d).or_insert(0.0) += s * w_sum as f64;
+            if !self.imitation {
+                *sales_fine.entry(d).or_insert(0.0) += s * f_sum as f64;
+            }
+            if s > 0.0 && amt > 0.0 {
+                let key = self.party_key(r);
+                if !key.is_empty() {
+                    *party_sales.entry(d).or_insert(0.0) += amt;
+                    cust_days_set.entry(key).or_default().insert(d);
                 }
             }
         }
 
-        let (p_amt, p_fine) = self.profit_daily_series();
-        let mut profit_daily: HashMap<String, HashMap<i32, f64>> = HashMap::new();
-        profit_daily.insert("amount".into(), p_amt);
+        let mut sales_daily = HashMap::with_capacity(3);
+        sales_daily.insert("amount".into(), sales_amt);
+        sales_daily.insert("weight".into(), sales_wt);
         if !self.imitation {
-            profit_daily.insert("fine".into(), p_fine);
+            sales_daily.insert("fine".into(), sales_fine);
         }
 
-        let mut cust_days: HashMap<String, Vec<i32>> = HashMap::with_capacity(cust_days_set.len());
-        for (k, days_map) in cust_days_set {
-            let mut ds: Vec<i32> = days_map.into_keys().collect();
+        let (p_amt, p_fine) = self.profit_daily_series();
+        let mut profit_daily = HashMap::with_capacity(2);
+        profit_daily.insert("amount".into(), p_amt.into_iter().collect());
+        if !self.imitation {
+            profit_daily.insert("fine".into(), p_fine.into_iter().collect());
+        }
+
+        let mut cust_days = HashMap::with_capacity(cust_days_set.len());
+        for (k, days_set) in cust_days_set {
+            let mut ds: Vec<i32> = days_set.into_iter().collect();
             ds.sort_unstable();
             cust_days.insert(k, ds);
         }
 
-        BookActualsPayload {
-            today: self.today,
-            sales_daily,
-            party_sales,
-            profit_daily,
-            prod_daily,
-            cust_days,
-        }
+        BookActualsPayload { today: self.today, sales_daily, party_sales, profit_daily, prod_daily, cust_days }
     }
 }
 
@@ -622,120 +588,61 @@ pub fn measure_outcome(
         "sales_day" | "profit_day" => to_n,
         _ => day_number(made_day)?,
     };
-
-    let mut sum_window = |m: &HashMap<i32, f64>| -> f64 {
-        let mut s = 0.0;
-        for d in from_n..=to_n {
-            if let Some(&v) = m.get(&d) {
-                s += v;
-            }
-        }
-        s
+    let sum_window = |m: &HashMap<i32, f64>| -> f64 {
+        (from_n..=to_n).filter_map(|d| m.get(&d)).sum()
     };
-
     match kind {
-        "sales_day" | "sales_7" | "sales_30" => {
-            actuals.sales_daily.get(measure).map(&mut sum_window)
-        }
-        "profit_day" | "profit_7" | "profit_30" => {
-            actuals.profit_daily.get(measure).map(&mut sum_window)
-        }
-        "demand_30" | "reorder" => {
-            let m = prod_daily_get(&actuals.prod_daily, target_id);
-            Some(m.map(sum_window).unwrap_or(0.0))
-        }
+        "sales_day" | "sales_7" | "sales_30" => actuals.sales_daily.get(measure).map(sum_window),
+        "profit_day" | "profit_7" | "profit_30" => actuals.profit_daily.get(measure).map(sum_window),
+        "demand_30" | "reorder" => Some(actuals.prod_daily.get(target_id).map(sum_window).unwrap_or(0.0)),
         "customers" => Some(sum_window(&actuals.party_sales)),
         _ => None,
     }
 }
 
-fn prod_daily_get<'a>(
-    prod_daily: &'a HashMap<String, HashMap<i32, f64>>,
-    target_id: &str,
-) -> Option<&'a HashMap<i32, f64>> {
-    prod_daily.get(target_id)
-}
-
-pub fn first_nonzero(vals: &[i64]) -> i64 {
-    vals.iter().copied().find(|&v| v != 0).unwrap_or(0)
-}
-
-pub fn rate_milli_of(paise: i64, milli: i64) -> i64 {
-    if milli != 0 {
-        milli
-    } else {
-        paise * 10
-    }
-}
-
-pub fn retail_rate(l: &Line) -> i64 {
-    let f = rate_milli_of(l.fine_rate_paise, l.fine_rate_milli);
-    (f * (l.touch_bps + l.wastage_bps) + 5000) / 10000
-}
+#[inline] pub fn first_nonzero(vals: &[i64]) -> i64 { vals.iter().copied().find(|&v| v != 0).unwrap_or(0) }
+#[inline] pub fn rate_milli_of(paise: i64, milli: i64) -> i64 { if milli != 0 { milli } else { paise * 10 } }
+#[inline] pub fn retail_rate(l: &Line) -> i64 { (rate_milli_of(l.fine_rate_paise, l.fine_rate_milli) * (l.touch_bps + l.wastage_bps) + 5000) / 10000 }
 
 pub fn rate_basis(company: &Company, template_id: &str) -> (bool, bool) {
-    for t in &company.work_templates {
-        if t.id == template_id {
-            return match t.kind.as_str() {
-                "piece" => (false, true),
-                "net_weight_piece" => (true, true),
-                _ => (true, false),
-            };
-        }
-    }
-    (false, false)
+    company
+        .work_templates
+        .iter()
+        .find(|t| t.id == template_id)
+        .map(|t| match t.kind.as_str() {
+            "piece" => (false, true),
+            "net_weight_piece" => (true, true),
+            _ => (true, false),
+        })
+        .unwrap_or((false, false))
 }
 
 pub fn work_units(w: &Record) -> (i64, i64) {
     let mg = if w.type_field == "diff" { w.weight_mg } else { w.net_mg };
-    let pcs: i64 = w.piece_rows.iter().map(|r| r.pieces).sum();
-    (mg, pcs)
+    (mg, w.piece_rows.iter().map(|r| r.pieces).sum())
 }
 
-fn per_gram_milli(mg: i64, rate_milli: i64) -> Result<i64, ()> {
-    if mg == 0 || rate_milli == 0 {
+fn scaled_milli(qty: i64, rate_milli: i64, div: i128) -> Result<i64, ()> {
+    if qty == 0 || rate_milli == 0 {
         return Ok(0);
     }
-    let prod = (mg as i128).checked_mul(rate_milli as i128).ok_or(())?;
-    let val = if prod >= 0 { (prod + 5000) / 10000 } else { (prod - 5000) / 10000 };
-    if val.abs() > MAX_MONEY as i128 {
-        Err(())
-    } else {
-        Ok(val as i64)
-    }
-}
-
-fn per_piece_milli(pieces: i64, rate_milli: i64) -> Result<i64, ()> {
-    if pieces == 0 || rate_milli == 0 {
-        return Ok(0);
-    }
-    let prod = (pieces as i128).checked_mul(rate_milli as i128).ok_or(())?;
-    let val = if prod >= 0 { (prod + 5) / 10 } else { (prod - 5) / 10 };
-    if val.abs() > MAX_MONEY as i128 {
-        Err(())
-    } else {
-        Ok(val as i64)
-    }
+    let prod = (qty as i128).checked_mul(rate_milli as i128).ok_or(())?;
+    let half = div / 2;
+    let val = if prod >= 0 { (prod + half) / div } else { (prod - half) / div };
+    (val.abs() <= MAX_MONEY as i128).then_some(val as i64).ok_or(())
 }
 
 pub fn own_charge(w: &Record) -> i64 {
     let mut sum = 0i64;
     if w.piece_rows.is_empty() {
-        if let Ok(a) = per_piece_milli(w.process_pieces, rate_milli_of(w.process_piece_rate, w.process_piece_rate_milli)) {
-            sum += a;
-        }
+        sum += scaled_milli(w.process_pieces, rate_milli_of(w.process_piece_rate, w.process_piece_rate_milli), 10).unwrap_or(0);
     } else {
         for r in &w.piece_rows {
-            if let Ok(a) = per_piece_milli(r.pieces, rate_milli_of(r.customer_rate, r.customer_rate_milli)) {
-                sum += a;
-            }
+            sum += scaled_milli(r.pieces, rate_milli_of(r.customer_rate, r.customer_rate_milli), 10).unwrap_or(0);
         }
     }
     let (mg, _) = work_units(w);
-    if let Ok(a) = per_gram_milli(mg, rate_milli_of(w.process_gram_rate, w.process_gram_rate_milli)) {
-        sum += a;
-    }
-    sum
+    sum + scaled_milli(mg, rate_milli_of(w.process_gram_rate, w.process_gram_rate_milli), 10_000).unwrap_or(0)
 }
 
 pub fn work_charge(company: &Company, s: &ProcessStep, w: &Record, first: bool) -> i64 {
@@ -749,217 +656,237 @@ pub fn work_charge(company: &Company, s: &ProcessStep, w: &Record, first: bool) 
     let (mg, pcs) = work_units(w);
     let mut sum = 0i64;
     if grams {
-        if let Ok(a) = per_gram_milli(mg, rate_milli_of(s.rate_paise, s.rate_milli)) {
-            sum += a;
-        }
+        sum += scaled_milli(mg, rate_milli_of(s.rate_paise, s.rate_milli), 10_000).unwrap_or(0);
     }
     if pieces {
-        if let Ok(a) = per_piece_milli(pcs, rate_milli_of(s.piece_rate, s.piece_rate_milli)) {
-            sum += a;
-        }
+        sum += scaled_milli(pcs, rate_milli_of(s.piece_rate, s.piece_rate_milli), 10).unwrap_or(0);
     }
     sum
 }
 
 pub fn decode_record_bson(kind: &str, raw: &[u8], filter_metal_bson: Option<&str>) -> Result<Record> {
-    let doc: Document = bson::from_slice(raw)?;
-    let is_delete = doc.get_bool("is_delete").unwrap_or(false);
-    if is_delete {
-        return Ok(Record {
-            is_delete: true,
-            ..Default::default()
-        });
+    let rd = RawDocument::from_bytes(raw)?;
+
+    // Fast zero-allocation pre-scan of top-level delete flag and metal before decoding nested arrays.
+    let mut rec_m_bson = "";
+    for elem in rd.iter_elements() {
+        let elem = elem?;
+        match elem.key() {
+            "is_delete" if elem.element_type() == ElementType::Boolean => {
+                if elem.value()?.as_bool().unwrap_or(false) {
+                    return Ok(Record { is_delete: true, ..Default::default() });
+                }
+            }
+            "c" if elem.element_type() == ElementType::String => {
+                rec_m_bson = elem.value()?.as_str().unwrap_or_default();
+            }
+            _ => {}
+        }
     }
-    let rec_m_bson = doc.get_str("c").unwrap_or_default();
     if let Some(target_m) = filter_metal_bson {
         if rec_m_bson != target_m && metal_from_bson(rec_m_bson) != metal_from_bson(target_m) {
             anyhow::bail!("metal mismatch");
         }
     }
 
-    let phones = match doc.get("phones") {
-        Some(Bson::Array(arr)) => arr
-            .iter()
-            .filter_map(|v| v.as_str().map(ToString::to_string))
-            .collect(),
-        _ => Vec::new(),
-    };
-
-    let mut lines = Vec::new();
-    if let Ok(arr) = doc.get_array("lines") {
-        lines.reserve(arr.len());
-        for item in arr {
-            if let Some(ld) = item.as_document() {
-                lines.push(Line {
-                    product_id: ld.get_str("pro_id").unwrap_or_default().to_string(),
-                    description: ld.get_str("desc").unwrap_or_default().to_string(),
-                    metal: metal_from_bson(ld.get_str("c").unwrap_or_default()),
-                    touch_bps: doc_i64(ld, "touch"),
-                    touch_to_bps: doc_i64(ld, "t_to"),
-                    weight_mg: doc_i64(ld, "wt"),
-                    net_weight_mg: doc_i64(ld, "net"),
-                    wastage_bps: doc_i64(ld, "wst"),
-                    fine_mg: doc_i64(ld, "fine"),
-                    rate_type: ld.get_str("rate_t").unwrap_or_default().to_string(),
-                    pieces: doc_i64(ld, "pcs"),
-                    rate_paise: doc_i64(ld, "rate"),
-                    amount_paise: doc_i64(ld, "amt"),
-                    stock_touch_bps: doc_i64(ld, "s_touch"),
-                    fine_rate_paise: doc_i64(ld, "f_rate"),
-                    fine_rate_milli: doc_i64(ld, "f_rate_m"),
-                    retail_unit: ld.get_str("r_u").unwrap_or_default().to_string(),
-                    discount_paise: doc_i64(ld, "disc"),
-                });
-            }
-        }
-    }
-
-    let mut parts = Vec::new();
-    if let Ok(arr) = doc.get_array("parts") {
-        for item in arr {
-            if let Some(pd) = item.as_document() {
-                parts.push(PayPart {
-                    mode: pd.get_str("mode").unwrap_or_default().to_string(),
-                    method: pd.get_str("method").unwrap_or_default().to_string(),
-                    rate_paise: doc_i64(pd, "rate"),
-                });
-            }
-        }
-    }
-    let mut pay_dates = Vec::new();
-    if kind == "retail" {
-        if let Ok(pays) = doc.get_array("pays") {
-            for item in pays {
-                if let Some(rp) = item.as_document() {
-                    if let Ok(pd) = rp.get_str("date") {
-                        pay_dates.push(pd.to_string());
+    let mut rec = Record { kind: kind.to_string(), ..Default::default() };
+    for elem in rd.iter_elements() {
+        let elem = elem?;
+        let key = elem.key();
+        let val = elem.value()?;
+        match key {
+            "_id" => if let Some(s) = val.as_str() { rec.id = s.to_string(); },
+            "tid" => if let Some(s) = val.as_str() { rec.tenant_id = s.to_string(); },
+            "code" => if let Some(s) = val.as_str() { rec.code = s.to_string(); },
+            "type" => if let Some(s) = val.as_str() { rec.type_field = s.to_string(); },
+            "status" => if let Some(s) = val.as_str() { rec.status = s.to_string(); },
+            "date" => if let Some(s) = val.as_str() {
+                rec.date_day = day_number(s);
+                rec.date = s.to_string();
+            },
+            "due" => if let Some(s) = val.as_str() { rec.due = s.to_string(); },
+            "conv_id" => if let Some(s) = val.as_str() { rec.converted_id = s.to_string(); },
+            "inv_id" => if let Some(s) = val.as_str() { rec.invoice_id = s.to_string(); },
+            "dir" => if let Some(s) = val.as_str() { rec.direction = s.to_string(); },
+            "aes_to" => if let Some(s) = val.as_str() { rec.aes_to = s.to_string(); },
+            "aes_ok" => if let Some(s) = val.as_str() { rec.aes_ok = s.to_string(); },
+            "gstin" => if let Some(s) = val.as_str() { rec.gstin = s.to_string(); },
+            "uname" => if let Some(s) = val.as_str() { rec.uname = s.to_string(); },
+            "amt" => rec.amount_paise = raw_i64(val),
+            "paid" => rec.paid_paise = raw_i64(val),
+            "cus_id" => if let Some(s) = val.as_str() { rec.customer_id = s.to_string(); },
+            "cus_name" => if let Some(s) = val.as_str() { rec.customer_name = s.to_string(); },
+            "name" => if let Some(s) = val.as_str() { rec.name = s.to_string(); },
+            "grp" => if let Some(s) = val.as_str() { rec.group = s.to_string(); },
+            "min_wt" => rec.min_stock_mg = raw_i64(val),
+            "r_qty" => if let Some(s) = val.as_str() { rec.rack_qty = s.to_string(); },
+            "box" => rec.is_box = val.as_bool().unwrap_or(false),
+            "s_rate" => rec.sale_rate_paise = raw_i64(val),
+            "p_rate" => rec.purchase_rate_paise = raw_i64(val),
+            "s_wst" => rec.sale_wastage_bps = raw_i64(val),
+            "p_wst" => rec.purchase_wastage_bps = raw_i64(val),
+            "pf_s_rate" => rec.profit_sale_rate_paise = raw_i64(val),
+            "pf_p_rate" => rec.profit_purchase_rate_paise = raw_i64(val),
+            "pf_s_wst" => rec.profit_sale_wastage_bps = raw_i64(val),
+            "pf_p_wst" => rec.profit_purchase_wastage_bps = raw_i64(val),
+            "wt" => rec.weight_mg = raw_i64(val),
+            "net" => rec.net_mg = raw_i64(val),
+            "fine" => rec.fine_mg = raw_i64(val),
+            "tpl_id" => if let Some(s) = val.as_str() { rec.template_id = s.to_string(); },
+            "open" => rec.open = val.as_bool().unwrap_or(false),
+            "dn_d" => if let Some(s) = val.as_str() { rec.done_date = s.to_string(); },
+            "due_ntf" => if let Some(s) = val.as_str() { rec.due_sent = s.to_string(); },
+            "prc_id" => if let Some(s) = val.as_str() { rec.process_id = s.to_string(); },
+            "prc_own" => rec.process_own = val.as_bool().unwrap_or(false),
+            "prc_g_rate" => rec.process_gram_rate = raw_i64(val),
+            "prc_g_rate_m" => rec.process_gram_rate_milli = raw_i64(val),
+            "prc_pcs" => rec.process_pieces = raw_i64(val),
+            "prc_p_rate" => rec.process_piece_rate = raw_i64(val),
+            "prc_p_rate_m" => rec.process_piece_rate_milli = raw_i64(val),
+            "c_at" => rec.created_at = raw_dt(val),
+            "is_settle" => rec.is_settle = val.as_bool().unwrap_or(false),
+            "phones" => if let Some(arr) = val.as_array() {
+                for v in arr {
+                    if let Ok(RawBsonRef::String(s)) = v {
+                        rec.phones.push(s.to_string());
                     }
-                    if let Ok(sub_parts) = rp.get_array("parts") {
-                        for sp in sub_parts {
-                            if let Some(pd) = sp.as_document() {
-                                parts.push(PayPart {
-                                    mode: pd.get_str("mode").unwrap_or_default().to_string(),
-                                    method: pd.get_str("method").unwrap_or_default().to_string(),
-                                    rate_paise: doc_i64(pd, "rate"),
-                                });
+                }
+            },
+            "lines" => if let Some(arr) = val.as_array() {
+                for item in arr {
+                    if let Ok(RawBsonRef::Document(ld)) = item {
+                        let mut l = Line::default();
+                        for le in ld.iter_elements() {
+                            let le = le?;
+                            let lv = le.value()?;
+                            match le.key() {
+                                "pro_id" => if let Some(s) = lv.as_str() { l.product_id = s.to_string(); },
+                                "desc" => if let Some(s) = lv.as_str() { l.description = s.to_string(); },
+                                "c" => if let Some(s) = lv.as_str() { l.metal = metal_from_bson(s); },
+                                "touch" => l.touch_bps = raw_i64(lv),
+                                "t_to" => l.touch_to_bps = raw_i64(lv),
+                                "wt" => l.weight_mg = raw_i64(lv),
+                                "net" => l.net_weight_mg = raw_i64(lv),
+                                "wst" => l.wastage_bps = raw_i64(lv),
+                                "fine" => l.fine_mg = raw_i64(lv),
+                                "rate_t" => if let Some(s) = lv.as_str() { l.rate_type = s.to_string(); },
+                                "pcs" => l.pieces = raw_i64(lv),
+                                "rate" => l.rate_paise = raw_i64(lv),
+                                "amt" => l.amount_paise = raw_i64(lv),
+                                "s_touch" => l.stock_touch_bps = raw_i64(lv),
+                                "f_rate" => l.fine_rate_paise = raw_i64(lv),
+                                "f_rate_m" => l.fine_rate_milli = raw_i64(lv),
+                                "r_u" => if let Some(s) = lv.as_str() { l.retail_unit = s.to_string(); },
+                                "disc" => l.discount_paise = raw_i64(lv),
+                                _ => {}
+                            }
+                        }
+                        rec.lines.push(l);
+                    }
+                }
+            },
+            "parts" => if let Some(arr) = val.as_array() {
+                push_pay_parts(arr, &mut rec.parts)?;
+            },
+            "pays" if kind == "retail" => if let Some(arr) = val.as_array() {
+                for item in arr {
+                    if let Ok(RawBsonRef::Document(rp)) = item {
+                        for pe in rp.iter_elements() {
+                            let pe = pe?;
+                            match pe.key() {
+                                "date" => if let Ok(RawBsonRef::String(s)) = pe.value() { rec.pay_dates.push(s.to_string()); },
+                                "parts" => if let Ok(RawBsonRef::Array(sp)) = pe.value() { push_pay_parts(sp, &mut rec.parts)?; },
+                                _ => {}
                             }
                         }
                     }
                 }
-            }
+            },
+            "stk" => if let Some(arr) = val.as_array() {
+                for item in arr {
+                    if let Ok(RawBsonRef::Document(sd)) = item {
+                        let mut st = Stock::default();
+                        for se in sd.iter_elements() {
+                            let se = se?;
+                            let sv = se.value()?;
+                            match se.key() {
+                                "touch" => st.touch_bps = raw_i64(sv),
+                                "wt" => st.weight_mg = raw_i64(sv),
+                                "at" => if let Some(dt) = raw_dt(sv) { st.added_at = dt.to_rfc3339(); },
+                                _ => {}
+                            }
+                        }
+                        rec.stocks.push(st);
+                    }
+                }
+            },
+            "prc" => if let Some(arr) = val.as_array() {
+                for item in arr {
+                    if let Ok(RawBsonRef::Document(pd)) = item {
+                        let mut step = ProcessStep::default();
+                        for pe in pd.iter_elements() {
+                            let pe = pe?;
+                            let pv = pe.value()?;
+                            match pe.key() {
+                                "id" => if let Some(s) = pv.as_str() { step.id = s.to_string(); },
+                                "name" => if let Some(s) = pv.as_str() { step.name = s.to_string(); },
+                                "tpl" => if let Some(s) = pv.as_str() { step.template_id = s.to_string(); },
+                                "cus_id" => if let Some(s) = pv.as_str() { step.customer_id = s.to_string(); },
+                                "rate" => step.rate_paise = raw_i64(pv),
+                                "rate_m" => step.rate_milli = raw_i64(pv),
+                                "p_rate" => step.piece_rate = raw_i64(pv),
+                                "p_rate_m" => step.piece_rate_milli = raw_i64(pv),
+                                "status" => if let Some(s) = pv.as_str() { step.status = s.to_string(); },
+                                "e_rate" => step.emp_rate = raw_i64(pv),
+                                "done_at" => step.completed_at = raw_dt(pv),
+                                _ => {}
+                            }
+                        }
+                        rec.processes.push(step);
+                    }
+                }
+            },
+            "w_pcs" => if let Some(arr) = val.as_array() {
+                for item in arr {
+                    if let Ok(RawBsonRef::Document(wd)) = item {
+                        let mut wp = WorkPiece::default();
+                        for we in wd.iter_elements() {
+                            let we = we?;
+                            let wv = we.value()?;
+                            match we.key() {
+                                "pcs" => wp.pieces = raw_i64(wv),
+                                "wt" => wp.weight_mg = raw_i64(wv),
+                                "c_rate" => wp.customer_rate = raw_i64(wv),
+                                "c_rate_m" => wp.customer_rate_milli = raw_i64(wv),
+                                _ => {}
+                            }
+                        }
+                        rec.piece_rows.push(wp);
+                    }
+                }
+            },
+            _ => {}
         }
     }
+    Ok(rec)
+}
 
-    let mut stocks = Vec::new();
-    if let Ok(arr) = doc.get_array("stk") {
-        for item in arr {
-            if let Some(sd) = item.as_document() {
-                let added_at = match sd.get("at") {
-                    Some(Bson::DateTime(dt)) => DateTime::from_timestamp_millis(dt.timestamp_millis())
-                        .map(|d| d.to_rfc3339())
-                        .unwrap_or_default(),
-                    _ => String::new(),
-                };
-                stocks.push(Stock {
-                    touch_bps: doc_i64(sd, "touch"),
-                    weight_mg: doc_i64(sd, "wt"),
-                    added_at,
-                });
+fn push_pay_parts(arr: &bson::raw::RawArray, parts: &mut Vec<PayPart>) -> Result<()> {
+    for item in arr {
+        if let Ok(RawBsonRef::Document(pd)) = item {
+            let mut p = PayPart::default();
+            for pe in pd.iter_elements() {
+                let pe = pe?;
+                let pv = pe.value()?;
+                match pe.key() {
+                    "mode" => if let Some(s) = pv.as_str() { p.mode = s.to_string(); },
+                    "method" => if let Some(s) = pv.as_str() { p.method = s.to_string(); },
+                    "rate" => p.rate_paise = raw_i64(pv),
+                    _ => {}
+                }
             }
+            parts.push(p);
         }
     }
-
-    let mut processes = Vec::new();
-    if let Ok(arr) = doc.get_array("prc") {
-        for item in arr {
-            if let Some(pd) = item.as_document() {
-                processes.push(ProcessStep {
-                    id: pd.get_str("id").unwrap_or_default().to_string(),
-                    name: pd.get_str("name").unwrap_or_default().to_string(),
-                    template_id: pd.get_str("tpl").unwrap_or_default().to_string(),
-                    customer_id: pd.get_str("cus_id").unwrap_or_default().to_string(),
-                    rate_paise: doc_i64(pd, "rate"),
-                    rate_milli: doc_i64(pd, "rate_m"),
-                    piece_rate: doc_i64(pd, "p_rate"),
-                    piece_rate_milli: doc_i64(pd, "p_rate_m"),
-                    status: pd.get_str("status").unwrap_or_default().to_string(),
-                    emp_rate: doc_i64(pd, "e_rate"),
-                    completed_at: doc_dt(pd, "done_at"),
-                });
-            }
-        }
-    }
-
-    let mut piece_rows = Vec::new();
-    if let Ok(arr) = doc.get_array("w_pcs") {
-        for item in arr {
-            if let Some(wd) = item.as_document() {
-                piece_rows.push(WorkPiece {
-                    pieces: doc_i64(wd, "pcs"),
-                    weight_mg: doc_i64(wd, "wt"),
-                    customer_rate: doc_i64(wd, "c_rate"),
-                    customer_rate_milli: doc_i64(wd, "c_rate_m"),
-                });
-            }
-        }
-    }
-
-    Ok(Record {
-        id: doc.get_str("_id").unwrap_or_default().to_string(),
-        tenant_id: doc.get_str("tid").unwrap_or_default().to_string(),
-        kind: kind.to_string(),
-        code: doc.get_str("code").unwrap_or_default().to_string(),
-        type_field: doc.get_str("type").unwrap_or_default().to_string(),
-        status: doc.get_str("status").unwrap_or_default().to_string(),
-        date: doc.get_str("date").unwrap_or_default().to_string(),
-        due: doc.get_str("due").unwrap_or_default().to_string(),
-        converted_id: doc.get_str("conv_id").unwrap_or_default().to_string(),
-        invoice_id: doc.get_str("inv_id").unwrap_or_default().to_string(),
-        direction: doc.get_str("dir").unwrap_or_default().to_string(),
-        aes_to: doc.get_str("aes_to").unwrap_or_default().to_string(),
-        aes_ok: doc.get_str("aes_ok").unwrap_or_default().to_string(),
-        gstin: doc.get_str("gstin").unwrap_or_default().to_string(),
-        uname: doc.get_str("uname").unwrap_or_default().to_string(),
-        amount_paise: doc_i64(&doc, "amt"),
-        paid_paise: doc_i64(&doc, "paid"),
-        customer_id: doc.get_str("cus_id").unwrap_or_default().to_string(),
-        customer_name: doc.get_str("cus_name").unwrap_or_default().to_string(),
-        name: doc.get_str("name").unwrap_or_default().to_string(),
-        phones,
-        lines,
-        parts,
-        pay_dates,
-        group: doc.get_str("grp").unwrap_or_default().to_string(),
-        stocks,
-        min_stock_mg: doc_i64(&doc, "min_wt"),
-        rack_qty: doc.get_str("r_qty").unwrap_or_default().to_string(),
-        is_box: doc.get_bool("box").unwrap_or(false),
-        sale_rate_paise: doc_i64(&doc, "s_rate"),
-        purchase_rate_paise: doc_i64(&doc, "p_rate"),
-        sale_wastage_bps: doc_i64(&doc, "s_wst"),
-        purchase_wastage_bps: doc_i64(&doc, "p_wst"),
-        profit_sale_rate_paise: doc_i64(&doc, "pf_s_rate"),
-        profit_purchase_rate_paise: doc_i64(&doc, "pf_p_rate"),
-        profit_sale_wastage_bps: doc_i64(&doc, "pf_s_wst"),
-        profit_purchase_wastage_bps: doc_i64(&doc, "pf_p_wst"),
-        processes,
-        weight_mg: doc_i64(&doc, "wt"),
-        net_mg: doc_i64(&doc, "net"),
-        fine_mg: doc_i64(&doc, "fine"),
-        piece_rows,
-        template_id: doc.get_str("tpl_id").unwrap_or_default().to_string(),
-        open: doc.get_bool("open").unwrap_or(false),
-        done_date: doc.get_str("dn_d").unwrap_or_default().to_string(),
-        due_sent: doc.get_str("due_ntf").unwrap_or_default().to_string(),
-        process_id: doc.get_str("prc_id").unwrap_or_default().to_string(),
-        process_own: doc.get_bool("prc_own").unwrap_or(false),
-        process_gram_rate: doc_i64(&doc, "prc_g_rate"),
-        process_gram_rate_milli: doc_i64(&doc, "prc_g_rate_m"),
-        process_pieces: doc_i64(&doc, "prc_pcs"),
-        process_piece_rate: doc_i64(&doc, "prc_p_rate"),
-        process_piece_rate_milli: doc_i64(&doc, "prc_p_rate_m"),
-        created_at: doc_dt(&doc, "c_at"),
-        is_settle: doc.get_bool("is_settle").unwrap_or(false),
-        is_delete: false,
-    })
+    Ok(())
 }

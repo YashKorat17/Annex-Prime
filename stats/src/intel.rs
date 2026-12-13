@@ -1,25 +1,31 @@
 use std::collections::{BTreeMap, HashMap};
+use std::hash::BuildHasher;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use rustc_hash::FxHashMap;
 use serde::Serialize;
 
 use crate::algorithms::quant::{
     arima::{arima, seasonal_naive, skill},
-    base::{clamp, mean, quantile, round_to, std_dev, sum, zeros},
+    base::{clamp, mean, quantile, round_to, sum, zeros},
     bayes::{gamma_poisson, gp, pay_times, vbgmm, PayObs},
     filters::{kalman, particle},
     hmm::hmm_fit,
     learn::{auc, fit_gbdt, learn_stock},
     neural::train_seq,
-    shape::{bootstrap30, homology, landmarks, lyapunov, regular, sliding_window, stock_var, subset_sum, wasserstein1, Mass},
+    shape::{
+        bootstrap30, homology, landmarks, lyapunov, regular, sliding_window, stock_var, subset_sum,
+        wasserstein1, Mass,
+    },
     signal::{diversity_of, haar_modwt, spectral},
     structure::{black_litterman, coint, hrp, kelly, pca},
     volatility::{fit_gbm, fit_ou, garch, returns, GbmFit, Obs},
 };
 use crate::algorithms::rng::Rng;
 use crate::book::{day_number, day_string, measure_of, product_group_names, sale_sign, AiBook};
-use crate::models::Record;
+use crate::models::{is_zero_i64, Record};
 
 type BlMove = (Option<f64>, Option<f64>, Option<f64>);
 type ModelEvalOut = (Vec<Need>, Result<(String, Vec<IntelFact>, serde_json::Value), String>);
@@ -34,8 +40,9 @@ const WEEKDAY_NAMES: [&str; 7] = [
     "Sunday",
 ];
 
+#[inline]
 fn weekday_of_day(day: i32) -> usize {
-    (((day + 3) % 7 + 7) % 7) as usize
+    (day + 3).rem_euclid(7) as usize
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -88,10 +95,6 @@ pub struct PaymentMatch {
     pub fine_mg: i64,
 }
 
-fn is_zero_i64(v: &i64) -> bool {
-    *v == 0
-}
-
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegimeBrief {
@@ -126,6 +129,14 @@ pub struct EngineBrief {
 pub struct IntelFact {
     pub label: String,
     pub value: String,
+}
+
+#[inline]
+fn fact(label: impl Into<String>, value: impl Into<String>) -> IntelFact {
+    IntelFact {
+        label: label.into(),
+        value: value.into(),
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -212,19 +223,19 @@ pub struct IntelData<'a> {
     pub bills: Vec<f64>,
     pub sale_days: usize,
     pub weeks: usize,
-    pub product_weeks: HashMap<String, Vec<f64>>,
-    pub group_weeks: HashMap<String, Vec<f64>>,
-    pub names: HashMap<String, String>,
-    pub group_of_key: HashMap<String, String>,
+    pub product_weeks: FxHashMap<String, Vec<f64>>,
+    pub group_weeks: FxHashMap<String, Vec<f64>>,
+    pub names: FxHashMap<String, String>,
+    pub group_of_key: FxHashMap<String, String>,
     pub rates: Vec<Obs>,
     pub pay_obs: Vec<PayObs>,
     pub paid_obs: usize,
     pub parties: BTreeMap<String, IntelParty>,
     pub receipts: Vec<&'a Record>,
-    pub open_bills: HashMap<String, Vec<&'a Record>>,
-    pub stock_touch: HashMap<i64, f64>,
-    pub sold_touch: HashMap<i64, f64>,
-    pub group_stock: HashMap<String, f64>,
+    pub open_bills: FxHashMap<String, Vec<&'a Record>>,
+    pub stock_touch: FxHashMap<i64, f64>,
+    pub sold_touch: FxHashMap<i64, f64>,
+    pub group_stock: FxHashMap<String, f64>,
     pub stock_fine: f64,
     pub sale_lines: usize,
 }
@@ -234,11 +245,10 @@ pub fn build_intel_data<'a>(b: &'a AiBook, unit: &str) -> IntelData<'a> {
     let from = b.data_start().max(end - 729);
     let n = (end - from + 1).max(0) as usize;
     let weeks = (n / 7).min(52);
-    let unit = if unit.is_empty() { "g" } else { unit }.to_string();
 
     let mut d = IntelData {
         b,
-        unit,
+        unit: if unit.is_empty() { "g" } else { unit }.to_string(),
         end,
         from,
         amount: vec![0.0; n],
@@ -246,29 +256,27 @@ pub fn build_intel_data<'a>(b: &'a AiBook, unit: &str) -> IntelData<'a> {
         bills: vec![0.0; n],
         sale_days: 0,
         weeks,
-        product_weeks: HashMap::new(),
-        group_weeks: HashMap::new(),
-        names: HashMap::new(),
-        group_of_key: HashMap::new(),
+        product_weeks: FxHashMap::default(),
+        group_weeks: FxHashMap::default(),
+        names: FxHashMap::default(),
+        group_of_key: FxHashMap::default(),
         rates: Vec::new(),
         pay_obs: Vec::new(),
         paid_obs: 0,
         parties: BTreeMap::new(),
         receipts: Vec::new(),
-        open_bills: HashMap::new(),
-        stock_touch: HashMap::new(),
-        sold_touch: HashMap::new(),
-        group_stock: HashMap::new(),
+        open_bills: FxHashMap::default(),
+        stock_touch: FxHashMap::default(),
+        sold_touch: FxHashMap::default(),
+        group_stock: FxHashMap::default(),
         stock_fine: 0.0,
         sale_lines: 0,
     };
 
     let group_map = product_group_names(&b.company);
     let group_of = |key: &str| -> String {
-        if let Some(g) = group_map.get(key) {
-            if !g.is_empty() {
-                return g.clone();
-            }
+        if let Some(g) = group_map.get(key).filter(|g| !g.is_empty()) {
+            return g.clone();
         }
         if let Some(&idx) = b.by_product.get(key) {
             if !b.products[idx].group.is_empty() {
@@ -279,11 +287,9 @@ pub fn build_intel_data<'a>(b: &'a AiBook, unit: &str) -> IntelData<'a> {
     };
 
     let mut rate_by: BTreeMap<i32, f64> = BTreeMap::new();
-    let mut paid_on: HashMap<&str, i32> = HashMap::new();
+    let mut paid_on: FxHashMap<&str, i32> = FxHashMap::default();
     for p in &b.payments {
-        let Some(day) = day_number(&p.date) else {
-            continue;
-        };
+        let Some(day) = p.date_day else { continue };
         for part in &p.parts {
             if part.mode == "cut" && part.rate_paise > 0 {
                 rate_by.insert(day, part.rate_paise as f64 / 100.0);
@@ -293,19 +299,17 @@ pub fn build_intel_data<'a>(b: &'a AiBook, unit: &str) -> IntelData<'a> {
             continue;
         }
         if !p.invoice_id.is_empty() {
-            let entry = paid_on.entry(p.invoice_id.as_str()).or_insert(day);
-            if day > *entry {
-                *entry = day;
-            }
+            paid_on
+                .entry(p.invoice_id.as_str())
+                .and_modify(|e| *e = (*e).max(day))
+                .or_insert(day);
         } else if day >= b.today - 180 && (p.amount_paise > 0 || p.fine_mg > 0) {
             d.receipts.push(p);
         }
     }
 
     for r in &b.bills {
-        let Some(day) = day_number(&r.date) else {
-            continue;
-        };
+        let Some(day) = r.date_day else { continue };
         let sgn = sale_sign(r);
         for l in &r.lines {
             if l.fine_rate_paise > 0 {
@@ -320,80 +324,85 @@ pub fn build_intel_data<'a>(b: &'a AiBook, unit: &str) -> IntelData<'a> {
                 d.bills[i] += 1.0;
             }
         }
-        let week: Option<usize> = if d.weeks > 0 && day <= d.end && day > d.end - 7 * (d.weeks as i32)
-        {
+        let week = if d.weeks > 0 && day <= d.end && day > d.end - 7 * (d.weeks as i32) {
             Some(d.weeks - 1 - ((d.end - day) / 7) as usize)
         } else {
             None
         };
 
         for l in &r.lines {
-            let mut key = l.product_id.clone();
+            let key = if !l.product_id.is_empty() {
+                l.product_id.clone()
+            } else {
+                format!("d:{}", l.description.trim().to_ascii_lowercase())
+            };
             let prod_name = b
                 .by_product
-                .get(&key)
-                .map(|&idx| b.products[idx].name.as_str())
-                .unwrap_or("");
-            if key.is_empty() {
-                key = format!("d:{}", l.description.trim().to_ascii_lowercase());
-            }
-            let resolved_name = if !prod_name.is_empty() {
+                .get(&l.product_id)
+                .map_or("", |&idx| b.products[idx].name.as_str());
+            let resolved = if !prod_name.is_empty() {
                 prod_name
             } else if !l.description.is_empty() {
                 l.description.as_str()
             } else {
-                d.names.get(&key).map(|s| s.as_str()).unwrap_or("Product")
+                d.names.get(&key).map_or("Product", String::as_str)
             };
-            d.names.insert(key.clone(), resolved_name.to_string());
-            let g = group_of(&l.product_id);
-            d.group_of_key.insert(key.clone(), g.clone());
-            let grams = sgn * (l.net_mg() as f64) / 1000.0;
+            d.names.insert(key.clone(), resolved.to_string());
+            let g = d
+                .group_of_key
+                .entry(key.clone())
+                .or_insert_with(|| group_of(&l.product_id))
+                .clone();
+            let grams = sgn * l.net_mg() as f64 / 1000.0;
             if let Some(w_idx) = week {
-                let pw = d
-                    .product_weeks
-                    .entry(key.clone())
-                    .or_insert_with(|| vec![0.0; d.weeks]);
-                pw[w_idx] += grams;
-                let gw = d
-                    .group_weeks
+                d.product_weeks
+                    .entry(key)
+                    .or_insert_with(|| vec![0.0; d.weeks])[w_idx] += grams;
+                d.group_weeks
                     .entry(g)
-                    .or_insert_with(|| vec![0.0; d.weeks]);
-                gw[w_idx] += grams;
+                    .or_insert_with(|| vec![0.0; d.weeks])[w_idx] += grams;
             }
-            if sgn > 0.0 && day > b.today - 365 {
-                d.sale_lines += 1;
-            }
-            if sgn > 0.0 && day > b.today - 90 && l.touch_bps > 0 {
-                *d.sold_touch.entry(l.touch_bps).or_insert(0.0) += grams;
+            if sgn > 0.0 {
+                if day > b.today - 365 {
+                    d.sale_lines += 1;
+                }
+                if day > b.today - 90 && l.touch_bps > 0 {
+                    *d.sold_touch.entry(l.touch_bps).or_default() += grams;
+                }
             }
         }
 
         if sgn <= 0.0 || r.is_settle {
             continue;
         }
-        let (pkey, pname, _) = b.party_identity(r);
-        if !pkey.is_empty() {
-            let p = d.parties.entry(pkey).or_insert_with(|| IntelParty {
-                name: pname,
-                days: Vec::new(),
-                amounts: Vec::new(),
-            });
-            p.days.push(day);
-            p.amounts.push(r.amount_paise as f64 / 100.0);
+        let pkey_ref = b.party_key(r);
+        if !pkey_ref.is_empty() {
+            if let Some(p) = d.parties.get_mut(&pkey_ref) {
+                p.days.push(day);
+                p.amounts.push(r.amount_paise as f64 / 100.0);
+            } else {
+                let (pkey, pname, _) = b.party_identity(r);
+                d.parties.insert(
+                    pkey,
+                    IntelParty {
+                        name: pname,
+                        days: vec![day],
+                        amounts: vec![r.amount_paise as f64 / 100.0],
+                    },
+                );
+            }
         }
 
         let due = (r.amount_paise - r.paid_paise) as f64 / 100.0;
         if r.status == "paid" {
-            let mut last: Option<i32> = None;
-            if r.kind == "retail" {
-                for pd_str in &r.pay_dates {
-                    if let Some(pd) = day_number(pd_str) {
-                        last = Some(last.map_or(pd, |prev| prev.max(pd)));
-                    }
-                }
-            } else if let Some(&pd) = paid_on.get(r.id.as_str()) {
-                last = Some(pd);
-            }
+            let last = if r.kind == "retail" {
+                r.pay_dates
+                    .iter()
+                    .filter_map(|s| day_number(s))
+                    .max()
+            } else {
+                paid_on.get(r.id.as_str()).copied()
+            };
             if let Some(last_d) = last {
                 if !(r.kind == "retail" && last_d <= day) {
                     d.pay_obs.push(PayObs {
@@ -411,29 +420,23 @@ pub fn build_intel_data<'a>(b: &'a AiBook, unit: &str) -> IntelData<'a> {
                 due,
             });
             if r.kind == "invoices" && !r.customer_id.is_empty() {
-                d.open_bills
-                    .entry(r.customer_id.clone())
-                    .or_default()
-                    .push(r);
+                d.open_bills.entry(r.customer_id.clone()).or_default().push(r);
             }
         }
     }
 
-    for &v in &d.amount {
-        if v > 0.0 {
-            d.sale_days += 1;
-        }
-    }
-    for (day, val) in rate_by {
-        d.rates.push(Obs { day, value: val });
-    }
+    d.sale_days = d.amount.iter().filter(|&&v| v > 0.0).count();
+    d.rates = rate_by
+        .into_iter()
+        .map(|(day, value)| Obs { day, value })
+        .collect();
     for p in d.parties.values_mut() {
-        let mut idx: Vec<usize> = (0..p.days.len()).collect();
-        idx.sort_by_key(|&i| p.days[i]);
-        let days = idx.iter().map(|&i| p.days[i]).collect();
-        let amts = idx.iter().map(|&i| p.amounts[i]).collect();
-        p.days = days;
-        p.amounts = amts;
+        let mut pairs: Vec<(i32, f64)> = p.days.iter().copied().zip(p.amounts.iter().copied()).collect();
+        pairs.sort_by_key(|x| x.0);
+        for (i, (day, amt)) in pairs.into_iter().enumerate() {
+            p.days[i] = day;
+            p.amounts[i] = amt;
+        }
     }
 
     for p in &b.products {
@@ -442,8 +445,8 @@ pub fn build_intel_data<'a>(b: &'a AiBook, unit: &str) -> IntelData<'a> {
                 continue;
             }
             let g = s.weight_mg as f64 / 1000.0;
-            *d.stock_touch.entry(s.touch_bps).or_insert(0.0) += g;
-            *d.group_stock.entry(group_of(&p.id)).or_insert(0.0) += g;
+            *d.stock_touch.entry(s.touch_bps).or_default() += g;
+            *d.group_stock.entry(group_of(&p.id)).or_default() += g;
             d.stock_fine += g * s.touch_bps as f64 / 10000.0;
         }
     }
@@ -460,12 +463,10 @@ fn wt_str(unit: &str, grams: f64) -> String {
 
 fn inr(v: f64) -> String {
     let neg = v < 0.0;
-    let n = v.abs().round() as i64;
-    let s = n.to_string();
+    let s = (v.abs().round() as i64).to_string();
     let formatted = if s.len() > 3 {
         let split = s.len() - 3;
-        let mut head = &s[..split];
-        let tail = &s[split..];
+        let (mut head, tail) = (&s[..split], &s[split..]);
         let mut parts = Vec::new();
         while head.len() > 2 {
             let p = head.len() - 2;
@@ -480,11 +481,7 @@ fn inr(v: f64) -> String {
     } else {
         s
     };
-    if neg {
-        format!("−₹{formatted}")
-    } else {
-        format!("₹{formatted}")
-    }
+    if neg { format!("−₹{formatted}") } else { format!("₹{formatted}") }
 }
 
 fn pct_text(v: f64) -> String {
@@ -495,75 +492,79 @@ fn pct_text(v: f64) -> String {
     }
 }
 
+#[inline]
 fn num(v: f64, d: usize) -> String {
     format!("{v:.d$}")
 }
 
+#[inline]
 fn log1p_all(xs: &[f64]) -> Vec<f64> {
     xs.iter().map(|&v| v.max(0.0).ln_1p()).collect()
 }
 
 fn rel_cov(series: &[Vec<f64>]) -> Vec<Vec<f64>> {
     let k = series.len();
-    let mut rel = Vec::with_capacity(k);
-    for s in series {
-        let m = mean(s).max(1e-9);
-        rel.push(s.iter().map(|&v| v / m).collect::<Vec<f64>>());
-    }
+    let rel: Vec<Vec<f64>> = series
+        .iter()
+        .map(|s| {
+            let inv_m = 1.0 / mean(s).max(1e-9);
+            s.iter().map(|&v| v * inv_m).collect()
+        })
+        .collect();
+    let means: Vec<f64> = rel.iter().map(|r| mean(r)).collect();
+    let denom = rel[0].len().saturating_sub(1).max(1) as f64;
     let mut cov = zeros(k, k);
     let mut tr = 0.0;
     for i in 0..k {
-        let mi = mean(&rel[i]);
-        for j in 0..k {
-            let mj = mean(&rel[j]);
-            let mut s = 0.0;
-            for t in 0..rel[i].len() {
-                s += (rel[i][t] - mi) * (rel[j][t] - mj);
-            }
-            cov[i][j] = s / rel[i].len().saturating_sub(1).max(1) as f64;
+        for j in i..k {
+            let s: f64 = rel[i]
+                .iter()
+                .zip(&rel[j])
+                .map(|(&a, &b)| (a - means[i]) * (b - means[j]))
+                .sum();
+            let v = s / denom;
+            cov[i][j] = v;
+            cov[j][i] = v;
         }
         tr += cov[i][i];
     }
+    let reg = 1e-3 * tr / k as f64 + 1e-9;
     for (i, row) in cov.iter_mut().enumerate() {
-        row[i] += 1e-3 * tr / k as f64 + 1e-9;
+        row[i] += reg;
     }
     cov
 }
 
-fn active_keys(weeks: &HashMap<String, Vec<f64>>, min_weeks: usize, top: usize) -> Vec<String> {
-    let mut list: Vec<(String, f64)> = Vec::new();
-    for (k, w) in weeks {
-        let mut s = 0.0;
-        let mut c = 0usize;
-        for &v in w {
-            if v > 0.0 {
-                s += v;
-                c += 1;
+fn active_keys<S: BuildHasher>(
+    weeks: &HashMap<String, Vec<f64>, S>,
+    min_weeks: usize,
+    top: usize,
+) -> Vec<String> {
+    let mut list: Vec<(String, f64)> = weeks
+        .iter()
+        .filter_map(|(k, w)| {
+            let (mut s, mut c) = (0.0, 0usize);
+            for &v in w {
+                if v > 0.0 {
+                    s += v;
+                    c += 1;
+                }
             }
-        }
-        if c >= min_weeks {
-            list.push((k.clone(), s));
-        }
-    }
+            (c >= min_weeks).then(|| (k.clone(), s))
+        })
+        .collect();
     list.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     list.into_iter().take(top).map(|(k, _)| k).collect()
 }
 
 fn party_features(days: &[i32], amounts: &[f64], cut: i32) -> Option<Vec<f64>> {
-    let mut n = 0usize;
-    let mut f365 = 0usize;
-    let mut f90 = 0usize;
-    let mut f_prev = 0usize;
-    let mut spend = 0.0;
-    let mut first = None;
-    let mut last = 0i32;
-    for (&d, &amt) in days.iter().zip(amounts.iter()) {
+    let (mut n, mut f365, mut f90, mut f_prev) = (0usize, 0usize, 0usize, 0usize);
+    let (mut spend, mut first, mut last) = (0.0, None, 0i32);
+    for (&d, &amt) in days.iter().zip(amounts) {
         if d > cut {
             break;
         }
-        if first.is_none() {
-            first = Some(d);
-        }
+        first.get_or_insert(d);
         last = d;
         n += 1;
         spend += amt;
@@ -588,12 +589,11 @@ fn party_features(days: &[i32], amounts: &[f64], cut: i32) -> Option<Vec<f64>> {
         rec,
         f365 as f64,
         f90 as f64,
-        (f90 as f64) - (f_prev as f64),
+        f90 as f64 - f_prev as f64,
         (spend / n as f64).max(0.0).ln_1p(),
         tenure,
         gap,
         rec / gap.max(1.0),
-        cut as f64,
     ])
 }
 
@@ -601,15 +601,9 @@ struct Need(&'static str, f64, f64);
 
 fn open_gate(list: &[Need], any_gate: bool) -> (bool, Vec<String>, f64) {
     let mut missing = Vec::new();
-    let mut prog: f64 = 1.0;
-    let mut best: f64 = 0.0;
-    let mut met = false;
+    let (mut prog, mut best, mut met) = (1.0f64, 0.0f64, false);
     for n in list {
-        let p = if n.2 > 0.0 {
-            (n.1 / n.2).min(1.0)
-        } else {
-            1.0
-        };
+        let p = if n.2 > 0.0 { (n.1 / n.2).min(1.0) } else { 1.0 };
         prog = prog.min(p);
         best = best.max(p);
         if n.1 >= n.2 {
@@ -626,12 +620,15 @@ fn open_gate(list: &[Need], any_gate: bool) -> (bool, Vec<String>, f64) {
 }
 
 impl<'a> IntelData<'a> {
+    #[inline]
     pub fn days(&self) -> f64 {
         self.amount.len() as f64
     }
+    #[inline]
     pub fn sold(&self) -> f64 {
         self.sale_days as f64
     }
+    #[inline]
     pub fn bill_count(&self) -> f64 {
         sum(&self.bills)
     }
@@ -646,18 +643,13 @@ impl<'a> IntelData<'a> {
         fit_gbm(&self.rates)
     }
     fn stock_value(&self) -> f64 {
-        self.rates
-            .last()
-            .map(|r| self.stock_fine * r.value)
-            .unwrap_or(0.0)
+        self.rates.last().map_or(0.0, |r| self.stock_fine * r.value)
     }
     fn wt(&self, grams: f64) -> String {
         wt_str(&self.unit, grams)
     }
 
     pub fn profile(&self) -> IntelProfile {
-        let open_bills = self.pay_obs.iter().filter(|o| o.open).count();
-        let stock_grams: f64 = self.stock_touch.values().sum();
         IntelProfile {
             history_days: self.amount.len(),
             sale_days: self.sale_days,
@@ -669,19 +661,15 @@ impl<'a> IntelData<'a> {
             rate_readings: self.rates.len(),
             rate_span_days: self.rate_span() as i32,
             paid_bills: self.paid_obs,
-            open_bills,
+            open_bills: self.pay_obs.iter().filter(|o| o.open).count(),
             unlinked: self.receipts.len(),
-            stock_grams: round_to(stock_grams, 3),
+            stock_grams: round_to(self.stock_touch.values().sum(), 3),
             stock_fine_grams: round_to(self.stock_fine, 3),
-            first_day: if self.amount.is_empty() {
-                String::new()
-            } else {
-                day_string(self.from)
-            },
+            first_day: if self.amount.is_empty() { String::new() } else { day_string(self.from) },
         }
     }
 
-    fn snapshots(&self) -> (Vec<Vec<f64>>, Vec<f64>, Vec<i32>) {
+    fn snapshots(&self) -> (Vec<Vec<f64>>, Vec<f64>, Vec<i32>, Vec<i32>) {
         let mut cuts = Vec::new();
         let mut cut = self.from + 60;
         while cut <= self.end - 30 {
@@ -689,10 +677,11 @@ impl<'a> IntelData<'a> {
             cut += 7;
         }
         if cuts.len() > 80 {
-            cuts = cuts[cuts.len() - 80..].to_vec();
+            cuts.drain(..cuts.len() - 80);
         }
-        let mut x = Vec::new();
-        let mut y = Vec::new();
+        let mut x = Vec::with_capacity(cuts.len() * self.parties.len() / 2);
+        let mut y = Vec::with_capacity(x.capacity());
+        let mut row_cuts = Vec::with_capacity(x.capacity());
         for &cut_day in &cuts {
             for p in self.parties.values() {
                 let Some(f) = party_features(&p.days, &p.amounts, cut_day) else {
@@ -701,9 +690,10 @@ impl<'a> IntelData<'a> {
                 let bought = p.days.iter().any(|&d| d > cut_day && d <= cut_day + 30);
                 x.push(f);
                 y.push(if bought { 1.0 } else { 0.0 });
+                row_cuts.push(cut_day);
             }
         }
-        (x, y, cuts)
+        (x, y, row_cuts, cuts)
     }
 
     fn party_points(&self) -> Vec<Vec<f64>> {
@@ -720,12 +710,9 @@ impl<'a> IntelData<'a> {
     }
 
     fn bill_windows(&self) -> (Vec<Mass>, Vec<Mass>) {
-        let mut recent = Vec::new();
-        let mut before = Vec::new();
+        let (mut recent, mut before) = (Vec::new(), Vec::new());
         for r in &self.b.bills {
-            let Some(day) = day_number(&r.date) else {
-                continue;
-            };
+            let Some(day) = r.date_day else { continue };
             if sale_sign(r) <= 0.0 {
                 continue;
             }
@@ -742,7 +729,7 @@ impl<'a> IntelData<'a> {
         (recent, before)
     }
 
-    pub fn rhythms(&self) -> HashMap<String, Rhythm> {
+    pub fn rhythms(&self) -> FxHashMap<String, Rhythm> {
         let (ok, _, _) = open_gate(
             &[
                 Need("weeks of history", self.weeks as f64, 16.0),
@@ -755,20 +742,22 @@ impl<'a> IntelData<'a> {
             false,
         );
         if !ok {
-            return HashMap::new();
+            return FxHashMap::default();
         }
-        let mut out = HashMap::new();
+        let mut out = FxHashMap::default();
         for (k, w) in &self.product_weeks {
-            let mut bits = Vec::with_capacity(w.len());
             let mut sold = 0usize;
-            for &v in w {
-                if v > 0.0 {
-                    bits.push(1);
-                    sold += 1;
-                } else {
-                    bits.push(0);
-                }
-            }
+            let bits: Vec<u8> = w
+                .iter()
+                .map(|&v| {
+                    if v > 0.0 {
+                        sold += 1;
+                        1
+                    } else {
+                        0
+                    }
+                })
+                .collect();
             if sold < 3 {
                 continue;
             }
@@ -808,8 +797,7 @@ impl<'a> IntelData<'a> {
             ps += prior[i];
             view[i] = s90.max(0.0);
             vs += view[i];
-            let seen = weeks[i].iter().filter(|&&v| v > 0.0).count() as f64;
-            conf[i] = (seen / 12.0).min(1.0);
+            conf[i] = (weeks[i].iter().filter(|&&v| v > 0.0).count() as f64 / 12.0).min(1.0);
         }
         if ps == 0.0 || vs == 0.0 {
             return None;
@@ -819,37 +807,37 @@ impl<'a> IntelData<'a> {
             view[i] /= vs;
         }
         let bl = black_litterman(&rel_cov(&weeks), &prior, &view, &conf)?;
-        let out = (0..group_stocks.len())
-            .map(|i| {
-                let hold = round_to(prior[i], 4);
-                let target = bl.posterior[i];
-                let mv = (target - prior[i]) * ps;
-                (Some(hold), Some(target), Some(mv))
-            })
-            .collect();
-        Some(out)
+        Some(
+            (0..group_stocks.len())
+                .map(|i| {
+                    let hold = round_to(prior[i], 4);
+                    let target = bl.posterior[i];
+                    (Some(hold), Some(target), Some((target - prior[i]) * ps))
+                })
+                .collect(),
+        )
     }
 
-    pub fn learn_rules_for(&self, items: &[(String, f64)], service: i32) -> HashMap<String, LearnedRule> {
-        let mut out = HashMap::new();
+    pub fn learn_rules_for(&self, items: &[(String, f64)], service: i32) -> FxHashMap<String, LearnedRule> {
+        let mut out = FxHashMap::default();
         if self.weeks < 12 {
             return out;
         }
-        let mut candidates: Vec<(usize, &str, f64)> = Vec::new();
-        for (idx, (id, per_day)) in items.iter().enumerate() {
-            if *per_day <= 0.0 {
-                continue;
-            }
-            if let Some(pw) = self.product_weeks.get(id) {
-                if pw.iter().filter(|&&v| v > 0.0).count() >= 6 {
-                    candidates.push((idx, id.as_str(), *per_day));
-                }
-            }
-        }
-        candidates.sort_by(|a, b| b.2.total_cmp(&a.2));
+        let mut candidates: Vec<(&str, f64)> = items
+            .iter()
+            .filter(|(id, per_day)| {
+                *per_day > 0.0
+                    && self
+                        .product_weeks
+                        .get(id)
+                        .is_some_and(|pw| pw.iter().filter(|&&v| v > 0.0).count() >= 6)
+            })
+            .map(|(id, per_day)| (id.as_str(), *per_day))
+            .collect();
+        candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
         let s = service as f64 / 100.0;
         let ratio = s / (1.0 - s).max(1e-6);
-        for (n, &(_, id, _)) in candidates.iter().take(15).enumerate() {
+        for (n, &(id, _)) in candidates.iter().take(15).enumerate() {
             let p = learn_stock(&self.product_weeks[id], ratio, 2.0, 301 + n as u64);
             if p.unit == 0.0 {
                 continue;
@@ -868,8 +856,42 @@ impl<'a> IntelData<'a> {
         out
     }
 
-    pub fn buy_chances(&self) -> Option<(HashMap<String, f64>, f64)> {
-        let (x, y, cuts) = self.snapshots();
+    fn buy_chances_on(
+        &self,
+        x: &[Vec<f64>],
+        y: &[f64],
+        row_cuts: &[i32],
+        cuts: &[i32],
+    ) -> Option<(FxHashMap<String, f64>, f64)> {
+        let split = cuts[cuts.len() * 3 / 4];
+        let (mut xtr, mut ytr, mut xte, mut yte) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for ((row, &yi), &cut) in x.iter().zip(y).zip(row_cuts) {
+            if cut < split {
+                xtr.push(row.clone());
+                ytr.push(yi);
+            } else {
+                xte.push(row.clone());
+                yte.push(yi);
+            }
+        }
+        let mut auc_val = 0.5;
+        if xtr.len() > 20 && xte.len() > 5 {
+            let m = fit_gbdt(&xtr, &ytr, 60, 3, 0.15);
+            let sc: Vec<f64> = xte.iter().map(|r| m.prob(r)).collect();
+            auc_val = auc(&sc, &yte);
+        }
+        let m = fit_gbdt(x, y, 60, 3, 0.15);
+        let mut chance = FxHashMap::default();
+        for (k, p) in &self.parties {
+            if let Some(f) = party_features(&p.days, &p.amounts, self.end) {
+                chance.insert(k.clone(), round_to(m.prob(&f), 3));
+            }
+        }
+        Some((chance, round_to(auc_val, 3)))
+    }
+
+    pub fn buy_chances(&self) -> Option<(FxHashMap<String, f64>, f64)> {
+        let (x, y, row_cuts, cuts) = self.snapshots();
         let pos = sum(&y);
         let (ok, _, _) = open_gate(
             &[
@@ -883,41 +905,11 @@ impl<'a> IntelData<'a> {
         if !ok || cuts.is_empty() || x.is_empty() {
             return None;
         }
-        let split = cuts[cuts.len() * 3 / 4] as f64;
-        let mut xtr = Vec::new();
-        let mut ytr = Vec::new();
-        let mut xte = Vec::new();
-        let mut yte = Vec::new();
-        let mut all = Vec::with_capacity(x.len());
-        for (row, &yi) in x.iter().zip(y.iter()) {
-            let f = row[..row.len() - 1].to_vec();
-            all.push(f.clone());
-            if row[row.len() - 1] < split {
-                xtr.push(f);
-                ytr.push(yi);
-            } else {
-                xte.push(f);
-                yte.push(yi);
-            }
-        }
-        let mut auc_val = 0.5;
-        if xtr.len() > 20 && xte.len() > 5 {
-            let m = fit_gbdt(&xtr, &ytr, 60, 3, 0.15);
-            let sc: Vec<f64> = xte.iter().map(|r| m.prob(r)).collect();
-            auc_val = auc(&sc, &yte);
-        }
-        let m = fit_gbdt(&all, &y, 60, 3, 0.15);
-        let mut chance = HashMap::new();
-        for (k, p) in &self.parties {
-            if let Some(f) = party_features(&p.days, &p.amounts, self.end) {
-                chance.insert(k.clone(), round_to(m.prob(&f[..f.len() - 1]), 3));
-            }
-        }
-        Some((chance, round_to(auc_val, 3)))
+        self.buy_chances_on(&x, &y, &row_cuts, &cuts)
     }
 
     pub fn pay_insight(&self) -> Option<PayInsight> {
-        if (self.paid_obs as f64) < 5.0 {
+        if self.paid_obs < 5 {
             return None;
         }
         let p = pay_times(&self.pay_obs, 51);
@@ -934,17 +926,16 @@ impl<'a> IntelData<'a> {
     }
 
     pub fn payment_matches(&self) -> (Vec<PaymentMatch>, usize) {
-        let mut out = Vec::new();
-        let mut tried = 0usize;
+        let (mut out, mut tried) = (Vec::new(), 0usize);
         for &p in &self.receipts {
-            let pd = day_number(&p.date).unwrap_or(0);
+            let pd = p.date_day.unwrap_or(0);
             let Some(list) = self.open_bills.get(&p.customer_id) else {
                 continue;
             };
             let mut cands: Vec<&Record> = list
                 .iter()
                 .copied()
-                .filter(|r| day_number(&r.date).is_some_and(|rd| rd <= pd))
+                .filter(|r| r.date_day.is_some_and(|rd| rd <= pd))
                 .collect();
             if cands.len() < 2 {
                 continue;
@@ -1043,10 +1034,7 @@ struct ModelEntry {
     any_gate: bool,
 }
 
-fn eval_model(
-    d: &IntelData<'_>,
-    spec: &ModelEntry,
-) -> ModelEvalOut {
+fn eval_model(d: &IntelData<'_>, spec: &ModelEntry) -> ModelEvalOut {
     match spec.id {
         "entropy" => {
             let needs = vec![Need("product lines sold in a year", d.sale_lines as f64, 10.0)];
@@ -1054,25 +1042,26 @@ fn eval_model(
             if !ok {
                 return (needs, Err(String::new()));
             }
-            let (mut prods, mut custs, mut wds, mut meths) =
-                (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+            let (mut prods, mut custs, mut wds, mut meths) = (
+                FxHashMap::default(),
+                FxHashMap::default(),
+                FxHashMap::default(),
+                FxHashMap::default(),
+            );
             let cut = d.b.today - 365;
             for r in &d.b.bills {
-                let Some(day) = day_number(&r.date) else {
-                    continue;
-                };
+                let Some(day) = r.date_day else { continue };
                 if day <= cut || sale_sign(r) <= 0.0 {
                     continue;
                 }
-                *wds.entry(WEEKDAY_NAMES[weekday_of_day(day)].to_string())
-                    .or_insert(0.0) += 1.0;
+                *wds.entry(WEEKDAY_NAMES[weekday_of_day(day)].to_string()).or_insert(0.0) += 1.0;
                 for l in &r.lines {
-                    let key = if !l.product_id.is_empty() {
-                        l.product_id.clone()
+                    let pname = if !l.product_id.is_empty() {
+                        d.names.get(&l.product_id).cloned().unwrap_or_default()
                     } else {
-                        format!("d:{}", l.description.to_ascii_lowercase())
+                        let key = format!("d:{}", l.description.to_ascii_lowercase());
+                        d.names.get(&key).cloned().unwrap_or_default()
                     };
-                    let pname = d.names.get(&key).cloned().unwrap_or_default();
                     *prods.entry(pname).or_insert(0.0) += 1.0;
                 }
                 let (k, name, _) = d.b.party_identity(r);
@@ -1082,28 +1071,22 @@ fn eval_model(
                         r.amount_paise as f64 / 100.0;
                 }
                 for part in &r.parts {
-                    let m = if part.method.is_empty() {
-                        part.mode.clone()
-                    } else {
-                        part.method.clone()
-                    };
-                    *meths.entry(m).or_insert(0.0) += 1.0;
+                    let m = if part.method.is_empty() { &part.mode } else { &part.method };
+                    *meths.entry(m.clone()).or_insert(0.0) += 1.0;
                 }
             }
             for p in &d.receipts {
                 for part in &p.parts {
-                    let m = if part.method.is_empty() {
-                        part.mode.clone()
-                    } else {
-                        part.method.clone()
-                    };
-                    *meths.entry(m).or_insert(0.0) += 1.0;
+                    let m = if part.method.is_empty() { &part.mode } else { &part.method };
+                    *meths.entry(m.clone()).or_insert(0.0) += 1.0;
                 }
             }
-            let div_p = diversity_of(&prods, true);
-            let div_c = diversity_of(&custs, false);
-            let div_w = diversity_of(&wds, true);
-            let div_m = diversity_of(&meths, true);
+            let (div_p, div_c, div_w, div_m) = (
+                diversity_of(&prods, true),
+                diversity_of(&custs, false),
+                diversity_of(&wds, true),
+                diversity_of(&meths, true),
+            );
             let mut s = format!(
                 "Sales spread like {} equally selling products out of {} sold (evenness {}).",
                 num(div_p.effective, 1),
@@ -1111,14 +1094,8 @@ fn eval_model(
                 num(div_p.evenness, 2)
             );
             let mut facts = vec![
-                IntelFact {
-                    label: "Products, effective".into(),
-                    value: format!("{} of {}", num(div_p.effective, 1), div_p.k),
-                },
-                IntelFact {
-                    label: "Product IoC vs even".into(),
-                    value: format!("{} vs {}", num(div_p.ioc, 3), num(div_p.ioc_random, 3)),
-                },
+                fact("Products, effective", format!("{} of {}", num(div_p.effective, 1), div_p.k)),
+                fact("Product IoC vs even", format!("{} vs {}", num(div_p.ioc, 3), num(div_p.ioc_random, 3))),
             ];
             if div_c.k > 0 {
                 s += &format!(
@@ -1127,26 +1104,14 @@ fn eval_model(
                     pct_text(div_c.ioc),
                     pct_text(div_c.ioc_random)
                 );
-                facts.push(IntelFact {
-                    label: "Top customer's share".into(),
-                    value: pct_text(div_c.top_share),
-                });
-                facts.push(IntelFact {
-                    label: "Customers, effective".into(),
-                    value: format!("{} of {}", num(div_c.effective, 1), div_c.k),
-                });
+                facts.push(fact("Top customer's share", pct_text(div_c.top_share)));
+                facts.push(fact("Customers, effective", format!("{} of {}", num(div_c.effective, 1), div_c.k)));
             }
             if div_w.k > 0 {
-                facts.push(IntelFact {
-                    label: "Weekday evenness".into(),
-                    value: num(div_w.evenness, 2),
-                });
+                facts.push(fact("Weekday evenness", num(div_w.evenness, 2)));
             }
             let res = serde_json::json!({
-                "products": div_p,
-                "customers": div_c,
-                "weekdays": div_w,
-                "methods": div_m,
+                "products": div_p, "customers": div_c, "weekdays": div_w, "methods": div_m,
             });
             (needs, Ok((s, facts, res)))
         }
@@ -1155,19 +1120,14 @@ fn eval_model(
                 Need("days of history", d.days(), 28.0),
                 Need("days with a sale", d.sold(), 8.0),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let sp = spectral(&d.amount, 3);
             let Some(c) = sp.cycles.first() else {
                 return (needs, Err("no spectrum cycles".into()));
             };
-            let verdict = if sp.p < 0.05 {
-                "a real cycle"
-            } else {
-                "not distinguishable from noise"
-            };
+            let verdict = if sp.p < 0.05 { "a real cycle" } else { "not distinguishable from noise" };
             let s = format!(
                 "The strongest cycle repeats every {} days and carries {} of the day-to-day variation: {} (p = {}).",
                 num(c.period, 1),
@@ -1176,18 +1136,9 @@ fn eval_model(
                 num(sp.p, 3)
             );
             let facts = vec![
-                IntelFact {
-                    label: "Strongest period".into(),
-                    value: format!("{} days", num(c.period, 1)),
-                },
-                IntelFact {
-                    label: "Its share".into(),
-                    value: pct_text(c.share),
-                },
-                IntelFact {
-                    label: "Fisher's g p-value".into(),
-                    value: num(sp.p, 4),
-                },
+                fact("Strongest period", format!("{} days", num(c.period, 1))),
+                fact("Its share", pct_text(c.share)),
+                fact("Fisher's g p-value", num(sp.p, 4)),
             ];
             (needs, Ok((s, facts, serde_json::to_value(sp).unwrap_or_default())))
         }
@@ -1196,29 +1147,21 @@ fn eval_model(
                 Need("days of history", d.days(), 32.0),
                 Need("days with a sale", d.sold(), 8.0),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let w = haar_modwt(&d.amount, 5);
-            let Some(mut top) = w.levels.first().cloned() else {
+            let Some(top) = w.levels.iter().max_by(|a, b| a.share.total_cmp(&b.share)).cloned() else {
                 return (needs, Err("no wavelet levels".into()));
             };
-            for l in &w.levels {
-                if l.share > top.share {
-                    top = l.clone();
-                }
-            }
             let facts: Vec<IntelFact> = w
                 .levels
                 .iter()
-                .map(|l| IntelFact {
-                    label: format!(
-                        "Changes over {} day{}",
-                        l.scale,
-                        if l.scale == 1 { "" } else { "s" }
-                    ),
-                    value: pct_text(l.share),
+                .map(|l| {
+                    fact(
+                        format!("Changes over {} day{}", l.scale, if l.scale == 1 { "" } else { "s" }),
+                        pct_text(l.share),
+                    )
                 })
                 .collect();
             let dir = if w.trend_change > 0.05 {
@@ -1242,33 +1185,19 @@ fn eval_model(
                 Need("days of history", d.days(), 14.0),
                 Need("days with a sale", d.sold(), 5.0),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let k = kalman(&d.amount, 30, true);
             let dir = if k.slope.abs() > 2.0 * k.slope_se {
-                if k.slope > 0.0 {
-                    "rising"
-                } else {
-                    "falling"
-                }
+                if k.slope > 0.0 { "rising" } else { "falling" }
             } else {
                 "flat"
             };
             let mut facts = vec![
-                IntelFact {
-                    label: "Sales level a day".into(),
-                    value: inr(k.level),
-                },
-                IntelFact {
-                    label: "Slope a day".into(),
-                    value: format!("{} ± {}", inr(k.slope), inr(k.slope_se)),
-                },
-                IntelFact {
-                    label: "Next 30 days".into(),
-                    value: format!("{} ± {}", inr(k.sum), inr(1.2816 * k.sum_se)),
-                },
+                fact("Sales level a day", inr(k.level)),
+                fact("Slope a day", format!("{} ± {}", inr(k.slope), inr(k.slope_se))),
+                fact("Next 30 days", format!("{} ± {}", inr(k.sum), inr(1.2816 * k.sum_se))),
             ];
             let mut s = format!(
                 "Underlying sales are about {} a day and {}; the next 30 days come to about {} (80%: {} – {}).",
@@ -1288,10 +1217,7 @@ fn eval_model(
                     }
                 }
                 let r = kalman(&y, 7, false);
-                facts.push(IntelFact {
-                    label: "Fine rate today (filtered)".into(),
-                    value: format!("{} ± {} a gram", inr(r.level), inr(r.next_se)),
-                });
+                facts.push(fact("Fine rate today (filtered)", format!("{} ± {} a gram", inr(r.level), inr(r.next_se))));
                 s += &format!(" The fine rate filtered to today is {} a gram.", inr(r.level));
                 res["rate"] = serde_json::to_value(r).unwrap_or_default();
             }
@@ -1302,8 +1228,7 @@ fn eval_model(
                 Need("days of history", d.days(), 14.0),
                 Need("bills", d.bill_count(), 5.0),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let p = particle(&d.bills, 21);
@@ -1316,18 +1241,9 @@ fn eval_model(
                 pct_text(p.rising_p)
             );
             let facts = vec![
-                IntelFact {
-                    label: "Bills a day now".into(),
-                    value: num(p.rate, 2),
-                },
-                IntelFact {
-                    label: "Two weeks ago".into(),
-                    value: num(p.before, 2),
-                },
-                IntelFact {
-                    label: "Chance it is higher".into(),
-                    value: pct_text(p.rising_p),
-                },
+                fact("Bills a day now", num(p.rate, 2)),
+                fact("Two weeks ago", num(p.before, 2)),
+                fact("Chance it is higher", pct_text(p.rising_p)),
             ];
             (needs, Ok((s, facts, serde_json::to_value(p).unwrap_or_default())))
         }
@@ -1336,8 +1252,7 @@ fn eval_model(
                 Need("days of history", d.days(), 56.0),
                 Need("days with a sale", d.sold(), 20.0),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let f = match arima(&d.amount, 7, 30) {
@@ -1345,22 +1260,10 @@ fn eval_model(
                 Err(e) => return (needs, Err(e.into())),
             };
             let mut facts = vec![
-                IntelFact {
-                    label: "Model (AIC)".into(),
-                    value: f.order.clone(),
-                },
-                IntelFact {
-                    label: "Next 30 days".into(),
-                    value: inr(f.sum),
-                },
-                IntelFact {
-                    label: "80% interval".into(),
-                    value: format!("{} – {}", inr(f.sum_low.max(0.0)), inr(f.sum_high)),
-                },
-                IntelFact {
-                    label: "Residuals white (Ljung–Box p)".into(),
-                    value: num(f.ljung_p, 3),
-                },
+                fact("Model (AIC)", f.order.clone()),
+                fact("Next 30 days", inr(f.sum)),
+                fact("80% interval", format!("{} – {}", inr(f.sum_low.max(0.0)), inr(f.sum_high))),
+                fact("Residuals white (Ljung–Box p)", num(f.ljung_p, 3)),
             ];
             let mut s = format!(
                 "{} forecasts {} over the next 30 days (80%: {} – {}).",
@@ -1376,10 +1279,7 @@ fn eval_model(
                     let naive = seasonal_naive(&d.amount[..n - 28], 7, 28);
                     let (sk, mae, mae_n) = skill(&d.amount[n - 28..], &fc, &naive);
                     res["backtest"] = serde_json::json!({ "skill": sk, "mae": mae, "maeNaive": mae_n });
-                    facts.push(IntelFact {
-                        label: "Skill over last week's repeat".into(),
-                        value: pct_text(sk),
-                    });
+                    facts.push(fact("Skill over last week's repeat", pct_text(sk)));
                     s += &format!(
                         " On the last 28 days it was {} {} than repeating the week before.",
                         pct_text(sk.abs()),
@@ -1392,33 +1292,17 @@ fn eval_model(
         "garch" => {
             let (r, _) = returns(&d.rates, 7);
             let needs = vec![Need("fine-rate changes", r.len() as f64, 100.0)];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let g = garch(&r);
             let v = d.stock_value();
             let mut facts = vec![
-                IntelFact {
-                    label: "Model (AIC)".into(),
-                    value: g.best.name.clone(),
-                },
-                IntelFact {
-                    label: "Daily volatility".into(),
-                    value: format!("{}%", num(g.daily_vol * 100.0, 2)),
-                },
-                IntelFact {
-                    label: "A year".into(),
-                    value: format!("{}%", num(g.annual_vol * 100.0, 1)),
-                },
-                IntelFact {
-                    label: "Shock half-life".into(),
-                    value: format!("{} days", num(g.half_life, 1)),
-                },
-                IntelFact {
-                    label: "Volatility clusters (ARCH-LM p)".into(),
-                    value: num(g.arch_lm_p, 3),
-                },
+                fact("Model (AIC)", g.best.name.clone()),
+                fact("Daily volatility", format!("{}%", num(g.daily_vol * 100.0, 2))),
+                fact("A year", format!("{}%", num(g.annual_vol * 100.0, 1))),
+                fact("Shock half-life", format!("{} days", num(g.half_life, 1))),
+                fact("Volatility clusters (ARCH-LM p)", num(g.arch_lm_p, 3)),
             ];
             let mut s = format!(
                 "{} fits best: the fine rate moves about {}% a day ({}% a year); a shock to volatility halves in {} days.",
@@ -1431,14 +1315,8 @@ fn eval_model(
                 s += " Falls raise volatility more than rises.";
             }
             if v > 0.0 {
-                facts.push(IntelFact {
-                    label: "Stock at risk, 1 day (95%)".into(),
-                    value: inr(1.6449 * g.daily_vol * v),
-                });
-                facts.push(IntelFact {
-                    label: "30 days (95%)".into(),
-                    value: inr(1.6449 * g.vol30 * v),
-                });
+                facts.push(fact("Stock at risk, 1 day (95%)", inr(1.6449 * g.daily_vol * v)));
+                facts.push(fact("30 days (95%)", inr(1.6449 * g.vol30 * v)));
                 s += &format!(
                     " On {} of stock, a bad day (1 in 20) costs {}.",
                     inr(v),
@@ -1452,13 +1330,11 @@ fn eval_model(
                 Need("fine-rate readings", d.rates.len() as f64, 20.0),
                 Need("days of sales history", d.days(), 30.0),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let mut res = serde_json::Map::new();
-            let mut s = Vec::new();
-            let mut facts = Vec::new();
+            let (mut s, mut facts) = (Vec::new(), Vec::new());
             if d.rates.len() >= 20 && d.rate_span() >= 14.0 {
                 let g = d.gbm();
                 s.push(format!(
@@ -1470,18 +1346,9 @@ fn eval_model(
                     inr(g.high30),
                     inr(g.median30)
                 ));
-                facts.push(IntelFact {
-                    label: "Rate drift a year".into(),
-                    value: format!("{} ± {}", pct_text(g.mu), pct_text(g.mu_se)),
-                });
-                facts.push(IntelFact {
-                    label: "Volatility a year".into(),
-                    value: pct_text(g.sigma),
-                });
-                facts.push(IntelFact {
-                    label: "Rate in 30 days (90%)".into(),
-                    value: format!("{} – {}", inr(g.low30), inr(g.high30)),
-                });
+                facts.push(fact("Rate drift a year", format!("{} ± {}", pct_text(g.mu), pct_text(g.mu_se))));
+                facts.push(fact("Volatility a year", pct_text(g.sigma)));
+                facts.push(fact("Rate in 30 days (90%)", format!("{} – {}", inr(g.low30), inr(g.high30))));
                 res.insert("gbm".into(), serde_json::to_value(g).unwrap_or_default());
             }
             if d.amount.len() >= 30 {
@@ -1492,14 +1359,8 @@ fn eval_model(
                         inr(o.mu),
                         num(o.half_life, 1)
                     ));
-                    facts.push(IntelFact {
-                        label: "Sales' long-run level".into(),
-                        value: inr(o.mu),
-                    });
-                    facts.push(IntelFact {
-                        label: "Spell half-life".into(),
-                        value: format!("{} days", num(o.half_life, 1)),
-                    });
+                    facts.push(fact("Sales' long-run level", inr(o.mu)));
+                    facts.push(fact("Spell half-life", format!("{} days", num(o.half_life, 1))));
                 } else {
                     s.push("Daily sales carry no memory from one day to the next.".into());
                 }
@@ -1515,8 +1376,7 @@ fn eval_model(
                 Need("days of history", d.days(), 28.0),
                 Need("days with a sale", d.sold(), 8.0),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let y = &d.amount[d.amount.len().saturating_sub(364)..];
@@ -1525,18 +1385,9 @@ fn eval_model(
                 "sales": { "p10": p10, "p50": p50, "p90": p90, "beatLast30": beat }
             });
             let mut facts = vec![
-                IntelFact {
-                    label: "Next 30 days, median".into(),
-                    value: inr(p50),
-                },
-                IntelFact {
-                    label: "10% – 90%".into(),
-                    value: format!("{} – {}", inr(p10), inr(p90)),
-                },
-                IntelFact {
-                    label: "Chance to beat the last 30".into(),
-                    value: pct_text(beat),
-                },
+                fact("Next 30 days, median", inr(p50)),
+                fact("10% – 90%", format!("{} – {}", inr(p10), inr(p90))),
+                fact("Chance to beat the last 30", pct_text(beat)),
             ];
             let mut s = format!(
                 "Across 4,000 simulated months the next 30 days bring {} – {} (median {}), with a {} chance of beating the last 30.",
@@ -1549,18 +1400,9 @@ fn eval_model(
             if v > 0.0 && d.rates.len() >= 20 && d.rate_span() >= 14.0 {
                 let g = d.gbm();
                 let va = stock_var(v, g.log_drift / 365.0, g.sigma / 365.0f64.sqrt(), 30, 16000, 32);
-                facts.push(IntelFact {
-                    label: "Stock 30-day VaR (95%)".into(),
-                    value: inr(va.var95),
-                });
-                facts.push(IntelFact {
-                    label: "Expected shortfall".into(),
-                    value: inr(va.cvar95),
-                });
-                facts.push(IntelFact {
-                    label: "QMC error vs MC".into(),
-                    value: format!("{}× smaller", num(va.qmc_gain, 1)),
-                });
+                facts.push(fact("Stock 30-day VaR (95%)", inr(va.var95)));
+                facts.push(fact("Expected shortfall", inr(va.cvar95)));
+                facts.push(fact("QMC error vs MC", format!("{}× smaller", num(va.qmc_gain, 1))));
                 s += &format!(
                     " The stock ({}) loses more than {} in 30 days 1 time in 20; quasi-Monte Carlo pins the expected value {}× more precisely than plain sampling.",
                     inr(v),
@@ -1576,8 +1418,7 @@ fn eval_model(
                 Need("days of history", d.days(), 60.0),
                 Need("days with a sale", d.sold(), 20.0),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let h = hmm_fit(&log1p_all(&d.amount), f64::exp_m1);
@@ -1589,29 +1430,25 @@ fn eval_model(
             } else {
                 &["quiet", "normal", "busy"]
             };
-            let mut facts = Vec::new();
-            for i in 0..h.k {
-                let cap = {
+            let mut facts: Vec<IntelFact> = (0..h.k)
+                .map(|i| {
                     let mut c = labels[i].chars();
-                    match c.next() {
+                    let cap = match c.next() {
                         Some(f) => format!("{}{} regime", f.to_uppercase(), c.as_str()),
                         None => "Regime".into(),
-                    }
-                };
-                facts.push(IntelFact {
-                    label: cap,
-                    value: format!(
-                        "typical {} a day, lasts {} days, {} of days",
-                        inr(h.means[i]),
-                        num(h.duration[i], 1),
-                        pct_text(h.share[i])
-                    ),
-                });
-            }
-            facts.push(IntelFact {
-                label: "Tomorrow busy".into(),
-                value: pct_text(h.next[h.k - 1]),
-            });
+                    };
+                    fact(
+                        cap,
+                        format!(
+                            "typical {} a day, lasts {} days, {} of days",
+                            inr(h.means[i]),
+                            num(h.duration[i], 1),
+                            pct_text(h.share[i])
+                        ),
+                    )
+                })
+                .collect();
+            facts.push(fact("Tomorrow busy", pct_text(h.next[h.k - 1])));
             let s = format!(
                 "Sales switch between {} regimes. The shop has been {} for {} day{} (Viterbi); tomorrow is {} likely to be {}.",
                 h.k,
@@ -1624,7 +1461,7 @@ fn eval_model(
             (needs, Ok((s, facts, serde_json::to_value(h).unwrap_or_default())))
         }
         "gbdt" => {
-            let (x, y, _) = d.snapshots();
+            let (x, y, row_cuts, cuts) = d.snapshots();
             let pos = sum(&y);
             let needs = vec![
                 Need("days of history", d.days(), 120.0),
@@ -1632,16 +1469,18 @@ fn eval_model(
                 Need("snapshots that bought", pos, 15.0),
                 Need("snapshots that did not", y.len() as f64 - pos, 15.0),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
-            let Some((chance, auc_val)) = d.buy_chances() else {
+            if cuts.is_empty() || x.is_empty() {
+                return (needs, Err("insufficient snapshots".into()));
+            }
+            let Some((chance, auc_val)) = d.buy_chances_on(&x, &y, &row_cuts, &cuts) else {
                 return (needs, Err("insufficient snapshots".into()));
             };
             let mut picks: Vec<(&str, f64)> = chance
                 .iter()
-                .map(|(k, &p)| (d.parties.get(k).map(|pt| pt.name.as_str()).unwrap_or(""), p))
+                .map(|(k, &p)| (d.parties.get(k).map_or("", |pt| pt.name.as_str()), p))
                 .collect();
             picks.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
             let top: Vec<serde_json::Value> = picks
@@ -1655,18 +1494,9 @@ fn eval_model(
                 .map(|&(name, p)| format!("{name} ({})", pct_text(p)))
                 .collect();
             let facts = vec![
-                IntelFact {
-                    label: "Test AUC (later dates)".into(),
-                    value: num(auc_val, 3),
-                },
-                IntelFact {
-                    label: "Base rate".into(),
-                    value: pct_text(mean(&y)),
-                },
-                IntelFact {
-                    label: "Customers scored".into(),
-                    value: chance.len().to_string(),
-                },
+                fact("Test AUC (later dates)", num(auc_val, 3)),
+                fact("Base rate", pct_text(mean(&y))),
+                fact("Customers scored", chance.len().to_string()),
             ];
             let s = format!(
                 "Ranks customers with AUC {} on dates it was not trained on (0.5 is a coin toss). Most likely to buy in 30 days: {}. Each customer's chance shows on the Customers tab.",
@@ -1691,32 +1521,27 @@ fn eval_model(
                     1.0,
                 ),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let keys = active_keys(&d.product_weeks, 6, 5);
-            let mut out = Vec::new();
-            let mut facts = Vec::new();
-            let mut better = 0usize;
+            let (mut out, mut facts, mut better) = (Vec::new(), Vec::new(), 0usize);
             for (i, k) in keys.iter().enumerate() {
                 let p = learn_stock(&d.product_weeks[k], 9.0, 2.0, 41 + i as u64);
                 if p.unit == 0.0 {
                     continue;
                 }
-                if p.better {
-                    better += 1;
-                }
+                better += usize::from(p.better);
                 let pname = d.names.get(k).cloned().unwrap_or_default();
-                facts.push(IntelFact {
-                    label: pname.clone(),
-                    value: format!(
+                facts.push(fact(
+                    pname.clone(),
+                    format!(
                         "order up to {} when under {}; serves {} of demand",
                         d.wt(p.order_up_to),
                         d.wt(p.reorder_at + p.unit),
                         pct_text(p.fill_rate)
                     ),
-                });
+                ));
                 out.push(serde_json::json!({ "product": pname, "policy": p }));
             }
             if out.is_empty() {
@@ -1734,15 +1559,10 @@ fn eval_model(
                 Need("days of history", d.days(), 365.0),
                 Need("days with a sale", d.sold(), 120.0),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
-            let model_name = if spec.id == "lstm" {
-                "LSTM"
-            } else {
-                "Transformer"
-            };
+            let model_name = if spec.id == "lstm" { "LSTM" } else { "Transformer" };
             let f = train_seq(
                 model_name,
                 &d.amount,
@@ -1754,22 +1574,10 @@ fn eval_model(
                 Duration::from_secs(12),
             );
             let facts = vec![
-                IntelFact {
-                    label: "Skill over last week's repeat".into(),
-                    value: pct_text(f.skill),
-                },
-                IntelFact {
-                    label: "Next 30 days".into(),
-                    value: inr(f.sum),
-                },
-                IntelFact {
-                    label: "Parameters".into(),
-                    value: f.params.to_string(),
-                },
-                IntelFact {
-                    label: "Epochs".into(),
-                    value: format!("{} ({})", f.epochs, f.stopped),
-                },
+                fact("Skill over last week's repeat", pct_text(f.skill)),
+                fact("Next 30 days", inr(f.sum)),
+                fact("Parameters", f.params.to_string()),
+                fact("Epochs", format!("{} ({})", f.epochs, f.stopped)),
             ];
             let verdict = if f.skill <= 0.0 {
                 format!(
@@ -1794,20 +1602,15 @@ fn eval_model(
                     2.0,
                 ),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let keys = active_keys(&d.group_weeks, 8, 5);
-            let mut pairs = Vec::new();
-            let mut facts = Vec::new();
-            let mut linked = Vec::new();
+            let logs: Vec<Vec<f64>> = keys.iter().map(|k| log1p_all(&d.group_weeks[k])).collect();
+            let (mut pairs, mut facts, mut linked) = (Vec::new(), Vec::new(), Vec::new());
             for i in 0..keys.len() {
                 for j in (i + 1)..keys.len() {
-                    let p = coint(
-                        &log1p_all(&d.group_weeks[&keys[i]]),
-                        &log1p_all(&d.group_weeks[&keys[j]]),
-                    );
+                    let p = coint(&logs[i], &logs[j]);
                     if p.cointegrate {
                         let lead = match p.leader.as_str() {
                             "a" => format!("{} leads", keys[i]),
@@ -1816,10 +1619,10 @@ fn eval_model(
                         };
                         linked.push(format!("{} & {}", keys[i], keys[j]));
                         let raw_val = format!("{lead}; a gap halves in {} weeks", num(p.half_life, 1));
-                        facts.push(IntelFact {
-                            label: format!("{} & {}", keys[i], keys[j]),
-                            value: raw_val.trim_start_matches("; ").to_string(),
-                        });
+                        facts.push(fact(
+                            format!("{} & {}", keys[i], keys[j]),
+                            raw_val.trim_start_matches("; "),
+                        ));
                     }
                     pairs.push(serde_json::json!({ "a": keys[i], "b": keys[j], "test": p }));
                 }
@@ -1848,8 +1651,7 @@ fn eval_model(
                     3.0,
                 ),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let keys = active_keys(&d.product_weeks, 2, 15);
@@ -1871,23 +1673,21 @@ fn eval_model(
                     .map(|i| d.names.get(&keys[i]).cloned().unwrap_or_default())
                     .collect()
             };
-            let mut facts = Vec::new();
-            let mut comps = Vec::new();
+            let (mut facts, mut comps) = (Vec::new(), Vec::new());
             for (i, c) in p.components.iter().enumerate() {
                 let tn = top_names(&c.loadings, 3);
-                facts.push(IntelFact {
-                    label: format!("Component {}", i + 1),
-                    value: format!("{} of variation: {}", pct_text(c.explained), tn.join(", ")),
-                });
+                facts.push(fact(
+                    format!("Component {}", i + 1),
+                    format!("{} of variation: {}", pct_text(c.explained), tn.join(", ")),
+                ));
                 let mut load_map = serde_json::Map::new();
                 for (j, k) in keys.iter().enumerate() {
-                    let nm = d.names.get(k).cloned().unwrap_or_default();
-                    load_map.insert(nm, serde_json::json!(c.loadings[j]));
+                    load_map.insert(
+                        d.names.get(k).cloned().unwrap_or_default(),
+                        serde_json::json!(c.loadings[j]),
+                    );
                 }
-                comps.push(serde_json::json!({
-                    "explained": c.explained,
-                    "loadings": load_map,
-                }));
+                comps.push(serde_json::json!({ "explained": c.explained, "loadings": load_map }));
             }
             let s = format!(
                 "{} independent drivers (eigenvalue > 1) behind {} products; the first explains {} and moves {} together.",
@@ -1896,14 +1696,7 @@ fn eval_model(
                 pct_text(p.components[0].explained),
                 top_names(&p.components[0].loadings, 3).join(", ")
             );
-            (
-                needs,
-                Ok((
-                    s,
-                    facts,
-                    serde_json::json!({ "kaiser": p.kaiser, "components": comps }),
-                )),
-            )
+            (needs, Ok((s, facts, serde_json::json!({ "kaiser": p.kaiser, "components": comps }))))
         }
         "hrp" => {
             let needs = vec![
@@ -1914,8 +1707,7 @@ fn eval_model(
                     3.0,
                 ),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let keys = active_keys(&d.group_weeks, 4, 8);
@@ -1925,10 +1717,7 @@ fn eval_model(
             let mut facts = Vec::new();
             for &i in &h.order {
                 w_map.insert(keys[i].clone(), serde_json::json!(h.weights[i]));
-                facts.push(IntelFact {
-                    label: keys[i].clone(),
-                    value: pct_text(h.weights[i]),
-                });
+                facts.push(fact(keys[i].clone(), pct_text(h.weights[i])));
             }
             let s = format!(
                 "A risk-balanced split of the stock budget over {} groups (steadier demand gets more): {}.",
@@ -1941,15 +1730,10 @@ fn eval_model(
             let stocked = d.group_stock.values().filter(|&&v| v > 0.0).count() as f64;
             let needs = vec![
                 Need("weeks of history", d.weeks as f64, 8.0),
-                Need(
-                    "groups selling",
-                    active_keys(&d.group_weeks, 1, 99).len() as f64,
-                    3.0,
-                ),
+                Need("groups selling", active_keys(&d.group_weeks, 1, 99).len() as f64, 3.0),
                 Need("groups in stock", stocked, 1.0),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let keys = active_keys(&d.group_weeks, 1, 6);
@@ -1962,10 +1746,8 @@ fn eval_model(
                 let w = &d.group_weeks[k];
                 series.push(w.clone());
                 prior[i] = d.group_stock.get(k).copied().unwrap_or(0.0);
-                let tail_start = w.len().saturating_sub(13);
-                view[i] = w[tail_start..].iter().map(|&v| v.max(0.0)).sum();
-                let seen = w.iter().filter(|&&v| v > 0.0).count() as f64;
-                conf[i] = (seen / 12.0).min(1.0);
+                view[i] = w[w.len().saturating_sub(13)..].iter().map(|&v| v.max(0.0)).sum();
+                conf[i] = (w.iter().filter(|&&v| v > 0.0).count() as f64 / 12.0).min(1.0);
                 ps += prior[i];
                 vs += view[i];
             }
@@ -1979,14 +1761,13 @@ fn eval_model(
             let Some(bl) = black_litterman(&rel_cov(&series), &prior, &view, &conf) else {
                 return (needs, Err("the risk matrix could not be inverted".into()));
             };
-            let mut facts = Vec::new();
-            let mut moves = Vec::new();
+            let (mut facts, mut moves) = (Vec::new(), Vec::new());
             for (i, k) in keys.iter().enumerate() {
                 let g = (bl.posterior[i] - prior[i]) * ps;
                 moves.push((k.clone(), g));
-                facts.push(IntelFact {
-                    label: k.clone(),
-                    value: format!(
+                facts.push(fact(
+                    k.clone(),
+                    format!(
                         "hold {}, sells {}, target {} ({}{})",
                         pct_text(prior[i]),
                         pct_text(view[i]),
@@ -1994,7 +1775,7 @@ fn eval_model(
                         if g >= 0.0 { "+" } else { "−" },
                         d.wt(g.abs())
                     ),
-                });
+                ));
             }
             moves.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
             let mut s = format!(
@@ -2012,39 +1793,23 @@ fn eval_model(
                 );
             }
             s.push('.');
-            (
-                needs,
-                Ok((s, facts, serde_json::json!({ "groups": keys, "fit": bl }))),
-            )
+            (needs, Ok((s, facts, serde_json::json!({ "groups": keys, "fit": bl }))))
         }
         "kelly" => {
             let needs = vec![
                 Need("fine-rate readings", d.rates.len() as f64, 60.0),
                 Need("days the readings span", d.rate_span(), 90.0),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let g = d.gbm();
             let k = kelly(g.mu, g.sigma, 0.065, g.mu_se);
             let facts = vec![
-                IntelFact {
-                    label: "Edge over cash a year".into(),
-                    value: pct_text(k.edge),
-                },
-                IntelFact {
-                    label: "Full Kelly".into(),
-                    value: pct_text(k.full),
-                },
-                IntelFact {
-                    label: "Half Kelly".into(),
-                    value: pct_text(k.half),
-                },
-                IntelFact {
-                    label: "Edge certain (2 SE)".into(),
-                    value: if k.sure { "yes" } else { "no" }.into(),
-                },
+                fact("Edge over cash a year", pct_text(k.edge)),
+                fact("Full Kelly", pct_text(k.full)),
+                fact("Half Kelly", pct_text(k.half)),
+                fact("Edge certain (2 SE)", if k.sure { "yes" } else { "no" }),
             ];
             let s = if !k.sure {
                 format!(
@@ -2061,44 +1826,23 @@ fn eval_model(
                     pct_text(clamp(k.half, -1.0, 3.0))
                 )
             };
-            (
-                needs,
-                Ok((s, facts, serde_json::json!({ "kelly": k, "gbm": g }))),
-            )
+            (needs, Ok((s, facts, serde_json::json!({ "kelly": k, "gbm": g }))))
         }
         "mcmc" => {
             let needs = vec![Need("paid bills with a payment date", d.paid_obs as f64, 5.0)];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let p = pay_times(&d.pay_obs, 51);
             let facts = vec![
-                IntelFact {
-                    label: "Median days to pay".into(),
-                    value: format!(
-                        "{} (90%: {} – {})",
-                        num(p.median, 1),
-                        num(p.median_low, 1),
-                        num(p.median_high, 1)
-                    ),
-                },
-                IntelFact {
-                    label: "Paid within 30 days".into(),
-                    value: pct_text(p.within30),
-                },
-                IntelFact {
-                    label: "Open bills owe".into(),
-                    value: inr(p.open_due),
-                },
-                IntelFact {
-                    label: "Expected in 30 days".into(),
-                    value: inr(p.collect30),
-                },
-                IntelFact {
-                    label: "Chains agree (R̂)".into(),
-                    value: num(p.r_hat, 3),
-                },
+                fact(
+                    "Median days to pay",
+                    format!("{} (90%: {} – {})", num(p.median, 1), num(p.median_low, 1), num(p.median_high, 1)),
+                ),
+                fact("Paid within 30 days", pct_text(p.within30)),
+                fact("Open bills owe", inr(p.open_due)),
+                fact("Expected in 30 days", inr(p.collect30)),
+                fact("Chains agree (R̂)", num(p.r_hat, 3)),
             ];
             let s = format!(
                 "A bill on credit is paid in about {} days (90% credible: {} – {}); {} are paid within 30 days. Of {} owed on {} open bills, about {} should come in over the next 30 days.",
@@ -2114,8 +1858,7 @@ fn eval_model(
         }
         "bayes" => {
             let needs = vec![Need("days of history", d.days(), 7.0)];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let wds: Vec<usize> = (0..d.bills.len())
@@ -2123,27 +1866,10 @@ fn eval_model(
                 .collect();
             let g = gamma_poisson(&d.bills, &wds, weekday_of_day(d.b.today), 61);
             let facts = vec![
-                IntelFact {
-                    label: "Bills a day (90%)".into(),
-                    value: format!("{} ({} – {})", num(g.rate, 2), num(g.low, 2), num(g.high, 2)),
-                },
-                IntelFact {
-                    label: "Busiest weekday".into(),
-                    value: format!("{}, {} sure", WEEKDAY_NAMES[g.busiest], pct_text(g.busiest_p)),
-                },
-                IntelFact {
-                    label: "Next 7 days".into(),
-                    value: format!(
-                        "{} bills ({} – {})",
-                        num(g.week, 0),
-                        num(g.week_low, 0),
-                        num(g.week_high, 0)
-                    ),
-                },
-                IntelFact {
-                    label: "At least one bill today".into(),
-                    value: pct_text(g.at_least_one),
-                },
+                fact("Bills a day (90%)", format!("{} ({} – {})", num(g.rate, 2), num(g.low, 2), num(g.high, 2))),
+                fact("Busiest weekday", format!("{}, {} sure", WEEKDAY_NAMES[g.busiest], pct_text(g.busiest_p))),
+                fact("Next 7 days", format!("{} bills ({} – {})", num(g.week, 0), num(g.week_low, 0), num(g.week_high, 0))),
+                fact("At least one bill today", pct_text(g.at_least_one)),
             ];
             let s = format!(
                 "{} bills a day (90% credible {} – {}). {} is the busiest weekday with {} certainty; the next 7 days should bring {} – {} bills.",
@@ -2159,53 +1885,37 @@ fn eval_model(
         }
         "vb" => {
             let needs = vec![Need("customers who bought", d.parties.len() as f64, 15.0)];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
-            let pts = d.party_points();
-            let v = vbgmm(&pts, 6, 71);
-            let mut facts = Vec::new();
-            let mut segs = Vec::new();
+            let v = vbgmm(&d.party_points(), 6, 71);
+            let (mut facts, mut segs) = (Vec::new(), Vec::new());
             for (i, s) in v.segments.iter().enumerate() {
-                let spend = s.centre[0].exp_m1();
-                let bills = s.centre[1].exp_m1();
-                let rec = s.centre[2];
-                facts.push(IntelFact {
-                    label: format!("Segment {} ({})", i + 1, pct_text(s.share)),
-                    value: format!(
+                let (spend, bills, rec) = (s.centre[0].exp_m1(), s.centre[1].exp_m1(), s.centre[2]);
+                facts.push(fact(
+                    format!("Segment {} ({})", i + 1, pct_text(s.share)),
+                    format!(
                         "{} customers, ~{} spend, ~{} bills, last bought ~{} days ago",
                         s.size,
                         inr(spend),
                         num(bills, 1),
                         num(rec, 0)
                     ),
-                });
+                ));
                 segs.push(serde_json::json!({
-                    "share": s.share,
-                    "size": s.size,
-                    "spend": round_to(spend, 0),
-                    "bills": round_to(bills, 2),
-                    "recencyDays": round_to(rec, 1),
+                    "share": s.share, "size": s.size, "spend": round_to(spend, 0),
+                    "bills": round_to(bills, 2), "recencyDays": round_to(rec, 1),
                 }));
             }
             let s = format!("Started with {} segments; the evidence keeps {}.", v.start, v.kept);
-            (
-                needs,
-                Ok((
-                    s,
-                    facts,
-                    serde_json::json!({ "segments": segs, "iterations": v.iter }),
-                )),
-            )
+            (needs, Ok((s, facts, serde_json::json!({ "segments": segs, "iterations": v.iter }))))
         }
         "gp" => {
             let needs = vec![
                 Need("fine-rate readings", d.rates.len() as f64, 5.0),
                 Need("weeks of sales", d.weeks as f64, 6.0),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             if d.rates.len() >= 5 {
@@ -2222,32 +1932,17 @@ fn eval_model(
                     num(g.length_days, 0)
                 );
                 let facts = vec![
-                    IntelFact {
-                        label: "Rate today".into(),
-                        value: format!("{} ± {}", inr(g.now), inr(1.6449 * g.now_sd)),
-                    },
-                    IntelFact {
-                        label: "In 7 days".into(),
-                        value: format!("{} ± {}", inr(g.ahead), inr(1.6449 * g.ahead_sd)),
-                    },
-                    IntelFact {
-                        label: "Length scale".into(),
-                        value: format!("{} days", num(g.length_days, 0)),
-                    },
-                    IntelFact {
-                        label: "Readings".into(),
-                        value: g.n.to_string(),
-                    },
+                    fact("Rate today", format!("{} ± {}", inr(g.now), inr(1.6449 * g.now_sd))),
+                    fact("In 7 days", format!("{} ± {}", inr(g.ahead), inr(1.6449 * g.ahead_sd))),
+                    fact("Length scale", format!("{} days", num(g.length_days, 0))),
+                    fact("Readings", g.n.to_string()),
                 ];
                 return (needs, Ok((s, facts, serde_json::json!({ "rate": g }))));
             }
-            let mut days = Vec::with_capacity(d.weeks);
-            let mut vals = Vec::with_capacity(d.weeks);
-            for i in 0..d.weeks {
-                let s_val: f64 = d.group_weeks.values().map(|w| w[i]).sum();
-                days.push((i * 7) as f64);
-                vals.push(s_val);
-            }
+            let days: Vec<f64> = (0..d.weeks).map(|i| (i * 7) as f64).collect();
+            let vals: Vec<f64> = (0..d.weeks)
+                .map(|i| d.group_weeks.values().map(|w| w[i]).sum())
+                .collect();
             let g = gp(&days, &vals, (d.weeks * 7) as f64);
             let s = format!(
                 "Weekly sales run at about {} a week now (± {}); next week {} (± {}).",
@@ -2256,16 +1951,7 @@ fn eval_model(
                 d.wt(g.ahead),
                 d.wt(1.6449 * g.ahead_sd)
             );
-            let facts = vec![
-                IntelFact {
-                    label: "A week now".into(),
-                    value: d.wt(g.now),
-                },
-                IntelFact {
-                    label: "Next week".into(),
-                    value: d.wt(g.ahead),
-                },
-            ];
+            let facts = vec![fact("A week now", d.wt(g.now)), fact("Next week", d.wt(g.ahead))];
             (needs, Ok((s, facts, serde_json::json!({ "weekly": g }))))
         }
         "lyapunov" => {
@@ -2273,8 +1959,7 @@ fn eval_model(
                 Need("days of history", d.days(), 200.0),
                 Need("days with a sale", d.sold(), 60.0),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let l = lyapunov(&d.amount, 81);
@@ -2287,46 +1972,28 @@ fn eval_model(
                 ),
             };
             let facts = vec![
-                IntelFact {
-                    label: "λ a day".into(),
-                    value: num(l.lambda, 4),
-                },
-                IntelFact {
-                    label: "Shuffled copies".into(),
-                    value: num(l.shuffled, 4),
-                },
-                IntelFact {
-                    label: "Verdict".into(),
-                    value: l.verdict.clone(),
-                },
+                fact("λ a day", num(l.lambda, 4)),
+                fact("Shuffled copies", num(l.shuffled, 4)),
+                fact("Verdict", l.verdict.clone()),
             ];
-            (
-                needs,
-                Ok((
-                    format!("Sales are {verdict_str}."),
-                    facts,
-                    serde_json::to_value(l).unwrap_or_default(),
-                )),
-            )
+            (needs, Ok((format!("Sales are {verdict_str}."), facts, serde_json::to_value(l).unwrap_or_default())))
         }
         "tda" => {
             let needs = vec![
                 Need("customers who bought", d.parties.len() as f64, 10.0),
                 Need("days of history", d.days(), 42.0),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let mut res = serde_json::Map::new();
-            let mut s = Vec::new();
-            let mut facts = Vec::new();
+            let (mut s, mut facts) = (Vec::new(), Vec::new());
             if d.parties.len() >= 10 {
                 let mut pts = d.party_points();
                 for j in 0..3 {
-                    let col: Vec<f64> = pts.iter().map(|p| p[j]).collect();
-                    let m = mean(&col);
-                    let sd = std_dev(&col).max(1e-9);
+                    let m: f64 = pts.iter().map(|p| p[j]).sum::<f64>() / pts.len() as f64;
+                    let ss: f64 = pts.iter().map(|p| (p[j] - m) * (p[j] - m)).sum();
+                    let sd = (ss / (pts.len() - 1) as f64).sqrt().max(1e-9);
                     for p in &mut pts {
                         p[j] = (p[j] - m) / sd;
                     }
@@ -2337,10 +2004,7 @@ fn eval_model(
                     h.clusters,
                     if h.clusters == 1 { "" } else { "s" }
                 ));
-                facts.push(IntelFact {
-                    label: "Customer clusters (H0)".into(),
-                    value: h.clusters.to_string(),
-                });
+                facts.push(fact("Customer clusters (H0)", h.clusters.to_string()));
                 res.insert("customers".into(), serde_json::to_value(h).unwrap_or_default());
             }
             if d.amount.len() >= 42 && d.sale_days >= 14 {
@@ -2348,8 +2012,9 @@ fn eval_model(
                 let h = homology(&landmarks(&sliding_window(y, 7), 40));
                 let mut rng = Rng::new(91);
                 let mut shuf = Vec::with_capacity(3);
+                let mut c = y.to_vec();
                 for _ in 0..3 {
-                    let mut c = y.to_vec();
+                    c.copy_from_slice(y);
                     for i in (1..c.len()).rev() {
                         let j = rng.intn(i + 1);
                         c.swap(i, j);
@@ -2358,14 +2023,8 @@ fn eval_model(
                 }
                 let shuf_mean = mean(&shuf);
                 let ratio = h.max_loop / shuf_mean.max(1e-9);
-                facts.push(IntelFact {
-                    label: "Weekly loop (H1)".into(),
-                    value: num(h.max_loop, 3),
-                });
-                facts.push(IntelFact {
-                    label: "Same days shuffled".into(),
-                    value: num(shuf_mean, 3),
-                });
+                facts.push(fact("Weekly loop (H1)", num(h.max_loop, 3)));
+                facts.push(fact("Same days shuffled", num(shuf_mean, 3)));
                 if ratio > 1.3 {
                     s.push(format!(
                         "The week's sales trace a clear loop, {}× stronger than shuffled days: a real weekly shape.",
@@ -2374,10 +2033,7 @@ fn eval_model(
                 } else {
                     s.push("The sales show no loop stronger than shuffled days: no steady weekly shape yet.".into());
                 }
-                res.insert(
-                    "cycle".into(),
-                    serde_json::json!({ "homology": h, "shuffled": shuf }),
-                );
+                res.insert("cycle".into(), serde_json::json!({ "homology": h, "shuffled": shuf }));
             }
             if s.is_empty() {
                 return (needs, Err("too few sale days for the cycle".into()));
@@ -2388,48 +2044,36 @@ fn eval_model(
             let touch_sold = d.sold_touch.values().filter(|&&v| v > 0.0).count() as f64;
             let (recent, before) = d.bill_windows();
             let needs = vec![
-                Need(
-                    "touches both stocked and sold",
-                    touch_sold.min(d.stock_touch.len() as f64),
-                    1.0,
-                ),
+                Need("touches both stocked and sold", touch_sold.min(d.stock_touch.len() as f64), 1.0),
                 Need("bills in the last 30 days", recent.len() as f64, 5.0),
                 Need("bills in the 90 before", before.len() as f64, 5.0),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let mut res = serde_json::Map::new();
-            let mut s = Vec::new();
-            let mut facts = Vec::new();
+            let (mut s, mut facts) = (Vec::new(), Vec::new());
             if !d.stock_touch.is_empty() && !d.sold_touch.is_empty() {
-                let mut a = Vec::new();
                 let mut total = 0.0;
-                for (&t, &g) in &d.stock_touch {
-                    a.push(Mass {
-                        at: t as f64 / 100.0,
-                        weight: g,
-                    });
-                    total += g;
-                }
+                let a: Vec<Mass> = d
+                    .stock_touch
+                    .iter()
+                    .map(|(&t, &g)| {
+                        total += g;
+                        Mass { at: t as f64 / 100.0, weight: g }
+                    })
+                    .collect();
                 let b: Vec<Mass> = d
                     .sold_touch
                     .iter()
-                    .map(|(&t, &g)| Mass {
-                        at: t as f64 / 100.0,
-                        weight: g.max(0.0),
-                    })
+                    .map(|(&t, &g)| Mass { at: t as f64 / 100.0, weight: g.max(0.0) })
                     .collect();
                 let w = wasserstein1(&a, &b);
                 s.push(format!(
                     "The stock's purity sits {} points of touch from what sells (earth mover's distance).",
                     num(w.w1, 2)
                 ));
-                facts.push(IntelFact {
-                    label: "Touch gap (W1)".into(),
-                    value: format!("{} points", num(w.w1, 2)),
-                });
+                facts.push(fact("Touch gap (W1)", format!("{} points", num(w.w1, 2))));
                 if let Some(m) = w.moves.first() {
                     s.push(format!(
                         "The biggest leg: {} of stock at {}% would better be {}%.",
@@ -2437,15 +2081,10 @@ fn eval_model(
                         num(m.from, 2),
                         num(m.to, 2)
                     ));
-                    facts.push(IntelFact {
-                        label: "Biggest move".into(),
-                        value: format!(
-                            "{} from {}% to {}%",
-                            d.wt(m.weight * total),
-                            num(m.from, 2),
-                            num(m.to, 2)
-                        ),
-                    });
+                    facts.push(fact(
+                        "Biggest move",
+                        format!("{} from {}% to {}%", d.wt(m.weight * total), num(m.from, 2), num(m.to, 2)),
+                    ));
                 }
                 res.insert("touch".into(), serde_json::to_value(w).unwrap_or_default());
             }
@@ -2460,10 +2099,7 @@ fn eval_model(
                     pct_text(w.w1 / med.max(1.0)),
                     dir
                 ));
-                facts.push(IntelFact {
-                    label: "Bill-size drift (W1)".into(),
-                    value: inr(w.w1),
-                });
+                facts.push(fact("Bill-size drift (W1)", inr(w.w1)));
                 res.insert("bills".into(), serde_json::to_value(w).unwrap_or_default());
             }
             if s.is_empty() {
@@ -2480,44 +2116,33 @@ fn eval_model(
                     1.0,
                 ),
             ];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
-            let mut out = Vec::new();
-            let mut facts = Vec::new();
-            let mut reg_count = 0usize;
-            let mut hits = 0usize;
-            let mut tested = 0usize;
+            let (mut out, mut facts) = (Vec::new(), Vec::new());
+            let (mut reg_count, mut hits, mut tested) = (0usize, 0usize, 0usize);
             for k in active_keys(&d.product_weeks, 3, 12) {
-                let bits: Vec<u8> = d.product_weeks[&k]
-                    .iter()
-                    .map(|&v| if v > 0.0 { 1 } else { 0 })
-                    .collect();
+                let bits: Vec<u8> = d.product_weeks[&k].iter().map(|&v| u8::from(v > 0.0)).collect();
                 let r = regular(&bits);
                 hits += r.hits;
                 tested += r.tested;
                 let pname = d.names.get(&k).cloned().unwrap_or_default();
                 if r.regular {
                     reg_count += 1;
-                    facts.push(IntelFact {
-                        label: pname.clone(),
-                        value: format!(
+                    facts.push(fact(
+                        pname.clone(),
+                        format!(
                             "pattern {}, complexity {} of ~{}; next week: {}",
                             r.pattern,
                             r.complexity,
                             num(r.expected, 0),
                             if r.next == 1 { "sale" } else { "none" }
                         ),
-                    });
+                    ));
                 }
                 out.push(serde_json::json!({ "product": pname, "test": r }));
             }
-            let acc = if tested > 0 {
-                hits as f64 / tested as f64
-            } else {
-                0.0
-            };
+            let acc = if tested > 0 { hits as f64 / tested as f64 } else { 0.0 };
             let s = format!(
                 "{} of {} steady sellers follow a regular weekly rhythm (linear complexity a quarter of the weeks or less). Called week by week, the registers were right {} of the time.",
                 reg_count,
@@ -2530,16 +2155,10 @@ fn eval_model(
             let ready = d
                 .receipts
                 .iter()
-                .filter(|p| {
-                    d.open_bills
-                        .get(&p.customer_id)
-                        .map(|v| v.len() >= 2)
-                        .unwrap_or(false)
-                })
+                .filter(|p| d.open_bills.get(&p.customer_id).is_some_and(|v| v.len() >= 2))
                 .count() as f64;
             let needs = vec![Need("unlinked payments with 2+ open invoices", ready, 1.0)];
-            let (ok, _, _) = open_gate(&needs, spec.any_gate);
-            if !ok {
+            if !open_gate(&needs, spec.any_gate).0 {
                 return (needs, Err(String::new()));
             }
             let (out, tried) = d.payment_matches();
@@ -2551,10 +2170,7 @@ fn eval_model(
                     } else {
                         inr(m.paise as f64 / 100.0)
                     };
-                    IntelFact {
-                        label: format!("{} · {}", m.payment, m.customer),
-                        value: format!("{what} = {}", m.invoices.join(" + ")),
-                    }
+                    fact(format!("{} · {}", m.payment, m.customer), format!("{what} = {}", m.invoices.join(" + ")))
                 })
                 .collect();
             let s = if out.is_empty() {
@@ -2872,13 +2488,11 @@ pub fn build_intel_report(book: &AiBook, slot: &str, today: &str, cached: bool) 
     let d = build_intel_data(book, &unit);
     let profile = d.profile();
 
-    let mut counts = IntelCounts::default();
-    let mut models = Vec::with_capacity(SPECS.len());
-    for spec in SPECS {
+    let eval_one = |spec: &ModelEntry| -> IntelModel {
         let mut m = IntelModel {
             id: spec.id.to_string(),
             name: spec.name.to_string(),
-            covers: spec.covers.iter().map(|s| s.to_string()).collect(),
+            covers: spec.covers.iter().map(|s| (*s).to_string()).collect(),
             reads: spec.reads.to_string(),
             answers: spec.answers.to_string(),
             ..Default::default()
@@ -2886,9 +2500,7 @@ pub fn build_intel_report(book: &AiBook, slot: &str, today: &str, cached: bool) 
         if !spec.never.is_empty() {
             m.status = "never".into();
             m.summary = spec.never.into();
-            counts.never += 1;
-            models.push(m);
-            continue;
+            return m;
         }
         let mt = Instant::now();
         let (needs, res) = eval_model(&d, spec);
@@ -2897,9 +2509,7 @@ pub fn build_intel_report(book: &AiBook, slot: &str, today: &str, cached: bool) 
         if !ok {
             m.status = "waiting".into();
             m.need = missing;
-            counts.waiting += 1;
-            models.push(m);
-            continue;
+            return m;
         }
         match res {
             Ok((summary, facts, val)) => {
@@ -2907,17 +2517,59 @@ pub fn build_intel_report(book: &AiBook, slot: &str, today: &str, cached: bool) 
                 m.summary = summary;
                 m.facts = facts;
                 m.result = Some(val);
-                counts.active += 1;
             }
             Err(e) => {
                 m.status = "failed".into();
                 m.summary = e;
-                counts.failed += 1;
             }
         }
         m.ms = mt.elapsed().as_millis() as i64;
-        models.push(m);
+        m
+    };
+
+    let n_threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(1, 6);
+    let next = AtomicUsize::new(0);
+    let chunks: Vec<Vec<(usize, IntelModel)>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..n_threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut local = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= SPECS.len() {
+                            break;
+                        }
+                        local.push((i, eval_one(&SPECS[i])));
+                    }
+                    local
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    let mut ordered: Vec<Option<IntelModel>> = vec![None; SPECS.len()];
+    for chunk in chunks {
+        for (i, m) in chunk {
+            ordered[i] = Some(m);
+        }
     }
+    let mut counts = IntelCounts::default();
+    let models: Vec<IntelModel> = ordered
+        .into_iter()
+        .map(|o| {
+            let m = o.unwrap();
+            match m.status.as_str() {
+                "never" => counts.never += 1,
+                "waiting" => counts.waiting += 1,
+                "active" => counts.active += 1,
+                _ => counts.failed += 1,
+            }
+            m
+        })
+        .collect();
 
     IntelReport {
         metal: book.metal.clone(),

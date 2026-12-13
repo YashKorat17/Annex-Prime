@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::f64::consts::PI;
+use std::hash::BuildHasher;
 
 use serde::Serialize;
 
@@ -20,7 +21,7 @@ pub struct Diversity {
     pub top: String,
 }
 
-pub fn diversity_of(by: &HashMap<String, f64>, counted: bool) -> Diversity {
+pub fn diversity_of<S: BuildHasher>(by: &HashMap<String, f64, S>, counted: bool) -> Diversity {
     let mut d = Diversity::default();
     for (k, &v) in by {
         if v <= 0.0 {
@@ -44,35 +45,21 @@ pub fn diversity_of(by: &HashMap<String, f64>, counted: bool) -> Diversity {
         }
         let p = v / d.n;
         d.entropy -= p * p.log2();
-        if counted {
-            coinc += v * (v - 1.0);
-        } else {
-            coinc += p * p;
-        }
+        coinc += if counted { v * (v - 1.0) } else { p * p };
     }
     d.ioc = if counted {
-        if d.n > 1.0 {
-            coinc / (d.n * (d.n - 1.0))
-        } else {
-            0.0
-        }
+        if d.n > 1.0 { coinc / (d.n * (d.n - 1.0)) } else { 0.0 }
     } else {
         coinc
     };
     d.max_entropy = (d.k as f64).log2();
-    d.evenness = if d.k > 1 {
-        d.entropy / d.max_entropy
-    } else {
-        0.0
-    };
-    d.effective = 2.0f64.powf(d.entropy);
-    d.ioc_random = 1.0 / d.k as f64;
+    d.evenness = if d.k > 1 { d.entropy / d.max_entropy } else { 0.0 };
+    d.effective = round_to(2.0f64.powf(d.entropy), 2);
+    d.ioc_random = round_to(1.0 / d.k as f64, 4);
     d.entropy = round_to(d.entropy, 3);
     d.max_entropy = round_to(d.max_entropy, 3);
     d.evenness = round_to(d.evenness, 3);
-    d.effective = round_to(d.effective, 2);
     d.ioc = round_to(d.ioc, 4);
-    d.ioc_random = round_to(d.ioc_random, 4);
     d.top_share = round_to(d.top_share, 3);
     d
 }
@@ -104,11 +91,7 @@ fn detrend(y: &[f64]) -> Vec<f64> {
         sty += ft * v;
     }
     let den = n * stt - st * st;
-    let b = if den != 0.0 {
-        (n * sty - st * sy) / den
-    } else {
-        0.0
-    };
+    let b = if den != 0.0 { (n * sty - st * sy) / den } else { 0.0 };
     let a = (sy - b * st) / n;
     y.iter()
         .enumerate()
@@ -119,18 +102,22 @@ fn detrend(y: &[f64]) -> Vec<f64> {
 pub fn periodogram(y: &[f64]) -> (Vec<f64>, Vec<f64>) {
     let n = y.len();
     let x = detrend(y);
-    let mut freq = Vec::with_capacity(n / 2);
-    let mut power = Vec::with_capacity(n / 2);
-    for k in 1..=(n / 2) {
-        let (mut re, mut im) = (0.0, 0.0);
-        let w = 2.0 * PI * k as f64 / n as f64;
-        for (t, &v) in x.iter().enumerate() {
-            let wt = w * t as f64;
-            re += v * wt.cos();
-            im -= v * wt.sin();
+    let half = n / 2;
+    let mut freq = Vec::with_capacity(half);
+    let mut power = Vec::with_capacity(half);
+    let inv_n = 1.0 / n as f64;
+    let two_pi_inv_n = 2.0 * PI * inv_n;
+    for k in 1..=half {
+        // Goertzel recurrence computes |X_k|^2 with a single cosine per bin.
+        let coeff = 2.0 * (two_pi_inv_n * k as f64).cos();
+        let (mut q1, mut q2) = (0.0, 0.0);
+        for &v in &x {
+            let q0 = coeff * q1 - q2 + v;
+            q2 = q1;
+            q1 = q0;
         }
-        freq.push(k as f64 / n as f64);
-        power.push((re * re + im * im) / n as f64);
+        freq.push(k as f64 * inv_n);
+        power.push((q1 * q1 + q2 * q2 - coeff * q1 * q2) * inv_n);
     }
     (freq, power)
 }
@@ -178,6 +165,7 @@ pub struct Wavelet {
 pub fn haar_modwt(y: &[f64], levels: usize) -> Wavelet {
     let n = y.len();
     let mut v = y.to_vec();
+    let mut vj = vec![0.0; n];
     let mut w = Wavelet::default();
     let mut vars = Vec::with_capacity(levels);
     for j in 1..=levels {
@@ -186,36 +174,33 @@ pub fn haar_modwt(y: &[f64], levels: usize) -> Wavelet {
         if width > n {
             break;
         }
-        let mut wj = vec![0.0; n];
-        let mut vj = vec![0.0; n];
-        for t in 0..n {
-            let prev = v[(t + n - lag) % n];
-            wj[t] = (v[t] - prev) / 2.0;
-            vj[t] = (v[t] + prev) / 2.0;
-        }
         let mut s = 0.0;
         let mut c = 0usize;
-        for &wjt in &wj[(width - 1)..n] {
-            s += wjt * wjt;
-            c += 1;
+        for t in 0..n {
+            let prev = v[if t >= lag { t - lag } else { t + n - lag }];
+            let wjt = 0.5 * (v[t] - prev);
+            vj[t] = 0.5 * (v[t] + prev);
+            if t >= width - 1 {
+                s += wjt * wjt;
+                c += 1;
+            }
         }
         if c > 0 {
             vars.push(s / c as f64);
         }
-        v = vj;
+        std::mem::swap(&mut v, &mut vj);
     }
     let total = sum(&vars);
     for (j, &x) in vars.iter().enumerate() {
-        let share = if total > 0.0 { x / total } else { 0.0 };
         w.levels.push(WaveletLevel {
             scale: 1usize << j,
-            share: round_to(share, 3),
+            share: round_to(if total > 0.0 { x / total } else { 0.0 }, 3),
         });
     }
-    let from = n.saturating_sub(60);
-    for &x in &v[from..] {
-        w.smooth.push(round_to(x, 2));
-    }
+    w.smooth = v[n.saturating_sub(60)..]
+        .iter()
+        .map(|&x| round_to(x, 2))
+        .collect();
     let span = 1usize << vars.len();
     if n > span && span >= 2 {
         let m = mean(&v);

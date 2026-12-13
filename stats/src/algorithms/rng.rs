@@ -56,7 +56,8 @@ impl Rng {
         let u2 = self.float64();
         let r = (-2.0 * u1.ln()).sqrt();
         let theta = 2.0 * PI * u2;
-        self.spare = Some(r * theta.sin());
-        r * theta.cos()
+        let (s, c) = theta.sin_cos();
+        self.spare = Some(r * s);
+        r * c
     }
 }

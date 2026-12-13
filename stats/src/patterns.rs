@@ -2,14 +2,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bson::{doc, Bson, DateTime as BsonDateTime, Document};
-use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use chrono::Utc;
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::algorithms::quant::base::{clamp, mean, round_to};
-use crate::book::{day_number, day_string};
-use crate::docdb::{doc_f64, DocDb};
-use crate::models::metal_to_bson;
+use crate::algorithms::quant::base::{clamp, round_to};
+use crate::book::{day_number, day_string, ymd_of_day};
+use crate::docdb::DocDb;
+use crate::models::{is_zero_usize, metal_to_bson};
 
 pub const STATUS_ACTIVE: &str = "active";
 pub const STATUS_WEAK: &str = "weak";
@@ -19,6 +20,21 @@ pub const STATUS_LEARNING: &str = "learning";
 const GAIN_TO_USE: f64 = 0.03;
 const LOSS_TO_BLAME: f64 = -0.03;
 const LEVEL_DAYS: usize = 28;
+
+const fn civil_day(y: i32, m: i32, d: i32) -> i32 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn month_bounds(y: i32, m: u32) -> (i32, i32) {
+    let first = civil_day(y, m as i32, 1);
+    let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m as i32 + 1) };
+    (first, civil_day(ny, nm, 1) - 1)
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,10 +82,6 @@ pub struct Pattern {
     pub slot: SlotFn,
 }
 
-fn is_zero_usize(v: &usize) -> bool {
-    *v == 0
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PatternDayCheck {
@@ -103,6 +115,7 @@ pub struct Multiplier {
     yr: Option<Pattern>,
     md: Option<Pattern>,
     fest: Vec<Pattern>,
+    yr_fest_month_avg: Vec<(i32, f64)>,
 }
 
 impl Multiplier {
@@ -115,33 +128,13 @@ impl Multiplier {
             f *= md.factor(day);
         }
         if !self.fest.is_empty() {
-            let fest_on = |d: i32| -> f64 {
-                let mut ff = 1.0;
-                for p in &self.fest {
-                    ff *= p.factor(d);
-                }
-                ff
-            };
-            let mut e = fest_on(day);
+            let mut e = self.fest.iter().map(|p| p.factor(day)).product::<f64>();
             if self.yr.is_some() {
-                let dt = date_of(day);
-                let y = dt.year();
-                let m = dt.month();
-                let first_d = NaiveDate::from_ymd_opt(y, m, 1).unwrap();
-                let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
-                let last_d = NaiveDate::from_ymd_opt(ny, nm, 1)
-                    .unwrap()
-                    .pred_opt()
-                    .unwrap();
-                let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-                let first_n = (first_d - epoch).num_days() as i32;
-                let last_n = (last_d - epoch).num_days() as i32;
-                let mut s = 0.0;
-                for d in first_n..=last_n {
-                    s += fest_on(d);
+                let (y, m, _) = ymd_of_day(day);
+                let ym = y * 12 + m as i32;
+                if let Ok(idx) = self.yr_fest_month_avg.binary_search_by_key(&ym, |&(k, _)| k) {
+                    e /= self.yr_fest_month_avg[idx].1;
                 }
-                let avg = s / (last_n - first_n + 1) as f64;
-                e /= avg.max(1e-6);
             }
             f *= e;
         }
@@ -165,31 +158,54 @@ pub fn multiplier(list: &[Pattern]) -> Option<Multiplier> {
         }
     }
     if yr.is_none() && md.is_none() && fest.is_empty() {
-        None
-    } else {
-        Some(Multiplier { yr, md, fest })
+        return None;
     }
+    let mut yr_fest_month_avg = Vec::new();
+    if yr.is_some() && !fest.is_empty() {
+        let mut months = Vec::new();
+        for p in &fest {
+            if let SlotFn::Festival(fi) = p.slot {
+                let def = &FESTIVALS[fi];
+                for &fd in &def.days {
+                    for edge in [fd + def.from, fd + def.to] {
+                        let (y, m, _) = ymd_of_day(edge);
+                        months.push((y * 12 + m as i32, y, m));
+                    }
+                }
+            }
+        }
+        months.sort_unstable_by_key(|x| x.0);
+        months.dedup_by_key(|x| x.0);
+        for (ym, y, m) in months {
+            let (first_n, last_n) = month_bounds(y, m);
+            let mut s = 0.0;
+            for d in first_n..=last_n {
+                s += fest.iter().map(|p| p.factor(d)).product::<f64>();
+            }
+            let avg = (s / (last_n - first_n + 1) as f64).max(1e-6);
+            yr_fest_month_avg.push((ym, avg));
+        }
+    }
+    Some(Multiplier {
+        yr,
+        md,
+        fest,
+        yr_fest_month_avg,
+    })
 }
 
 pub fn ahead(mult: Option<&Multiplier>, day: i32, n: i32, m: i32) -> f64 {
-    let Some(mult) = mult else {
-        return 1.0;
-    };
+    let Some(mult) = mult else { return 1.0 };
     if n <= 0 || m <= 0 {
         return 1.0;
     }
-    let mut next = 0.0;
-    for d in day..(day + n) {
-        next += mult.factor(d);
-    }
-    let mut past = 0.0;
-    for d in (day - m)..day {
-        past += mult.factor(d);
-    }
+    let next: f64 = (day..day + n).map(|d| mult.factor(d)).sum();
+    let past: f64 = (day - m..day).map(|d| mult.factor(d)).sum();
     if past <= 1e-9 {
-        return 1.0;
+        1.0
+    } else {
+        clamp((next / n as f64) / (past / m as f64), 0.25, 4.0)
     }
-    clamp((next / n as f64) / (past / m as f64), 0.25, 4.0)
 }
 
 impl Pattern {
@@ -220,20 +236,19 @@ impl Pattern {
     }
 }
 
-fn date_of(day: i32) -> DateTime<Utc> {
-    DateTime::from_timestamp(day as i64 * 86400, 0).unwrap_or_else(Utc::now)
-}
-
+#[inline]
 fn weekday_of(day: i32) -> usize {
-    (((day + 3) % 7 + 7) % 7) as usize
+    (day + 3).rem_euclid(7) as usize
 }
 
+#[inline]
 fn month_of(day: i32) -> usize {
-    (date_of(day).month() - 1) as usize
+    (ymd_of_day(day).1 - 1) as usize
 }
 
+#[inline]
 fn monthday_slot(day: i32) -> usize {
-    let d = date_of(day).day();
+    let d = ymd_of_day(day).2;
     if d <= 5 {
         0
     } else if d <= 15 {
@@ -250,7 +265,8 @@ struct FestivalDef {
     name: &'static str,
     from: i32,
     to: i32,
-    dates: &'static [&'static str],
+    dates: [&'static str; 7],
+    days: [i32; 7],
 }
 
 const FESTIVALS: [FestivalDef; 6] = [
@@ -259,7 +275,7 @@ const FESTIVALS: [FestivalDef; 6] = [
         name: "Dhanteras and Diwali",
         from: -3,
         to: 1,
-        dates: &[
+        dates: [
             "2021-11-04",
             "2022-10-24",
             "2023-11-12",
@@ -268,13 +284,22 @@ const FESTIVALS: [FestivalDef; 6] = [
             "2026-11-08",
             "2027-10-29",
         ],
+        days: [
+            civil_day(2021, 11, 4),
+            civil_day(2022, 10, 24),
+            civil_day(2023, 11, 12),
+            civil_day(2024, 10, 31),
+            civil_day(2025, 10, 20),
+            civil_day(2026, 11, 8),
+            civil_day(2027, 10, 29),
+        ],
     },
     FestivalDef {
         id: "akshaya-tritiya",
         name: "Akshaya Tritiya",
         from: -2,
         to: 1,
-        dates: &[
+        dates: [
             "2021-05-14",
             "2022-05-03",
             "2023-04-22",
@@ -283,13 +308,22 @@ const FESTIVALS: [FestivalDef; 6] = [
             "2026-04-19",
             "2027-05-09",
         ],
+        days: [
+            civil_day(2021, 5, 14),
+            civil_day(2022, 5, 3),
+            civil_day(2023, 4, 22),
+            civil_day(2024, 5, 10),
+            civil_day(2025, 4, 30),
+            civil_day(2026, 4, 19),
+            civil_day(2027, 5, 9),
+        ],
     },
     FestivalDef {
         id: "navratri",
         name: "Navratri and Dussehra",
         from: 0,
         to: 9,
-        dates: &[
+        dates: [
             "2021-10-07",
             "2022-09-26",
             "2023-10-15",
@@ -298,13 +332,22 @@ const FESTIVALS: [FestivalDef; 6] = [
             "2026-10-11",
             "2027-09-30",
         ],
+        days: [
+            civil_day(2021, 10, 7),
+            civil_day(2022, 9, 26),
+            civil_day(2023, 10, 15),
+            civil_day(2024, 10, 3),
+            civil_day(2025, 9, 22),
+            civil_day(2026, 10, 11),
+            civil_day(2027, 9, 30),
+        ],
     },
     FestivalDef {
         id: "karva-chauth",
         name: "Karva Chauth",
         from: -3,
         to: 0,
-        dates: &[
+        dates: [
             "2021-10-24",
             "2022-10-13",
             "2023-11-01",
@@ -313,13 +356,22 @@ const FESTIVALS: [FestivalDef; 6] = [
             "2026-10-29",
             "2027-10-18",
         ],
+        days: [
+            civil_day(2021, 10, 24),
+            civil_day(2022, 10, 13),
+            civil_day(2023, 11, 1),
+            civil_day(2024, 10, 20),
+            civil_day(2025, 10, 10),
+            civil_day(2026, 10, 29),
+            civil_day(2027, 10, 18),
+        ],
     },
     FestivalDef {
         id: "raksha-bandhan",
         name: "Raksha Bandhan",
         from: -3,
         to: 0,
-        dates: &[
+        dates: [
             "2021-08-22",
             "2022-08-11",
             "2023-08-30",
@@ -328,13 +380,22 @@ const FESTIVALS: [FestivalDef; 6] = [
             "2026-08-28",
             "2027-08-17",
         ],
+        days: [
+            civil_day(2021, 8, 22),
+            civil_day(2022, 8, 11),
+            civil_day(2023, 8, 30),
+            civil_day(2024, 8, 19),
+            civil_day(2025, 8, 9),
+            civil_day(2026, 8, 28),
+            civil_day(2027, 8, 17),
+        ],
     },
     FestivalDef {
         id: "gudi-padwa",
         name: "Gudi Padwa and Ugadi",
         from: -1,
         to: 0,
-        dates: &[
+        dates: [
             "2021-04-13",
             "2022-04-02",
             "2023-03-22",
@@ -343,25 +404,29 @@ const FESTIVALS: [FestivalDef; 6] = [
             "2026-03-19",
             "2027-04-07",
         ],
+        days: [
+            civil_day(2021, 4, 13),
+            civil_day(2022, 4, 2),
+            civil_day(2023, 3, 22),
+            civil_day(2024, 4, 9),
+            civil_day(2025, 3, 30),
+            civil_day(2026, 3, 19),
+            civil_day(2027, 4, 7),
+        ],
     },
 ];
 
+#[inline]
 fn festival_offset(f: &FestivalDef, day: i32) -> Option<i32> {
-    for &ds in f.dates {
-        if let Some(d) = day_number(ds) {
-            let o = day - d;
-            if o >= f.from && o <= f.to {
-                return Some(o);
-            }
-        }
-    }
-    None
+    f.days
+        .iter()
+        .map(|&d| day - d)
+        .find(|&o| o >= f.from && o <= f.to)
 }
 
+#[inline]
 fn festival_on(day: i32) -> bool {
-    FESTIVALS
-        .iter()
-        .any(|f| festival_offset(f, day).is_some())
+    FESTIVALS.iter().any(|f| festival_offset(f, day).is_some())
 }
 
 struct Series<'a> {
@@ -372,73 +437,70 @@ struct Series<'a> {
 
 impl<'a> Series<'a> {
     fn new(y: &'a [f64], start: i32) -> Self {
-        let mut prefix = vec![0.0; y.len() + 1];
-        for (i, &v) in y.iter().enumerate() {
-            prefix[i + 1] = prefix[i] + v;
+        let mut prefix = Vec::with_capacity(y.len() + 1);
+        prefix.push(0.0);
+        let mut acc = 0.0;
+        for &v in y {
+            acc += v;
+            prefix.push(acc);
         }
         Self { y, start, prefix }
     }
 
+    #[inline]
     fn level(&self, i: usize) -> f64 {
         if i < LEVEL_DAYS || i > self.y.len() {
-            return 0.0;
+            0.0
+        } else {
+            (self.prefix[i] - self.prefix[i - LEVEL_DAYS]) / LEVEL_DAYS as f64
         }
-        (self.prefix[i] - self.prefix[i - LEVEL_DAYS]) / LEVEL_DAYS as f64
     }
 
-    fn rel<F: Fn(i32) -> f64>(&self, f: Option<&F>, i: usize) -> f64 {
-        let Some(func) = f else {
-            return 1.0;
-        };
+    fn rel(&self, base: Option<&Pattern>, i: usize) -> f64 {
+        let Some(p) = base else { return 1.0 };
         if i < LEVEL_DAYS {
             return 1.0;
         }
-        let mut m = 0.0;
-        for j in (i - LEVEL_DAYS)..i {
-            m += func(self.start + j as i32);
-        }
-        m /= LEVEL_DAYS as f64;
+        let m: f64 = ((i - LEVEL_DAYS)..i)
+            .map(|j| p.factor(self.start + j as i32))
+            .sum::<f64>()
+            / LEVEL_DAYS as f64;
         if m <= 1e-9 {
             1.0
         } else {
-            func(self.start + i as i32) / m
+            p.factor(self.start + i as i32) / m
         }
     }
 
-    fn check<F1: Fn(i32) -> f64, F2: Fn(i32) -> f64>(
+    fn check(
         &self,
         from: usize,
         to: usize,
-        base: Option<&F1>,
-        f: &F2,
+        base: Option<&Pattern>,
+        p: &Pattern,
     ) -> PatternCheck {
         let from = from.max(LEVEL_DAYS);
         let to = to.min(self.y.len());
-        let mut e0 = 0.0;
-        let mut e1 = 0.0;
-        let mut n = 0usize;
+        let (mut e0, mut e1, mut n) = (0.0, 0.0, 0usize);
         for i in from..to {
             let l = self.level(i);
             if l <= 0.0 {
                 continue;
             }
-            let r = self.rel(Some(f), i);
+            let r = self.rel(Some(p), i);
             if (r - 1.0).abs() < 0.02 {
                 continue;
             }
             let p0 = l * self.rel(base, i);
-            let p1 = p0 * r;
             e0 += (self.y[i] - p0).abs();
-            e1 += (self.y[i] - p1).abs();
+            e1 += (self.y[i] - p0 * r).abs();
             n += 1;
         }
         let mut c = PatternCheck {
             from: day_string(self.start + from as i32),
             to: day_string(self.start + from.max(to.saturating_sub(1)) as i32),
             days: n,
-            base_error: 0.0,
-            with_error: 0.0,
-            gain: 0.0,
+            ..Default::default()
         };
         if n == 0 {
             return c;
@@ -452,15 +514,10 @@ impl<'a> Series<'a> {
     }
 }
 
-fn finite(xs: &[f64]) -> bool {
-    !xs.is_empty() && xs.iter().all(|x| !x.is_nan() && !x.is_infinite())
-}
-
 fn judge(p: &mut Pattern, c: PatternCheck, min_days: usize) {
-    let gain = c.gain;
-    let days = c.days;
+    let (gain, days) = (c.gain, c.days);
     p.check = Some(c);
-    if !finite(&p.factors) || gain.is_nan() || gain.is_infinite() {
+    if p.factors.is_empty() || p.factors.iter().any(|x| !x.is_finite()) || !gain.is_finite() {
         p.status = STATUS_FAILED.into();
         p.problem = "Its factors could not be measured from these days (a division by nothing).".into();
     } else if days < min_days {
@@ -487,8 +544,9 @@ fn capped(y: &[f64], start: i32) -> (Vec<f64>, usize) {
     if pos.len() < 20 {
         return (y.to_vec(), 0);
     }
-    pos.sort_by(|a, b| a.total_cmp(b));
-    let ceiling = 8.0 * pos[pos.len() / 2];
+    let mid = pos.len() / 2;
+    let (_, &mut med, _) = pos.select_nth_unstable_by(mid, f64::total_cmp);
+    let ceiling = 8.0 * med;
     let mut out = y.to_vec();
     let mut n = 0usize;
     for (i, v) in out.iter_mut().enumerate() {
@@ -498,6 +556,19 @@ fn capped(y: &[f64], start: i32) -> (Vec<f64>, usize) {
         }
     }
     (out, n)
+}
+
+fn extreme_indices(fs: &[f64]) -> (usize, usize) {
+    let (mut best, mut slow) = (0usize, 0usize);
+    for (k, &f) in fs.iter().enumerate() {
+        if f > fs[best] {
+            best = k;
+        }
+        if f < fs[slow] {
+            slow = k;
+        }
+    }
+    (best, slow)
 }
 
 const WEEKDAY_LABELS: [&str; 7] = [
@@ -512,8 +583,7 @@ const WEEKDAY_LABELS: [&str; 7] = [
 
 fn weekday_factors(y: &[f64], start: i32) -> Vec<f64> {
     let skip = y.len() % 7;
-    let mut s = [0.0; 7];
-    let mut cnt = [0.0; 7];
+    let (mut s, mut cnt) = ([0.0; 7], [0.0; 7]);
     for (i, &yi) in y.iter().enumerate().skip(skip) {
         let w = weekday_of(start + i as i32);
         s[w] += yi;
@@ -528,11 +598,7 @@ fn weekday_factors(y: &[f64], start: i32) -> Vec<f64> {
         avg += out[w] / 7.0;
     }
     for o in &mut out {
-        *o = if avg <= 0.0 {
-            1.0
-        } else {
-            clamp(*o / avg, 0.05, 5.0)
-        };
+        *o = if avg <= 0.0 { 1.0 } else { clamp(*o / avg, 0.05, 5.0) };
     }
     out
 }
@@ -542,8 +608,7 @@ fn weekday_pattern(s: &Series<'_>) -> Pattern {
         id: "weekday".into(),
         kind: "weekday".into(),
         title: "Days of the week".into(),
-        labels: WEEKDAY_LABELS.iter().map(|x| x.to_string()).collect(),
-        uses: Vec::new(),
+        labels: WEEKDAY_LABELS.iter().map(|x| (*x).to_string()).collect(),
         slot: SlotFn::Weekday,
         ..Default::default()
     };
@@ -563,20 +628,11 @@ fn weekday_pattern(s: &Series<'_>) -> Pattern {
         return p;
     }
     p.factors = weekday_factors(&s.y[..train], s.start);
-    let no_base: Option<&fn(i32) -> f64> = None;
-    let check = s.check(train, n, no_base, &|d| p.factor(d));
+    let check = s.check(train, n, None, &p);
     judge(&mut p, check, 14);
     p.factors = weekday_factors(s.y, s.start);
     p.support = n;
-    let (mut best, mut slow) = (0usize, 0usize);
-    for (w, &f) in p.factors.iter().enumerate() {
-        if f > p.factors[best] {
-            best = w;
-        }
-        if f < p.factors[slow] {
-            slow = w;
-        }
-    }
+    let (best, slow) = extreme_indices(&p.factors);
     p.detail = format!(
         "{} sells most ({:+.0}% on an average day), {} least ({:+.0}%). The forecast models follow this rhythm themselves.",
         WEEKDAY_LABELS[best],
@@ -590,18 +646,13 @@ fn weekday_pattern(s: &Series<'_>) -> Pattern {
 const MONTHDAY_LABELS: [&str; 4] = ["1st–5th", "6th–15th", "16th–25th", "26th–end"];
 const MONTHDAY_WEIGHTS: [f64; 4] = [5.0 / 30.44, 10.0 / 30.44, 10.0 / 30.44, 5.44 / 30.44];
 
-fn monthday_factors<F: Fn(i32) -> f64>(s: &Series<'_>, upto: usize, base: Option<&F>) -> Vec<f64> {
-    let mut sums = [0.0; 4];
-    let mut cnt = [0.0; 4];
+fn monthday_factors(s: &Series<'_>, upto: usize, base: Option<&Pattern>) -> Vec<f64> {
+    let (mut sums, mut cnt) = ([0.0; 4], [0.0; 4]);
     for i in 0..upto {
-        let mut v = s.y[i];
-        if let Some(bf) = base {
-            let b = bf(s.start + i as i32);
-            if b > 1e-6 {
-                v /= b;
-            }
-        }
-        let k = monthday_slot(s.start + i as i32);
+        let day = s.start + i as i32;
+        let b = base.map_or(1.0, |p| p.factor(day));
+        let v = if b > 1e-6 { s.y[i] / b } else { s.y[i] };
+        let k = monthday_slot(day);
         sums[k] += v;
         cnt[k] += 1.0;
     }
@@ -614,21 +665,17 @@ fn monthday_factors<F: Fn(i32) -> f64>(s: &Series<'_>, upto: usize, base: Option
         avg += out[k] * MONTHDAY_WEIGHTS[k];
     }
     for o in &mut out {
-        *o = if avg <= 0.0 {
-            1.0
-        } else {
-            clamp(*o / avg, 0.2, 5.0)
-        };
+        *o = if avg <= 0.0 { 1.0 } else { clamp(*o / avg, 0.2, 5.0) };
     }
     out
 }
 
-fn monthday_pattern<F: Fn(i32) -> f64>(s: &Series<'_>, base: Option<&F>) -> Pattern {
+fn monthday_pattern(s: &Series<'_>, base: Option<&Pattern>) -> Pattern {
     let mut p = Pattern {
         id: "monthday".into(),
         kind: "monthday".into(),
         title: "Weeks of the month".into(),
-        labels: MONTHDAY_LABELS.iter().map(|x| x.to_string()).collect(),
+        labels: MONTHDAY_LABELS.iter().map(|x| (*x).to_string()).collect(),
         uses: vec!["forecast".into(), "demand".into()],
         slot: SlotFn::Monthday,
         ..Default::default()
@@ -649,19 +696,11 @@ fn monthday_pattern<F: Fn(i32) -> f64>(s: &Series<'_>, base: Option<&F>) -> Patt
         return p;
     }
     p.factors = monthday_factors(s, train, base);
-    let check = s.check(train, n, base, &|d| p.factor(d));
+    let check = s.check(train, n, base, &p);
     judge(&mut p, check, 20);
     p.factors = monthday_factors(s, n, base);
     p.support = n;
-    let (mut best, mut slow) = (0usize, 0usize);
-    for (k, &f) in p.factors.iter().enumerate() {
-        if f > p.factors[best] {
-            best = k;
-        }
-        if f < p.factors[slow] {
-            slow = k;
-        }
-    }
+    let (best, slow) = extreme_indices(&p.factors);
     p.detail = format!(
         "The {} sell most ({:+.0}% on an average day), the {} least ({:+.0}%).",
         MONTHDAY_LABELS[best],
@@ -673,65 +712,36 @@ fn monthday_pattern<F: Fn(i32) -> f64>(s: &Series<'_>, base: Option<&F>) -> Patt
 }
 
 const MONTH_LABELS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
 ];
 const DAYS_IN_MONTH: [f64; 12] = [
     31.0, 28.0, 31.0, 30.0, 31.0, 30.0, 31.0, 31.0, 30.0, 31.0, 30.0, 31.0,
 ];
 
-fn yearly_factors<F: Fn(i32) -> f64>(
-    s: &Series<'_>,
-    upto: usize,
-    base: Option<&F>,
-) -> (Vec<f64>, bool) {
-    let mut y = vec![0.0; upto];
-    for (i, yi) in y.iter_mut().enumerate() {
-        let mut v = s.y[i];
-        if let Some(bf) = base {
-            let b = bf(s.start + i as i32);
-            if b > 1e-6 {
-                v /= b;
-            }
-        }
-        *yi = v;
-    }
+fn yearly_factors(s: &Series<'_>, upto: usize, base: Option<&Pattern>) -> (Vec<f64>, bool) {
+    let y: Vec<f64> = (0..upto)
+        .map(|i| {
+            let b = base.map_or(1.0, |p| p.factor(s.start + i as i32));
+            if b > 1e-6 { s.y[i] / b } else { s.y[i] }
+        })
+        .collect();
     let n = upto as f64;
-    let mx = (n - 1.0) / 2.0;
-    let my = mean(&y);
-    let mut num = 0.0;
-    let mut den = 0.0;
+    let mx = (n - 1.0) * 0.5;
+    let my = crate::algorithms::quant::base::mean(&y);
+    let (mut num, mut den) = (0.0, 0.0);
     for (i, &v) in y.iter().enumerate() {
         let di = i as f64 - mx;
         num += di * (v - my);
         den += di * di;
     }
     let slope = if den > 0.0 { num / den } else { 0.0 };
-    let trend = |i: usize| -> f64 {
-        let t = my + slope * (i as f64 - mx);
-        if t < 0.05 * my {
-            my
-        } else {
-            t
-        }
-    };
-    let mut sums = [0.0; 12];
-    let mut refs = [0.0; 12];
-    let mut cnt = [0.0f64; 12];
+    let (mut sums, mut refs, mut cnt) = ([0.0; 12], [0.0; 12], [0.0f64; 12]);
     for (i, &v) in y.iter().enumerate() {
         let m = month_of(s.start + i as i32);
+        let t = my + slope * (i as f64 - mx);
         sums[m] += v;
-        refs[m] += trend(i);
+        refs[m] += if t < 0.05 * my { my } else { t };
         cnt[m] += 1.0;
     }
     let mut out = vec![1.0; 12];
@@ -746,10 +756,11 @@ fn yearly_factors<F: Fn(i32) -> f64>(
             out[m] = 1.0 + (raw - 1.0) * (cnt[m] / 60.0).min(1.0);
         }
     }
-    let mut avg = 0.0;
-    for (m, &f) in out.iter().enumerate() {
-        avg += f * DAYS_IN_MONTH[m] / 365.0;
-    }
+    let avg: f64 = out
+        .iter()
+        .enumerate()
+        .map(|(m, &f)| f * DAYS_IN_MONTH[m] / 365.0)
+        .sum();
     if avg > 0.0 {
         for o in &mut out {
             *o /= avg;
@@ -758,12 +769,12 @@ fn yearly_factors<F: Fn(i32) -> f64>(
     (out, ok)
 }
 
-fn yearly_pattern<F: Fn(i32) -> f64>(s: &Series<'_>, base: Option<&F>) -> Pattern {
+fn yearly_pattern(s: &Series<'_>, base: Option<&Pattern>) -> Pattern {
     let mut p = Pattern {
         id: "yearly".into(),
         kind: "yearly".into(),
         title: "Months of the year".into(),
-        labels: MONTH_LABELS.iter().map(|x| x.to_string()).collect(),
+        labels: MONTH_LABELS.iter().map(|x| (*x).to_string()).collect(),
         uses: vec!["forecast".into(), "demand".into()],
         slot: SlotFn::Yearly,
         ..Default::default()
@@ -790,22 +801,14 @@ fn yearly_pattern<F: Fn(i32) -> f64>(s: &Series<'_>, base: Option<&F>) -> Patter
         return p;
     }
     p.factors = f;
-    let check = s.check(train, n, base, &|d| p.factor(d));
+    let check = s.check(train, n, base, &p);
     judge(&mut p, check, 10);
     let (all, full) = yearly_factors(s, n, base);
     if full {
         p.factors = all;
     }
     p.support = n;
-    let (mut best, mut slow) = (0usize, 0usize);
-    for (m, &v) in p.factors.iter().enumerate() {
-        if v > p.factors[best] {
-            best = m;
-        }
-        if v < p.factors[slow] {
-            slow = m;
-        }
-    }
+    let (best, slow) = extreme_indices(&p.factors);
     p.detail = format!(
         "{} sells most ({:.1}× an ordinary month's day, growth taken out), {} least ({:.1}×).",
         MONTH_LABELS[best], p.factors[best], MONTH_LABELS[slow], p.factors[slow]
@@ -814,30 +817,23 @@ fn yearly_pattern<F: Fn(i32) -> f64>(s: &Series<'_>, base: Option<&F>) -> Patter
 }
 
 fn offset_label(o: i32) -> String {
-    if o == 0 {
-        "The day".into()
-    } else if o == -1 {
-        "Day before".into()
-    } else if o == 1 {
-        "Day after".into()
-    } else if o < 0 {
-        format!("{} days before", -o)
-    } else {
-        format!("Day {}", o + 1)
+    match o {
+        0 => "The day".into(),
+        -1 => "Day before".into(),
+        1 => "Day after".into(),
+        ..0 => format!("{} days before", -o),
+        _ => format!("Day {}", o + 1),
     }
 }
 
-fn festivals_pattern<F: Fn(i32) -> f64>(s: &Series<'_>, base: Option<&F>) -> Vec<Pattern> {
+fn festivals_pattern(s: &Series<'_>, base: Option<&Pattern>) -> Vec<Pattern> {
     let mut out = Vec::new();
     let end = s.start + s.y.len() as i32;
     for (fi, f) in FESTIVALS.iter().enumerate() {
         let mut seen = Vec::new();
         let mut years = Vec::new();
         let mut next = String::new();
-        for &ds in f.dates {
-            let Some(d) = day_number(ds) else {
-                continue;
-            };
+        for (&ds, &d) in f.dates.iter().zip(&f.days) {
             if d + f.to >= end {
                 if next.is_empty() {
                     next = ds.to_string();
@@ -845,11 +841,7 @@ fn festivals_pattern<F: Fn(i32) -> f64>(s: &Series<'_>, base: Option<&F>) -> Vec
                 continue;
             }
             let i = d - s.start;
-            if i + f.from < LEVEL_DAYS as i32 {
-                continue;
-            }
-            let idx_from = (i + f.from) as usize;
-            if s.level(idx_from) <= 0.0 {
+            if i + f.from < LEVEL_DAYS as i32 || s.level((i + f.from) as usize) <= 0.0 {
                 continue;
             }
             seen.push(i);
@@ -871,26 +863,19 @@ fn festivals_pattern<F: Fn(i32) -> f64>(s: &Series<'_>, base: Option<&F>) -> Vec
             ..Default::default()
         };
 
-        let ratio = |i: i32, o: i32| -> f64 {
-            let idx_from = (i + f.from) as usize;
-            let idx_o = (i + o) as usize;
-            let l = s.level(idx_from) * s.rel(base, idx_o);
-            if l <= 0.0 {
-                1.0
-            } else {
-                s.y[idx_o] / l
-            }
-        };
         let factors = |list: &[i32]| -> Vec<f64> {
-            let mut fs = vec![0.0; width];
-            for o in f.from..=f.to {
-                let mut r = 0.0;
-                for &i in list {
-                    r += ratio(i, o);
-                }
-                fs[(o - f.from) as usize] = clamp(r / list.len() as f64, 0.2, 10.0);
-            }
-            fs
+            (f.from..=f.to)
+                .map(|o| {
+                    let r: f64 = list
+                        .iter()
+                        .map(|&i| {
+                            let l = s.level((i + f.from) as usize) * s.rel(base, (i + o) as usize);
+                            if l <= 0.0 { 1.0 } else { s.y[(i + o) as usize] / l }
+                        })
+                        .sum();
+                    clamp(r / list.len() as f64, 0.2, 10.0)
+                })
+                .collect()
         };
 
         if seen.len() < 2 {
@@ -904,8 +889,7 @@ fn festivals_pattern<F: Fn(i32) -> f64>(s: &Series<'_>, base: Option<&F>) -> Vec
         } else {
             p.factors = factors(&seen[..seen.len() - 1]);
             let last = seen[seen.len() - 1];
-            let mut e0 = 0.0;
-            let mut e1 = 0.0;
+            let (mut e0, mut e1) = (0.0, 0.0);
             let l = s.level((last + f.from) as usize);
             for o in f.from..=f.to {
                 let idx_o = (last + o) as usize;
@@ -931,19 +915,13 @@ fn festivals_pattern<F: Fn(i32) -> f64>(s: &Series<'_>, base: Option<&F>) -> Vec
             p.factors = factors(&seen);
             p.support = seen.len();
         }
-        let mut peak = 0usize;
-        for (k, &v) in p.factors.iter().enumerate() {
-            if v > p.factors[peak] {
-                peak = k;
-            }
-        }
-        let suffix = if seen.len() == 1 { "" } else { "s" };
+        let (peak, _) = extreme_indices(&p.factors);
         p.detail = format!(
             "Sales were {:.1}× an ordinary day at the most ({}), seen {} time{}: {}.",
             p.factors[peak],
             labels[peak].to_ascii_lowercase(),
             seen.len(),
-            suffix,
+            if seen.len() == 1 { "" } else { "s" },
             years.join(", ")
         );
         out.push(p);
@@ -959,39 +937,19 @@ pub fn find_patterns(y: &[f64], start: i32) -> Vec<Pattern> {
     let s = Series::new(&clean, start);
     let mut wk = weekday_pattern(&s);
     wk.capped = held;
-    let base_fn: Option<Box<dyn Fn(i32) -> f64>> = if wk.status == STATUS_ACTIVE {
-        let wk_clone = wk.clone();
-        Some(Box::new(move |d| wk_clone.factor(d)))
-    } else {
-        None
-    };
-    let base_ref = base_fn.as_deref();
+    let base_ref = (wk.status == STATUS_ACTIVE).then_some(&wk);
 
-    let mut md = if let Some(ref b) = base_ref {
-        monthday_pattern(&s, Some(b))
-    } else {
-        let no_b: Option<&fn(i32) -> f64> = None;
-        monthday_pattern(&s, no_b)
-    };
+    let mut md = monthday_pattern(&s, base_ref);
     md.capped = held;
-
-    let mut yr = if let Some(ref b) = base_ref {
-        yearly_pattern(&s, Some(b))
-    } else {
-        let no_b: Option<&fn(i32) -> f64> = None;
-        yearly_pattern(&s, no_b)
-    };
+    let mut yr = yearly_pattern(&s, base_ref);
     yr.capped = held;
-
     let raw_s = Series::new(y, start);
-    let mut fests = if let Some(ref b) = base_ref {
-        festivals_pattern(&raw_s, Some(b))
-    } else {
-        let no_b: Option<&fn(i32) -> f64> = None;
-        festivals_pattern(&raw_s, no_b)
-    };
+    let mut fests = festivals_pattern(&raw_s, base_ref);
 
-    let mut out = vec![wk, md, yr];
+    let mut out = Vec::with_capacity(3 + fests.len());
+    out.push(wk);
+    out.push(md);
+    out.push(yr);
     out.append(&mut fests);
     for p in &mut out {
         p.strength = strength(&p.factors);
@@ -1054,98 +1012,91 @@ pub async fn pattern_book(
     found: &HashMap<String, Vec<Pattern>>,
 ) -> HashMap<String, Vec<StoredPattern>> {
     let mut out: HashMap<String, Vec<StoredPattern>> = HashMap::with_capacity(found.len());
-    for (series, list) in found {
-        let rows = list
-            .iter()
-            .cloned()
-            .map(|p| StoredPattern {
-                pattern: p,
-                history: PatternHistory::default(),
-            })
-            .collect();
-        out.insert(series.clone(), rows);
-    }
-
     let m_bson = metal_to_bson(metal);
     let now = BsonDateTime::from_millis(Utc::now().timestamp_millis());
     let mut latest = Vec::new();
     let mut checks = Vec::new();
 
     for (series, list) in found {
+        let mut rows = Vec::with_capacity(list.len());
         for p in list {
+            rows.push(StoredPattern {
+                pattern: p.clone(),
+                history: PatternHistory::default(),
+            });
             let pid = stat_pred_id(&["pattern", tid, metal, series, &p.id]);
-            let p_doc = doc! {
-                "tid": tid,
-                "c": m_bson,
-                "series": series,
-                "pid": &p.id,
-                "day": today,
-                "p": pattern_to_bson(p),
-                "u_at": Bson::DateTime(now),
-            };
-            latest.push((pid, p_doc, today.to_string()));
+            latest.push((
+                pid,
+                doc! {
+                    "tid": tid,
+                    "c": m_bson,
+                    "series": series,
+                    "pid": &p.id,
+                    "day": today,
+                    "p": pattern_to_bson(p),
+                    "u_at": Bson::DateTime(now),
+                },
+                today.to_string(),
+            ));
 
-            let gain = p
-                .check
-                .as_ref()
-                .map(|c| round_to(c.gain, 4))
-                .unwrap_or(0.0);
+            let gain = p.check.as_ref().map_or(0.0, |c| round_to(c.gain, 4));
             let cid = stat_pred_id(&["pattern-check", tid, metal, series, &p.id, today]);
-            let c_doc = doc! {
-                "_id": &cid,
-                "tid": tid,
-                "c": m_bson,
-                "series": series,
-                "pid": &p.id,
-                "day": today,
-                "status": &p.status,
-                "gain": gain,
-            };
-            checks.push((cid, c_doc));
+            checks.push((
+                cid.clone(),
+                doc! {
+                    "_id": &cid,
+                    "tid": tid,
+                    "c": m_bson,
+                    "series": series,
+                    "pid": &p.id,
+                    "day": today,
+                    "status": &p.status,
+                    "gain": gain,
+                },
+            ));
         }
+        out.insert(series.clone(), rows);
     }
 
     if !latest.is_empty() {
-        if let Err(e) = db.upsert_pattern_docs_batch(latest).await {
+        let (r1, r2) = tokio::join!(
+            db.upsert_pattern_docs_batch(latest),
+            db.upsert_pattern_checks_batch(checks),
+        );
+        if let Err(e) = r1 {
             tracing::warn!("storing patterns failed: {e:#}");
         }
-        if let Err(e) = db.upsert_pattern_checks_batch(checks).await {
+        if let Err(e) = r2 {
             tracing::warn!("storing pattern checks failed: {e:#}");
-        }
-    }
-
-    let mut since: HashMap<String, String> = HashMap::new();
-    if let Ok(docs) = db.find_patterns(tid, m_bson).await {
-        for d in docs {
-            let s = d.get_str("series").unwrap_or_default();
-            let pid = d.get_str("pid").unwrap_or_default();
-            let first = d.get_str("first").unwrap_or_default().to_string();
-            since.insert(format!("{s}|{pid}"), first);
         }
     }
 
     let from_n = day_number(today).unwrap_or(0);
     let after_day = day_string(from_n - 90);
-    let mut hist: HashMap<String, PatternHistory> = HashMap::new();
-    if let Ok(docs) = db.find_pattern_checks(tid, m_bson, &after_day).await {
-        for d in docs {
-            let s = d.get_str("series").unwrap_or_default();
-            let pid = d.get_str("pid").unwrap_or_default();
-            let key = format!("{s}|{pid}");
-            let h = hist.entry(key).or_default();
+    let (pats_res, checks_res) = tokio::join!(
+        db.find_patterns(tid, m_bson),
+        db.find_pattern_checks(tid, m_bson, &after_day),
+    );
+
+    let mut since: FxHashMap<String, String> = FxHashMap::default();
+    if let Ok(rows) = pats_res {
+        for (s, pid, first) in rows {
+            since.insert(format!("{s}|{pid}"), first);
+        }
+    }
+
+    let mut hist: FxHashMap<String, PatternHistory> = FxHashMap::default();
+    if let Ok(rows) = checks_res {
+        for (s, pid, day, status, gain) in rows {
+            let h = hist.entry(format!("{s}|{pid}")).or_default();
             h.checks += 1;
-            let status = d.get_str("status").unwrap_or_default().to_string();
             match status.as_str() {
                 STATUS_ACTIVE => h.used += 1,
                 STATUS_FAILED => h.errors += 1,
                 STATUS_WEAK => h.weak += 1,
                 _ => {}
             }
-            h.recent.push(PatternDayCheck {
-                day: d.get_str("day").unwrap_or_default().to_string(),
-                status,
-                gain: doc_f64(&d, "gain"),
-            });
+            h.recent.push(PatternDayCheck { day, status, gain });
         }
     }
 
@@ -1155,8 +1106,8 @@ pub async fn pattern_book(
             if let Some(h) = hist.get(&key) {
                 let mut cloned = h.clone();
                 if cloned.recent.len() > 14 {
-                    let start_i = cloned.recent.len() - 14;
-                    cloned.recent = cloned.recent[start_i..].to_vec();
+                    let drop_n = cloned.recent.len() - 14;
+                    cloned.recent.drain(..drop_n);
                 }
                 row.history = cloned;
             }
@@ -1166,4 +1117,23 @@ pub async fn pattern_book(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_const_festival_days_match_date_strings() {
+        for f in &FESTIVALS {
+            for (d_str, &day_val) in f.dates.iter().zip(&f.days) {
+                assert_eq!(
+                    day_number(d_str),
+                    Some(day_val),
+                    "festival {} date {d_str} mismatch",
+                    f.id
+                );
+            }
+        }
+    }
 }

@@ -1,11 +1,11 @@
-use std::collections::HashMap;
-use std::f64::consts::LN_2;
+use std::f64::consts::{LN_2, PI};
 
+use rustc_hash::FxHashMap;
 use serde::Serialize;
 
 use super::base::{
-    cholesky, chol_solve, digamma, identity, inverse, mean, minimize, norm_cdf, quantile,
-    round_to, std_dev, sum, var, zeros,
+    flat_chol_solve_into, flat_cholesky_into, flat_inverse_into, digamma, mean, minimize,
+    norm_cdf, quantile, round_to, std_dev, sum, var,
 };
 use crate::algorithms::rng::Rng;
 
@@ -48,34 +48,15 @@ struct PayStats {
     open: Vec<(f64, f64)>,
 }
 
-fn pay_stats_of(obs: &[PayObs]) -> PayStats {
-    let mut open_map: HashMap<u64, f64> = HashMap::new();
-    let mut n = 0.0;
-    let mut s1 = 0.0;
-    let mut s2 = 0.0;
-    for o in obs {
-        let l = (o.days + 1.0).ln();
-        if o.open {
-            *open_map.entry(l.to_bits()).or_insert(0.0) += 1.0;
-        } else {
-            n += 1.0;
-            s1 += l;
-            s2 += l * l;
-        }
-    }
-    let open = open_map
-        .into_iter()
-        .map(|(k, v)| (f64::from_bits(k), v))
-        .collect();
-    PayStats { n, s1, s2, open }
-}
-
 fn pay_log_post(st: &PayStats, mu: f64, ls: f64) -> f64 {
     let s = ls.exp();
-    let mut lp = -0.5 * ((mu - 15.0f64.ln()) / 2.0).powi(2) - 0.5 * ls * ls;
-    lp += -st.n * ls - (st.s2 - 2.0 * mu * st.s1 + st.n * mu * mu) / (2.0 * s * s);
+    let inv_s = 1.0 / s;
+    let dmu = (mu - 15.0f64.ln()) * 0.5;
+    let mut lp = -0.5 * dmu * dmu - 0.5 * ls * ls
+        - st.n * ls
+        - (st.s2 - 2.0 * mu * st.s1 + st.n * mu * mu) / (2.0 * s * s);
     for &(l, c) in &st.open {
-        lp += c * (1.0 - norm_cdf((l - mu) / s)).max(1e-300).ln();
+        lp += c * (1.0 - norm_cdf((l - mu) * inv_s)).max(1e-300).ln();
     }
     lp
 }
@@ -86,15 +67,16 @@ fn r_hat(chains: &[Vec<[f64; 2]>]) -> f64 {
     let mut means = Vec::with_capacity(chains.len());
     let mut w = 0.0;
     for ch in chains {
-        let xs: Vec<f64> = ch.iter().map(|d| d[0]).collect();
-        means.push(mean(&xs));
-        w += var(&xs);
+        let mu = ch.iter().map(|d| d[0]).sum::<f64>() / n;
+        let ss: f64 = ch.iter().map(|d| (d[0] - mu) * (d[0] - mu)).sum();
+        means.push(mu);
+        w += ss / (n - 1.0).max(1.0);
     }
     w /= m;
-    let b = n * var(&means);
     if w == 0.0 {
         return 1.0;
     }
+    let b = n * var(&means);
     let vhat = (n - 1.0) / n * w + b / n;
     (vhat / w).sqrt()
 }
@@ -102,16 +84,43 @@ fn r_hat(chains: &[Vec<[f64; 2]>]) -> f64 {
 pub fn pay_times(obs: &[PayObs], seed: u64) -> PayFit {
     let mut f = PayFit::default();
     let mut logs = Vec::new();
+    let mut open_map: FxHashMap<u64, f64> = FxHashMap::default();
+    let mut due_map: FxHashMap<u64, f64> = FxHashMap::default();
+    let (mut n_paid, mut s1, mut s2) = (0.0, 0.0, 0.0);
     for o in obs {
+        let l = (o.days + 1.0).ln();
         if o.open {
             f.open += 1;
             f.open_due += o.due;
+            *open_map.entry(l.to_bits()).or_default() += 1.0;
+            if o.due > 0.0 {
+                *due_map.entry(o.days.to_bits()).or_default() += o.due;
+            }
         } else {
             f.paid += 1;
-            logs.push((o.days + 1.0).ln());
+            n_paid += 1.0;
+            s1 += l;
+            s2 += l * l;
+            logs.push(l);
         }
     }
-    let st = pay_stats_of(obs);
+    let st = PayStats {
+        n: n_paid,
+        s1,
+        s2,
+        open: open_map
+            .into_iter()
+            .map(|(k, v)| (f64::from_bits(k), v))
+            .collect(),
+    };
+    let open_due_groups: Vec<(f64, f64, f64)> = due_map
+        .into_iter()
+        .map(|(k, due)| {
+            let days = f64::from_bits(k);
+            ((days + 1.0).ln(), (days + 31.0).ln(), due)
+        })
+        .collect();
+
     const ITERS: usize = 12000;
     const BURN: usize = 4000;
     const CHAINS: usize = 2;
@@ -120,8 +129,7 @@ pub fn pay_times(obs: &[PayObs], seed: u64) -> PayFit {
     let mut draws: Vec<Vec<[f64; 2]>> = (0..CHAINS)
         .map(|_| Vec::with_capacity(ITERS - BURN))
         .collect();
-    let mut accepted = 0usize;
-    let mut total = 0usize;
+    let (mut accepted, mut total) = (0usize, 0usize);
 
     for ch in 0..CHAINS {
         let mut rng = Rng::new(seed.wrapping_add((ch as u64) * 7919));
@@ -141,8 +149,7 @@ pub fn pay_times(obs: &[PayObs], seed: u64) -> PayFit {
                 acc += 1;
             }
             if it < BURN && (it + 1) % 200 == 0 {
-                let rate = acc as f64 / 200.0;
-                let scale = (rate - 0.35).exp();
+                let scale = (acc as f64 / 200.0 - 0.35).exp();
                 step[0] *= scale;
                 step[1] *= scale;
                 acc = 0;
@@ -163,26 +170,27 @@ pub fn pay_times(obs: &[PayObs], seed: u64) -> PayFit {
 
     f.accept = round_to(accepted as f64 / total.saturating_sub(CHAINS).max(1) as f64, 3);
     f.r_hat = round_to(r_hat(&draws), 4);
-    let mut medians = Vec::new();
-    let mut within = Vec::new();
-    let mut collect = 0.0;
+    let ln31 = 31.0f64.ln();
+    let mut medians = Vec::with_capacity((ITERS - BURN) * CHAINS / 4 + 2);
+    let mut within = Vec::with_capacity(medians.capacity());
+    let (mut collect, mut sum_mu, mut sum_sig, mut cnt_all) = (0.0, 0.0, 0.0, 0usize);
     for ch in &draws {
-        for (i, d) in ch.iter().enumerate() {
+        for (i, &[mu, ls]) in ch.iter().enumerate() {
+            let s = ls.exp();
+            sum_mu += mu;
+            sum_sig += s;
+            cnt_all += 1;
             if i % 4 != 0 {
                 continue;
             }
-            let mu = d[0];
-            let s = d[1].exp();
+            let inv_s = 1.0 / s;
             medians.push(mu.exp() - 1.0);
-            within.push(norm_cdf((31.0f64.ln() - mu) / s));
-            for o in obs {
-                if !o.open || o.due <= 0.0 {
-                    continue;
-                }
-                let s_now = 1.0 - norm_cdf(((o.days + 1.0).ln() - mu) / s);
-                let s_later = 1.0 - norm_cdf(((o.days + 31.0).ln() - mu) / s);
+            within.push(norm_cdf((ln31 - mu) * inv_s));
+            for &(l1, l31, due) in &open_due_groups {
+                let s_now = 1.0 - norm_cdf((l1 - mu) * inv_s);
                 if s_now > 1e-12 {
-                    collect += o.due * (s_now - s_later) / s_now;
+                    let s_later = 1.0 - norm_cdf((l31 - mu) * inv_s);
+                    collect += due * (s_now - s_later) / s_now;
                 }
             }
         }
@@ -194,18 +202,10 @@ pub fn pay_times(obs: &[PayObs], seed: u64) -> PayFit {
     f.within30 = round_to(mean(&within), 3);
     f.within30_lo = round_to(quantile(&within, 0.05), 3);
     f.within30_hi = round_to(quantile(&within, 0.95), 3);
-    f.collect30 = round_to(collect / (f.samples.max(1) as f64), 0);
-
-    let mut mus = Vec::new();
-    let mut sigs = Vec::new();
-    for ch in &draws {
-        for d in ch {
-            mus.push(d[0]);
-            sigs.push(d[1].exp());
-        }
-    }
-    f.posterior_m = round_to(mean(&mus), 4);
-    f.posterior_s = round_to(mean(&sigs), 4);
+    f.collect30 = round_to(collect / f.samples.max(1) as f64, 0);
+    let inv_all = if cnt_all > 0 { 1.0 / cnt_all as f64 } else { 0.0 };
+    f.posterior_m = round_to(sum_mu * inv_all, 4);
+    f.posterior_s = round_to(sum_sig * inv_all, 4);
     f
 }
 
@@ -251,8 +251,7 @@ fn poisson_draw(rng: &mut Rng, lam: f64) -> f64 {
         return (lam + lam.sqrt() * rng.norm_float64()).round().max(0.0);
     }
     let l = (-lam).exp();
-    let mut k = 0.0;
-    let mut p = 1.0;
+    let (mut k, mut p) = (0.0, 1.0);
     loop {
         p *= rng.float64();
         if p <= l {
@@ -269,23 +268,18 @@ pub fn gamma_poisson(counts: &[f64], weekdays: &[usize], tomorrow: usize, seed: 
     let mut f = RateFit {
         days: counts.len(),
         events,
+        rate: round_to((A0 + events) / (B0 + counts.len() as f64), 3),
         ..Default::default()
     };
-    let a = A0 + events;
-    let b = B0 + counts.len() as f64;
-    f.rate = a / b;
+    let (a, b) = (A0 + events, B0 + counts.len() as f64);
     let mut rng = Rng::new(seed);
-    let mut draws = Vec::with_capacity(4000);
-    for _ in 0..4000 {
-        draws.push(gamma_draw(&mut rng, a, b));
-    }
-    f.low = quantile(&draws, 0.05);
-    f.high = quantile(&draws, 0.95);
+    let draws: Vec<f64> = (0..4000).map(|_| gamma_draw(&mut rng, a, b)).collect();
+    f.low = round_to(quantile(&draws, 0.05), 3);
+    f.high = round_to(quantile(&draws, 0.95), 3);
 
-    let mut wa = [A0; 7];
-    let mut wb = [B0; 7];
-    for (i, &c) in counts.iter().enumerate() {
-        let wd = weekdays[i] % 7;
+    let (mut wa, mut wb) = ([A0; 7], [B0; 7]);
+    for (&c, &wd_raw) in counts.iter().zip(weekdays) {
+        let wd = wd_raw % 7;
         wa[wd] += c;
         wb[wd] += 1.0;
     }
@@ -302,9 +296,7 @@ pub fn gamma_poisson(counts: &[f64], weekdays: &[usize], tomorrow: usize, seed: 
     let mut week = Vec::with_capacity(2000);
     let mut wins = 0usize;
     for _ in 0..2000 {
-        let mut top = -1.0;
-        let mut top_day = 0usize;
-        let mut w_tot = 0.0;
+        let (mut top, mut top_day, mut w_tot) = (-1.0, 0usize, 0.0);
         for d in 0..7 {
             let lam = gamma_draw(&mut rng, wa[d], wb[d]);
             w_tot += poisson_draw(&mut rng, lam);
@@ -314,17 +306,12 @@ pub fn gamma_poisson(counts: &[f64], weekdays: &[usize], tomorrow: usize, seed: 
             }
         }
         week.push(w_tot);
-        if top_day == f.busiest {
-            wins += 1;
-        }
+        wins += usize::from(top_day == f.busiest);
     }
     f.week = round_to(mean(&week), 2);
     f.week_low = quantile(&week, 0.05);
     f.week_high = quantile(&week, 0.95);
     f.busiest_p = round_to(wins as f64 / 2000.0, 3);
-    f.rate = round_to(f.rate, 3);
-    f.low = round_to(f.low, 3);
-    f.high = round_to(f.high, 3);
     f
 }
 
@@ -348,23 +335,24 @@ pub struct VbFit {
     pub labels: Vec<i32>,
 }
 
-fn det(a: &[Vec<f64>]) -> f64 {
-    let Some(l) = cholesky(a) else {
+fn flat_det(a: &[f64], d: usize, l: &mut [f64]) -> f64 {
+    if !flat_cholesky_into(a, d, l) {
         return 0.0;
-    };
+    }
     let mut p = 1.0;
-    for (i, row) in l.iter().enumerate() {
-        p *= row[i] * row[i];
+    for i in 0..d {
+        let d_ii = l[i * d + i];
+        p *= d_ii * d_ii;
     }
     p
 }
 
-fn quad(a: &[Vec<f64>], v: &[f64]) -> f64 {
+fn flat_quad(a: &[f64], v: &[f64], d: usize) -> f64 {
     let mut s = 0.0;
-    for i in 0..v.len() {
-        for j in 0..v.len() {
-            s += v[i] * a[i][j] * v[j];
-        }
+    for i in 0..d {
+        let vi = v[i];
+        let row = &a[i * d..(i + 1) * d];
+        s += vi * row.iter().zip(v).map(|(&aij, &vj)| aij * vj).sum::<f64>();
     }
     s
 }
@@ -373,39 +361,57 @@ pub fn vbgmm(points: &[Vec<f64>], k: usize, seed: u64) -> VbFit {
     if points.is_empty() || points[0].is_empty() || k == 0 {
         return VbFit::default();
     }
-    let n = points.len();
-    let d = points[0].len();
+    let (n, d) = (points.len(), points[0].len());
     let mut mean_col = vec![0.0; d];
     let mut sd_col = vec![0.0; d];
-    for j in 0..d {
-        let col: Vec<f64> = points.iter().map(|p| p[j]).collect();
-        mean_col[j] = mean(&col);
-        sd_col[j] = std_dev(&col).max(1e-9);
-    }
-    let mut x = zeros(n, d);
-    for i in 0..n {
+    for p in points {
         for j in 0..d {
-            x[i][j] = (points[i][j] - mean_col[j]) / sd_col[j];
+            mean_col[j] += p[j];
+        }
+    }
+    for j in 0..d {
+        mean_col[j] /= n as f64;
+    }
+    for p in points {
+        for j in 0..d {
+            let diff = p[j] - mean_col[j];
+            sd_col[j] += diff * diff;
+        }
+    }
+    let denom_sd = (n.saturating_sub(1)).max(1) as f64;
+    for j in 0..d {
+        sd_col[j] = if n < 2 {
+            1e-9
+        } else {
+            (sd_col[j] / denom_sd).sqrt().max(1e-9)
+        };
+    }
+
+    let mut x = vec![0.0; n * d];
+    for (i, p) in points.iter().enumerate() {
+        for j in 0..d {
+            x[i * d + j] = (p[j] - mean_col[j]) / sd_col[j];
         }
     }
     const ALPHA0: f64 = 1e-3;
     const BETA0: f64 = 1.0;
     let nu0 = d as f64;
-    let w0_inv = identity(d);
 
     let mut rng = Rng::new(seed);
-    let mut r = zeros(n, k);
-    let mut centres = vec![x[rng.intn(n)].clone()];
-    while centres.len() < k {
-        let mut dist = vec![0.0; n];
+    let mut r = vec![0.0; n * k];
+    let mut centres = Vec::with_capacity(k * d);
+    let first = rng.intn(n);
+    centres.extend_from_slice(&x[first * d..(first + 1) * d]);
+    let mut dist = vec![0.0; n];
+    for nc in 1..k {
         let mut tot = 0.0;
         for i in 0..n {
+            let xi = &x[i * d..(i + 1) * d];
             let mut best = f64::INFINITY;
-            for c in &centres {
-                let s: f64 = (0..d).map(|j| (x[i][j] - c[j]).powi(2)).sum();
-                if s < best {
-                    best = s;
-                }
+            for c in 0..nc {
+                let ce = &centres[c * d..(c + 1) * d];
+                let s: f64 = xi.iter().zip(ce).map(|(&a, &b)| (a - b) * (a - b)).sum();
+                best = best.min(s);
             }
             dist[i] = best;
             tot += best;
@@ -420,104 +426,132 @@ pub fn vbgmm(points: &[Vec<f64>], k: usize, seed: u64) -> VbFit {
                 break;
             }
         }
-        centres.push(x[pick].clone());
+        centres.extend_from_slice(&x[pick * d..(pick + 1) * d]);
     }
     for i in 0..n {
-        let mut best = f64::INFINITY;
-        let mut arg = 0usize;
-        for (c, ce) in centres.iter().enumerate() {
-            let s: f64 = (0..d).map(|j| (x[i][j] - ce[j]).powi(2)).sum();
+        let xi = &x[i * d..(i + 1) * d];
+        let (mut best, mut arg) = (f64::INFINITY, 0usize);
+        for c in 0..k {
+            let ce = &centres[c * d..(c + 1) * d];
+            let s: f64 = xi.iter().zip(ce).map(|(&a, &b)| (a - b) * (a - b)).sum();
             if s < best {
                 best = s;
                 arg = c;
             }
         }
-        r[i][arg] = 1.0;
+        r[i * k + arg] = 1.0;
     }
 
+    let dd = d * d;
     let mut alpha = vec![0.0; k];
     let mut beta = vec![0.0; k];
     let mut nu = vec![0.0; k];
-    let mut m = zeros(k, d);
-    let mut w = vec![identity(d); k];
+    let mut m = vec![0.0; k * d];
+    let mut w = vec![0.0; k * dd];
+    for c in 0..k {
+        for j in 0..d {
+            w[c * dd + j * d + j] = 1.0;
+        }
+    }
     let mut fit = VbFit {
         start: k,
         ..Default::default()
     };
     let mut prev_bound = f64::NEG_INFINITY;
 
+    let (mut xbar, mut s_mat, mut w_inv) = (vec![0.0; d], vec![0.0; dd], vec![0.0; dd]);
+    let (mut aug, mut chol_buf) = (vec![0.0; 2 * dd], vec![0.0; dd]);
+    let (mut log_pi, mut log_lam) = (vec![0.0; k], vec![0.0; k]);
+    let (mut lr, mut diff) = (vec![0.0; k], vec![0.0; d]);
+
     for it in 0..300 {
         fit.iter = it + 1;
         for c in 0..k {
             let mut nk = 0.0;
-            let mut xbar = vec![0.0; d];
+            xbar.fill(0.0);
             for i in 0..n {
-                nk += r[i][c];
+                let ric = r[i * k + c];
+                nk += ric;
+                let xi = &x[i * d..(i + 1) * d];
                 for j in 0..d {
-                    xbar[j] += r[i][c] * x[i][j];
+                    xbar[j] += ric * xi[j];
                 }
             }
-            let nk_safe = nk.max(1e-10);
+            let inv_nk = 1.0 / nk.max(1e-10);
             for xbj in &mut xbar {
-                *xbj /= nk_safe;
+                *xbj *= inv_nk;
             }
-            let mut s_mat = zeros(d, d);
+            s_mat.fill(0.0);
             for i in 0..n {
+                let ric = r[i * k + c];
+                let xi = &x[i * d..(i + 1) * d];
                 for a in 0..d {
+                    let da = ric * (xi[a] - xbar[a]);
                     for b in 0..d {
-                        s_mat[a][b] += r[i][c] * (x[i][a] - xbar[a]) * (x[i][b] - xbar[b]);
+                        s_mat[a * d + b] += da * (xi[b] - xbar[b]);
                     }
                 }
             }
             alpha[c] = ALPHA0 + nk;
             beta[c] = BETA0 + nk;
             nu[c] = nu0 + nk;
+            let mc = &mut m[c * d..(c + 1) * d];
             for j in 0..d {
-                m[c][j] = (nk * xbar[j]) / beta[c];
+                mc[j] = (nk * xbar[j]) / beta[c];
             }
-            let mut w_inv = zeros(d, d);
+            let coef = BETA0 * nk / (BETA0 + nk);
+            w_inv.copy_from_slice(&s_mat);
             for a in 0..d {
+                w_inv[a * d + a] += 1.0;
                 for b in 0..d {
-                    w_inv[a][b] = w0_inv[a][b]
-                        + s_mat[a][b]
-                        + BETA0 * nk / (BETA0 + nk) * xbar[a] * xbar[b];
+                    w_inv[a * d + b] += coef * xbar[a] * xbar[b];
                 }
             }
-            w[c] = inverse(&w_inv).unwrap_or_else(|| identity(d));
+            let wc = &mut w[c * dd..(c + 1) * dd];
+            if !flat_inverse_into(&w_inv, d, wc, &mut aug) {
+                wc.fill(0.0);
+                for j in 0..d {
+                    wc[j * d + j] = 1.0;
+                }
+            }
         }
 
-        let a_sum: f64 = alpha.iter().sum();
-        let mut log_pi = vec![0.0; k];
-        let mut log_lam = vec![0.0; k];
+        let dig_asum = digamma(alpha.iter().sum());
         for c in 0..k {
-            log_pi[c] = digamma(alpha[c]) - digamma(a_sum);
+            log_pi[c] = digamma(alpha[c]) - dig_asum;
             let mut l = d as f64 * LN_2;
             for j in 1..=d {
-                l += digamma((nu[c] + 1.0 - j as f64) / 2.0);
+                l += digamma((nu[c] + 1.0 - j as f64) * 0.5);
             }
-            l += det(&w[c]).max(1e-300).ln();
+            l += flat_det(&w[c * dd..(c + 1) * dd], d, &mut chol_buf)
+                .max(1e-300)
+                .ln();
             log_lam[c] = l;
         }
 
         let mut bound = 0.0;
         for i in 0..n {
-            let mut lr = vec![0.0; k];
+            let xi = &x[i * d..(i + 1) * d];
             let mut mx = f64::NEG_INFINITY;
             for c in 0..k {
-                let diff: Vec<f64> = (0..d).map(|j| x[i][j] - m[c][j]).collect();
-                let q = quad(&w[c], &diff);
-                lr[c] = log_pi[c] + 0.5 * log_lam[c] - d as f64 / (2.0 * beta[c]) - nu[c] / 2.0 * q;
-                if lr[c] > mx {
-                    mx = lr[c];
+                let mc = &m[c * d..(c + 1) * d];
+                for j in 0..d {
+                    diff[j] = xi[j] - mc[j];
                 }
+                let q = flat_quad(&w[c * dd..(c + 1) * dd], &diff, d);
+                lr[c] = log_pi[c] + 0.5 * log_lam[c] - d as f64 / (2.0 * beta[c])
+                    - nu[c] * 0.5 * q;
+                mx = mx.max(lr[c]);
             }
             let mut s = 0.0;
             for lrc in &mut lr {
                 *lrc = (*lrc - mx).exp();
                 s += *lrc;
             }
+            let inv_s = 1.0 / s;
+            let ri = &mut r[i * k..(i + 1) * k];
             for c in 0..k {
-                r[i][c] = lr[c] / s;
+                ri[c] = lr[c] * inv_s;
             }
             bound += mx + s.ln();
         }
@@ -532,37 +566,35 @@ pub fn vbgmm(points: &[Vec<f64>], k: usize, seed: u64) -> VbFit {
     let mut comps: Vec<(usize, f64)> = (0..k)
         .filter_map(|c| {
             let sh = alpha[c] / a_sum;
-            if sh > 0.02 {
-                Some((c, sh))
-            } else {
-                None
-            }
+            (sh > 0.02).then_some((c, sh))
         })
         .collect();
     comps.sort_by(|a, b| b.1.total_cmp(&a.1));
 
-    let mut index_map = HashMap::new();
+    let mut index_map = vec![usize::MAX; k];
     for (i, &(c, sh)) in comps.iter().enumerate() {
-        index_map.insert(c, i);
-        let centre = (0..d)
-            .map(|j| round_to(m[c][j] * sd_col[j] + mean_col[j], 3))
-            .collect();
+        index_map[c] = i;
+        let mc = &m[c * d..(c + 1) * d];
         fit.segments.push(Segment {
             share: round_to(sh, 3),
-            centre,
+            centre: (0..d)
+                .map(|j| round_to(mc[j] * sd_col[j] + mean_col[j], 3))
+                .collect(),
             size: 0,
         });
     }
     fit.kept = comps.len();
     fit.labels = vec![-1; n];
     for i in 0..n {
+        let ri = &r[i * k..(i + 1) * k];
         let mut arg = 0usize;
         for c in 1..k {
-            if r[i][c] > r[i][arg] {
+            if ri[c] > ri[arg] {
                 arg = c;
             }
         }
-        if let Some(&s_idx) = index_map.get(&arg) {
+        let s_idx = index_map[arg];
+        if s_idx != usize::MAX {
             fit.labels[i] = s_idx as i32;
             fit.segments[s_idx].size += 1;
         }
@@ -595,13 +627,12 @@ fn gp_kernel(a: f64, b: f64, l: f64, sf2: f64) -> f64 {
 }
 
 pub fn gp(days: &[f64], values: &[f64], today: f64) -> GpFit {
-    let mut n = days.len().min(values.len());
-    let (days, values) = if n > 120 {
-        let start = n - 120;
-        n = 120;
-        (&days[start..start + 120], &values[start..start + 120])
+    let raw_n = days.len().min(values.len());
+    let (days, values, n) = if raw_n > 120 {
+        let start = raw_n - 120;
+        (&days[start..start + 120], &values[start..start + 120], 120)
     } else {
-        (&days[..n], &values[..n])
+        (&days[..raw_n], &values[..raw_n], raw_n)
     };
     if n == 0 {
         return GpFit::default();
@@ -611,59 +642,84 @@ pub fn gp(days: &[f64], values: &[f64], today: f64) -> GpFit {
     let y: Vec<f64> = values.iter().map(|&v| (v - ym) / ys).collect();
     let span = (days[n - 1] - days[0]).max(1.0);
 
-    let build_k = |l: f64, sf2: f64, sn2: f64| -> Vec<Vec<f64>> {
-        let mut k_mat = zeros(n, n);
-        for i in 0..n {
-            for j in 0..n {
-                k_mat[i][j] = gp_kernel(days[i], days[j], l, sf2);
-            }
-            k_mat[i][i] += sn2;
+    // Precompute -0.5 * (days[i] - days[j])^2 on the lower triangle used by Cholesky.
+    let mut neg_half_d2 = vec![0.0; n * n];
+    for i in 0..n {
+        for j in 0..=i {
+            let d = days[i] - days[j];
+            neg_half_d2[i * n + j] = -0.5 * d * d;
         }
-        k_mat
-    };
+    }
 
-    let nlml = |p: &[f64]| -> f64 {
-        let l = p[0].exp();
-        let sf2 = p[1].exp();
-        let sn2 = p[2].exp();
-        if l < 0.5 || l > 50.0 * span || sn2 < 1e-6 {
-            return f64::INFINITY;
-        }
-        let k_mat = build_k(l, sf2, sn2);
-        let Some(l_mat) = cholesky(&k_mat) else {
-            return f64::INFINITY;
-        };
-        let a = chol_solve(&l_mat, &y);
-        let mut v = 0.0;
+    let mut k_mat = vec![0.0; n * n];
+    let mut l_mat = vec![0.0; n * n];
+    let mut a_buf = vec![0.0; n];
+    let mut tmp_y = vec![0.0; n];
+    let log2pi_term = 0.5 * n as f64 * (2.0 * PI).ln();
+
+    let build_and_chol = |l: f64,
+                          sf2: f64,
+                          sn2: f64,
+                          k_buf: &mut [f64],
+                          l_buf: &mut [f64]|
+     -> bool {
+        let inv_l2 = 1.0 / (l * l);
         for i in 0..n {
-            v += 0.5 * y[i] * a[i] + l_mat[i][i].ln();
+            for j in 0..=i {
+                k_buf[i * n + j] = sf2 * (neg_half_d2[i * n + j] * inv_l2).exp();
+            }
+            k_buf[i * n + i] += sn2;
         }
-        v + 0.5 * n as f64 * (2.0 * std::f64::consts::PI).ln()
+        flat_cholesky_into(k_buf, n, l_buf)
     };
 
     let (p, best) = minimize(
-        nlml,
-        &[(span / 4.0).ln(), 0.0, 0.1f64.ln()],
+        |p| {
+            let (l, sf2, sn2) = (p[0].exp(), p[1].exp(), p[2].exp());
+            if l < 0.5 || l > 50.0 * span || sn2 < 1e-6 {
+                return f64::INFINITY;
+            }
+            if !build_and_chol(l, sf2, sn2, &mut k_mat, &mut l_mat) {
+                return f64::INFINITY;
+            }
+            flat_chol_solve_into(&l_mat, n, &y, &mut tmp_y, &mut a_buf);
+            let mut v = log2pi_term;
+            for i in 0..n {
+                v += 0.5 * y[i] * a_buf[i] + l_mat[i * n + i].ln();
+            }
+            v
+        },
+        &[(span * 0.25).ln(), 0.0, 0.1f64.ln()],
         1.0,
         400,
     );
-    let l = p[0].exp();
-    let sf2 = p[1].exp();
-    let sn2 = p[2].exp();
-    let k_mat = build_k(l, sf2, sn2);
-    let Some(l_mat) = cholesky(&k_mat) else {
+    let (l, sf2, sn2) = (p[0].exp(), p[1].exp(), p[2].exp());
+    if !build_and_chol(l, sf2, sn2, &mut k_mat, &mut l_mat) {
         return GpFit {
             n,
             ..Default::default()
         };
-    };
-    let alpha = chol_solve(&l_mat, &y);
+    }
+    let mut alpha = vec![0.0; n];
+    flat_chol_solve_into(&l_mat, n, &y, &mut tmp_y, &mut alpha);
 
-    let predict = |t: f64| -> (f64, f64) {
-        let ks: Vec<f64> = (0..n).map(|i| gp_kernel(t, days[i], l, sf2)).collect();
-        let mu: f64 = ks.iter().zip(alpha.iter()).map(|(a, b)| a * b).sum();
-        let v = chol_solve(&l_mat, &ks);
-        let s: f64 = ks.iter().zip(v.iter()).map(|(a, b)| a * b).sum();
+    let mut ks = vec![0.0; n];
+    let mut predict = |t: f64| -> (f64, f64) {
+        for (i, ksi) in ks.iter_mut().enumerate() {
+            *ksi = gp_kernel(t, days[i], l, sf2);
+        }
+        let mu: f64 = ks.iter().zip(&alpha).map(|(&a, &b)| a * b).sum();
+        // Forward-solve L v = ks so ||v||^2 = ks^T K^-1 ks without back-substitution.
+        let mut s = 0.0;
+        for i in 0..n {
+            let mut val = ks[i];
+            for k in 0..i {
+                val -= l_mat[i * n + k] * tmp_y[k];
+            }
+            let vi = val / l_mat[i * n + i];
+            tmp_y[i] = vi;
+            s += vi * vi;
+        }
         (mu * ys + ym, (sf2 - s + sn2).max(0.0).sqrt() * ys)
     };
 

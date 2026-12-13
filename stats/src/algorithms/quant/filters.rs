@@ -1,7 +1,15 @@
+use std::f64::consts::PI;
+
 use serde::Serialize;
 
-use super::base::{lgamma, mat_mul, mean, minimize, quantile, round_to, std_dev, transpose};
+use super::base::{lgamma, mean, minimize, quantile, round_to, std_dev};
 use crate::algorithms::rng::Rng;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct KalmanState {
+    a: [f64; 2],
+    p: [[f64; 2]; 2],
+}
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,12 +27,6 @@ pub struct KalmanFit {
     pub path: Vec<f64>,
 }
 
-#[derive(Clone, Copy, Default)]
-struct KalmanState {
-    a: [f64; 2],
-    p: [[f64; 2]; 2],
-}
-
 fn kalman_run(
     y: &[f64],
     r: f64,
@@ -36,22 +38,24 @@ fn kalman_run(
     let Some(first) = y.iter().position(|v| !v.is_nan()) else {
         return (f64::NEG_INFINITY, KalmanState::default(), Vec::new());
     };
-    let big = 1e4;
+    const BIG: f64 = 1e4;
     let mut st = KalmanState {
         a: [y[first], 0.0],
-        p: [[big, 0.0], [0.0, if trend { big } else { 0.0 }]],
+        p: [[BIG, 0.0], [0.0, if trend { BIG } else { 0.0 }]],
     };
-    let mut ll = 0.0;
-    let mut path = Vec::new();
-    let mut seen = 0usize;
+    let (mut ll, mut seen) = (0.0, 0usize);
+    let mut path = if keep {
+        Vec::with_capacity(y.len() - first)
+    } else {
+        Vec::new()
+    };
+    let dqs = if trend { qs } else { 0.0 };
     for (idx, &v) in y.iter().enumerate().skip(first) {
         if idx > first {
-            let a0 = st.a[0] + st.a[1];
-            let a1 = st.a[1];
+            st.a[0] += st.a[1];
             let p00 = st.p[0][0] + st.p[0][1] + st.p[1][0] + st.p[1][1] + ql;
             let p01 = st.p[0][1] + st.p[1][1];
-            let p11 = st.p[1][1] + if trend { qs } else { 0.0 };
-            st.a = [a0, a1];
+            let p11 = st.p[1][1] + dqs;
             st.p = [[p00, p01], [p01, p11]];
         }
         if !v.is_nan() {
@@ -60,14 +64,12 @@ fn kalman_run(
             let k0 = st.p[0][0] / f;
             let k1 = st.p[1][0] / f;
             if seen >= 2 || (!trend && seen >= 1) {
-                ll += -0.5 * ((2.0 * std::f64::consts::PI * f).ln() + e * e / f);
+                ll += -0.5 * ((2.0 * PI * f).ln() + e * e / f);
             }
             seen += 1;
             st.a[0] += k0 * e;
             st.a[1] += k1 * e;
-            let p00 = st.p[0][0];
-            let p01 = st.p[0][1];
-            let p11 = st.p[1][1];
+            let (p00, p01, p11) = (st.p[0][0], st.p[0][1], st.p[1][1]);
             st.p = [
                 [p00 - k0 * p00, p01 - k0 * p01],
                 [p01 - k0 * p01, p11 - k1 * p01],
@@ -80,24 +82,45 @@ fn kalman_run(
     (ll, st, path)
 }
 
+#[inline]
+fn mat3_mul(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut out = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for p in 0..3 {
+            let aip = a[i][p];
+            if aip == 0.0 {
+                continue;
+            }
+            for j in 0..3 {
+                out[i][j] += aip * b[p][j];
+            }
+        }
+    }
+    out
+}
+
 pub fn kalman(y: &[f64], h: usize, trend: bool) -> KalmanFit {
     let obs: Vec<f64> = y.iter().copied().filter(|v| !v.is_nan()).collect();
     let mut scale = std_dev(&obs);
     if scale == 0.0 {
         scale = mean(&obs).abs().max(1.0);
     }
-    let z: Vec<f64> = y.iter().map(|&v| v / scale).collect();
-    let nll = |p: &[f64]| -> f64 {
-        let qs = if trend { p[2].exp() } else { 0.0 };
-        let (ll, _, _) = kalman_run(&z, p[0].exp(), p[1].exp(), qs, trend, false);
-        -ll
-    };
-    let start = if trend {
-        vec![0.5f64.ln(), 0.05f64.ln(), 1e-4f64.ln()]
+    let inv_scale = 1.0 / scale;
+    let z: Vec<f64> = y.iter().map(|&v| v * inv_scale).collect();
+    let start: &[f64] = if trend {
+        &[0.5f64.ln(), 0.05f64.ln(), 1e-4f64.ln()]
     } else {
-        vec![0.5f64.ln(), 0.05f64.ln()]
+        &[0.5f64.ln(), 0.05f64.ln()]
     };
-    let (best, _) = minimize(nll, &start, 1.0, 400);
+    let (best, _) = minimize(
+        |p| {
+            let qs = if trend { p[2].exp() } else { 0.0 };
+            -kalman_run(&z, p[0].exp(), p[1].exp(), qs, trend, false).0
+        },
+        start,
+        1.0,
+        400,
+    );
     let r = best[0].exp();
     let ql = best[1].exp();
     let qs = if trend { best[2].exp() } else { 0.0 };
@@ -105,22 +128,14 @@ pub fn kalman(y: &[f64], h: usize, trend: bool) -> KalmanFit {
 
     let mut l = st.a[0];
     let b = st.a[1];
-    let mut p_mat = vec![
-        vec![st.p[0][0], st.p[0][1], 0.0],
-        vec![st.p[1][0], st.p[1][1], 0.0],
-        vec![0.0, 0.0, 0.0],
+    let mut p_mat = [
+        [st.p[0][0], st.p[0][1], 0.0],
+        [st.p[1][0], st.p[1][1], 0.0],
+        [0.0, 0.0, 0.0],
     ];
-    let t_mat = vec![
-        vec![1.0, 1.0, 0.0],
-        vec![0.0, 1.0, 0.0],
-        vec![1.0, 1.0, 1.0],
-    ];
-    let t_tr = transpose(&t_mat);
-    let q_mat = [
-        [ql, 0.0, ql],
-        [0.0, qs, 0.0],
-        [ql, 0.0, ql],
-    ];
+    const T_MAT: [[f64; 3]; 3] = [[1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 1.0]];
+    const T_TR: [[f64; 3]; 3] = [[1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 0.0, 1.0]];
+    let q_mat = [[ql, 0.0, ql], [0.0, qs, 0.0], [ql, 0.0, ql]];
 
     let mut cum = 0.0;
     let mut next = l * scale;
@@ -128,7 +143,7 @@ pub fn kalman(y: &[f64], h: usize, trend: bool) -> KalmanFit {
     for step in 1..=h {
         l += b;
         cum += l;
-        p_mat = mat_mul(&mat_mul(&t_mat, &p_mat), &t_tr);
+        p_mat = mat3_mul(&mat3_mul(&T_MAT, &p_mat), &T_TR);
         for i in 0..3 {
             for j in 0..3 {
                 p_mat[i][j] += q_mat[i][j];
@@ -173,87 +188,104 @@ pub struct ParticleFit {
     pub path: Vec<f64>,
 }
 
+struct ParticleScratch {
+    x: Vec<f64>,
+    w: Vec<f64>,
+    next: Vec<f64>,
+}
+
 fn particle_run(
     counts: &[f64],
+    lgs: &[f64],
     q: f64,
     n: usize,
     seed: u64,
     keep: bool,
-) -> (f64, Vec<f64>, Vec<f64>, f64) {
+    sc: &mut ParticleScratch,
+) -> (f64, Vec<f64>, f64) {
     let mut rng = Rng::new(seed);
     let m = mean(counts).max(0.05).ln();
-    let mut x = vec![0.0; n];
-    for xi in &mut x {
+    for xi in &mut sc.x {
         *xi = m + rng.norm_float64();
     }
-    let mut w = vec![0.0; n];
-    let mut next = vec![0.0; n];
     let sd = q.sqrt();
+    let inv_n = 1.0 / n as f64;
     let mut ll = 0.0;
-    let mut path = Vec::new();
+    let mut path = if keep {
+        Vec::with_capacity(counts.len())
+    } else {
+        Vec::new()
+    };
     let mut before = 0.0;
     let mark_idx = counts.len().saturating_sub(15);
 
-    for (t, &c) in counts.iter().enumerate() {
+    for (t, (&c, &lg)) in counts.iter().zip(lgs).enumerate() {
         if t > 0 {
-            for xi in &mut x {
+            for xi in &mut sc.x {
                 *xi += sd * rng.norm_float64();
             }
         }
         let mut max_w = f64::NEG_INFINITY;
-        let lg = lgamma(c + 1.0);
-        for (i, &xi) in x.iter().enumerate() {
-            w[i] = c * xi - xi.exp() - lg;
-            if w[i] > max_w {
-                max_w = w[i];
+        for (wi, &xi) in sc.w.iter_mut().zip(&sc.x) {
+            let val = c * xi - xi.exp() - lg;
+            *wi = val;
+            if val > max_w {
+                max_w = val;
             }
         }
         let mut s = 0.0;
-        for wi in &mut w {
+        for wi in &mut sc.w {
             *wi = (*wi - max_w).exp();
             s += *wi;
         }
-        ll += max_w + (s / n as f64).ln();
+        ll += max_w + (s * inv_n).ln();
 
-        let mut u = rng.float64() / n as f64;
+        let inv_s = 1.0 / s;
+        let mut u = rng.float64() * inv_n;
         let mut j = 0usize;
-        let mut acc = w[0] / s;
-        for ni in &mut next {
+        let mut acc = sc.w[0] * inv_s;
+        for ni in &mut sc.next {
             while u > acc && j + 1 < n {
                 j += 1;
-                acc += w[j] / s;
+                acc += sc.w[j] * inv_s;
             }
-            *ni = x[j];
-            u += 1.0 / n as f64;
+            *ni = sc.x[j];
+            u += inv_n;
         }
-        x.copy_from_slice(&next);
+        sc.x.copy_from_slice(&sc.next);
 
         if keep {
-            let mean_rate: f64 = x.iter().map(|&xi| xi.exp()).sum::<f64>() / n as f64;
+            let mean_rate = sc.x.iter().map(|&xi| xi.exp()).sum::<f64>() * inv_n;
             path.push(mean_rate);
             if t == mark_idx {
                 before = mean_rate;
             }
         }
     }
-    (ll, x, path, before)
+    (ll, path, before)
 }
 
 pub fn particle(counts: &[f64], seed: u64) -> ParticleFit {
     const N: usize = 1000;
+    let lgs: Vec<f64> = counts.iter().map(|&c| lgamma(c + 1.0)).collect();
+    let mut sc = ParticleScratch {
+        x: vec![0.0; N],
+        w: vec![0.0; N],
+        next: vec![0.0; N],
+    };
     let mut best = f64::NEG_INFINITY;
     let mut best_q = 0.01;
     for &q in &[0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2] {
-        let (ll, _, _, _) = particle_run(counts, q, N, seed, false);
+        let (ll, _, _) = particle_run(counts, &lgs, q, N, seed, false, &mut sc);
         if ll > best {
             best = ll;
             best_q = q;
         }
     }
-    let (ll, x, path, before) = particle_run(counts, best_q, N, seed, true);
+    let (ll, path, before) = particle_run(counts, &lgs, best_q, N, seed, true, &mut sc);
     let mut rates = Vec::with_capacity(N);
     let mut above = 0usize;
-    for xi in x {
+    for &xi in &sc.x {
         let r = xi.exp();
         if r > before {
             above += 1;

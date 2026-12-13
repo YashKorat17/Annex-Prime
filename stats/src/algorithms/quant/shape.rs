@@ -20,12 +20,14 @@ pub struct Persistence {
     pub max_loop: f64,
 }
 
+#[inline]
+fn sq_euclid(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(&x, &y)| (x - y) * (x - y)).sum()
+}
+
+#[inline]
 fn euclid(a: &[f64], b: &[f64]) -> f64 {
-    a.iter()
-        .zip(b.iter())
-        .map(|(x, y)| (x - y) * (x - y))
-        .sum::<f64>()
-        .sqrt()
+    sq_euclid(a, b).sqrt()
 }
 
 pub fn landmarks(pts: &[Vec<f64>], k: usize) -> Vec<Vec<f64>> {
@@ -33,7 +35,7 @@ pub fn landmarks(pts: &[Vec<f64>], k: usize) -> Vec<Vec<f64>> {
         return pts.to_vec();
     }
     let mut out = vec![pts[0].clone()];
-    let mut d: Vec<f64> = pts.iter().map(|p| euclid(p, &pts[0])).collect();
+    let mut d: Vec<f64> = pts.iter().map(|p| sq_euclid(p, &pts[0])).collect();
     while out.len() < k {
         let mut far = 0usize;
         for i in 1..d.len() {
@@ -43,29 +45,34 @@ pub fn landmarks(pts: &[Vec<f64>], k: usize) -> Vec<Vec<f64>> {
         }
         let chosen = pts[far].clone();
         for (i, p) in pts.iter().enumerate() {
-            d[i] = d[i].min(euclid(p, &chosen));
+            d[i] = d[i].min(sq_euclid(p, &chosen));
         }
         out.push(chosen);
     }
     out
 }
 
-fn xor_sorted(a: &[usize], b: &[usize]) -> Vec<usize> {
-    let mut out = Vec::with_capacity(a.len() + b.len());
+fn xor_sorted_into(a: &[usize], b: &[usize], out: &mut Vec<usize>) {
+    out.clear();
     let (mut i, mut j) = (0usize, 0usize);
-    while i < a.len() || j < b.len() {
-        if j >= b.len() || (i < a.len() && a[i] < b[j]) {
-            out.push(a[i]);
-            i += 1;
-        } else if i >= a.len() || b[j] < a[i] {
-            out.push(b[j]);
-            j += 1;
-        } else {
-            i += 1;
-            j += 1;
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => {
+                out.push(a[i]);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                out.push(b[j]);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                i += 1;
+                j += 1;
+            }
         }
     }
-    out
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
 }
 
 pub fn homology(pts: &[Vec<f64>]) -> Persistence {
@@ -94,9 +101,9 @@ pub fn homology(pts: &[Vec<f64>]) -> Persistence {
         }
     }
     edges.sort_by(|x, y| x.d.total_cmp(&y.d));
-    let mut edge_idx = std::collections::HashMap::with_capacity(edges.len());
+    let mut edge_idx = vec![0usize; n * n];
     for (k, e) in edges.iter().enumerate() {
-        edge_idx.insert((e.a, e.b), k);
+        edge_idx[e.a * n + e.b] = k;
     }
 
     let mut parent: Vec<usize> = (0..n).collect();
@@ -107,7 +114,7 @@ pub fn homology(pts: &[Vec<f64>]) -> Persistence {
         }
         x
     }
-    let mut deaths = Vec::new();
+    let mut deaths = Vec::with_capacity(n - 1);
     for e in &edges {
         let ra = find(&mut parent, e.a);
         let rb = find(&mut parent, e.b);
@@ -116,7 +123,7 @@ pub fn homology(pts: &[Vec<f64>]) -> Persistence {
             deaths.push(e.d);
         }
     }
-    deaths.sort_by(|a, b| a.total_cmp(b));
+    deaths.sort_by(f64::total_cmp);
     for &d in deaths.iter().rev() {
         p.h0.push(Bar {
             birth: 0.0,
@@ -129,8 +136,7 @@ pub fn homology(pts: &[Vec<f64>]) -> Persistence {
     });
     p.clusters = 1;
     if deaths.len() >= 2 {
-        let mut gap = 0.0;
-        let mut at = deaths.len();
+        let (mut gap, mut at) = (0.0, deaths.len());
         for i in 1..deaths.len() {
             let g = deaths[i] - deaths[i - 1];
             if g > gap {
@@ -147,30 +153,33 @@ pub fn homology(pts: &[Vec<f64>]) -> Persistence {
         cols: [usize; 3],
         d: f64,
     }
-    let mut tris = Vec::new();
+    let mut tris = Vec::with_capacity(n * n.saturating_sub(1) * n.saturating_sub(2) / 6);
     for i in 0..n {
         for j in (i + 1)..n {
+            let e_ij = edge_idx[i * n + j];
             for k in (j + 1)..n {
-                let mut cols = [edge_idx[&(i, j)], edge_idx[&(i, k)], edge_idx[&(j, k)]];
+                let mut cols = [e_ij, edge_idx[i * n + k], edge_idx[j * n + k]];
                 cols.sort_unstable();
-                let d = edges[cols[2]].d;
-                tris.push(Tri { cols, d });
+                tris.push(Tri {
+                    cols,
+                    d: edges[cols[2]].d,
+                });
             }
         }
     }
-    tris.sort_by(|x, y| {
-        x.d.total_cmp(&y.d)
-            .then_with(|| x.cols[2].cmp(&y.cols[2]))
-    });
+    tris.sort_by(|x, y| x.d.total_cmp(&y.d).then_with(|| x.cols[2].cmp(&y.cols[2])));
 
-    let mut pivot: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    let mut pivot: Vec<Vec<usize>> = vec![Vec::new(); edges.len()];
+    let (mut col, mut scratch) = (Vec::with_capacity(16), Vec::with_capacity(16));
     for t in tris {
-        let mut col = t.cols.to_vec();
+        col.clear();
+        col.extend_from_slice(&t.cols);
         while let Some(&low) = col.last() {
-            if let Some(other) = pivot.get(&low) {
-                col = xor_sorted(&col, other);
+            if !pivot[low].is_empty() {
+                xor_sorted_into(&col, &pivot[low], &mut scratch);
+                std::mem::swap(&mut col, &mut scratch);
             } else {
-                pivot.insert(low, col);
+                pivot[low] = std::mem::take(&mut col);
                 let pers = t.d - edges[low].d;
                 if pers > 1e-9 {
                     p.h1.push(Bar {
@@ -186,9 +195,7 @@ pub fn homology(pts: &[Vec<f64>]) -> Persistence {
     if let Some(first) = p.h1.first() {
         p.max_loop = round_to(first.death - first.birth, 4);
     }
-    if p.h1.len() > 10 {
-        p.h1.truncate(10);
-    }
+    p.h1.truncate(10);
     if p.h0.len() > 10 {
         let last = p.h0.last().cloned().unwrap();
         p.h0.truncate(9);
@@ -213,9 +220,9 @@ pub fn sliding_window(y: &[f64], m: usize) -> Vec<Vec<f64>> {
         if nrm == 0.0 {
             continue;
         }
-        let nrm = nrm.sqrt();
+        let inv = 1.0 / nrm.sqrt();
         for wi in &mut w {
-            *wi /= nrm;
+            *wi *= inv;
         }
         pts.push(w);
     }
@@ -241,57 +248,58 @@ fn rosenstein(y: &[f64], dim: usize, theiler: usize, steps: usize) -> f64 {
     if n < 3 * steps {
         return 0.0;
     }
-    let emb: Vec<&[f64]> = (0..n).map(|i| &y[i..i + dim]).collect();
-    let mut sum_log = vec![0.0; steps];
-    let mut cnt = vec![0.0; steps];
-    for i in 0..(n - steps) {
-        let mut best = f64::INFINITY;
-        let mut nb: Option<usize> = None;
-        for j in 0..(n - steps) {
-            if i.abs_diff(j) <= theiler {
-                continue;
-            }
-            let d = euclid(emb[i], emb[j]);
-            if d > 0.0 && d < best {
-                best = d;
-                nb = Some(j);
+    let m = n - steps;
+    let mut best_d2 = vec![f64::INFINITY; m];
+    let mut nb = vec![usize::MAX; m];
+    for i in 0..m {
+        let ei = &y[i..i + dim];
+        for j in (i + theiler + 1)..m {
+            let ej = &y[j..j + dim];
+            let d2 = sq_euclid(ei, ej);
+            if d2 > 0.0 {
+                if d2 < best_d2[i] {
+                    best_d2[i] = d2;
+                    nb[i] = j;
+                }
+                if d2 < best_d2[j] {
+                    best_d2[j] = d2;
+                    nb[j] = i;
+                }
             }
         }
-        let Some(nb_idx) = nb else {
+    }
+    let mut sum_log = [0.0; 16];
+    let mut cnt = [0.0; 16];
+    for i in 0..m {
+        let nb_idx = nb[i];
+        if nb_idx == usize::MAX {
             continue;
-        };
+        }
         for k in 0..steps {
-            let d = euclid(emb[i + k], emb[nb_idx + k]);
-            if d > 0.0 {
-                sum_log[k] += d.ln();
+            let d2 = sq_euclid(&y[i + k..i + k + dim], &y[nb_idx + k..nb_idx + k + dim]);
+            if d2 > 0.0 {
+                sum_log[k] += 0.5 * d2.ln();
                 cnt[k] += 1.0;
             }
         }
     }
-    let mut xs = Vec::new();
-    let mut ys = Vec::new();
+    let (mut sx, mut sy, mut sxx, mut sxy, mut npts) = (0.0, 0.0, 0.0, 0.0, 0.0);
     for k in 0..steps {
         if cnt[k] > 0.0 {
-            xs.push(k as f64);
-            ys.push(sum_log[k] / cnt[k]);
+            let fk = k as f64;
+            let yk = sum_log[k] / cnt[k];
+            sx += fk;
+            sy += yk;
+            sxx += fk * fk;
+            sxy += fk * yk;
+            npts += 1.0;
         }
     }
-    if xs.len() < 3 {
+    if npts < 3.0 {
         return 0.0;
     }
-    let mx = mean(&xs);
-    let my = mean(&ys);
-    let mut sxy = 0.0;
-    let mut sxx = 0.0;
-    for i in 0..xs.len() {
-        sxy += (xs[i] - mx) * (ys[i] - my);
-        sxx += (xs[i] - mx) * (xs[i] - mx);
-    }
-    if sxx == 0.0 {
-        0.0
-    } else {
-        sxy / sxx
-    }
+    let den = npts * sxx - sx * sx;
+    if den == 0.0 { 0.0 } else { (npts * sxy - sx * sy) / den }
 }
 
 pub fn lyapunov(y: &[f64], seed: u64) -> LyapunovFit {
@@ -306,7 +314,8 @@ pub fn lyapunov(y: &[f64], seed: u64) -> LyapunovFit {
             ..Default::default()
         };
     }
-    let z: Vec<f64> = y.iter().map(|&v| (v - m) / s).collect();
+    let inv_s = 1.0 / s;
+    let z: Vec<f64> = y.iter().map(|&v| (v - m) * inv_s).collect();
     let mut f = LyapunovFit {
         dim: DIM,
         points: z.len(),
@@ -315,20 +324,19 @@ pub fn lyapunov(y: &[f64], seed: u64) -> LyapunovFit {
     };
     let mut rng = Rng::new(seed);
     let mut top = f64::NEG_INFINITY;
-    let mut shuffled = Vec::with_capacity(5);
+    let mut shuf_sum = 0.0;
+    let mut c = z.clone();
     for _ in 0..5 {
-        let mut c = z.clone();
+        c.copy_from_slice(&z);
         for i in (1..c.len()).rev() {
             let j = rng.intn(i + 1);
             c.swap(i, j);
         }
         let v = rosenstein(&c, DIM, THEILER, STEPS);
-        shuffled.push(v);
-        if v > top {
-            top = v;
-        }
+        shuf_sum += v;
+        top = top.max(v);
     }
-    f.shuffled = round_to(mean(&shuffled), 4);
+    f.shuffled = round_to(shuf_sum / 5.0, 4);
     f.verdict = if f.lambda <= 0.01 {
         "stable".into()
     } else if f.lambda > top {
@@ -371,29 +379,25 @@ pub fn wasserstein1(a: &[Mass], b: &[Mass]) -> Transport {
         if s <= 0.0 {
             return Vec::new();
         }
+        let inv_s = 1.0 / s;
         let mut out: Vec<Mass> = m
             .iter()
             .filter(|x| x.weight > 0.0)
             .map(|x| Mass {
                 at: x.at,
-                weight: x.weight / s,
+                weight: x.weight * inv_s,
             })
             .collect();
         out.sort_by(|p, q| p.at.total_cmp(&q.at));
         out
     };
-    let x = norm(a);
-    let y = norm(b);
+    let (x, y) = (norm(a), norm(b));
     let mut t = Transport::default();
     if x.is_empty() || y.is_empty() {
         return t;
     }
-    for m in &y {
-        t.shift += m.at * m.weight;
-    }
-    for m in &x {
-        t.shift -= m.at * m.weight;
-    }
+    t.shift = y.iter().map(|m| m.at * m.weight).sum::<f64>()
+        - x.iter().map(|m| m.at * m.weight).sum::<f64>();
     let (mut i, mut j) = (0usize, 0usize);
     let (mut ri, mut rj) = (x[0].weight, y[0].weight);
     while i < x.len() && j < y.len() {
@@ -426,9 +430,7 @@ pub fn wasserstein1(a: &[Mass], b: &[Mass]) -> Transport {
     t.moves.sort_by(|p, q| {
         (q.weight * (q.to - q.from).abs()).total_cmp(&(p.weight * (p.to - p.from).abs()))
     });
-    if t.moves.len() > 5 {
-        t.moves.truncate(5);
-    }
+    t.moves.truncate(5);
     for m in &mut t.moves {
         m.weight = round_to(m.weight, 4);
     }
@@ -439,21 +441,21 @@ pub fn wasserstein1(a: &[Mass], b: &[Mass]) -> Transport {
 
 pub fn linear_complexity(bits: &[u8]) -> (usize, Vec<u8>) {
     let n = bits.len();
-    let mut c = vec![0u8; n + 1];
-    let mut b = vec![0u8; n + 1];
+    let (mut c, mut b, mut t) = (vec![0u8; n + 1], vec![0u8; n + 1], vec![0u8; n + 1]);
     c[0] = 1;
     b[0] = 1;
-    let mut l = 0usize;
-    let mut m: isize = -1;
-    for i in 0..n {
-        let mut d = bits[i];
+    let (mut l, mut m) = (0usize, -1isize);
+    for (i, &bi) in bits.iter().enumerate() {
+        let mut d = bi;
         for j in 1..=l {
             d ^= c[j] & bits[i - j];
         }
         if d == 0 {
             continue;
         }
-        let t = c.clone();
+        if 2 * l <= i {
+            t.copy_from_slice(&c);
+        }
         let shift = (i as isize - m) as usize;
         for j in 0..=(n - shift) {
             c[j + shift] ^= b[j];
@@ -461,10 +463,11 @@ pub fn linear_complexity(bits: &[u8]) -> (usize, Vec<u8>) {
         if 2 * l <= i {
             l = i + 1 - l;
             m = i as isize;
-            b = t;
+            std::mem::swap(&mut b, &mut t);
         }
     }
-    (l, c[..=l].to_vec())
+    c.truncate(l + 1);
+    (l, c)
 }
 
 pub fn next_bit(bits: &[u8]) -> u8 {
@@ -472,12 +475,8 @@ pub fn next_bit(bits: &[u8]) -> u8 {
     if l == 0 {
         return 0;
     }
-    let mut d = 0u8;
     let n = bits.len();
-    for j in 1..=l {
-        d ^= c[j] & bits[n - j];
-    }
-    d
+    (1..=l).fold(0u8, |d, j| d ^ (c[j] & bits[n - j]))
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -499,7 +498,7 @@ pub fn regular(bits: &[u8]) -> Regularity {
     let mut r = Regularity {
         weeks: n,
         complexity: l,
-        expected: round_to(n as f64 / 2.0 + (4 + (n % 2)) as f64 / 18.0, 2),
+        expected: round_to(n as f64 * 0.5 + (4 + (n % 2)) as f64 / 18.0, 2),
         regular: n >= 16 && l * 4 <= n,
         next: next_bit(bits) as usize,
         ..Default::default()
@@ -510,10 +509,10 @@ pub fn regular(bits: &[u8]) -> Regularity {
             r.hits += 1;
         }
     }
-    let from = n.saturating_sub(16);
-    for &b in &bits[from..] {
-        r.pattern.push(if b != 0 { '1' } else { '0' });
-    }
+    r.pattern = bits[n.saturating_sub(16)..]
+        .iter()
+        .map(|&b| if b != 0 { '1' } else { '0' })
+        .collect();
     r
 }
 
@@ -553,9 +552,7 @@ pub fn subset_sum(values: &[i64], target: i64, tol: i64) -> Option<Vec<usize>> {
             .then_with(|| a.mask.count_ones().cmp(&b.mask.count_ones()))
     });
 
-    let mut best_count = 99u32;
-    let mut found = false;
-    let (mut best_l, mut best_r) = (0u64, 0u64);
+    let (mut best_count, mut found, mut best_l, mut best_r) = (99u32, false, 0u64, 0u64);
     for l in &left {
         let want = target - l.sum;
         let lo = right.partition_point(|r| r.sum < want - tol);
@@ -575,7 +572,7 @@ pub fn subset_sum(values: &[i64], target: i64, tol: i64) -> Option<Vec<usize>> {
     if !found {
         return None;
     }
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(best_count as usize);
     for i in 0..half {
         if (best_l & (1u64 << i)) != 0 {
             out.push(i);
@@ -587,17 +584,6 @@ pub fn subset_sum(values: &[i64], target: i64, tol: i64) -> Option<Vec<usize>> {
         }
     }
     Some(out)
-}
-
-fn radical_inverse(mut i: usize, b: usize) -> f64 {
-    let mut f = 1.0;
-    let mut r = 0.0;
-    while i > 0 {
-        f /= b as f64;
-        r += f * (i % b) as f64;
-        i /= b;
-    }
-    r
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -626,30 +612,26 @@ pub fn stock_var(value: f64, m: f64, s: f64, days: usize, paths: usize, seed: u6
         ..Default::default()
     };
     let mut rng = Rng::new(seed);
-    let mut ends = Vec::with_capacity(paths);
+    let mut buf = Vec::with_capacity(paths);
     let mut draws = 0usize;
     let thr = 0.95f64.ln();
     for _ in 0..paths {
-        let mut x = 0.0;
-        let mut low = 0.0;
+        let (mut x, mut low) = (0.0f64, 0.0f64);
         for _ in 0..days {
             x += m + s * rng.norm_float64();
-            if x < low {
-                low = x;
-            }
+            low = low.min(x);
         }
-        ends.push(value * x.exp());
-        if low <= thr {
-            draws += 1;
-        }
+        buf.push(value * x.exp());
+        draws += usize::from(low <= thr);
     }
-    f.mean = mean(&ends);
-    f.mc_se = std_dev(&ends) / (paths as f64).sqrt();
-    let losses: Vec<f64> = ends.iter().map(|&e| value - e).collect();
-    f.var95 = quantile(&losses, 0.95);
-    let mut tail = 0.0;
-    let mut nt = 0.0;
-    for &l in &losses {
+    f.mean = mean(&buf);
+    f.mc_se = std_dev(&buf) / (paths as f64).sqrt();
+    for e in &mut buf {
+        *e = value - *e;
+    }
+    f.var95 = quantile(&buf, 0.95);
+    let (mut tail, mut nt) = (0.0, 0.0);
+    for &l in &buf {
         if l >= f.var95 {
             tail += l;
             nt += 1.0;
@@ -661,18 +643,22 @@ pub fn stock_var(value: f64, m: f64, s: f64, days: usize, paths: usize, seed: u6
     f.max_draw_p = draws as f64 / paths as f64;
 
     const SHIFTS: usize = 16;
+    const INV_64: f64 = 1.0 / ((1u64 << 53) as f64);
     let n = (paths / SHIFTS).max(1);
-    let mut means = Vec::with_capacity(SHIFTS);
+    let mut means = [0.0; SHIFTS];
     let sqrt_days = (days as f64).sqrt();
-    for _ in 0..SHIFTS {
+    let drift = m * days as f64;
+    for mean_slot in &mut means {
         let shift = rng.float64();
         let mut tot = 0.0;
         for i in 1..=n {
-            let u = (radical_inverse(i, 2) + shift) % 1.0;
+            // Base-2 Van der Corput sequence via 64-bit reverse.
+            let vdc = (((i as u64).reverse_bits() >> 11) as f64) * INV_64;
+            let u = (vdc + shift) % 1.0;
             let w_end = sqrt_days * norm_inv(clamp(u, 1e-12, 1.0 - 1e-12));
-            tot += value * (m * days as f64 + s * w_end).exp();
+            tot += value * (drift + s * w_end).exp();
         }
-        means.push(tot / n as f64);
+        *mean_slot = tot / n as f64;
     }
     f.qmc_mean = mean(&means);
     f.qmc_se = std_dev(&means) / (SHIFTS as f64).sqrt();
@@ -696,26 +682,37 @@ pub fn bootstrap30(y: &[f64], h: usize, paths: usize, seed: u64) -> (f64, f64, f
         return (0.0, 0.0, 0.0, 0.0);
     }
     let last = sum(&y[n.saturating_sub(h)..]);
+    let full_weeks = h / 7;
+    let rem = h % 7;
+    let week_sums: Vec<f64> = (0..weeks)
+        .map(|w| {
+            let st = n - 7 * (1 + w);
+            y[st..st + 7].iter().sum()
+        })
+        .collect();
+    let rem_sums: Vec<f64> = if rem > 0 {
+        (0..weeks)
+            .map(|w| {
+                let st = n - 7 * (1 + w);
+                y[st..st + rem].iter().sum()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut rng = Rng::new(seed);
     let mut sums = Vec::with_capacity(paths);
     let mut beat = 0usize;
     for _ in 0..paths {
         let mut s = 0.0;
-        let mut d = 0;
-        while d < h {
-            let start = n - 7 * (1 + rng.intn(weeks));
-            for k in 0..7 {
-                if d + k >= h {
-                    break;
-                }
-                s += y[start + k];
-            }
-            d += 7;
+        for _ in 0..full_weeks {
+            s += week_sums[rng.intn(weeks)];
+        }
+        if rem > 0 {
+            s += rem_sums[rng.intn(weeks)];
         }
         sums.push(s);
-        if s > last {
-            beat += 1;
-        }
+        beat += usize::from(s > last);
     }
     (
         quantile(&sums, 0.1),

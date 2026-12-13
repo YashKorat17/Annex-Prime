@@ -1,19 +1,17 @@
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
-/// Pure floating-point error function erf(x) (Abramowitz & Stegun 7.1.26, max err ~1.5e-7).
 pub fn erf_approx(x: f64) -> f64 {
     let sign = if x < 0.0 { -1.0 } else { 1.0 };
-    let x = x.abs();
-    let t = 1.0 / (1.0 + 0.3275911 * x);
+    let ax = x.abs();
+    let t = 1.0 / (1.0 + 0.3275911 * ax);
     let y = 1.0
-        - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t
+        - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t
             + 0.254829592)
-            * t
-            * (-x * x).exp();
+            * t)
+            * (-ax * ax).exp();
     sign * y
 }
 
-/// Natural log of |Gamma(x)| via Lanczos approximation.
 pub fn lgamma(x: f64) -> f64 {
     const COEF: [f64; 9] = [
         0.9999999999998099,
@@ -28,55 +26,66 @@ pub fn lgamma(x: f64) -> f64 {
     ];
     if x < 0.5 {
         let s = (PI * x).sin();
-        if s == 0.0 {
-            return f64::INFINITY;
-        }
-        return PI.ln() - s.abs().ln() - lgamma(1.0 - x);
+        return if s == 0.0 {
+            f64::INFINITY
+        } else {
+            PI.ln() - s.abs().ln() - lgamma(1.0 - x)
+        };
     }
     let z = x - 1.0;
-    let mut a = COEF[0];
-    for (i, &c) in COEF[1..].iter().enumerate() {
-        a += c / (z + (i + 1) as f64);
-    }
+    let a = COEF[0]
+        + COEF[1..]
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| c / (z + (i + 1) as f64))
+            .sum::<f64>();
     let t = z + 7.5;
     0.5 * (2.0 * PI).ln() + (z + 0.5) * t.ln() - t + a.ln()
 }
 
+#[inline]
 pub fn sum(xs: &[f64]) -> f64 {
     xs.iter().copied().sum()
 }
 
+#[inline]
 pub fn mean(xs: &[f64]) -> f64 {
     if xs.is_empty() {
-        return 0.0;
+        0.0
+    } else {
+        sum(xs) / xs.len() as f64
     }
-    sum(xs) / xs.len() as f64
 }
 
+#[inline]
 pub fn var(xs: &[f64]) -> f64 {
     if xs.len() < 2 {
         return 0.0;
     }
     let m = mean(xs);
-    let ss: f64 = xs.iter().map(|&v| (v - m) * (v - m)).sum();
-    ss / (xs.len() - 1) as f64
+    xs.iter().map(|&v| (v - m) * (v - m)).sum::<f64>() / (xs.len() - 1) as f64
 }
 
+#[inline]
 pub fn std_dev(xs: &[f64]) -> f64 {
     var(xs).sqrt()
 }
 
 pub fn quantile(xs: &[f64], q: f64) -> f64 {
-    if xs.is_empty() {
+    let n = xs.len();
+    if n == 0 {
         return 0.0;
     }
     let mut s = xs.to_vec();
-    s.sort_by(|a, b| a.total_cmp(b));
-    let pos = q * (s.len() - 1) as f64;
+    let pos = q * (n - 1) as f64;
     let lo = pos as usize;
-    let hi = (lo + 1).min(s.len() - 1);
-    let frac = pos - lo as f64;
-    s[lo] + frac * (s[hi] - s[lo])
+    let hi = (lo + 1).min(n - 1);
+    let (_, &mut lo_v, right) = s.select_nth_unstable_by(lo, f64::total_cmp);
+    if hi == lo {
+        return lo_v;
+    }
+    let hi_v = right.iter().copied().min_by(f64::total_cmp).unwrap_or(lo_v);
+    lo_v + (pos - lo as f64) * (hi_v - lo_v)
 }
 
 pub fn corr(a: &[f64], b: &[f64]) -> f64 {
@@ -84,24 +93,19 @@ pub fn corr(a: &[f64], b: &[f64]) -> f64 {
     if n < 2 {
         return 0.0;
     }
-    let ma = mean(&a[..n]);
-    let mb = mean(&b[..n]);
+    let (ma, mb) = (mean(&a[..n]), mean(&b[..n]));
     let (mut num, mut da, mut db) = (0.0, 0.0, 0.0);
-    for i in 0..n {
-        let xa = a[i] - ma;
-        let xb = b[i] - mb;
+    for (&av, &bv) in a[..n].iter().zip(&b[..n]) {
+        let (xa, xb) = (av - ma, bv - mb);
         num += xa * xb;
         da += xa * xa;
         db += xb * xb;
     }
     let den = (da * db).sqrt();
-    if den == 0.0 {
-        0.0
-    } else {
-        num / den
-    }
+    if den == 0.0 { 0.0 } else { num / den }
 }
 
+#[inline]
 pub fn norm_cdf(z: f64) -> f64 {
     0.5 * (1.0 + erf_approx(z * FRAC_1_SQRT_2))
 }
@@ -142,16 +146,12 @@ pub fn norm_inv(p: f64) -> f64 {
         2.445134137142996e+00,
         3.754408661907416e+00,
     ];
-    let p_low = 0.02425;
-    if p < p_low {
-        let q = (-2.0 * p.ln()).sqrt();
-        return (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+    const P_LOW: f64 = 0.02425;
+    if p < P_LOW || p > 1.0 - P_LOW {
+        let q = (-2.0 * (if p < P_LOW { p } else { 1.0 - p }).ln()).sqrt();
+        let v = (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
             / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0);
-    }
-    if p > 1.0 - p_low {
-        let q = (-2.0 * (1.0 - p).ln()).sqrt();
-        return -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
-            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0);
+        return if p < P_LOW { v } else { -v };
     }
     let q = p - 0.5;
     let r = q * q;
@@ -174,290 +174,234 @@ pub fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
     v.clamp(lo, hi)
 }
 
+#[inline]
 pub fn round_to(v: f64, d: i32) -> f64 {
-    if v.is_nan() || v.is_infinite() {
+    if !v.is_finite() {
         return 0.0;
     }
     let scale = 10f64.powi(d);
     (v * scale).round() / scale
 }
 
-pub fn minimize<F>(f: F, start: &[f64], step: f64, max_iter: usize) -> (Vec<f64>, f64)
+pub fn minimize<F>(mut f: F, start: &[f64], step: f64, max_iter: usize) -> (Vec<f64>, f64)
 where
-    F: Fn(&[f64]) -> f64,
+    F: FnMut(&[f64]) -> f64,
 {
     let n = start.len();
-    let mut pts: Vec<Vec<f64>> = Vec::with_capacity(n + 1);
-    let mut vals: Vec<f64> = Vec::with_capacity(n + 1);
-    pts.push(start.to_vec());
+    let mut pts = vec![0.0; (n + 1) * n];
+    let mut vals = Vec::with_capacity(n + 1);
+    pts[..n].copy_from_slice(start);
     vals.push(f(start));
     for i in 0..n {
-        let mut p = start.to_vec();
-        p[i] += step;
-        vals.push(f(&p));
-        pts.push(p);
+        let base = (i + 1) * n;
+        pts[base..base + n].copy_from_slice(start);
+        pts[base + i] += step;
+        vals.push(f(&pts[base..base + n]));
     }
     let mut order: Vec<usize> = (0..=n).collect();
-    let mut c = vec![0.0; n];
-    let mut r = vec![0.0; n];
-    let mut e = vec![0.0; n];
-    let mut k = vec![0.0; n];
+    let mut work = vec![0.0; 4 * n];
+    let (c, rest) = work.split_at_mut(n);
+    let (r, rest) = rest.split_at_mut(n);
+    let (e, k) = rest.split_at_mut(n);
 
     for _ in 0..max_iter {
         order.sort_by(|&a, &b| vals[a].total_cmp(&vals[b]));
-        let best = order[0];
-        let worst = order[n];
-        let second = order[n - 1];
+        let (best, second, worst) = (order[0], order[n - 1], order[n]);
         if (vals[worst] - vals[best]).abs() < 1e-10 * (1.0 + vals[best].abs()) {
             break;
         }
         c.fill(0.0);
         for &idx in &order[..n] {
+            let p = &pts[idx * n..(idx + 1) * n];
             for j in 0..n {
-                c[j] += pts[idx][j];
+                c[j] += p[j];
             }
         }
-        for cj in &mut c {
-            *cj /= n as f64;
+        let inv_n = 1.0 / n as f64;
+        for cj in c.iter_mut() {
+            *cj *= inv_n;
         }
+        let wb = worst * n;
         for j in 0..n {
-            r[j] = 2.0 * c[j] - pts[worst][j];
+            r[j] = 2.0 * c[j] - pts[wb + j];
         }
-        let fr = f(&r);
+        let fr = f(r);
         if fr < vals[best] {
             for j in 0..n {
-                e[j] = 3.0 * c[j] - 2.0 * pts[worst][j];
+                e[j] = 3.0 * c[j] - 2.0 * pts[wb + j];
             }
-            let fe = f(&e);
+            let fe = f(e);
             if fe < fr {
-                pts[worst].copy_from_slice(&e);
+                pts[wb..wb + n].copy_from_slice(e);
                 vals[worst] = fe;
             } else {
-                pts[worst].copy_from_slice(&r);
+                pts[wb..wb + n].copy_from_slice(r);
                 vals[worst] = fr;
             }
             continue;
         }
         if fr < vals[second] {
-            pts[worst].copy_from_slice(&r);
+            pts[wb..wb + n].copy_from_slice(r);
             vals[worst] = fr;
             continue;
         }
-        let mut inside = false;
-        if fr < vals[worst] {
+        let inside = fr >= vals[worst];
+        if inside {
+            for j in 0..n {
+                k[j] = c[j] + 0.5 * (pts[wb + j] - c[j]);
+            }
+        } else {
             for j in 0..n {
                 k[j] = c[j] + 0.5 * (r[j] - c[j]);
             }
-        } else {
-            inside = true;
-            for j in 0..n {
-                k[j] = c[j] + 0.5 * (pts[worst][j] - c[j]);
-            }
         }
-        let fk = f(&k);
+        let fk = f(k);
         if fk < if inside { vals[worst] } else { fr } {
-            pts[worst].copy_from_slice(&k);
+            pts[wb..wb + n].copy_from_slice(k);
             vals[worst] = fk;
             continue;
         }
+        let bb = best * n;
         for &idx in &order[1..] {
+            let ib = idx * n;
             for j in 0..n {
-                pts[idx][j] = pts[best][j] + 0.5 * (pts[idx][j] - pts[best][j]);
+                pts[ib + j] = pts[bb + j] + 0.5 * (pts[ib + j] - pts[bb + j]);
             }
-            vals[idx] = f(&pts[idx]);
+            vals[idx] = f(&pts[ib..ib + n]);
         }
     }
     order.sort_by(|&a, &b| vals[a].total_cmp(&vals[b]));
-    (pts[order[0]].clone(), vals[order[0]])
+    let best = order[0];
+    (pts[best * n..(best + 1) * n].to_vec(), vals[best])
 }
 
+#[inline]
 pub fn zeros(r: usize, c: usize) -> Vec<Vec<f64>> {
     vec![vec![0.0; c]; r]
 }
 
-pub fn identity(n: usize) -> Vec<Vec<f64>> {
-    let mut m = zeros(n, n);
-    for (i, row) in m.iter_mut().enumerate() {
-        row[i] = 1.0;
-    }
-    m
-}
-
-pub fn mat_mul(a: &[Vec<f64>], b: &[Vec<f64>]) -> Vec<Vec<f64>> {
-    if a.is_empty() || b.is_empty() {
-        return Vec::new();
-    }
-    let m = a.len();
-    let k = b.len();
-    let n = b[0].len();
-    let mut out = zeros(m, n);
-    for i in 0..m {
-        for p in 0..k {
-            let aip = a[i][p];
-            if aip == 0.0 {
-                continue;
-            }
-            for j in 0..n {
-                out[i][j] += aip * b[p][j];
-            }
-        }
-    }
-    out
+#[inline]
+pub fn unflatten(flat: &[f64], rows: usize, cols: usize) -> Vec<Vec<f64>> {
+    (0..rows)
+        .map(|i| flat[i * cols..(i + 1) * cols].to_vec())
+        .collect()
 }
 
 pub fn mat_vec(a: &[Vec<f64>], x: &[f64]) -> Vec<f64> {
-    let mut out = vec![0.0; a.len()];
-    for (i, row) in a.iter().enumerate() {
-        let mut s = 0.0;
-        for (j, &v) in row.iter().enumerate() {
-            s += v * x[j];
-        }
-        out[i] = s;
-    }
-    out
+    a.iter()
+        .map(|row| row.iter().zip(x).map(|(&v, &xv)| v * xv).sum())
+        .collect()
 }
 
-pub fn transpose(a: &[Vec<f64>]) -> Vec<Vec<f64>> {
-    if a.is_empty() {
-        return Vec::new();
+/// Invert `n x n` matrix stored row-major in `a` into `inv_out`, reusing `aug` (len >= `2 * n * n`).
+pub fn flat_inverse_into(a: &[f64], n: usize, inv_out: &mut [f64], aug: &mut [f64]) -> bool {
+    let w = 2 * n;
+    aug[..n * w].fill(0.0);
+    for i in 0..n {
+        aug[i * w..i * w + n].copy_from_slice(&a[i * n..(i + 1) * n]);
+        aug[i * w + n + i] = 1.0;
     }
-    let m = a.len();
-    let n = a[0].len();
-    let mut out = zeros(n, m);
-    for (i, row) in a.iter().enumerate() {
-        for (j, &v) in row.iter().enumerate() {
-            out[j][i] = v;
+    for col in 0..n {
+        let mut piv = col;
+        let mut piv_val = aug[col * w + col].abs();
+        for r in (col + 1)..n {
+            let v = aug[r * w + col].abs();
+            if v > piv_val {
+                piv_val = v;
+                piv = r;
+            }
+        }
+        if piv_val < 1e-12 {
+            return false;
+        }
+        if piv != col {
+            let (lo, hi) = aug.split_at_mut(piv * w);
+            lo[col * w..col * w + w].swap_with_slice(&mut hi[..w]);
+        }
+        let inv_diag = 1.0 / aug[col * w + col];
+        for elem in &mut aug[col * w..col * w + w] {
+            *elem *= inv_diag;
+        }
+        let (before, after) = aug.split_at_mut((col + 1) * w);
+        let (before_rows, piv_row) = before.split_at_mut(col * w);
+        for row in before_rows.chunks_exact_mut(w).chain(after.chunks_exact_mut(w)) {
+            let f = row[col];
+            if f == 0.0 {
+                continue;
+            }
+            for (rj, &pj) in row.iter_mut().zip(piv_row.iter()) {
+                *rj -= f * pj;
+            }
         }
     }
-    out
+    for i in 0..n {
+        inv_out[i * n..(i + 1) * n].copy_from_slice(&aug[i * w + n..(i + 1) * w]);
+    }
+    true
 }
 
 pub fn inverse(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
     let n = a.len();
-    let mut aug = vec![vec![0.0; 2 * n]; n];
-    for i in 0..n {
-        for j in 0..n {
-            aug[i][j] = a[i][j];
-        }
-        aug[i][n + i] = 1.0;
+    let mut flat = vec![0.0; n * n];
+    for (i, row) in a.iter().enumerate() {
+        flat[i * n..(i + 1) * n].copy_from_slice(&row[..n]);
     }
-    for col in 0..n {
-        let mut piv = col;
-        for r in (col + 1)..n {
-            if aug[r][col].abs() > aug[piv][col].abs() {
-                piv = r;
-            }
-        }
-        if aug[piv][col].abs() < 1e-12 {
-            return None;
-        }
-        aug.swap(col, piv);
-        let div = aug[col][col];
-        for elem in &mut aug[col] {
-            *elem /= div;
-        }
-        for r in 0..n {
-            if r == col {
-                continue;
-            }
-            let f = aug[r][col];
-            if f == 0.0 {
-                continue;
-            }
-            let piv_row = aug[col].clone();
-            for j in 0..(2 * n) {
-                aug[r][j] -= f * piv_row[j];
-            }
-        }
-    }
-    let mut out = zeros(n, n);
-    for i in 0..n {
-        out[i].copy_from_slice(&aug[i][n..]);
-    }
-    Some(out)
+    let mut inv = vec![0.0; n * n];
+    let mut aug = vec![0.0; 2 * n * n];
+    flat_inverse_into(&flat, n, &mut inv, &mut aug).then(|| unflatten(&inv, n, n))
 }
 
-pub fn cholesky(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
-    let n = a.len();
-    let mut l = zeros(n, n);
+/// Cholesky decomposition `L L^T = A` into pre-zeroed `l` (len >= `n * n`).
+pub fn flat_cholesky_into(a: &[f64], n: usize, l: &mut [f64]) -> bool {
+    l[..n * n].fill(0.0);
     for i in 0..n {
         for j in 0..=i {
-            let mut s = a[i][j];
+            let mut s = a[i * n + j];
             for k in 0..j {
-                s -= l[i][k] * l[j][k];
+                s -= l[i * n + k] * l[j * n + k];
             }
             if i == j {
                 if s <= 0.0 {
-                    return None;
+                    return false;
                 }
-                l[i][i] = s.sqrt();
+                l[i * n + i] = s.sqrt();
             } else {
-                l[i][j] = s / l[j][j];
+                l[i * n + j] = s / l[j * n + j];
             }
         }
     }
-    Some(l)
+    true
 }
 
-pub fn chol_solve(l: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
-    let n = l.len();
-    let mut y = vec![0.0; n];
+pub fn flat_chol_solve_into(l: &[f64], n: usize, b: &[f64], y: &mut [f64], x: &mut [f64]) {
     for i in 0..n {
         let mut s = b[i];
         for k in 0..i {
-            s -= l[i][k] * y[k];
+            s -= l[i * n + k] * y[k];
         }
-        y[i] = s / l[i][i];
+        y[i] = s / l[i * n + i];
     }
-    let mut x = vec![0.0; n];
     for i in (0..n).rev() {
         let mut s = y[i];
         for k in (i + 1)..n {
-            s -= l[k][i] * x[k];
+            s -= l[k * n + i] * x[k];
         }
-        x[i] = s / l[i][i];
+        x[i] = s / l[i * n + i];
     }
-    x
-}
-
-pub type OlsResult = (Vec<f64>, Vec<f64>, Vec<Vec<f64>>);
-
-pub fn ols(x: &[Vec<f64>], y: &[f64]) -> Option<OlsResult> {
-    if x.is_empty() {
-        return None;
-    }
-    let k = x[0].len();
-    let mut xtx = zeros(k, k);
-    let mut xty = vec![0.0; k];
-    for (i, row) in x.iter().enumerate() {
-        for a in 0..k {
-            xty[a] += row[a] * y[i];
-            for b in 0..k {
-                xtx[a][b] += row[a] * row[b];
-            }
-        }
-    }
-    let xtx_inv = inverse(&xtx)?;
-    let beta = mat_vec(&xtx_inv, &xty);
-    let mut resid = vec![0.0; y.len()];
-    for (i, row) in x.iter().enumerate() {
-        let mut p = 0.0;
-        for a in 0..k {
-            p += row[a] * beta[a];
-        }
-        resid[i] = y[i] - p;
-    }
-    Some((beta, resid, xtx_inv))
 }
 
 pub fn sym_eigen(a: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>) {
     let n = a.len();
-    let mut m = a.to_vec();
-    let mut v = identity(n);
+    let mut m = vec![0.0; n * n];
+    let mut v = vec![0.0; n * n];
+    for i in 0..n {
+        m[i * n..(i + 1) * n].copy_from_slice(&a[i][..n]);
+        v[i * n + i] = 1.0;
+    }
     for _sweep in 0..100 {
         let mut off = 0.0;
-        for (i, row) in m.iter().enumerate() {
-            for &val in &row[(i + 1)..n] {
+        for i in 0..n {
+            for &val in &m[i * n + i + 1..(i + 1) * n] {
                 off += val * val;
             }
         }
@@ -466,44 +410,41 @@ pub fn sym_eigen(a: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>) {
         }
         for p in 0..n {
             for q in (p + 1)..n {
-                if m[p][q].abs() < 1e-15 {
+                let mpq = m[p * n + q];
+                if mpq.abs() < 1e-15 {
                     continue;
                 }
-                let theta = (m[q][q] - m[p][p]) / (2.0 * m[p][q]);
+                let theta = (m[q * n + q] - m[p * n + p]) / (2.0 * mpq);
                 let t = 1.0f64.copysign(theta) / (theta.abs() + (theta * theta + 1.0).sqrt());
                 let c = 1.0 / (t * t + 1.0).sqrt();
                 let s = t * c;
-                for row in &mut m {
-                    let mkp = row[p];
-                    let mkq = row[q];
-                    row[p] = c * mkp - s * mkq;
-                    row[q] = s * mkp + c * mkq;
+                for row in m.chunks_exact_mut(n) {
+                    let (mp, mq) = (row[p], row[q]);
+                    row[p] = c * mp - s * mq;
+                    row[q] = s * mp + c * mq;
                 }
                 for k in 0..n {
-                    let mpk = m[p][k];
-                    let mqk = m[q][k];
-                    m[p][k] = c * mpk - s * mqk;
-                    m[q][k] = s * mpk + c * mqk;
+                    let (mpk, mqk) = (m[p * n + k], m[q * n + k]);
+                    m[p * n + k] = c * mpk - s * mqk;
+                    m[q * n + k] = s * mpk + c * mqk;
                 }
-                for row in &mut v {
-                    let vkp = row[p];
-                    let vkq = row[q];
-                    row[p] = c * vkp - s * vkq;
-                    row[q] = s * vkp + c * vkq;
+                for row in v.chunks_exact_mut(n) {
+                    let (vp, vq) = (row[p], row[q]);
+                    row[p] = c * vp - s * vq;
+                    row[q] = s * vp + c * vq;
                 }
             }
         }
     }
-    let mut vals: Vec<f64> = (0..n).map(|i| m[i][i]).collect();
+    let vals: Vec<f64> = (0..n).map(|i| m[i * n + i]).collect();
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| vals[b].total_cmp(&vals[a]));
-    let sorted_vals: Vec<f64> = order.iter().map(|&idx| vals[idx]).collect();
+    let sorted_vals = order.iter().map(|&idx| vals[idx]).collect();
     let mut vecs = zeros(n, n);
     for (col, &idx) in order.iter().enumerate() {
         for r in 0..n {
-            vecs[r][col] = v[r][idx];
+            vecs[r][col] = v[r * n + idx];
         }
     }
-    vals = sorted_vals;
-    (vals, vecs)
+    (sorted_vals, vecs)
 }

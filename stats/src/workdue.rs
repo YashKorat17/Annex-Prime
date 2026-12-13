@@ -1,17 +1,21 @@
 use std::collections::HashMap;
+use std::hash::BuildHasher;
 
 use anyhow::Result;
+use rustc_hash::FxHashMap;
 use serde::Serialize;
 
-use crate::algorithms::aimath::median;
 use crate::algorithms::quant::base::quantile;
 use crate::auth::{load_company, AuthState};
-use crate::book::{day_number, day_string, decode_record_bson, ist_zone, today_number};
+use crate::book::{day_number, day_string, decode_record_bson, today_number, ymd_of_day};
 use crate::docdb::DocDb;
 use crate::models::{Company, Record, WorkTemplate};
 use crate::stats::round_to;
 
 const DUE_TRUST: f64 = 6.0;
+const SHORT_MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,31 +76,19 @@ impl DueFit {
         let g = if grams > 0.0 { grams } else { self.median_g };
         let w = self.n as f64 / (DUE_TRUST + self.n as f64);
         let raw = self.median_d + self.b * (g - self.median_g);
-        let est = self.base + w * (raw - self.base);
-        est.max(1.0)
+        (self.base + w * (raw - self.base)).max(1.0)
     }
 }
 
+#[inline]
 fn start_days(t: &WorkTemplate) -> i32 {
-    if t.days > 0 {
-        t.days
-    } else {
-        3
-    }
+    if t.days > 0 { t.days } else { 3 }
 }
 
 fn work_grams(r: &Record) -> f64 {
-    let mut best = r.net_mg.max(r.weight_mg);
-    let mut sum_pieces = 0i64;
-    for row in &r.piece_rows {
-        sum_pieces += row.weight_mg;
-    }
-    best = best.max(sum_pieces);
-    if best > 0 {
-        best as f64 / 1000.0
-    } else {
-        0.0
-    }
+    let sum_pieces: i64 = r.piece_rows.iter().map(|row| row.weight_mg).sum();
+    let best = r.net_mg.max(r.weight_mg).max(sum_pieces);
+    if best > 0 { best as f64 / 1000.0 } else { 0.0 }
 }
 
 fn fit_due(samples: &[(f64, f64)], base: i32) -> DueFit {
@@ -104,36 +96,30 @@ fn fit_due(samples: &[(f64, f64)], base: i32) -> DueFit {
     let n = samples.len();
     if n == 0 {
         return DueFit {
-            n: 0,
             base: base_f,
             median_d: base_f,
-            median_g: 0.0,
-            b: 0.0,
+            ..Default::default()
         };
     }
-    let ds: Vec<f64> = samples.iter().map(|(d, _)| *d).collect();
-    let gs: Vec<f64> = samples.iter().map(|(_, g)| *g).collect();
-    let median_d = median(&ds);
-    let median_g = median(&gs);
+    let ds: Vec<f64> = samples.iter().map(|&(d, _)| d).collect();
+    let gs: Vec<f64> = samples.iter().map(|&(_, g)| g).collect();
+    let median_d = quantile(&ds, 0.5);
+    let median_g = quantile(&gs, 0.5);
 
-    let mut slopes = Vec::new();
-    for i in 0..n {
-        for j in (i + 1)..n {
-            let dg = samples[j].1 - samples[i].1;
-            if dg.abs() >= 1.0 {
-                let s = ((samples[j].0 - samples[i].0) / dg).clamp(0.0, 2.0);
-                slopes.push(s);
-            }
-        }
-    }
-    let mut b = if slopes.is_empty() {
+    let b = if n < 3 {
         0.0
     } else {
-        quantile(&slopes, 0.5)
+        let mut slopes = Vec::new();
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let dg = samples[j].1 - samples[i].1;
+                if dg.abs() >= 1.0 {
+                    slopes.push(((samples[j].0 - samples[i].0) / dg).clamp(0.0, 2.0));
+                }
+            }
+        }
+        if slopes.is_empty() { 0.0 } else { quantile(&slopes, 0.5) }
     };
-    if n < 3 {
-        b = 0.0;
-    }
 
     DueFit {
         n,
@@ -144,17 +130,15 @@ fn fit_due(samples: &[(f64, f64)], base: i32) -> DueFit {
     }
 }
 
+#[inline]
 fn plural_suffix(n: i32) -> &'static str {
-    if n == 1 {
-        ""
-    } else {
-        "s"
-    }
+    if n == 1 { "" } else { "s" }
 }
 
 fn format_short_date(day_str: &str) -> String {
-    if let Ok(nd) = chrono::NaiveDate::parse_from_str(day_str, "%Y-%m-%d") {
-        nd.format("%-d %b").to_string()
+    if let Some(dn) = day_number(day_str) {
+        let (_, m, d) = ymd_of_day(dn);
+        format!("{d} {}", SHORT_MONTHS[(m - 1) as usize])
     } else {
         day_str.to_string()
     }
@@ -163,8 +147,8 @@ fn format_short_date(day_str: &str) -> String {
 pub struct DueBook {
     pub today: i32,
     pub templates: Vec<WorkTemplate>,
-    by_template: HashMap<String, WorkTemplate>,
-    fits: HashMap<String, DueFit>,
+    by_template: FxHashMap<String, WorkTemplate>,
+    fits: FxHashMap<String, DueFit>,
     pub works: Vec<Record>,
 }
 
@@ -180,13 +164,13 @@ impl DueBook {
     pub fn from_company_and_rows(company: Company, raw_works: Vec<(Vec<u8>, Vec<u8>, i64)>) -> Self {
         let today = today_number();
         let templates = company.work_templates;
-        let mut by_template = HashMap::with_capacity(templates.len());
-        for t in &templates {
-            by_template.insert(t.id.clone(), t.clone());
-        }
+        let by_template: FxHashMap<String, WorkTemplate> = templates
+            .iter()
+            .map(|t| (t.id.clone(), t.clone()))
+            .collect();
 
         let mut works = Vec::with_capacity(raw_works.len());
-        let mut samples: HashMap<String, Vec<(f64, f64)>> = HashMap::new();
+        let mut samples: FxHashMap<String, Vec<(f64, f64)>> = FxHashMap::default();
         for (_, raw, _) in raw_works {
             let Ok(r) = decode_record_bson("works", &raw, None) else {
                 continue;
@@ -195,8 +179,7 @@ impl DueBook {
                 continue;
             }
             if !r.open && !r.is_settle {
-                if let (Some(s_day), Some(d_day)) = (day_number(&r.date), day_number(&r.done_date))
-                {
+                if let (Some(s_day), Some(d_day)) = (r.date_day, day_number(&r.done_date)) {
                     if d_day >= s_day {
                         let took = ((d_day - s_day).max(1) as f64).min(180.0);
                         samples
@@ -209,12 +192,13 @@ impl DueBook {
             works.push(r);
         }
 
-        let mut fits = HashMap::new();
-        for t in &templates {
-            let base = start_days(t);
-            let s = samples.get(&t.id).map(|v| v.as_slice()).unwrap_or(&[]);
-            fits.insert(t.id.clone(), fit_due(s, base));
-        }
+        let fits = templates
+            .iter()
+            .map(|t| {
+                let s = samples.get(&t.id).map_or(&[][..], Vec::as_slice);
+                (t.id.clone(), fit_due(s, start_days(t)))
+            })
+            .collect();
 
         Self {
             today,
@@ -226,47 +210,36 @@ impl DueBook {
     }
 
     pub fn due(&self, r: &Record) -> WorkDue {
+        let fit = self.fits.get(&r.template_id);
+        let learned = fit.map_or(0, |f| f.n);
         if !r.due.is_empty() {
-            if let (Some(start), Some(due_day)) = (day_number(&r.date), day_number(&r.due)) {
-                let days = (due_day - start).max(1);
-                let late = (self.today - due_day).max(0);
-                let learned = self.fits.get(&r.template_id).map(|f| f.n).unwrap_or(0);
+            if let (Some(start), Some(due_day)) = (r.date_day, day_number(&r.due)) {
                 return WorkDue {
                     id: r.id.clone(),
-                    days,
+                    days: (due_day - start).max(1),
                     due_date: r.due.clone(),
-                    late,
+                    late: (self.today - due_day).max(0),
                     learned,
                     pace: 1.0,
                 };
             }
         }
 
-        let fit = self.fits.get(&r.template_id);
         let base = self
             .by_template
             .get(&r.template_id)
-            .map(start_days)
-            .unwrap_or(3)
+            .map_or(3, start_days)
             .max(1) as f64;
-        let (raw_days, learned) = match fit {
-            Some(f) => (f.days(work_grams(r)), f.n),
-            None => (base, 0),
-        };
+        let raw_days = fit.map_or(base, |f| f.days(work_grams(r)));
         let days = raw_days.round().max(1.0) as i32;
-        let start = day_number(&r.date).unwrap_or(self.today);
-        let due_day = start + days;
-        let due_date = day_string(due_day);
-        let late = (self.today - due_day).max(0);
-        let pace = round_to(raw_days / base, 2);
-
+        let due_day = r.date_day.unwrap_or(self.today) + days;
         WorkDue {
             id: r.id.clone(),
             days,
-            due_date,
-            late,
+            due_date: day_string(due_day),
+            late: (self.today - due_day).max(0),
             learned,
-            pace,
+            pace: round_to(raw_days / base, 2),
         }
     }
 
@@ -277,8 +250,8 @@ impl DueBook {
             .filter(|r| r.open && !r.is_settle && !r.is_delete)
             .collect();
         open_works.sort_by(|a, b| {
-            let ca = a.created_at.as_ref().map(|t| t.timestamp_millis()).unwrap_or(0);
-            let cb = b.created_at.as_ref().map(|t| t.timestamp_millis()).unwrap_or(0);
+            let ca = a.created_at.as_ref().map_or(0, |t| t.timestamp_millis());
+            let cb = b.created_at.as_ref().map_or(0, |t| t.timestamp_millis());
             cb.cmp(&ca)
         });
         open_works.truncate(2000);
@@ -288,7 +261,14 @@ impl DueBook {
             .templates
             .iter()
             .map(|t| {
-                let f = self.fits.get(&t.id).cloned().unwrap_or_else(|| fit_due(&[], start_days(t)));
+                let fallback;
+                let f = match self.fits.get(&t.id) {
+                    Some(f) => f,
+                    None => {
+                        fallback = fit_due(&[], start_days(t));
+                        &fallback
+                    }
+                };
                 TemplateDue {
                     template_id: t.id.clone(),
                     start: start_days(t),
@@ -303,7 +283,6 @@ impl DueBook {
             })
             .collect();
 
-        let _ = ist_zone();
         WorkDueReport {
             today: day_string(self.today),
             works,
@@ -311,7 +290,10 @@ impl DueBook {
         }
     }
 
-    pub fn late_notice_items(&self, customers: &HashMap<String, String>) -> InternalWorksDueResponse {
+    pub fn late_notice_items<S: BuildHasher>(
+        &self,
+        customers: &HashMap<String, String, S>,
+    ) -> InternalWorksDueResponse {
         let mut open_works: Vec<&Record> = self
             .works
             .iter()
@@ -320,48 +302,48 @@ impl DueBook {
         open_works.sort_by(|a, b| a.id.cmp(&b.id));
         open_works.truncate(5000);
 
-        let mut late_items = Vec::new();
-        for r in open_works {
-            let d = self.due(r);
-            if d.late < 1 {
-                continue;
-            }
-            let what = self
-                .by_template
-                .get(&r.template_id)
-                .map(|t| t.name.as_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(r.name.as_str());
-            let cust_name = if !r.customer_name.is_empty() {
-                r.customer_name.as_str()
-            } else if let Some(n) = customers.get(&r.customer_id) {
-                n.as_str()
-            } else {
-                ""
-            };
-            let who = if cust_name.is_empty() {
-                String::new()
-            } else {
-                format!(" with {cust_name}")
-            };
-            let due_fmt = format_short_date(&d.due_date);
-            let line = format!(
-                "{} {}{} is not finished: expected in {} day{}, by {} ({} day{} late)",
-                r.code,
-                what,
-                who,
-                d.days,
-                plural_suffix(d.days),
-                due_fmt,
-                d.late,
-                plural_suffix(d.late)
-            );
-            late_items.push(LateNoticeItem {
-                work_id: r.id.clone(),
-                due: d,
-                line,
-            });
-        }
+        let late_items = open_works
+            .into_iter()
+            .filter_map(|r| {
+                let d = self.due(r);
+                if d.late < 1 {
+                    return None;
+                }
+                let what = self
+                    .by_template
+                    .get(&r.template_id)
+                    .map(|t| t.name.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(r.name.as_str());
+                let cust_name = if !r.customer_name.is_empty() {
+                    r.customer_name.as_str()
+                } else {
+                    customers.get(&r.customer_id).map_or("", String::as_str)
+                };
+                let who = if cust_name.is_empty() {
+                    String::new()
+                } else {
+                    format!(" with {cust_name}")
+                };
+                let due_fmt = format_short_date(&d.due_date);
+                let line = format!(
+                    "{} {}{} is not finished: expected in {} day{}, by {} ({} day{} late)",
+                    r.code,
+                    what,
+                    who,
+                    d.days,
+                    plural_suffix(d.days),
+                    due_fmt,
+                    d.late,
+                    plural_suffix(d.late)
+                );
+                Some(LateNoticeItem {
+                    work_id: r.id.clone(),
+                    due: d,
+                    line,
+                })
+            })
+            .collect();
 
         InternalWorksDueResponse {
             today: day_string(self.today),

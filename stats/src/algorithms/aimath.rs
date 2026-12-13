@@ -1,41 +1,17 @@
-use std::collections::HashMap;
 use std::f64::consts::PI;
 
 use serde::Serialize;
 
 use super::quant::arima::arima;
-use super::quant::base::{chol_solve, cholesky, lgamma, mean, norm_cdf, quantile, sum, var};
+use super::quant::base::{
+    clamp, flat_chol_solve_into, flat_cholesky_into, lgamma, mean, norm_cdf, quantile, var,
+};
 use super::quant::filters::kalman;
 
-pub fn median(xs: &[f64]) -> f64 {
-    quantile(xs, 0.5)
-}
-
-pub fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
-    v.clamp(lo, hi)
-}
-
+#[inline]
 fn log_sum_exp(a: f64, b: f64) -> f64 {
     let (m, d) = if a > b { (a, b - a) } else { (b, a - b) };
     m + (1.0 + d.exp()).ln()
-}
-
-fn lag1(xs: &[f64]) -> f64 {
-    if xs.len() < 3 {
-        return 0.0;
-    }
-    let m = mean(xs);
-    let mut num = 0.0;
-    let mut den = 0.0;
-    for i in 1..xs.len() {
-        num += (xs[i] - m) * (xs[i - 1] - m);
-        den += (xs[i - 1] - m) * (xs[i - 1] - m);
-    }
-    if den == 0.0 {
-        0.0
-    } else {
-        num / den
-    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -57,8 +33,9 @@ pub fn mann_kendall(x: &[f64]) -> TrendTest {
     let mut s = 0i64;
     let mut slopes = Vec::with_capacity(n * (n - 1) / 2);
     for i in 0..(n - 1) {
+        let xi = x[i];
         for j in (i + 1)..n {
-            let d = x[j] - x[i];
+            let d = x[j] - xi;
             if d > 0.0 {
                 s += 1;
             } else if d < 0.0 {
@@ -67,40 +44,34 @@ pub fn mann_kendall(x: &[f64]) -> TrendTest {
             slopes.push(d / (j - i) as f64);
         }
     }
-    let mut ties: HashMap<u64, usize> = HashMap::new();
-    for &v in x {
-        *ties.entry(v.to_bits()).or_insert(0) += 1;
-    }
+    let mut sorted = x.to_vec();
+    sorted.sort_by(f64::total_cmp);
     let mut var_s = (n * (n - 1) * (2 * n + 5)) as f64;
-    for &t in ties.values() {
-        if t > 1 {
-            var_s -= (t * (t - 1) * (2 * t + 5)) as f64;
+    let mut run = 1usize;
+    for w in sorted.windows(2) {
+        if w[0].to_bits() == w[1].to_bits() {
+            run += 1;
+        } else {
+            if run > 1 {
+                var_s -= (run * (run - 1) * (2 * run + 5)) as f64;
+            }
+            run = 1;
         }
+    }
+    if run > 1 {
+        var_s -= (run * (run - 1) * (2 * run + 5)) as f64;
     }
     var_s /= 18.0;
-    let z = if var_s > 0.0 {
-        if s > 0 {
-            (s - 1) as f64 / var_s.sqrt()
-        } else if s < 0 {
-            (s + 1) as f64 / var_s.sqrt()
-        } else {
-            0.0
-        }
+    let z = if var_s > 0.0 && s != 0 {
+        (s.abs() - 1) as f64 / var_s.sqrt()
     } else {
         0.0
     };
     TrendTest {
         tau: s as f64 / (0.5 * (n * (n - 1)) as f64),
-        p: 2.0 * (1.0 - norm_cdf(z.abs())),
-        slope: median(&slopes),
+        p: 2.0 * (1.0 - norm_cdf(z)),
+        slope: quantile(&slopes, 0.5),
     }
-}
-
-fn nelder_mead<F>(f: F, start: &[f64], step: f64, max_iter: usize) -> (Vec<f64>, f64)
-where
-    F: Fn(&[f64]) -> f64,
-{
-    super::quant::base::minimize(f, start, step, max_iter)
 }
 
 #[derive(Clone, Default)]
@@ -109,64 +80,71 @@ struct HwFit {
     trend: f64,
     phi: f64,
     sigma: f64,
-    season: Vec<f64>,
+    has_season: bool,
+    season: [f64; 7],
 }
 
 fn hw_pass(
     y: &[f64],
-    m: usize,
     seasonal: bool,
+    init_level: f64,
+    init_season: &[f64; 7],
     alpha: f64,
     beta: f64,
     gamma: f64,
     phi: f64,
 ) -> (f64, HwFit) {
-    let n = y.len();
-    let start = n.min(2 * m);
-    let mut level = mean(&y[..start]);
-    let mut trend = 0.0;
-    let mut sse = 0.0;
-    let mut count = 0usize;
-    let mut season = vec![0.0; m];
-    if seasonal {
-        let cycles = n.min(4 * m) / m;
-        if cycles > 0 {
-            for c in 0..cycles {
-                let part = &y[c * m..c * m + m];
-                let part_mean = mean(part);
-                for (j, &v) in part.iter().enumerate() {
-                    season[j] += (v - part_mean) / cycles as f64;
-                }
-            }
-        }
-    }
+    const M: usize = 7;
+    let start = y.len().min(2 * M);
+    let (mut level, mut trend, mut sse, mut count) = (init_level, 0.0, 0.0, 0usize);
+    let mut season = if seasonal { *init_season } else { [0.0; M] };
     for (t, &yt) in y.iter().enumerate() {
-        let s = if seasonal { season[t % m] } else { 0.0 };
-        let err = yt - (level + phi * trend + s);
+        let idx = t % M;
+        let s = if seasonal { season[idx] } else { 0.0 };
+        let pred = level + phi * trend;
+        let err = yt - (pred + s);
         if t >= start {
             sse += err * err;
             count += 1;
         }
-        let next = alpha * (yt - s) + (1.0 - alpha) * (level + phi * trend);
+        let next = alpha * (yt - s) + (1.0 - alpha) * pred;
         trend = beta * (next - level) + (1.0 - beta) * phi * trend;
         if seasonal {
-            season[t % m] = gamma * (yt - next) + (1.0 - gamma) * s;
+            season[idx] = gamma * (yt - next) + (1.0 - gamma) * s;
         }
         level = next;
     }
-    let fit = HwFit {
-        level,
-        trend,
-        phi,
-        sigma: (sse / (count.max(1) as f64)).sqrt(),
-        season: if seasonal { season } else { Vec::new() },
-    };
-    (sse, fit)
+    (
+        sse,
+        HwFit {
+            level,
+            trend,
+            phi,
+            sigma: (sse / count.max(1) as f64).sqrt(),
+            has_season: seasonal,
+            season,
+        },
+    )
 }
 
 fn holt_winters(y: &[f64]) -> HwFit {
     const M: usize = 7;
     let seasonal = y.len() >= 4 * M;
+    let init_level = mean(&y[..y.len().min(2 * M)]);
+    let mut init_season = [0.0; M];
+    if seasonal {
+        let cycles = y.len().min(4 * M) / M;
+        if cycles > 0 {
+            let inv_c = 1.0 / cycles as f64;
+            for c in 0..cycles {
+                let part = &y[c * M..c * M + M];
+                let part_mean = mean(part);
+                for (j, &v) in part.iter().enumerate() {
+                    init_season[j] += (v - part_mean) * inv_c;
+                }
+            }
+        }
+    }
     let gammas: &[f64] = if seasonal { &[0.05, 0.15, 0.3] } else { &[0.0] };
     let mut best = HwFit::default();
     let mut least = f64::INFINITY;
@@ -174,7 +152,8 @@ fn holt_winters(y: &[f64]) -> HwFit {
         for &beta in &[0.0, 0.02, 0.08] {
             for &gamma in gammas {
                 for &phi in &[0.9, 0.98] {
-                    let (sse, fit) = hw_pass(y, M, seasonal, alpha, beta, gamma, phi);
+                    let (sse, fit) =
+                        hw_pass(y, seasonal, init_level, &init_season, alpha, beta, gamma, phi);
                     if sse < least {
                         least = sse;
                         best = fit;
@@ -194,8 +173,8 @@ fn hw_ahead(f: &HwFit, n: usize, h: usize) -> f64 {
         damp += p;
     }
     let mut v = f.level + damp * f.trend;
-    if !f.season.is_empty() {
-        v += f.season[(n + h - 1) % f.season.len()];
+    if f.has_season {
+        v += f.season[(n + h - 1) % 7];
     }
     v
 }
@@ -206,8 +185,7 @@ pub fn weekday_index(y: &[f64], w0: usize) -> [f64; 7] {
     let from = y.len().saturating_sub(182);
     let m = mean(&y[from..]);
     for (offset, &v) in y[from..].iter().enumerate() {
-        let t = from + offset;
-        let w = (w0 + t) % 7;
+        let w = (w0 + from + offset) % 7;
         idx[w] += v - m;
         cnt[w] += 1.0;
     }
@@ -222,23 +200,21 @@ pub fn weekday_index(y: &[f64], w0: usize) -> [f64; 7] {
 fn theta_forecast(y: &[f64], w0: usize, h_steps: usize) -> (Vec<f64>, f64) {
     let n = y.len();
     let idx = weekday_index(y, w0);
-    let mut ds = Vec::with_capacity(n);
-    for (t, &yt) in y.iter().enumerate() {
-        ds.push(yt - idx[(w0 + t) % 7]);
-    }
-    let tm = (n - 1) as f64 / 2.0;
+    let ds: Vec<f64> = y
+        .iter()
+        .enumerate()
+        .map(|(t, &yt)| yt - idx[(w0 + t) % 7])
+        .collect();
+    let tm = (n - 1) as f64 * 0.5;
     let ym = mean(&ds);
-    let mut num = 0.0;
-    let mut den = 0.0;
+    let (mut num, mut den) = (0.0, 0.0);
     for (t, &v) in ds.iter().enumerate() {
         let dt = t as f64 - tm;
         num += dt * (v - ym);
         den += dt * dt;
     }
     let b = if den > 0.0 { num / den } else { 0.0 };
-    let mut best_a = 0.1;
-    let mut best_l = ds[0];
-    let mut least = f64::INFINITY;
+    let (mut best_a, mut best_l, mut least) = (0.1, ds[0], f64::INFINITY);
     for &alpha in &[0.05, 0.1, 0.2, 0.3, 0.5, 0.7] {
         let mut level = ds[0];
         let mut sse = 0.0;
@@ -253,88 +229,104 @@ fn theta_forecast(y: &[f64], w0: usize, h_steps: usize) -> (Vec<f64>, f64) {
             best_l = level;
         }
     }
-    let mut out = Vec::with_capacity(h_steps);
     let decay = (1.0 - best_a).powi(n as i32);
-    for h in 1..=h_steps {
-        let val = best_l
-            + (b / 2.0) * ((h - 1) as f64 + 1.0 / best_a - decay / best_a)
-            + idx[(w0 + n + h - 1) % 7];
-        out.push(val);
-    }
-    (out, (least / ((n.saturating_sub(1)).max(1) as f64)).sqrt())
+    let inv_a = (1.0 - decay) / best_a;
+    let out = (1..=h_steps)
+        .map(|h| {
+            best_l + 0.5 * b * ((h - 1) as f64 + inv_a) + idx[(w0 + n + h - 1) % 7]
+        })
+        .collect();
+    (out, (least / n.saturating_sub(1).max(1) as f64).sqrt())
 }
 
 fn harmonic_forecast(y: &[f64], w0: usize, doy0: usize, h_steps: usize) -> Option<(Vec<f64>, f64)> {
+    const MAX_P: usize = 14;
     let n = y.len();
-    let fourier = if n >= 365 { 3 } else { 0 };
-    let p = 2 + 6 + 2 * fourier;
-    let make_row = |t: f64, day: usize| -> Vec<f64> {
-        let mut x = vec![0.0; p];
+    let fourier = usize::from(n >= 365) * 3;
+    let p = 8 + 2 * fourier;
+    let inv_n = 1.0 / n as f64;
+    const TWO_PI_YR: f64 = 2.0 * PI / 365.25;
+
+    let make_row = |t: f64, day: usize, x: &mut [f64; MAX_P]| {
+        x[..p].fill(0.0);
         x[0] = 1.0;
-        x[1] = t / n as f64;
+        x[1] = t * inv_n;
         let w = (w0 + day) % 7;
         if w < 6 {
             x[2 + w] = 1.0;
         }
-        for k in 1..=fourier {
-            let a = 2.0 * PI * k as f64 * (doy0 + day) as f64 / 365.25;
-            x[6 + 2 * k] = a.cos();
-            x[7 + 2 * k] = a.sin();
+        if fourier > 0 {
+            let (s1, c1) = (TWO_PI_YR * (doy0 + day) as f64).sin_cos();
+            let c2 = c1 * c1 - s1 * s1;
+            let s2 = 2.0 * s1 * c1;
+            let c3 = c2 * c1 - s2 * s1;
+            let s3 = s2 * c1 + c2 * s1;
+            x[8] = c1;
+            x[9] = s1;
+            x[10] = c2;
+            x[11] = s2;
+            x[12] = c3;
+            x[13] = s3;
         }
-        x
     };
-    let mut xtx = vec![vec![0.0; p]; p];
-    let mut xty = vec![0.0; p];
+
+    let mut xtx = [0.0; MAX_P * MAX_P];
+    let mut xty = [0.0; MAX_P];
+    let mut x = [0.0; MAX_P];
     for (t, &yt) in y.iter().enumerate() {
-        let x = make_row(t as f64, t);
+        make_row(t as f64, t, &mut x);
         for i in 0..p {
             xty[i] += x[i] * yt;
             for j in 0..p {
-                xtx[i][j] += x[i] * x[j];
+                xtx[i * p + j] += x[i] * x[j];
             }
         }
     }
-    let scale: f64 = (0..p).map(|i| xtx[i][i]).sum();
-    for (i, row) in xtx.iter_mut().enumerate().skip(1) {
-        row[i] += 1e-4 * scale / p as f64;
+    let scale: f64 = (0..p).map(|i| xtx[i * p + i]).sum();
+    let reg = 1e-4 * scale / p as f64;
+    for i in 1..p {
+        xtx[i * p + i] += reg;
     }
-    let l_mat = cholesky(&xtx)?;
-    let beta = chol_solve(&l_mat, &xty);
-    let fitted = |x: &[f64]| -> f64 { x.iter().zip(beta.iter()).map(|(a, b)| a * b).sum() };
+    let mut l_mat = [0.0; MAX_P * MAX_P];
+    if !flat_cholesky_into(&xtx[..p * p], p, &mut l_mat[..p * p]) {
+        return None;
+    }
+    let (mut tmp_y, mut beta) = ([0.0; MAX_P], [0.0; MAX_P]);
+    flat_chol_solve_into(&l_mat[..p * p], p, &xty[..p], &mut tmp_y[..p], &mut beta[..p]);
 
+    let dot_beta = |row: &[f64]| -> f64 { row[..p].iter().zip(&beta[..p]).map(|(&a, &b)| a * b).sum() };
     let mut sse = 0.0;
     for (t, &yt) in y.iter().enumerate() {
-        let e = yt - fitted(&make_row(t as f64, t));
+        make_row(t as f64, t, &mut x);
+        let e = yt - dot_beta(&x);
         sse += e * e;
     }
     let mut out = Vec::with_capacity(h_steps);
-    let mut damp = 0.0;
-    let mut pw = 1.0;
+    let (mut damp, mut pw) = (0.0, 1.0);
     for h in 1..=h_steps {
         pw *= 0.98;
         damp += pw;
-        out.push(fitted(&make_row((n - 1) as f64 + damp, n - 1 + h)));
+        make_row((n - 1) as f64 + damp, n - 1 + h, &mut x);
+        out.push(dot_beta(&x));
     }
     let denom = if n > p { (n - p) as f64 } else { 1.0 };
     Some((out, (sse / denom).sqrt()))
 }
 
 fn seasonal_naive(y: &[f64], w0: usize, h_steps: usize) -> Vec<f64> {
-    let mut tot = [0.0; 7];
-    let mut cnt = [0.0; 7];
+    let (mut tot, mut cnt) = ([0.0; 7], [0.0; 7]);
     let start = y.len().saturating_sub(28);
     for (off, &yt) in y[start..].iter().enumerate() {
-        let t = start + off;
-        let w = (w0 + t) % 7;
+        let w = (w0 + start + off) % 7;
         tot[w] += yt;
         cnt[w] += 1.0;
     }
-    let mut out = Vec::with_capacity(h_steps);
-    for h in 1..=h_steps {
-        let w = (w0 + y.len() + h - 1) % 7;
-        out.push(if cnt[w] > 0.0 { tot[w] / cnt[w] } else { 0.0 });
-    }
-    out
+    (1..=h_steps)
+        .map(|h| {
+            let w = (w0 + y.len() + h - 1) % 7;
+            if cnt[w] > 0.0 { tot[w] / cnt[w] } else { 0.0 }
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -363,9 +355,10 @@ fn kalman_path(y: &[f64], w0: usize, h_steps: usize) -> Vec<f64> {
         .collect();
     let k = kalman(&adj, 1, true);
     let mut out = Vec::with_capacity(h_steps);
-    let mut reach = 0.0;
+    let (mut reach, mut pw) = (0.0, 1.0);
     for h in 0..h_steps {
-        reach += 0.98f64.powi((h + 1) as i32);
+        pw *= 0.98;
+        reach += pw;
         out.push((k.level + k.slope * reach + idx[(w0 + y.len() + h) % 7]).max(0.0));
     }
     out
@@ -378,17 +371,13 @@ pub fn run_models(
     doy0: usize,
     h_steps: usize,
 ) -> (Vec<&'static str>, Vec<Vec<f64>>, Vec<f64>) {
-    let mut names = Vec::new();
-    let mut paths = Vec::new();
-    let mut sigmas = Vec::new();
+    let mut names = Vec::with_capacity(6);
+    let mut paths = Vec::with_capacity(6);
+    let mut sigmas = Vec::with_capacity(6);
 
     let hw = holt_winters(plain);
-    let mut p = Vec::with_capacity(h_steps);
-    for h in 1..=h_steps {
-        p.push(hw_ahead(&hw, plain.len(), h));
-    }
     names.push("Holt-Winters");
-    paths.push(p);
+    paths.push((1..=h_steps).map(|h| hw_ahead(&hw, plain.len(), h)).collect());
     sigmas.push(hw.sigma);
 
     if plain.len() >= 21 {
@@ -411,9 +400,8 @@ pub fn run_models(
     }
     if plain.len() >= 56 {
         if let Ok(f) = arima(plain, 7, h_steps) {
-            let p: Vec<f64> = f.forecast.into_iter().map(|v| v.max(0.0)).collect();
             names.push("SARIMA");
-            paths.push(p);
+            paths.push(f.forecast.into_iter().map(|v| v.max(0.0)).collect());
             sigmas.push(f.sigma);
         }
     }
@@ -422,7 +410,6 @@ pub fn run_models(
         paths.push(kalman_path(plain, w0, h_steps));
         sigmas.push(0.0);
     }
-
     (names, paths, sigmas)
 }
 
@@ -439,94 +426,113 @@ where
     let n = y.len();
     let plain: Vec<f64> = y.iter().enumerate().map(|(i, &v)| v / factor(i)).collect();
     const HOLD: usize = 28;
-    let mut weights: HashMap<&'static str, f64> = HashMap::new();
-    let mut errs: HashMap<&'static str, f64> = HashMap::new();
+    let mut score_map: Vec<(&'static str, f64, f64)> = Vec::new();
     let mut out = Ensemble::default();
 
     if n >= 84 {
         let cut = n - HOLD;
         let (names, paths, _) = run_models(&plain[..cut], &y[..cut], w0, doy0, HOLD);
+        let factors: Vec<f64> = (0..HOLD).map(|i| factor(cut + i)).collect();
         let mut total = 0.0;
         for (k, &name) in names.iter().enumerate() {
             let mut mae = 0.0;
             for i in 0..HOLD {
-                let f = factor(cut + i);
                 let g = if name == "Harmonic regression" {
                     paths[k][i]
                 } else {
-                    paths[k][i] * f
+                    paths[k][i] * factors[i]
                 };
                 mae += (g.max(0.0) - y[cut + i]).abs();
             }
             mae /= HOLD as f64;
-            errs.insert(name, mae);
             let w = 1.0 / (mae * mae + 1e-9);
-            weights.insert(name, w);
+            score_map.push((name, w, mae));
             total += w;
         }
-        for w in weights.values_mut() {
+        for (_, w, _) in &mut score_map {
             *w /= total;
         }
-        let mut resid = vec![0.0; HOLD];
+        let mut resid = [0.0; HOLD];
         let mut real_sum = 0.0;
+        let mut abs_err = 0.0;
+        let mut sse = 0.0;
         for i in 0..HOLD {
             let mut v = 0.0;
             for (k, &name) in names.iter().enumerate() {
                 let g = if name == "Harmonic regression" {
                     paths[k][i]
                 } else {
-                    paths[k][i] * factor(cut + i)
+                    paths[k][i] * factors[i]
                 };
-                v += weights[name] * g.max(0.0);
+                v += score_map[k].1 * g.max(0.0);
             }
-            resid[i] = y[cut + i] - v;
+            let r = y[cut + i] - v;
+            resid[i] = r;
             real_sum += y[cut + i];
+            abs_err += r.abs();
+            sse += r * r;
         }
-        let mse: f64 = resid.iter().map(|&r| r * r).sum::<f64>() / HOLD as f64;
-        out.sigma = mse.sqrt();
-        out.rho = clamp(lag1(&resid), -0.5, 0.9);
+        out.sigma = (sse / HOLD as f64).sqrt();
+        let rm = mean(&resid);
+        let (mut l_num, mut l_den) = (0.0, 0.0);
+        for w in resid.windows(2) {
+            l_num += (w[1] - rm) * (w[0] - rm);
+            l_den += (w[0] - rm) * (w[0] - rm);
+        }
+        out.rho = clamp(if l_den == 0.0 { 0.0 } else { l_num / l_den }, -0.5, 0.9);
         if real_sum > 0.0 {
-            let abs_err: f64 = resid.iter().map(|&r| r.abs()).sum();
             out.accuracy = Some(clamp(1.0 - abs_err / real_sum, 0.0, 1.0));
         }
     }
 
     let (names, paths, sigmas) = run_models(&plain, y, w0, doy0, h_steps);
-    if weights.is_empty() && !names.is_empty() {
+    if score_map.is_empty() && !names.is_empty() {
         let eq = 1.0 / names.len() as f64;
         for &name in &names {
-            weights.insert(name, eq);
+            score_map.push((name, eq, 0.0));
         }
-        let mut sig_sum = 0.0;
-        let mut sig_cnt = 0.0;
+        let (mut sig_sum, mut sig_cnt) = (0.0, 0.0);
         for &s in &sigmas {
             if s > 0.0 {
                 sig_sum += s;
                 sig_cnt += 1.0;
             }
         }
-        if sig_cnt > 0.0 {
-            out.sigma = sig_sum / sig_cnt;
-        } else if !sigmas.is_empty() {
-            out.sigma = sigmas[0];
-        }
+        out.sigma = if sig_cnt > 0.0 {
+            sig_sum / sig_cnt
+        } else {
+            sigmas[0]
+        };
     }
 
-    let sum_w: f64 = names.iter().map(|name| weights[name]).sum();
+    let weight_of = |name: &str| -> (f64, f64) {
+        score_map
+            .iter()
+            .find(|&&(n, _, _)| n == name)
+            .map_or((0.0, 0.0), |&(_, w, e)| (w, e))
+    };
+    let sum_w: f64 = names.iter().map(|&name| weight_of(name).0).sum();
+    let inv_sum_w = if sum_w > 0.0 { 1.0 / sum_w } else { 0.0 };
     out.path = vec![0.0; h_steps];
     for (k, &name) in names.iter().enumerate() {
-        let w = weights[name] / sum_w;
+        let (rw, err) = weight_of(name);
+        let w = if sum_w > 0.0 {
+            rw * inv_sum_w
+        } else {
+            1.0 / names.len() as f64
+        };
         for h in 0..h_steps {
-            let mut v = paths[k][h];
-            if name == "Harmonic regression" {
-                v /= factor(n + h);
-            }
+            let v = if name == "Harmonic regression" {
+                paths[k][h] / factor(n + h)
+            } else {
+                paths[k][h]
+            };
             out.path[h] += w * v;
         }
         out.models.push(ModelScore {
             name: name.to_string(),
             weight: w,
-            error: errs.get(name).copied().unwrap_or(0.0),
+            error: err,
         });
     }
     out.models.sort_by(|a, b| b.weight.total_cmp(&a.weight));
@@ -540,35 +546,41 @@ pub fn sum_spread(sigma: f64, rho: f64, n: usize) -> f64 {
 pub fn demand_class(y: &[f64]) -> (&'static str, f64, f64) {
     const ADI_CUT: f64 = 1.32;
     const CV2_CUT: f64 = 0.49;
-    let sizes: Vec<f64> = y.iter().copied().filter(|&v| v > 0.0).collect();
-    if sizes.is_empty() {
+    let (mut cnt, mut s) = (0usize, 0.0);
+    for &v in y {
+        if v > 0.0 {
+            cnt += 1;
+            s += v;
+        }
+    }
+    if cnt == 0 {
         return ("", 0.0, 0.0);
     }
-    let adi = y.len() as f64 / sizes.len() as f64;
+    let adi = y.len() as f64 / cnt as f64;
+    let m = s / cnt as f64;
     let mut cv2 = 0.0;
-    let m = mean(&sizes);
-    if m > 0.0 && sizes.len() > 1 {
-        cv2 = var(&sizes) / (m * m);
+    if m > 0.0 && cnt > 1 {
+        let ss: f64 = y
+            .iter()
+            .filter(|&&v| v > 0.0)
+            .map(|&v| (v - m) * (v - m))
+            .sum();
+        cv2 = (ss / (cnt - 1) as f64) / (m * m);
     }
-    let class = if adi < ADI_CUT && cv2 < CV2_CUT {
-        "smooth"
-    } else if adi < ADI_CUT {
-        "erratic"
-    } else if cv2 < CV2_CUT {
-        "intermittent"
-    } else {
-        "lumpy"
+    let class = match (adi < ADI_CUT, cv2 < CV2_CUT) {
+        (true, true) => "smooth",
+        (true, false) => "erratic",
+        (false, true) => "intermittent",
+        (false, false) => "lumpy",
     };
     (class, adi, cv2)
 }
 
 pub fn ses_level(y: &[f64]) -> f64 {
-    let mut best = mean(y);
-    let mut least = f64::INFINITY;
+    let (mut best, mut least) = (mean(y), f64::INFINITY);
     let init = mean(&y[..y.len().min(14)]);
     for &alpha in &[0.02, 0.05, 0.1, 0.2, 0.3] {
-        let mut level = init;
-        let mut sse = 0.0;
+        let (mut level, mut sse) = (init, 0.0);
         for &v in y {
             let e = v - level;
             sse += e * e;
@@ -587,10 +599,7 @@ pub fn croston(y: &[f64], alpha: f64) -> (f64, f64, usize, bool) {
     if count == 0 {
         return (0.0, 0.0, 0, false);
     }
-    let mut size = 0.0;
-    let mut gap = 1usize;
-    let mut interval = y.len() as f64 / count as f64;
-    let mut ok = false;
+    let (mut size, mut gap, mut interval, mut ok) = (0.0, 1usize, y.len() as f64 / count as f64, false);
     for &v in y {
         if v > 0.0 {
             if !ok {
@@ -609,16 +618,22 @@ pub fn croston(y: &[f64], alpha: f64) -> (f64, f64, usize, bool) {
         return (0.0, 0.0, 0, false);
     }
     interval = interval.max(1.0);
-    ((1.0 - alpha / 2.0) * size / interval, interval, gap - 1, true)
+    ((1.0 - 0.5 * alpha) * size / interval, interval, gap - 1, true)
 }
 
 pub fn tsb(y: &[f64], alpha_p: f64, alpha_z: f64) -> f64 {
-    let sizes: Vec<f64> = y.iter().copied().filter(|&v| v > 0.0).collect();
-    if sizes.is_empty() {
+    let (mut cnt, mut s) = (0usize, 0.0);
+    for &v in y {
+        if v > 0.0 {
+            cnt += 1;
+            s += v;
+        }
+    }
+    if cnt == 0 {
         return 0.0;
     }
-    let mut p = sizes.len() as f64 / y.len() as f64;
-    let mut z = mean(&sizes);
+    let mut p = cnt as f64 / y.len() as f64;
+    let mut z = s / cnt as f64;
     for &v in y {
         if v > 0.0 {
             p += alpha_p * (1.0 - p);
@@ -653,30 +668,30 @@ pub struct BgNbd {
 }
 
 fn bgnbd_ll(p: BgNbd, x: &[f64], tx: &[f64], cap_t: &[f64], w: &[f64]) -> f64 {
-    let mut ll = 0.0;
     let base = -lgamma(p.r) + p.r * p.alpha.ln() + lgamma(p.a + p.b) - lgamma(p.b);
+    let ln_a = p.a.ln();
+    let mut ll = 0.0;
     for i in 0..x.len() {
-        let a12 = base + lgamma(p.r + x[i]) + lgamma(p.b + x[i]) - lgamma(p.a + p.b + x[i]);
-        let a3 = -(p.r + x[i]) * (p.alpha + cap_t[i]).ln();
-        if x[i] > 0.0 {
-            let a4 = p.a.ln()
-                - (p.b + x[i] - 1.0).ln()
-                - (p.r + x[i]) * (p.alpha + tx[i]).ln();
-            ll += w[i] * (a12 + log_sum_exp(a3, a4));
+        let xi = x[i];
+        let r_x = p.r + xi;
+        let a12 = base + lgamma(r_x) + lgamma(p.b + xi) - lgamma(p.a + p.b + xi);
+        let a3 = -r_x * (p.alpha + cap_t[i]).ln();
+        let term = if xi > 0.0 {
+            let a4 = ln_a - (p.b + xi - 1.0).ln() - r_x * (p.alpha + tx[i]).ln();
+            a12 + log_sum_exp(a3, a4)
         } else {
-            ll += w[i] * (a12 + a3);
-        }
+            a12 + a3
+        };
+        ll += w[i] * term;
     }
     ll
 }
 
 pub fn fit_bgnbd(x: &[f64], tx: &[f64], cap_t: &[f64], w: &[f64]) -> Option<BgNbd> {
-    let from = [0.0, (mean(cap_t) / 2.0).max(1.0).ln(), 0.0, 0.0];
+    let from = [0.0, (mean(cap_t) * 0.5).max(1.0).ln(), 0.0, 0.0];
     let neg = |v: &[f64]| -> f64 {
-        for &k in v {
-            if !(-8.0..=8.0).contains(&k) {
-                return f64::INFINITY;
-            }
+        if v.iter().any(|&k| !(-8.0..=8.0).contains(&k)) {
+            return f64::INFINITY;
         }
         let ll = bgnbd_ll(
             BgNbd {
@@ -690,18 +705,11 @@ pub fn fit_bgnbd(x: &[f64], tx: &[f64], cap_t: &[f64], w: &[f64]) -> Option<BgNb
             cap_t,
             w,
         );
-        if ll.is_nan() || ll.is_infinite() {
-            f64::INFINITY
-        } else {
-            -ll
-        }
+        if ll.is_finite() { -ll } else { f64::INFINITY }
     };
-    let (best, _) = nelder_mead(neg, &from, 0.5, 2000);
-    let (best, val) = nelder_mead(neg, &best, 0.1, 2000);
-    if val.is_infinite() || val.is_nan() {
-        return None;
-    }
-    Some(BgNbd {
+    let (best, _) = super::quant::base::minimize(neg, &from, 0.5, 2000);
+    let (best, val) = super::quant::base::minimize(neg, &best, 0.1, 2000);
+    val.is_finite().then(|| BgNbd {
         r: best[0].exp(),
         alpha: best[1].exp(),
         a: best[2].exp(),
@@ -718,21 +726,13 @@ impl BgNbd {
             / (1.0
                 + self.a / (self.b + x - 1.0)
                     * ((self.alpha + cap_t) / (self.alpha + tx)).powf(self.r + x));
-        if v.is_nan() || v.is_infinite() {
-            0.0
-        } else {
-            clamp(v, 0.0, 1.0)
-        }
+        if v.is_finite() { clamp(v, 0.0, 1.0) } else { 0.0 }
     }
 
     pub fn expected(&self, x: f64, tx: f64, cap_t: f64, t: f64) -> f64 {
-        let fallback = || -> f64 {
+        let fallback = || {
             let v = self.alive(x, tx, cap_t) * t * (self.r + x) / (self.alpha + cap_t).max(1e-6);
-            if v.is_nan() || v.is_infinite() || v < 0.0 {
-                0.0
-            } else {
-                v
-            }
+            if v.is_finite() && v >= 0.0 { v } else { 0.0 }
         };
         if self.a <= 1.001 {
             return fallback();
@@ -748,17 +748,12 @@ impl BgNbd {
                 * ((self.alpha + cap_t) / (self.alpha + tx)).powf(self.r + x);
         }
         let v = head * body / den;
-        if v.is_nan() || v.is_infinite() || v < 0.0 {
-            fallback()
-        } else {
-            v
-        }
+        if v.is_finite() && v >= 0.0 { v } else { fallback() }
     }
 }
 
 fn hyp2f1(a: f64, b: f64, c: f64, z: f64) -> f64 {
-    let mut term = 1.0;
-    let mut s = 1.0;
+    let (mut term, mut s) = (1.0, 1.0);
     for k in 0..20000 {
         let fk = k as f64;
         term *= (a + fk) * (b + fk) / ((c + fk) * (fk + 1.0)) * z;
@@ -778,38 +773,37 @@ pub struct GammaGamma {
 }
 
 pub fn fit_gamma_gamma(n: &[f64], m: &[f64]) -> Option<GammaGamma> {
-    let scale = median(m);
+    let scale = quantile(m, 0.5);
     if scale <= 0.0 || n.len() < 10 {
         return None;
     }
-    let ms: Vec<f64> = m.iter().map(|&v| v / scale).collect();
+    let ms_n: Vec<(f64, f64, f64, f64)> = m
+        .iter()
+        .zip(n)
+        .map(|(&mv, &nv)| {
+            let ms = mv / scale;
+            (nv, ms * nv, ms.ln(), nv.ln())
+        })
+        .collect();
     let neg = |v: &[f64]| -> f64 {
-        for &k in v {
-            if !(-12.0..=12.0).contains(&k) {
-                return f64::INFINITY;
-            }
+        if v.iter().any(|&k| !(-12.0..=12.0).contains(&k)) {
+            return f64::INFINITY;
         }
-        let p = v[0].exp();
-        let q = v[1].exp();
-        let g = v[2].exp();
+        let (p, q, g) = (v[0].exp(), v[1].exp(), v[2].exp());
+        let q_term = q * g.ln() - lgamma(q);
         let mut ll = 0.0;
-        for i in 0..n.len() {
-            let px = p * n[i];
-            ll += lgamma(px + q) - lgamma(px) - lgamma(q)
-                + q * g.ln()
-                + (px - 1.0) * ms[i].ln()
-                + px * n[i].ln()
-                - (px + q) * (g + ms[i] * n[i]).ln();
+        for &(ni, msn, ln_ms, ln_n) in &ms_n {
+            let px = p * ni;
+            ll += q_term + lgamma(px + q) - lgamma(px)
+                + (px - 1.0) * ln_ms
+                + px * ln_n
+                - (px + q) * (g + msn).ln();
         }
-        if ll.is_nan() {
-            f64::INFINITY
-        } else {
-            -ll
-        }
+        if ll.is_nan() { f64::INFINITY } else { -ll }
     };
-    let (best, _) = nelder_mead(neg, &[0.0, 1.0, 0.0], 0.5, 2000);
-    let (best, val) = nelder_mead(neg, &best, 0.1, 2000);
-    if val.is_infinite() || val.is_nan() || best[1].exp() <= 1.0 {
+    let (best, _) = super::quant::base::minimize(neg, &[0.0, 1.0, 0.0], 0.5, 2000);
+    let (best, val) = super::quant::base::minimize(neg, &best, 0.1, 2000);
+    if !val.is_finite() || best[1].exp() <= 1.0 {
         return None;
     }
     Some(GammaGamma {
@@ -823,14 +817,4 @@ impl GammaGamma {
     pub fn spend(&self, n: f64, m: f64) -> f64 {
         (self.g + m * n) * self.p / (self.p * n + self.q - 1.0)
     }
-}
-
-#[allow(dead_code)]
-pub fn mean_slice(xs: &[f64]) -> f64 {
-    mean(xs)
-}
-
-#[allow(dead_code)]
-pub fn sum_slice(xs: &[f64]) -> f64 {
-    sum(xs)
 }

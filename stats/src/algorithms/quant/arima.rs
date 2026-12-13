@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use super::base::{clamp, lgamma, mean, minimize, ols, round_to, sum};
+use super::base::{clamp, flat_inverse_into, lgamma, mean, minimize, round_to, sum};
 
 pub fn gamma_p(a: f64, x: f64) -> f64 {
     if x <= 0.0 {
@@ -19,13 +19,10 @@ pub fn gamma_p(a: f64, x: f64) -> f64 {
         }
         return s * (-x + a * x.ln() - lg).exp();
     }
-    let mut b = x + 1.0 - a;
-    let mut c = 1.0 / 1e-300;
-    let mut d = 1.0 / b;
+    let (mut b, mut c, mut d) = (x + 1.0 - a, 1e300, 1.0 / (x + 1.0 - a));
     let mut h = d;
     for i in 1..500 {
-        let fi = i as f64;
-        let an = -fi * (fi - a);
+        let an = -(i as f64) * (i as f64 - a);
         b += 2.0;
         d = an * d + b;
         if d.abs() < 1e-300 {
@@ -47,9 +44,10 @@ pub fn gamma_p(a: f64, x: f64) -> f64 {
 
 pub fn chi_sq_sf(x: f64, k: usize) -> f64 {
     if k == 0 {
-        return 1.0;
+        1.0
+    } else {
+        clamp(1.0 - gamma_p(k as f64 * 0.5, x * 0.5), 0.0, 1.0)
     }
-    clamp(1.0 - gamma_p(k as f64 / 2.0, x / 2.0), 0.0, 1.0)
 }
 
 pub fn ljung_box(e: &[f64], h: usize, fitted: usize) -> (f64, f64) {
@@ -60,20 +58,15 @@ pub fn ljung_box(e: &[f64], h: usize, fitted: usize) -> (f64, f64) {
         return (0.0, 1.0);
     }
     let mut q = 0.0;
-    for k in 1..=h {
-        if k >= e.len() {
-            break;
-        }
-        let mut num = 0.0;
-        for t in k..e.len() {
-            num += (e[t] - m) * (e[t - k] - m);
-        }
+    for k in 1..=h.min(e.len().saturating_sub(1)) {
+        let num: f64 = (k..e.len())
+            .map(|t| (e[t] - m) * (e[t - k] - m))
+            .sum();
         let r = num / den;
         q += r * r / (n - k as f64);
     }
     q *= n * (n + 2.0);
-    let df = if h > fitted { h - fitted } else { 1 };
-    (q, chi_sq_sf(q, df))
+    (q, chi_sq_sf(q, h.saturating_sub(fitted).max(1)))
 }
 
 pub fn adf(y: &[f64], lags: usize, constant: bool) -> (f64, bool) {
@@ -81,38 +74,59 @@ pub fn adf(y: &[f64], lags: usize, constant: bool) -> (f64, bool) {
     if n < lags + 10 {
         return (0.0, false);
     }
-    let mut dy = Vec::with_capacity(n - 1);
-    for i in 1..n {
-        dy.push(y[i] - y[i - 1]);
+    let cols = 1 + usize::from(constant) + lags;
+    let rows = (n - 1) - lags;
+    if rows <= cols {
+        return (0.0, false);
     }
-    let mut x = Vec::with_capacity(dy.len() - lags);
-    let mut target = Vec::with_capacity(dy.len() - lags);
-    for t in lags..dy.len() {
-        let mut row = Vec::with_capacity(lags + 2);
-        row.push(y[t]);
+    let mut xtx = vec![0.0; cols * cols];
+    let mut xty = vec![0.0; cols];
+    let mut row = vec![0.0; cols];
+    for t in lags..(n - 1) {
+        row[0] = y[t];
+        let mut idx = 1;
         if constant {
-            row.push(1.0);
+            row[idx] = 1.0;
+            idx += 1;
         }
         for i in 1..=lags {
-            row.push(dy[t - i]);
+            row[idx] = y[t + 1 - i] - y[t - i];
+            idx += 1;
         }
-        x.push(row);
-        target.push(dy[t]);
+        let target = y[t + 1] - y[t];
+        for a in 0..cols {
+            let ra = row[a];
+            xty[a] += ra * target;
+            for b in 0..cols {
+                xtx[a * cols + b] += ra * row[b];
+            }
+        }
     }
-    let Some((beta, resid, inv)) = ols(&x, &target) else {
+    let mut inv = vec![0.0; cols * cols];
+    let mut aug = vec![0.0; 2 * cols * cols];
+    if !flat_inverse_into(&xtx, cols, &mut inv, &mut aug) {
         return (0.0, false);
-    };
-    if resid.len() <= beta.len() {
-        return (0.0, false);
     }
-    let ss: f64 = resid.iter().map(|&e| e * e).sum();
-    let s2 = ss / (resid.len() - beta.len()) as f64;
-    let se = (s2 * inv[0][0]).max(0.0).sqrt();
-    if se == 0.0 {
-        (0.0, false)
-    } else {
-        (beta[0] / se, true)
+    let beta: Vec<f64> = (0..cols)
+        .map(|a| inv[a * cols..(a + 1) * cols].iter().zip(&xty).map(|(&u, &v)| u * v).sum())
+        .collect();
+    let mut ss = 0.0;
+    for t in lags..(n - 1) {
+        let mut pred = beta[0] * y[t];
+        let mut idx = 1;
+        if constant {
+            pred += beta[idx];
+            idx += 1;
+        }
+        for i in 1..=lags {
+            pred += beta[idx] * (y[t + 1 - i] - y[t - i]);
+            idx += 1;
+        }
+        let e = (y[t + 1] - y[t]) - pred;
+        ss += e * e;
     }
+    let se = (ss / (rows - cols) as f64 * inv[0]).max(0.0).sqrt();
+    if se == 0.0 { (0.0, false) } else { (beta[0] / se, true) }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -152,7 +166,20 @@ struct ArimaSpec {
 }
 
 impl ArimaSpec {
-    fn polys(&self, c: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    fn ar_len(&self) -> usize {
+        self.p + self.s * self.sp + 1
+    }
+
+    fn ma_len(&self) -> usize {
+        self.q + self.s * self.sq + 1
+    }
+
+    fn fill_polys<'a>(
+        &self,
+        c: &[f64],
+        ar_buf: &'a mut [f64],
+        ma_buf: &'a mut [f64],
+    ) -> (&'a [f64], &'a [f64]) {
         let phi = &c[..self.p];
         let theta = &c[self.p..self.p + self.q];
         let s_phi = if self.sp > 0 { c[self.p + self.q] } else { 0.0 };
@@ -161,7 +188,12 @@ impl ArimaSpec {
         } else {
             0.0
         };
-        let mut ar = vec![0.0; self.p + self.s * self.sp + 1];
+        let al = self.ar_len();
+        let ml = self.ma_len();
+        let ar = &mut ar_buf[..al];
+        let ma = &mut ma_buf[..ml];
+        ar.fill(0.0);
+        ma.fill(0.0);
         for (i, &v) in phi.iter().enumerate() {
             ar[i + 1] += v;
         }
@@ -171,7 +203,6 @@ impl ArimaSpec {
                 ar[self.s + i + 1] -= v * s_phi;
             }
         }
-        let mut ma = vec![0.0; self.q + self.s * self.sq + 1];
         for (i, &v) in theta.iter().enumerate() {
             ma[i + 1] += v;
         }
@@ -184,23 +215,33 @@ impl ArimaSpec {
         (ar, ma)
     }
 
-    fn residuals(&self, w: &[f64], c: &[f64], start: usize) -> Vec<f64> {
-        let (ar, ma) = self.polys(c);
-        let mut e = vec![0.0; w.len()];
+    fn fill_residuals(
+        &self,
+        w: &[f64],
+        c: &[f64],
+        start: usize,
+        ar_buf: &mut [f64],
+        ma_buf: &mut [f64],
+        e: &mut [f64],
+    ) -> f64 {
+        let (ar, ma) = self.fill_polys(c, ar_buf, ma_buf);
+        e[..w.len()].fill(0.0);
+        let mut ss = 0.0;
         for t in start..w.len() {
             let mut v = w[t];
-            for i in 1..ar.len() {
-                v -= ar[i] * w[t - i];
+            for (i, &ari) in ar.iter().enumerate().skip(1) {
+                v -= ari * w[t - i];
             }
-            for j in 1..ma.len() {
+            for (j, &maj) in ma.iter().enumerate().skip(1) {
                 if t < j {
                     break;
                 }
-                v -= ma[j] * e[t - j];
+                v -= maj * e[t - j];
             }
             e[t] = v;
+            ss += v * v;
         }
-        e[start..].to_vec()
+        ss
     }
 }
 
@@ -218,12 +259,7 @@ fn admissible(c: &[f64], sp: ArimaSpec) -> bool {
         2 if !tri(-theta[0], -theta[1]) => return false,
         _ => {}
     }
-    for &v in &c[sp.p + sp.q..] {
-        if v.abs() >= 0.99 {
-            return false;
-        }
-    }
-    true
+    c[sp.p + sp.q..].iter().all(|&v| v.abs() < 0.99)
 }
 
 pub fn arima(y: &[f64], s: usize, h: usize) -> Result<ArimaFit, &'static str> {
@@ -232,7 +268,7 @@ pub fn arima(y: &[f64], s: usize, h: usize) -> Result<ArimaFit, &'static str> {
     }
     let lags = ((y.len() as f64).cbrt() as usize).min(7);
     let (adf_stat, _) = adf(y, lags, true);
-    let d = if adf_stat > -2.86 { 1 } else { 0 };
+    let d = usize::from(adf_stat > -2.86);
     arima_with(y, s, h, d, adf_stat, None)
 }
 
@@ -269,7 +305,7 @@ fn arima_with(
         s,
     };
     let mut best_coef = Vec::new();
-    let mut specs = Vec::new();
+    let mut specs = Vec::with_capacity(if only.is_some() { 1 } else { 36 });
     if let Some(sp) = only {
         specs.push(sp);
     } else {
@@ -286,32 +322,44 @@ fn arima_with(
             }
         }
     }
+
+    let poly_cap = only.map_or(3 + s, |sp| sp.ar_len().max(sp.ma_len()));
+    let mut ar_buf = vec![0.0; poly_cap];
+    let mut ma_buf = vec![0.0; poly_cap];
+    let mut e_buf = vec![0.0; w.len() + h];
     let mut tried = 0usize;
+    let n_obs = (w.len() - start) as f64;
+
     for sp in specs {
         let k = sp.p + sp.q + sp.sp + sp.sq;
-        let css = |c: &[f64]| -> f64 {
-            if !admissible(c, sp) {
-                return f64::INFINITY;
-            }
-            sp.residuals(&w, c, start)
-                .into_iter()
-                .map(|e| e * e)
-                .sum()
+        let (coef, ss) = if k == 0 {
+            let ss = if admissible(&[], sp) {
+                sp.fill_residuals(&w, &[], start, &mut ar_buf, &mut ma_buf, &mut e_buf)
+            } else {
+                f64::INFINITY
+            };
+            (Vec::new(), ss)
+        } else {
+            let init = [0.1; 6];
+            minimize(
+                |c| {
+                    if !admissible(c, sp) {
+                        return f64::INFINITY;
+                    }
+                    sp.fill_residuals(&w, c, start, &mut ar_buf, &mut ma_buf, &mut e_buf)
+                },
+                &init[..k],
+                0.2,
+                300 * k,
+            )
         };
-        let mut coef = vec![0.0; k];
-        let mut ss = css(&coef);
-        if k > 0 {
-            coef.fill(0.1);
-            (coef, ss) = minimize(css, &coef, 0.2, 300 * k);
-        }
-        if ss.is_infinite() || ss.is_nan() {
+        if !ss.is_finite() {
             continue;
         }
         tried += 1;
-        let n = (w.len() - start) as f64;
-        let sigma2 = (ss / n).max(1e-18);
+        let sigma2 = (ss / n_obs).max(1e-18);
         let params = k + 1 + usize::from(d == 0);
-        let aic = n * sigma2.ln() + 2.0 * params as f64;
+        let aic = n_obs * sigma2.ln() + 2.0 * params as f64;
         if aic < best.aic {
             best.aic = aic;
             best.sigma = sigma2.sqrt();
@@ -322,6 +370,7 @@ fn arima_with(
     if best.aic.is_infinite() {
         return Err("no model fitted");
     }
+
     let sp = best_spec;
     best.p = sp.p;
     best.d = d;
@@ -334,68 +383,73 @@ fn arima_with(
     best.order = if sp.sp == 0 && sp.sq == 0 {
         format!("ARIMA({},{},{})", sp.p, d, sp.q)
     } else {
-        format!("SARIMA({},{},{})({},0,{})", sp.p, d, sp.q, sp.sp, sp.sq)
-            + &format!("{s}")
+        format!("SARIMA({},{},{})({},0,{}){s}", sp.p, d, sp.q, sp.sp, sp.sq)
     };
     best.coef = best_coef.iter().map(|&c| round_to(c, 4)).collect();
-    let resid = sp.residuals(&w, &best_coef, start);
-    let (_, lp) = ljung_box(&resid, 14, best_coef.len());
+
+    sp.fill_residuals(&w, &best_coef, start, &mut ar_buf, &mut ma_buf, &mut e_buf);
+    let (_, lp) = ljung_box(&e_buf[start..w.len()], 14, best_coef.len());
     best.ljung_p = round_to(lp, 4);
 
-    let (ar, ma) = sp.polys(&best_coef);
+    let (ar, ma) = sp.fill_polys(&best_coef, &mut ar_buf, &mut ma_buf);
     let mut full = vec![0.0; w.len() + h];
     full[..w.len()].copy_from_slice(&w);
-    let mut e = vec![0.0; w.len() + h];
-    e[start..w.len()].copy_from_slice(&resid);
+    e_buf[w.len()..w.len() + h].fill(0.0);
     for t in w.len()..(w.len() + h) {
         let mut v = 0.0;
-        for i in 1..ar.len() {
-            v += ar[i] * full[t - i];
+        for (i, &ari) in ar.iter().enumerate().skip(1) {
+            v += ari * full[t - i];
         }
-        for j in 1..ma.len() {
-            v += ma[j] * e[t - j];
+        for (j, &maj) in ma.iter().enumerate().skip(1) {
+            v += maj * e_buf[t - j];
         }
         full[t] = v;
     }
     let mut last = *y.last().unwrap_or(&0.0);
-    for &fv in &full[w.len()..] {
-        let v = if d == 1 {
-            last += fv;
-            last
-        } else {
-            fv + mu
-        };
-        best.forecast.push(v);
-    }
+    best.forecast = full[w.len()..]
+        .iter()
+        .map(|&fv| {
+            if d == 1 {
+                last += fv;
+                last
+            } else {
+                fv + mu
+            }
+        })
+        .collect();
 
-    let ar_full = if d == 1 {
-        let mut b = vec![0.0; ar.len() + 1];
-        for i in 1..=ar.len() {
-            let ai = if i < ar.len() { ar[i] } else { 0.0 };
-            let prev = if i - 1 > 0 { ar[i - 1] } else { -1.0 };
-            b[i] = ai - prev;
-        }
-        b
+    let ar_full: Vec<f64> = if d == 1 {
+        (0..=ar.len())
+            .map(|i| {
+                if i == 0 {
+                    0.0
+                } else {
+                    let ai = if i < ar.len() { ar[i] } else { 0.0 };
+                    let prev = if i - 1 > 0 { ar[i - 1] } else { -1.0 };
+                    ai - prev
+                }
+            })
+            .collect()
     } else {
-        ar
+        ar.to_vec()
     };
     let mut psi = vec![0.0; h];
     if h > 0 {
         psi[0] = 1.0;
         for j in 1..h {
             let mut v = if j < ma.len() { ma[j] } else { 0.0 };
-            for i in 1..ar_full.len() {
+            for (i, &afi) in ar_full.iter().enumerate().skip(1) {
                 if i > j {
                     break;
                 }
-                v += ar_full[i] * psi[j - i];
+                v += afi * psi[j - i];
             }
             psi[j] = v;
         }
     }
     let mut var_sum = 0.0;
     let mut cum = 0.0;
-    for &pv in &psi {
+    for pv in psi {
         cum += pv;
         var_sum += cum * cum;
     }
@@ -421,32 +475,29 @@ impl ArimaFit {
             sq: self.sq,
             s: self.s,
         };
-        let g = arima_with(y, self.s, h, self.d, self.adf, Some(sp))?;
-        Ok(g.forecast)
+        Ok(arima_with(y, self.s, h, self.d, self.adf, Some(sp))?.forecast)
     }
 }
 
 pub fn seasonal_naive(y: &[f64], s: usize, h: usize) -> Vec<f64> {
-    let mut out = Vec::with_capacity(h);
     let m = mean(y);
-    for i in 0..h {
-        if s == 0 || y.len() + (i % s) < s {
-            out.push(m);
-        } else {
-            let k = y.len() - s + (i % s);
-            out.push(y[k]);
-        }
-    }
-    out
+    (0..h)
+        .map(|i| {
+            if s == 0 || y.len() + (i % s) < s {
+                m
+            } else {
+                y[y.len() - s + (i % s)]
+            }
+        })
+        .collect()
 }
 
 pub fn skill(actual: &[f64], forecast: &[f64], naive: &[f64]) -> (f64, f64, f64) {
-    let mut mae = 0.0;
-    let mut mae_n = 0.0;
     let n = actual.len().min(forecast.len()).min(naive.len());
     if n == 0 {
         return (0.0, 0.0, 0.0);
     }
+    let (mut mae, mut mae_n) = (0.0, 0.0);
     for i in 0..n {
         mae += (actual[i] - forecast[i]).abs();
         mae_n += (actual[i] - naive[i]).abs();

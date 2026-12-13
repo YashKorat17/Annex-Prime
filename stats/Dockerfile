@@ -1,6 +1,7 @@
 FROM rust:alpine AS builder
 RUN apk add --no-cache musl-dev
 WORKDIR /src/stats
+COPY stats/.cargo ./.cargo
 COPY stats/Cargo.toml stats/Cargo.lock ./
 RUN mkdir src && echo "fn main() {}" > src/main.rs && cargo build --release && rm -rf src
 COPY stats/src ./src

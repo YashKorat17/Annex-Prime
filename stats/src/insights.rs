@@ -1,29 +1,29 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
+use std::hash::BuildHasher;
 use std::sync::Arc;
 
-use chrono::{Datelike, NaiveDate, TimeZone, Utc};
-use serde::Serialize;
+use futures::{stream, StreamExt};
+use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
 
 use crate::algorithms::aimath::{
     croston, demand_class, fit_bgnbd, fit_gamma_gamma, forecast_ensemble, mann_kendall,
-    mean_slice, median, no_sale_chance, ses_level, sum_slice, sum_spread, tsb, ModelScore,
-    TrendTest,
+    no_sale_chance, ses_level, sum_spread, tsb, ModelScore, TrendTest,
 };
-use crate::algorithms::quant::base::{clamp, quantile, round_to, var};
+use crate::algorithms::quant::base::{clamp, mean, quantile, round_to, sum, var};
 use crate::auth::decode_company_bson;
 use crate::book::{
-    day_number, day_string, first_nonzero, ist_zone, measure_of, own_charge, rate_basis,
-    rate_milli_of, retail_rate, sale_sign, work_charge, AiBook, SELF_CUSTOMER,
+    day_string, ist_day_of_millis, measure_of, ordinal0_of_day, sale_sign, ymd_of_day, AiBook,
 };
 use crate::docdb::DocDb;
-use crate::intel::{
-    build_intel_data, EngineBrief, LearnedRule, PayInsight, Rhythm,
-};
+use crate::intel::{build_intel_data, EngineBrief, LearnedRule, PayInsight, Rhythm};
 use crate::models::{
-    AiCalibration, AiStatisticsReport, Company, DemandInput, ForecastInput, Line, PersistInsightsRequest,
-    PersistReorderRequest, RangeInput, DayInput, Record, ReorderItemInput,
+    is_zero_f64, AiCalibration, AiStatisticsReport, Company, DayInput, DemandInput, ForecastInput,
+    Line, PersistInsightsRequest, PersistReorderRequest, RangeInput, Record, ReorderItemInput,
 };
-use crate::patterns::{ahead, find_patterns, multiplier, pattern_book, Multiplier, Pattern, StoredPattern};
+use crate::patterns::{
+    ahead, find_patterns, multiplier, pattern_book, Multiplier, Pattern, StoredPattern,
+};
 use crate::stats::{
     clamp_float, evaluate_past_predictions, persist_ai_insights, persist_reorder_predictions,
 };
@@ -39,15 +39,34 @@ const WEEKDAY_NAMES: [&str; 7] = [
     "Saturday",
     "Sunday",
 ];
+const SHORT_MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 
-fn weekday_of_day(n: i32) -> usize {
-    (((n + 3) % 7 + 7) % 7) as usize
+#[inline]
+const fn civil_day(y: i32, m: i32, d: i32) -> i32 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
 }
 
-fn day_time(n: i32) -> chrono::DateTime<Utc> {
-    Utc.timestamp_opt(n as i64 * 86400, 0)
-        .single()
-        .unwrap_or_else(Utc::now)
+#[inline]
+fn weekday_of_day(n: i32) -> usize {
+    (n + 3).rem_euclid(7) as usize
+}
+
+#[inline]
+fn ym_id(day: i32) -> i32 {
+    let (y, m, _) = ymd_of_day(day);
+    y * 12 + (m as i32 - 1)
+}
+
+#[inline]
+fn ym_str(ym: i32) -> String {
+    format!("{:04}-{:02}", ym.div_euclid(12), ym.rem_euclid(12) + 1)
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -55,9 +74,9 @@ fn day_time(n: i32) -> chrono::DateTime<Utc> {
 pub struct AiDay {
     pub date: String,
     pub value: f64,
-    #[serde(default, skip_serializing_if = "crate::models::is_zero_f64")]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub low: f64,
-    #[serde(default, skip_serializing_if = "crate::models::is_zero_f64")]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub high: f64,
 }
 
@@ -140,64 +159,41 @@ impl Default for SalesForecast {
 }
 
 fn change_on(next30: f64, last30: f64, n: usize) -> Option<f64> {
-    let before = last30 / (n.clamp(1, 30) as f64) * 30.0;
-    if before <= 0.0 {
-        None
-    } else {
-        Some((next30 - before) / before)
-    }
-}
-
-fn month_key_offset(base_year: i32, base_month: u32, offset: i32) -> (String, NaiveDate) {
-    let total = base_year * 12 + (base_month as i32 - 1) + offset;
-    let y = total.div_euclid(12);
-    let m = (total.rem_euclid(12) + 1) as u32;
-    let nd = NaiveDate::from_ymd_opt(y, m, 1).unwrap_or_else(|| NaiveDate::from_ymd_opt(1970, 1, 1).unwrap());
-    (format!("{y:04}-{m:02}"), nd)
-}
-
-fn date_to_day_num(nd: NaiveDate) -> i32 {
-    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-    (nd - epoch).num_days() as i32
+    let before = last30 / n.clamp(1, 30) as f64 * 30.0;
+    (before > 0.0).then(|| (next30 - before) / before)
 }
 
 fn early_forecast(
     out: &mut SalesForecast,
     today: i32,
     y: &[f64],
-    base_y: i32,
-    base_m: u32,
-    actual_by: &HashMap<String, f64>,
+    base_ym: i32,
+    actual_by: &FxHashMap<i32, f64>,
     today_so_far: f64,
 ) {
     let n = y.len();
-    let level = mean_slice(y).max(0.0);
+    let level = mean(y).max(0.0);
     let sigma = if n > 1 { var(y).sqrt() } else { level };
-    let (_, next4_first) = month_key_offset(base_y, base_m, 4);
-    let last_day = date_to_day_num(next4_first);
+    let next4_ym = base_ym + 4;
+    let last_day = civil_day(next4_ym.div_euclid(12), next4_ym.rem_euclid(12) + 1, 1);
 
-    let mut forecast_by: HashMap<String, f64> = HashMap::new();
-    let mut count_by: HashMap<String, usize> = HashMap::new();
+    let mut forecast_by: FxHashMap<i32, (f64, usize)> = FxHashMap::default();
     for h in 1..=(last_day - today).max(0) {
-        let date = day_string(today + h - 1);
+        let day = today + h - 1;
         out.days.push(AiDay {
-            date: date.clone(),
+            date: day_string(day),
             value: level,
             low: (level - Z80 * sigma).max(0.0),
             high: level + Z80 * sigma,
         });
-        let mkey = date[..7].to_string();
-        if h == 1 {
-            *forecast_by.entry(mkey.clone()).or_insert(0.0) += (level - today_so_far).max(0.0);
-        } else {
-            *forecast_by.entry(mkey.clone()).or_insert(0.0) += level;
-        }
-        *count_by.entry(mkey).or_insert(0) += 1;
+        let e = forecast_by.entry(ym_id(day)).or_insert((0.0, 0));
+        e.0 += if h == 1 { (level - today_so_far).max(0.0) } else { level };
+        e.1 += 1;
     }
 
     let total = |k: usize| -> AiRange {
         let k = k.min(out.days.len());
-        let v = level * (k as f64);
+        let v = level * k as f64;
         let spread = Z80 * sigma * (k as f64).sqrt();
         AiRange {
             value: v,
@@ -213,27 +209,22 @@ fn early_forecast(
     out.change = change_on(out.next30.value, out.last30, n);
 
     for k in -12..=3 {
-        let (key, _) = month_key_offset(base_y, base_m, k);
-        let mut row = AiMonth {
-            month: key.clone(),
-            actual: if k <= 0 {
-                Some(*actual_by.get(&key).unwrap_or(&0.0))
-            } else {
-                None
-            },
-            forecast: None,
-            low: None,
-            high: None,
+        let ym = base_ym + k;
+        let actual = (k <= 0).then(|| actual_by.get(&ym).copied().unwrap_or(0.0));
+        let (forecast, low, high) = if let Some(&(f, cnt)) = forecast_by.get(&ym) {
+            let sold = actual.unwrap_or(0.0);
+            let spread = Z80 * sigma * (cnt as f64).sqrt();
+            (Some(sold + f), Some((sold + f - spread).max(sold)), Some(sold + f + spread))
+        } else {
+            (None, None, None)
         };
-        if let Some(&f) = forecast_by.get(&key) {
-            let sold = row.actual.unwrap_or(0.0);
-            let cnt = *count_by.get(&key).unwrap_or(&1) as f64;
-            let spread = Z80 * sigma * cnt.sqrt();
-            row.forecast = Some(sold + f);
-            row.low = Some((sold + f - spread).max(sold));
-            row.high = Some(sold + f + spread);
-        }
-        out.months.push(row);
+        out.months.push(AiMonth {
+            month: ym_str(ym),
+            actual,
+            forecast,
+            low,
+            high,
+        });
     }
 
     let sfx = if n == 1 { "" } else { "s" };
@@ -242,21 +233,18 @@ fn early_forecast(
     );
 }
 
-pub fn forecast_series(
+pub fn forecast_series<S: BuildHasher>(
     today: i32,
-    by_day: &HashMap<i32, f64>,
+    by_day: &HashMap<i32, f64, S>,
     first: i32,
     today_so_far: f64,
 ) -> SalesForecast {
     let end = today - 1;
-    let t0 = day_time(today);
-    let base_y = t0.year();
-    let base_m = t0.month();
-    let (this_month, _) = month_key_offset(base_y, base_m, 0);
+    let base_ym = ym_id(today);
 
     let mut out = SalesForecast::default();
-    let mut actual_by: HashMap<String, f64> = HashMap::new();
-    actual_by.insert(this_month, today_so_far);
+    let mut actual_by: FxHashMap<i32, f64> = FxHashMap::default();
+    actual_by.insert(base_ym, today_so_far);
 
     let mut y = Vec::new();
     let mut from = end;
@@ -267,26 +255,24 @@ pub fn forecast_series(
             y.resize(len, 0.0);
             for (i, v) in y.iter_mut().enumerate() {
                 let d = from + i as i32;
-                let val = *by_day.get(&d).unwrap_or(&0.0);
+                let val = by_day.get(&d).copied().unwrap_or(0.0);
                 *v = val;
-                let ds = day_string(d);
-                *actual_by.entry(ds[..7].to_string()).or_insert(0.0) += val;
+                *actual_by.entry(ym_id(d)).or_default() += val;
             }
         }
     }
 
     let n = y.len();
+    let mut seen = [0.0f64; 7];
     for (i, &val) in y.iter().enumerate().skip(n.saturating_sub(182)) {
+        let day = from + i as i32;
         out.history.push(AiDay {
-            date: day_string(from + i as i32),
+            date: day_string(day),
             value: val,
             low: 0.0,
             high: 0.0,
         });
-    }
-    let mut seen = [0.0f64; 7];
-    for (i, &val) in y.iter().enumerate().skip(n.saturating_sub(182)) {
-        let w = weekday_of_day(from + i as i32);
+        let w = weekday_of_day(day);
         out.weekday[w] += val;
         seen[w] += 1.0;
     }
@@ -295,16 +281,16 @@ pub fn forecast_series(
             out.weekday[w] /= seen[w];
         }
     }
-    out.last30 = sum_slice(&y[n.saturating_sub(30)..]);
+    out.last30 = sum(&y[n.saturating_sub(30)..]);
     if n >= 28 {
         let mut weeks = Vec::with_capacity(26);
         let mut i = n - (n.min(182) / 7) * 7;
         while i + 7 <= n {
-            weeks.push(sum_slice(&y[i..i + 7]));
+            weeks.push(sum(&y[i..i + 7]));
             i += 7;
         }
         out.trend = mann_kendall(&weeks);
-        let avg = mean_slice(&weeks);
+        let avg = mean(&weeks);
         if avg > 0.0 {
             out.trend_share = out.trend.slope / avg;
         }
@@ -312,13 +298,11 @@ pub fn forecast_series(
 
     if !y.iter().any(|&v| v != 0.0) {
         for k in -12..=0 {
-            let (key, _) = month_key_offset(base_y, base_m, k);
+            let ym = base_ym + k;
             out.months.push(AiMonth {
-                month: key.clone(),
-                actual: Some(*actual_by.get(&key).unwrap_or(&0.0)),
-                forecast: None,
-                low: None,
-                high: None,
+                month: ym_str(ym),
+                actual: Some(actual_by.get(&ym).copied().unwrap_or(0.0)),
+                ..Default::default()
             });
         }
         return out;
@@ -328,34 +312,29 @@ pub fn forecast_series(
     out.mult = multiplier(&out.patterns);
 
     if n < 14 {
-        early_forecast(&mut out, today, &y, base_y, base_m, &actual_by, today_so_far);
+        early_forecast(&mut out, today, &y, base_ym, &actual_by, today_so_far);
         return out;
     }
 
-    let (_, next4_first) = month_key_offset(base_y, base_m, 4);
-    let last_day = date_to_day_num(next4_first);
+    let next4_ym = base_ym + 4;
+    let last_day = civil_day(next4_ym.div_euclid(12), next4_ym.rem_euclid(12) + 1, 1);
     let horizon = (last_day - today).max(1) as usize;
 
-    let from_dt = day_time(from);
     let w0 = weekday_of_day(from);
-    let doy0 = (from_dt.ordinal0()) as usize;
+    let doy0 = ordinal0_of_day(from);
     let mult_ref = out.mult.as_ref();
     let ens = forecast_ensemble(&y, w0, doy0, horizon, |i| {
-        mult_ref.map(|m| m.factor(from + i as i32)).unwrap_or(1.0)
+        mult_ref.map_or(1.0, |m| m.factor(from + i as i32))
     });
 
-    let mut forecast_by: HashMap<String, f64> = HashMap::new();
-    let mut count_by: HashMap<String, usize> = HashMap::new();
-    let mut factor_by: HashMap<String, f64> = HashMap::new();
+    let mut forecast_by: FxHashMap<i32, (f64, usize, f64)> = FxHashMap::default();
     for h in 1..=horizon {
-        let f = mult_ref
-            .map(|m| m.factor(from + (n + h - 1) as i32))
-            .unwrap_or(1.0);
+        let f = mult_ref.map_or(1.0, |m| m.factor(from + (n + h - 1) as i32));
         let mut v = (ens.path[h - 1] * f).max(0.0);
         let spread = Z80 * ens.sigma * f;
-        let date = day_string(today + h as i32 - 1);
+        let day = today + h as i32 - 1;
         out.days.push(AiDay {
-            date: date.clone(),
+            date: day_string(day),
             value: v,
             low: (v - spread).max(0.0),
             high: v + spread,
@@ -363,24 +342,18 @@ pub fn forecast_series(
         if h == 1 {
             v = (v - today_so_far).max(0.0);
         }
-        let mkey = date[..7].to_string();
-        *forecast_by.entry(mkey.clone()).or_insert(0.0) += v;
-        *count_by.entry(mkey.clone()).or_insert(0) += 1;
-        *factor_by.entry(mkey).or_insert(0.0) += f;
+        let e = forecast_by.entry(ym_id(day)).or_insert((0.0, 0, 0.0));
+        e.0 += v;
+        e.1 += 1;
+        e.2 += f;
     }
 
     let total_range = |k: usize| -> AiRange {
         let k = k.min(out.days.len());
-        let mut v = 0.0;
-        for d in &out.days[..k] {
-            v += d.value;
-        }
-        let mut fs = 0.0;
-        for h in 1..=k {
-            fs += mult_ref
-                .map(|m| m.factor(from + (n + h - 1) as i32))
-                .unwrap_or(1.0);
-        }
+        let v: f64 = out.days[..k].iter().map(|d| d.value).sum();
+        let fs: f64 = (1..=k)
+            .map(|h| mult_ref.map_or(1.0, |m| m.factor(from + (n + h - 1) as i32)))
+            .sum();
         let spread = Z80 * sum_spread(ens.sigma, ens.rho, k) * fs / (k as f64).max(1.0);
         AiRange {
             value: v,
@@ -399,30 +372,24 @@ pub fn forecast_series(
     out.change = change_on(out.next30.value, out.last30, n);
 
     for k in -12..=3 {
-        let (key, _) = month_key_offset(base_y, base_m, k);
-        let mut row = AiMonth {
-            month: key.clone(),
-            actual: if k <= 0 {
-                Some(*actual_by.get(&key).unwrap_or(&0.0))
-            } else {
-                None
-            },
-            forecast: None,
-            low: None,
-            high: None,
-        };
-        if let Some(&f) = forecast_by.get(&key) {
-            let cnt = *count_by.get(&key).unwrap_or(&1);
-            let f_sum = *factor_by.get(&key).unwrap_or(&(cnt as f64));
+        let ym = base_ym + k;
+        let actual = (k <= 0).then(|| actual_by.get(&ym).copied().unwrap_or(0.0));
+        let (forecast, low, high) = if let Some(&(f, cnt, f_sum)) = forecast_by.get(&ym) {
             let mf = f_sum / (cnt as f64).max(1.0);
             let spread = Z80 * sum_spread(ens.sigma, ens.rho, cnt) * mf;
-            let sold = row.actual.unwrap_or(0.0);
+            let sold = actual.unwrap_or(0.0);
             let v = sold + f;
-            row.forecast = Some(v);
-            row.low = Some((v - spread).max(sold));
-            row.high = Some(v + spread);
-        }
-        out.months.push(row);
+            (Some(v), Some((v - spread).max(sold)), Some(v + spread))
+        } else {
+            (None, None, None)
+        };
+        out.months.push(AiMonth {
+            month: ym_str(ym),
+            actual,
+            forecast,
+            low,
+            high,
+        });
     }
 
     let parts: Vec<String> = out
@@ -446,8 +413,8 @@ pub fn forecast_series(
 
 fn calibration_for(cal: &HashMap<String, AiCalibration>, kind: &str, measure: &str) -> AiCalibration {
     if !measure.is_empty() {
-        if let Some(c) = cal.get(&format!("{kind}:{measure}")) {
-            return *c;
+        if let Some(&c) = cal.get(&format!("{kind}:{measure}")) {
+            return c;
         }
     }
     cal.get(kind).copied().unwrap_or_default()
@@ -460,11 +427,11 @@ fn apply_forecast_calibration(f: &mut SalesForecast, c: AiCalibration) -> SalesF
     }
     let scale_range = |r: &mut AiRange| {
         let mid = (r.value * c.bias).max(0.0);
-        let half_low = ((r.value - r.low) * c.scale).max(0.0);
-        let half_high = ((r.high - r.value) * c.scale).max(0.0);
+        let hl = ((r.value - r.low) * c.scale).max(0.0);
+        let hh = ((r.high - r.value) * c.scale).max(0.0);
         r.value = mid;
-        r.low = (mid - half_low).max(0.0);
-        r.high = mid + half_high;
+        r.low = (mid - hl).max(0.0);
+        r.high = mid + hh;
     };
     scale_range(&mut f.next7);
     scale_range(&mut f.next30);
@@ -487,14 +454,13 @@ fn apply_forecast_calibration(f: &mut SalesForecast, c: AiCalibration) -> SalesF
             continue;
         };
         let sold = m.actual.unwrap_or(0.0);
-        let rem = (orig_forecast - sold).max(0.0);
-        let cal_forecast = sold + rem * c.bias;
+        let cal_forecast = sold + (orig_forecast - sold).max(0.0) * c.bias;
         m.forecast = Some(cal_forecast);
         if let (Some(lo), Some(hi)) = (m.low, m.high) {
-            let half_low = ((orig_forecast - lo) * c.scale).max(0.0);
-            let half_high = ((hi - orig_forecast) * c.scale).max(0.0);
-            m.low = Some((cal_forecast - half_low).max(sold));
-            m.high = Some(cal_forecast + half_high);
+            let hl = ((orig_forecast - lo) * c.scale).max(0.0);
+            let hh = ((hi - orig_forecast) * c.scale).max(0.0);
+            m.low = Some((cal_forecast - hl).max(sold));
+            m.high = Some(cal_forecast + hh);
         }
     }
     raw
@@ -538,11 +504,12 @@ pub struct ProductDemand {
 }
 
 impl ProductDemand {
+    #[inline]
     pub fn at(&self, t: i32) -> f64 {
         if !self.trend_on {
             self.per_day
         } else {
-            (self.per_day + self.slope / 49.0 * (t as f64)).max(0.0)
+            (self.per_day + self.slope / 49.0 * t as f64).max(0.0)
         }
     }
 
@@ -572,10 +539,12 @@ impl ProductDemand {
     }
 }
 
+#[inline]
 fn open_order(r: &Record) -> bool {
     r.converted_id.is_empty() && matches!(r.status.as_str(), "open" | "in_progress" | "ready")
 }
 
+#[inline]
 fn stock_of(p: &Record) -> i64 {
     p.stocks.iter().map(|s| s.weight_mg).sum()
 }
@@ -583,18 +552,16 @@ fn stock_of(p: &Record) -> i64 {
 pub fn compute_demand(b: &AiBook, season: f64) -> Vec<ProductDemand> {
     let year_ago = b.today - 364;
     let start = b.data_start();
-    let mut sold: HashMap<String, HashMap<i32, f64>> = HashMap::new();
-    let mut returned: HashMap<String, f64> = HashMap::new();
-    let mut sale_days: HashMap<String, HashSet<i32>> = HashMap::new();
-    let mut lines: HashMap<String, usize> = HashMap::new();
-    let mut last: HashMap<String, String> = HashMap::new();
-    let mut first_sale: HashMap<String, i32> = HashMap::new();
+    let mut sold: FxHashMap<&str, FxHashMap<i32, f64>> = FxHashMap::default();
+    let mut returned: FxHashMap<&str, f64> = FxHashMap::default();
+    let mut sale_days: FxHashMap<&str, FxHashSet<i32>> = FxHashMap::default();
+    let mut lines: FxHashMap<&str, usize> = FxHashMap::default();
+    let mut last: FxHashMap<&str, &str> = FxHashMap::default();
+    let mut first_sale: FxHashMap<&str, i32> = FxHashMap::default();
 
     for r in &b.bills {
         let s = sale_sign(r);
-        let Some(d) = day_number(&r.date) else {
-            continue;
-        };
+        let Some(d) = r.date_day else { continue };
         if s == 0.0 || d < year_ago || d > b.today {
             continue;
         }
@@ -602,92 +569,77 @@ pub fn compute_demand(b: &AiBook, season: f64) -> Vec<ProductDemand> {
             if l.product_id.is_empty() {
                 continue;
             }
+            let pid = l.product_id.as_str();
             let net = l.net_mg() as f64;
-            *sold
-                .entry(l.product_id.clone())
-                .or_default()
-                .entry(d)
-                .or_insert(0.0) += s * net;
+            *sold.entry(pid).or_default().entry(d).or_default() += s * net;
             if s > 0.0 {
-                *lines.entry(l.product_id.clone()).or_insert(0) += 1;
-                sale_days
-                    .entry(l.product_id.clone())
-                    .or_default()
-                    .insert(d);
-                let cur_last = last.entry(l.product_id.clone()).or_default();
-                if r.date > *cur_last {
-                    *cur_last = r.date.clone();
+                *lines.entry(pid).or_default() += 1;
+                sale_days.entry(pid).or_default().insert(d);
+                let cur_last = last.entry(pid).or_default();
+                if r.date.as_str() > *cur_last {
+                    *cur_last = r.date.as_str();
                 }
                 first_sale
-                    .entry(l.product_id.clone())
-                    .and_modify(|f| {
-                        if d < *f {
-                            *f = d;
-                        }
-                    })
+                    .entry(pid)
+                    .and_modify(|f| *f = (*f).min(d))
                     .or_insert(d);
             } else {
-                *returned.entry(l.product_id.clone()).or_insert(0.0) += net;
+                *returned.entry(pid).or_default() += net;
             }
         }
     }
 
-    let mut committed: HashMap<String, i64> = HashMap::new();
-    let mut on_order: HashMap<String, i64> = HashMap::new();
+    let mut committed: FxHashMap<&str, i64> = FxHashMap::default();
+    let mut on_order: FxHashMap<&str, i64> = FxHashMap::default();
     for o in &b.orders {
         if !open_order(o) {
             continue;
         }
+        let target = if o.type_field == "purchase" { &mut on_order } else { &mut committed };
         for l in &o.lines {
-            if o.type_field == "purchase" {
-                *on_order.entry(l.product_id.clone()).or_insert(0) += l.net_mg();
-            } else {
-                *committed.entry(l.product_id.clone()).or_insert(0) += l.net_mg();
-            }
+            *target.entry(l.product_id.as_str()).or_default() += l.net_mg();
         }
     }
 
     let mut out = Vec::with_capacity(b.products.len());
     for p in &b.products {
+        let pid = p.id.as_str();
         let mut d = ProductDemand {
             id: p.id.clone(),
             name: p.name.clone(),
             code: p.code.clone(),
-            group: b.group_of.get(&p.id).cloned().unwrap_or_default(),
+            group: b.group_of.get(pid).cloned().unwrap_or_default(),
             stock: stock_of(p),
-            committed: *committed.get(&p.id).unwrap_or(&0),
-            on_order: *on_order.get(&p.id).unwrap_or(&0),
-            waiting: 0,
-            returned: *returned.get(&p.id).unwrap_or(&0.0),
-            last_sold: last.get(&p.id).cloned().unwrap_or_default(),
-            sales: *lines.get(&p.id).unwrap_or(&0),
+            committed: committed.get(pid).copied().unwrap_or(0),
+            on_order: on_order.get(pid).copied().unwrap_or(0),
+            returned: returned.get(pid).copied().unwrap_or(0.0),
+            last_sold: last.get(pid).map(|&s| s.to_string()).unwrap_or_default(),
+            sales: lines.get(pid).copied().unwrap_or(0),
             trend_p: 1.0,
             ..Default::default()
         };
-        let Some(days) = sold.get(&p.id) else {
+        let Some(days) = sold.get(pid) else {
             out.push(d);
             continue;
         };
-        let within = |nd: i32| -> f64 {
-            days.iter()
-                .filter(|(&day, _)| day > b.today - nd)
-                .map(|(_, &v)| v.max(0.0))
-                .sum()
-        };
-        d.sold30 = within(30);
-        d.sold90 = within(90);
-        d.sold365 = within(365);
-
-        let mut from = year_ago.max(start);
-        if let Some(&f) = first_sale.get(&p.id) {
-            let mut began = f;
-            if let Some(ref ca) = p.created_at {
-                let c_str = ca.with_timezone(&ist_zone()).format("%Y-%m-%d").to_string();
-                if let Some(c) = day_number(&c_str) {
-                    if c < began {
-                        began = c;
+        for (&day, &val) in days {
+            let pos = val.max(0.0);
+            if day > b.today - 365 {
+                d.sold365 += pos;
+                if day > b.today - 90 {
+                    d.sold90 += pos;
+                    if day > b.today - 30 {
+                        d.sold30 += pos;
                     }
                 }
+            }
+        }
+
+        let mut from = year_ago.max(start);
+        if let Some(&f) = first_sale.get(pid) {
+            let mut began = f;
+            if let Some(ref ca) = p.created_at {
+                began = began.min(ist_day_of_millis(ca.timestamp_millis()));
             }
             from = from.max(began);
         }
@@ -702,10 +654,14 @@ pub fn compute_demand(b: &AiBook, season: f64) -> Vec<ProductDemand> {
         }
         let len = (end - from + 1) as usize;
         let mut y = vec![0.0; len];
-        for (i, v) in y.iter_mut().enumerate() {
-            *v = days.get(&(from + i as i32)).copied().unwrap_or(0.0).max(0.0);
+        let mut any_pos = false;
+        for (&day, &val) in days {
+            if day >= from && day <= end && val > 0.0 {
+                y[(day - from) as usize] = val;
+                any_pos = true;
+            }
         }
-        if !y.iter().any(|&v| v > 0.0) {
+        if !any_pos {
             out.push(d);
             continue;
         }
@@ -715,14 +671,7 @@ pub fn compute_demand(b: &AiBook, season: f64) -> Vec<ProductDemand> {
         d.adi = adi;
         d.cv2 = cv2;
 
-        let mut since = 0usize;
-        for &v in y.iter().rev() {
-            if v == 0.0 {
-                since += 1;
-            } else {
-                break;
-            }
-        }
+        let since = y.iter().rev().take_while(|&&v| v == 0.0).count();
         let mut alive = 1.0;
         match cls {
             "smooth" | "erratic" => {
@@ -751,7 +700,7 @@ pub fn compute_demand(b: &AiBook, season: f64) -> Vec<ProductDemand> {
         let mut weeks = Vec::with_capacity(26);
         let mut wi = n - (n / 7).min(26) * 7;
         while wi + 7 <= n {
-            weeks.push(sum_slice(&y[wi..wi + 7]));
+            weeks.push(sum(&y[wi..wi + 7]));
             wi += 7;
         }
         let t = mann_kendall(&weeks);
@@ -761,15 +710,13 @@ pub fn compute_demand(b: &AiBook, season: f64) -> Vec<ProductDemand> {
             // blank
         } else if from - start >= 30 && n <= 30 && d.sold30 > 0.0 {
             d.trend = "new".to_string();
-        } else if weeks.len() < 4 {
-            // blank
-        } else if t.p < 0.1 && t.slope > 0.0 {
+        } else if weeks.len() >= 4 && t.p < 0.1 && t.slope > 0.0 {
             d.trend = "rising".to_string();
             d.trend_on = true;
-        } else if t.p < 0.1 && t.slope < 0.0 {
+        } else if weeks.len() >= 4 && t.p < 0.1 && t.slope < 0.0 {
             d.trend = "falling".to_string();
             d.trend_on = true;
-        } else {
+        } else if weeks.len() >= 4 {
             d.trend = "steady".to_string();
         }
 
@@ -777,9 +724,9 @@ pub fn compute_demand(b: &AiBook, season: f64) -> Vec<ProductDemand> {
             d.next30 += d.at(i);
         }
 
-        let wcnt = (((b.today - from + 1 + 6) / 7).max(1) as usize).min(52);
+        let wcnt = (((b.today - from + 7) / 7).max(1) as usize).min(52);
         let mut counts = vec![0.0; wcnt];
-        if let Some(sdays) = sale_days.get(&p.id) {
+        if let Some(sdays) = sale_days.get(pid) {
             for &day in sdays {
                 let w = ((b.today - day) / 7) as usize;
                 if w < wcnt {
@@ -794,8 +741,7 @@ pub fn compute_demand(b: &AiBook, season: f64) -> Vec<ProductDemand> {
         d.prob7 = 1.0 - no_sale_chance(&counts, scale, 1.0);
         d.prob30 = 1.0 - no_sale_chance(&counts, scale, 30.0 / 7.0);
         if alive >= 0.05 && d.adi > 0.0 {
-            let nxt = (d.adi.round() as i32 - since as i32).max(0);
-            d.next_in = Some(nxt);
+            d.next_in = Some((d.adi.round() as i32 - since as i32).max(0));
         }
         d.sigma = var(&y[n.saturating_sub(90)..]).sqrt();
         d.cover = d.lasting((d.stock - d.committed) as f64);
@@ -811,7 +757,6 @@ pub fn compute_demand(b: &AiBook, season: f64) -> Vec<ProductDemand> {
     out
 }
 
-// `mv` serializes as "move" to match frontend expectations.
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupDemandWire {
@@ -829,26 +774,20 @@ pub struct GroupDemandWire {
 }
 
 pub fn groups_of(list: &[ProductDemand]) -> Vec<GroupDemandWire> {
-    let mut by: HashMap<String, GroupDemandWire> = HashMap::new();
+    let mut by: FxHashMap<&str, GroupDemandWire> = FxHashMap::default();
     for d in list {
         if d.per_day <= 0.0 {
             continue;
         }
-        let g = if d.group.is_empty() {
-            "No group".to_string()
-        } else {
-            d.group.clone()
-        };
-        let row = by.entry(g.clone()).or_insert_with(|| GroupDemandWire {
-            group: g,
+        let g = if d.group.is_empty() { "No group" } else { d.group.as_str() };
+        let row = by.entry(g).or_insert_with(|| GroupDemandWire {
+            group: g.to_string(),
             ..Default::default()
         });
         row.next30 += d.next30;
         row.stock += d.stock;
         row.products += 1;
-        if d.trend == "rising" || d.trend == "new" {
-            row.rising += 1;
-        }
+        row.rising += usize::from(d.trend == "rising" || d.trend == "new");
     }
     let mut out: Vec<GroupDemandWire> = by.into_values().collect();
     out.sort_by(|a, b| b.next30.total_cmp(&a.next30));
@@ -927,7 +866,7 @@ pub struct CustomerReport {
 
 fn fifths_scores(values: &[f64], low: bool) -> impl Fn(f64) -> i32 + '_ {
     let mut sorted = values.to_vec();
-    sorted.sort_by(|a, b| a.total_cmp(b));
+    sorted.sort_by(f64::total_cmp);
     move |v: f64| -> i32 {
         if sorted.len() < 5 {
             return 3;
@@ -939,22 +878,17 @@ fn fifths_scores(values: &[f64], low: bool) -> impl Fn(f64) -> i32 + '_ {
         }
         let mid = if hi > lo { (lo + hi - 1) / 2 } else { lo.min(sorted.len() - 1) };
         let s = (1 + (mid * 5) / sorted.len()).min(5) as i32;
-        if low {
-            6 - s
-        } else {
-            s
-        }
+        if low { 6 - s } else { s }
     }
 }
 
-fn segment_of(r: i32, f: i32, m: i32, visits: usize) -> String {
+fn segment_of(r: i32, f: i32, m: i32, visits: usize) -> &'static str {
     if visits == 1 {
         return match r {
             4.. => "new",
             2..=3 => "oneTime",
             _ => "lost",
-        }
-        .to_string();
+        };
     }
     if r >= 4 && f >= 4 && m >= 4 {
         "champions"
@@ -971,57 +905,58 @@ fn segment_of(r: i32, f: i32, m: i32, visits: usize) -> String {
     } else {
         "hibernating"
     }
-    .to_string()
 }
 
 pub fn compute_customer_report(b: &AiBook, max_rows: usize) -> CustomerReport {
-    struct Acc {
+    struct Acc<'a> {
         key: String,
         id: String,
         name: String,
         phone: String,
-        dates: HashSet<i32>,
+        dates: FxHashSet<i32>,
         spend: f64,
         fine: f64,
         weight: f64,
         billed: f64,
         billed_fine: f64,
-        groups: HashMap<String, f64>,
+        groups: FxHashMap<&'a str, f64>,
         days: [usize; 7],
     }
 
-    let mut accs: HashMap<String, Acc> = HashMap::new();
-    let mut baskets: Vec<HashSet<String>> = Vec::new();
+    let mut accs: FxHashMap<String, Acc<'_>> = FxHashMap::default();
+    let mut group_names: Vec<&str> = Vec::new();
+    let mut group_id_of: FxHashMap<&str, u16> = FxHashMap::default();
+    let mut baskets: Vec<Vec<u16>> = Vec::new();
+
     for r in &b.bills {
         let s = sale_sign(r);
-        let (key, name, phone) = b.party_identity(r);
-        let Some(d) = day_number(&r.date) else {
-            continue;
-        };
-        if s == 0.0 || key.is_empty() {
+        let pkey_ref = b.party_key(r);
+        let Some(d) = r.date_day else { continue };
+        if s == 0.0 || pkey_ref.is_empty() {
             continue;
         }
-        let a = accs.entry(key.clone()).or_insert_with(|| Acc {
-            key: key.clone(),
-            id: if key.starts_with("c:") {
-                r.customer_id.clone()
-            } else {
-                String::new()
-            },
-            name,
-            phone,
-            dates: HashSet::new(),
-            spend: 0.0,
-            fine: 0.0,
-            weight: 0.0,
-            billed: 0.0,
-            billed_fine: 0.0,
-            groups: HashMap::new(),
-            days: [0; 7],
-        });
-        let amount = s * r.amount_paise as f64;
+        let a = if let Some(existing) = accs.get_mut(&pkey_ref) {
+            existing
+        } else {
+            let (key, name, phone) = b.party_identity(r);
+            let id = if key.starts_with("c:") { r.customer_id.clone() } else { String::new() };
+            accs.entry(key.clone()).or_insert_with(|| Acc {
+                key,
+                id,
+                name,
+                phone,
+                dates: FxHashSet::default(),
+                spend: 0.0,
+                fine: 0.0,
+                weight: 0.0,
+                billed: 0.0,
+                billed_fine: 0.0,
+                groups: FxHashMap::default(),
+                days: [0; 7],
+            })
+        };
         let fine = s * measure_of(r, "fine");
-        a.spend += amount;
+        a.spend += s * r.amount_paise as f64;
         a.fine += fine;
         a.weight += s * measure_of(r, "weight");
         if s > 0.0 {
@@ -1030,22 +965,28 @@ pub fn compute_customer_report(b: &AiBook, max_rows: usize) -> CustomerReport {
             }
             a.billed += r.amount_paise as f64;
             a.billed_fine += fine;
-            let mut basket = HashSet::new();
+            let mut basket = Vec::new();
             for l in &r.lines {
-                if let Some(g) = b.group_of.get(&l.product_id) {
-                    if !g.is_empty() {
-                        *a.groups.entry(g.clone()).or_insert(0.0) += l.net_mg() as f64;
-                        basket.insert(g.clone());
-                    }
+                if let Some(g) = b.group_of.get(&l.product_id).filter(|g| !g.is_empty()) {
+                    let gs = g.as_str();
+                    *a.groups.entry(gs).or_default() += l.net_mg() as f64;
+                    let gid = *group_id_of.entry(gs).or_insert_with(|| {
+                        let id = group_names.len() as u16;
+                        group_names.push(gs);
+                        id
+                    });
+                    basket.push(gid);
                 }
             }
             if !basket.is_empty() {
+                basket.sort_unstable();
+                basket.dedup();
                 baskets.push(basket);
             }
         }
     }
 
-    let mut rows: Vec<Acc> = accs.into_values().filter(|a| !a.dates.is_empty()).collect();
+    let mut rows: Vec<Acc<'_>> = accs.into_values().filter(|a| !a.dates.is_empty()).collect();
     let mut report = CustomerReport {
         total: rows.len(),
         ..Default::default()
@@ -1058,7 +999,7 @@ pub fn compute_customer_report(b: &AiBook, max_rows: usize) -> CustomerReport {
         return report;
     }
 
-    let mut dates_list: Vec<Vec<i32>> = Vec::with_capacity(rows.len());
+    let mut dates_list = Vec::with_capacity(rows.len());
     let mut recency = Vec::with_capacity(rows.len());
     let mut freq = Vec::with_capacity(rows.len());
     let mut money = Vec::with_capacity(rows.len());
@@ -1085,16 +1026,16 @@ pub fn compute_customer_report(b: &AiBook, max_rows: usize) -> CustomerReport {
         let tx = ds.last().unwrap() - ds[0];
         let cap_t = b.today - ds[0];
         *triples.entry((x as i64, tx as i64, cap_t as i64)).or_insert(0.0) += 1.0;
-        if x > 0 {
-            repeaters += 1;
-        }
+        repeaters += usize::from(x > 0);
     }
 
     let bgnbd_model = if rows.len() >= 30 && repeaters >= 5 {
-        let mut xs = Vec::with_capacity(triples.len());
-        let mut txs = Vec::with_capacity(triples.len());
-        let mut cts = Vec::with_capacity(triples.len());
-        let mut ws = Vec::with_capacity(triples.len());
+        let (mut xs, mut txs, mut cts, mut ws) = (
+            Vec::with_capacity(triples.len()),
+            Vec::with_capacity(triples.len()),
+            Vec::with_capacity(triples.len()),
+            Vec::with_capacity(triples.len()),
+        );
         for ((x, tx, ct), n) in triples {
             xs.push(x as f64);
             txs.push(tx as f64 / 7.0);
@@ -1134,15 +1075,16 @@ pub fn compute_customer_report(b: &AiBook, max_rows: usize) -> CustomerReport {
 
     let mut gaps_of_repeat = Vec::new();
     let mut list = Vec::with_capacity(rows.len());
+    let (mut tot_val_a, mut tot_val_f) = (0.0, 0.0);
     for (i, a) in rows.iter_mut().enumerate() {
         let ds = &dates_list[i];
         let visits = ds.len();
         let last_day = *ds.last().unwrap();
         let mut c = CustomerInsight {
-            key: a.key.clone(),
-            id: a.id.clone(),
-            name: a.name.clone(),
-            phone: a.phone.clone(),
+            key: std::mem::take(&mut a.key),
+            id: std::mem::take(&mut a.id),
+            name: std::mem::take(&mut a.name),
+            phone: std::mem::take(&mut a.phone),
             visits,
             first: day_string(ds[0]),
             last: day_string(last_day),
@@ -1152,7 +1094,7 @@ pub fn compute_customer_report(b: &AiBook, max_rows: usize) -> CustomerReport {
         };
         let mut gap = 0.0;
         if visits > 1 {
-            gap = (last_day - ds[0]) as f64 / ((visits - 1) as f64);
+            gap = (last_day - ds[0]) as f64 / (visits - 1) as f64;
             c.gap = Some(gap);
             gaps_of_repeat.push(gap);
             let next = last_day + gap.round() as i32;
@@ -1163,26 +1105,20 @@ pub fn compute_customer_report(b: &AiBook, max_rows: usize) -> CustomerReport {
                 c.due = "soon".into();
             }
         }
-        let avg = a.billed / (visits as f64);
-        let avg_fine = a.billed_fine / (visits as f64);
-        let mut spend_a = avg;
-        let mut spend_f = avg_fine;
-        if let Some(ref gg) = gg_amount {
-            if visits >= 2 && a.billed > 0.0 {
-                let v = gg.spend(visits as f64, avg);
-                if v.is_finite() && v >= 0.0 {
-                    spend_a = v;
-                }
-            }
-        }
-        if let Some(ref gg) = gg_fine {
-            if visits >= 2 && a.billed_fine > 0.0 {
-                let v = gg.spend(visits as f64, avg_fine);
-                if v.is_finite() && v >= 0.0 {
-                    spend_f = v;
-                }
-            }
-        }
+        let avg = a.billed / visits as f64;
+        let avg_fine = a.billed_fine / visits as f64;
+        let spend_a = gg_amount
+            .as_ref()
+            .filter(|_| visits >= 2 && a.billed > 0.0)
+            .map(|gg| gg.spend(visits as f64, avg))
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(avg);
+        let spend_f = gg_fine
+            .as_ref()
+            .filter(|_| visits >= 2 && a.billed_fine > 0.0)
+            .map(|gg| gg.spend(visits as f64, avg_fine))
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(avg_fine);
 
         if let Some(ref m) = bgnbd_model {
             let x = (visits - 1) as f64;
@@ -1197,10 +1133,7 @@ pub fn compute_customer_report(b: &AiBook, max_rows: usize) -> CustomerReport {
             c.alive = 1.0 - (c.recency as f64 / 400.0).min(0.95);
             c.expected12 = 0.3 * c.alive;
         }
-        if !c.alive.is_finite() {
-            c.alive = 0.0;
-        }
-        c.alive = clamp(c.alive, 0.0, 1.0);
+        c.alive = if c.alive.is_finite() { clamp(c.alive, 0.0, 1.0) } else { 0.0 };
         if !c.expected12.is_finite() || c.expected12 < 0.0 {
             c.expected12 = 0.0;
         }
@@ -1209,74 +1142,78 @@ pub fn compute_customer_report(b: &AiBook, max_rows: usize) -> CustomerReport {
         c.f = f_score(freq[i]);
         let val_a = (c.expected12 * spend_a).max(0.0);
         let val_f = (c.expected12 * spend_f).max(0.0);
-        *report.total_value12.get_mut("amount").unwrap() += val_a;
-        *report.total_value12.get_mut("fine").unwrap() += val_f;
+        tot_val_a += val_a;
+        tot_val_f += val_f;
 
+        let seg_a = segment_of(c.r, c.f, m_score(money[i]), visits);
+        let seg_f = segment_of(c.r, c.f, m_fine(fine_total[i]), visits);
         c.amount = CustomerMeasure {
             spend: a.spend,
             avg_bill: avg,
             value12: val_a,
             m: m_score(money[i]),
-            segment: String::new(),
+            segment: seg_a.to_string(),
         };
         c.fine = CustomerMeasure {
             spend: a.fine,
             avg_bill: avg_fine,
             value12: val_f,
             m: m_fine(fine_total[i]),
-            segment: String::new(),
+            segment: seg_f.to_string(),
         };
-        c.amount.segment = segment_of(c.r, c.f, c.amount.m, visits);
-        c.fine.segment = segment_of(c.r, c.f, c.fine.m, visits);
-        *report.count.get_mut("amount").unwrap().entry(c.amount.segment.clone()).or_insert(0) += 1;
-        *report.count.get_mut("fine").unwrap().entry(c.fine.segment.clone()).or_insert(0) += 1;
+        *report.count.get_mut("amount").unwrap().entry(seg_a.to_string()).or_default() += 1;
+        *report.count.get_mut("fine").unwrap().entry(seg_f.to_string()).or_default() += 1;
 
-        let mut gs: Vec<(&String, &f64)> = a.groups.iter().collect();
-        gs.sort_by(|x, y| y.1.total_cmp(x.1));
-        for (gk, _) in gs.into_iter().take(2) {
-            c.groups.push(gk.clone());
-        }
-        let best_w = a.days.iter().copied().max().unwrap_or(0);
-        if visits >= 3 && best_w >= 2 {
-            if let Some(idx) = a.days.iter().position(|&x| x == best_w) {
-                c.weekday = WEEKDAY_NAMES[idx].to_string();
+        let mut gs: Vec<(&str, f64)> = a.groups.iter().map(|(&k, &v)| (k, v)).collect();
+        gs.sort_by(|x, y| y.1.total_cmp(&x.1));
+        c.groups = gs.into_iter().take(2).map(|(k, _)| k.to_string()).collect();
+        if visits >= 3 {
+            if let Some((idx, &bw)) = a.days.iter().enumerate().max_by_key(|&(_, &v)| v) {
+                if bw >= 2 {
+                    c.weekday = WEEKDAY_NAMES[idx].to_string();
+                }
             }
         }
         list.push(c);
     }
 
+    report.total_value12.insert("amount".into(), tot_val_a);
+    report.total_value12.insert("fine".into(), tot_val_f);
     list.sort_by(|a, b| b.amount.value12.total_cmp(&a.amount.value12));
     list.truncate(max_rows);
     report.list = list;
-    report.repeat_rate = gaps_of_repeat.len() as f64 / (rows.len() as f64);
+    report.repeat_rate = gaps_of_repeat.len() as f64 / rows.len() as f64;
     if !gaps_of_repeat.is_empty() {
-        report.median_gap = Some(median(&gaps_of_repeat));
+        report.median_gap = Some(quantile(&gaps_of_repeat, 0.5));
     }
 
     report.baskets = baskets.len();
-    let mut single: HashMap<String, usize> = HashMap::new();
-    let mut both: HashMap<(String, String), usize> = HashMap::new();
-    for basket in &baskets {
-        let mut g: Vec<String> = basket.iter().cloned().collect();
-        g.sort();
-        for (i, x) in g.iter().enumerate() {
-            *single.entry(x.clone()).or_insert(0) += 1;
-            for y in &g[i + 1..] {
-                *both.entry((x.clone(), y.clone())).or_insert(0) += 1;
+    let mut single = vec![0usize; group_names.len()];
+    let mut both: FxHashMap<u32, usize> = FxHashMap::default();
+    for g in &baskets {
+        for (i, &ga) in g.iter().enumerate() {
+            single[ga as usize] += 1;
+            for &gb in &g[i + 1..] {
+                let (lo, hi) = if group_names[ga as usize] <= group_names[gb as usize] {
+                    (ga, gb)
+                } else {
+                    (gb, ga)
+                };
+                *both.entry(((lo as u32) << 16) | hi as u32).or_default() += 1;
             }
         }
     }
     let nb_total = baskets.len() as f64;
-    for ((ga, gb), c) in both {
-        let na = *single.get(&ga).unwrap_or(&0) as f64;
-        let nb = *single.get(&gb).unwrap_or(&0) as f64;
+    for (pair, c) in both {
+        let (ga, gb) = ((pair >> 16) as usize, (pair & 0xffff) as usize);
+        let (na, nb) = (single[ga] as f64, single[gb] as f64);
         if na > 0.0 && nb > 0.0 {
             let p = ProductPair {
-                a: ga,
-                b: gb,
+                a: group_names[ga].to_string(),
+                b: group_names[gb].to_string(),
                 bills: c,
-                lift: (c as f64) * nb_total / (na * nb),
-                confidence: (c as f64) / na.min(nb),
+                lift: c as f64 * nb_total / (na * nb),
+                confidence: c as f64 / na.min(nb),
             };
             if p.bills >= 3 && p.lift >= 1.2 {
                 report.pairs.push(p);
@@ -1319,11 +1256,11 @@ pub struct AiPatterns {
     pub error_trend: String,
 }
 
-fn discover_patterns(
+fn discover_patterns<S: BuildHasher>(
     b: &AiBook,
     sales_f: &SalesForecast,
     profit_f: &SalesForecast,
-    profit_by_day: &HashMap<i32, f64>,
+    profit_by_day: &HashMap<i32, f64, S>,
     demand: &[ProductDemand],
     customers: &CustomerReport,
     stats: &AiStatisticsReport,
@@ -1339,23 +1276,18 @@ fn discover_patterns(
     };
 
     if sales_f.weekday.len() == 7 && sales_f.weekday.iter().any(|&v| v > 0.0) {
-        let mut best_i = 0;
-        let mut slow_i = 0;
-        let mut sum = 0.0;
-        let mut nonzero = 0;
+        let (mut best_i, mut slow_i, mut total, mut nonzero) = (0, 0, 0.0, 0);
         for (i, &v) in sales_f.weekday.iter().enumerate() {
-            sum += v;
+            total += v;
             if v > sales_f.weekday[best_i] {
                 best_i = i;
             }
             if v < sales_f.weekday[slow_i] {
                 slow_i = i;
             }
-            if v > 0.0 {
-                nonzero += 1;
-            }
+            nonzero += usize::from(v > 0.0);
         }
-        let avg = sum / 7.0;
+        let avg = total / 7.0;
         if avg > 0.0 && nonzero >= 2 {
             out.best_weekday = WEEKDAY_NAMES[best_i].into();
             out.slow_weekday = WEEKDAY_NAMES[slow_i].into();
@@ -1374,107 +1306,94 @@ fn discover_patterns(
         }
     }
 
-    let mut s_sum = [0.0f64; 3];
-    let mut p_sum = [0.0f64; 3];
-    let mut s_cnt = [0usize; 3];
-    let mut seen_days: HashSet<i32> = HashSet::new();
-    let mut day_sales: HashMap<i32, f64> = HashMap::new();
+    let (mut s_sum, mut p_sum, mut s_cnt) = ([0.0f64; 3], [0.0f64; 3], [0usize; 3]);
+    let mut day_sales: FxHashMap<i32, f64> = FxHashMap::default();
     for r in &b.bills {
-        let Some(d) = day_number(&r.date) else {
-            continue;
-        };
+        let Some(d) = r.date_day else { continue };
         if d < b.today - 365 || d >= b.today {
             continue;
         }
-        *day_sales.entry(d).or_insert(0.0) += sale_sign(r) * r.amount_paise as f64;
-        seen_days.insert(d);
+        *day_sales.entry(d).or_default() += sale_sign(r) * r.amount_paise as f64;
     }
-    for d in seen_days {
-        let dom = day_time(d).day();
+    for (d, ds) in day_sales {
+        let dom = ymd_of_day(d).2;
         let bucket = if dom > 20 { 2 } else if dom > 10 { 1 } else { 0 };
-        s_sum[bucket] += day_sales.get(&d).copied().unwrap_or(0.0);
+        s_sum[bucket] += ds;
         p_sum[bucket] += profit_by_day.get(&d).copied().unwrap_or(0.0);
         s_cnt[bucket] += 1;
     }
     let mut best_part: Option<usize> = None;
     for i in 0..3 {
         if s_cnt[i] > 0 {
-            out.month_part[i] = round_to(s_sum[i] / (s_cnt[i] as f64), 0);
-            out.month_profit[i] = round_to(p_sum[i] / (s_cnt[i] as f64), 0);
-            if best_part.map(|bp| out.month_part[i] > out.month_part[bp]).unwrap_or(true) {
+            out.month_part[i] = round_to(s_sum[i] / s_cnt[i] as f64, 0);
+            out.month_profit[i] = round_to(p_sum[i] / s_cnt[i] as f64, 0);
+            if best_part.is_none_or(|bp| out.month_part[i] > out.month_part[bp]) {
                 best_part = Some(i);
             }
         }
     }
-    if let Some(bp) = best_part {
-        if out.month_part.iter().any(|&v| v > 0.0) {
-            let part_names = [
-                "Early month (1st–10th)",
-                "Mid month (11th–20th)",
-                "Late month (21st–end)",
-            ];
-            let avg_p = (out.month_part[0] + out.month_part[1] + out.month_part[2]) / 3.0;
-            if avg_p > 0.0 {
-                let lift = (out.month_part[bp] - avg_p) / avg_p * 100.0;
-                out.items.push(AiPatternItem {
-                    id: "month-cycle".into(),
-                    kind: "monthly".into(),
-                    title: format!("{} drives the strongest daily sales", part_names[bp]),
-                    detail: format!(
-                        "Across the past year, {} averages {:+.0}% above the overall daily average.",
-                        part_names[bp].to_lowercase(),
-                        lift
-                    ),
-                    metric: format!("{lift:+.0}%"),
-                    impact: "neutral".into(),
-                });
-            }
-        }
-    }
-
-    let mut peak_m = String::new();
-    let mut peak_v = 0.0;
-    for m in &sales_f.months {
-        if let Some(a) = m.actual {
-            if a > peak_v {
-                peak_v = a;
-                peak_m = m.month.clone();
-            }
-        }
-    }
-    if !peak_m.is_empty() && peak_v > 0.0 {
-        out.peak_month = peak_m.clone();
-        if let Ok(nd) = NaiveDate::parse_from_str(&format!("{peak_m}-01"), "%Y-%m-%d") {
-            let label = nd.format("%b %Y").to_string();
+    if let Some(bp) = best_part.filter(|_| out.month_part.iter().any(|&v| v > 0.0)) {
+        let part_names = [
+            "Early month (1st–10th)",
+            "Mid month (11th–20th)",
+            "Late month (21st–end)",
+        ];
+        let avg_p = (out.month_part[0] + out.month_part[1] + out.month_part[2]) / 3.0;
+        if avg_p > 0.0 {
+            let lift = (out.month_part[bp] - avg_p) / avg_p * 100.0;
             out.items.push(AiPatternItem {
-                id: "seasonal-peak".into(),
-                kind: "seasonal".into(),
-                title: format!("{label} recorded your highest monthly volume"),
-                detail: if sales_f.festival {
-                    "13+ months of history detected; festival and wedding seasonality weights are active in sales and profit forecasts."
-                } else {
-                    "Seasonal festival weighting joins automatically once 13 full months of bills accumulate."
-                }
-                .into(),
-                metric: label,
-                impact: "positive".into(),
+                id: "month-cycle".into(),
+                kind: "monthly".into(),
+                title: format!("{} drives the strongest daily sales", part_names[bp]),
+                detail: format!(
+                    "Across the past year, {} averages {:+.0}% above the overall daily average.",
+                    part_names[bp].to_lowercase(),
+                    lift
+                ),
+                metric: format!("{lift:+.0}%"),
+                impact: "neutral".into(),
             });
         }
     }
 
-    let mut rising = 0usize;
-    let mut rhythms = 0usize;
-    let mut top_rhythm = String::new();
-    for d in demand {
-        if d.trend == "rising" || d.trend == "new" {
-            rising += 1;
+    let (mut peak_m, mut peak_v) = (String::new(), 0.0);
+    for m in &sales_f.months {
+        if let Some(a) = m.actual.filter(|&a| a > peak_v) {
+            peak_v = a;
+            peak_m = m.month.clone();
         }
-        if let Some(ref r) = d.rhythm {
-            if r.regular {
-                rhythms += 1;
-                if top_rhythm.is_empty() {
-                    top_rhythm = d.name.clone();
+    }
+    if !peak_m.is_empty() && peak_v > 0.0 {
+        out.peak_month = peak_m.clone();
+        if peak_m.len() >= 7 {
+            if let (Ok(y), Ok(mo)) = (peak_m[..4].parse::<i32>(), peak_m[5..7].parse::<usize>()) {
+                if (1..=12).contains(&mo) {
+                    let label = format!("{} {y:04}", SHORT_MONTHS[mo - 1]);
+                    out.items.push(AiPatternItem {
+                        id: "seasonal-peak".into(),
+                        kind: "seasonal".into(),
+                        title: format!("{label} recorded your highest monthly volume"),
+                        detail: if sales_f.festival {
+                            "13+ months of history detected; festival and wedding seasonality weights are active in sales and profit forecasts."
+                        } else {
+                            "Seasonal festival weighting joins automatically once 13 full months of bills accumulate."
+                        }
+                        .into(),
+                        metric: label,
+                        impact: "positive".into(),
+                    });
                 }
+            }
+        }
+    }
+
+    let (mut rising, mut rhythms, mut top_rhythm) = (0usize, 0usize, "");
+    for d in demand {
+        rising += usize::from(d.trend == "rising" || d.trend == "new");
+        if d.rhythm.as_ref().is_some_and(|r| r.regular) {
+            rhythms += 1;
+            if top_rhythm.is_empty() {
+                top_rhythm = &d.name;
             }
         }
     }
@@ -1531,16 +1450,8 @@ fn discover_patterns(
     if stats.evaluated >= 4 && stats.error_history.len() >= 4 {
         let nh = stats.error_history.len();
         let half = nh / 2;
-        let early_avg: f64 = stats.error_history[..half]
-            .iter()
-            .map(|e| e.pct_error)
-            .sum::<f64>()
-            / (half as f64);
-        let late_avg: f64 = stats.error_history[half..]
-            .iter()
-            .map(|e| e.pct_error)
-            .sum::<f64>()
-            / ((nh - half) as f64);
+        let early_avg = stats.error_history[..half].iter().map(|e| e.pct_error).sum::<f64>() / half as f64;
+        let late_avg = stats.error_history[half..].iter().map(|e| e.pct_error).sum::<f64>() / (nh - half) as f64;
         let diff = late_avg - early_avg;
         out.error_trend = if diff <= -2.0 {
             "improving"
@@ -1621,14 +1532,12 @@ fn to_forecast_input(f: &SalesForecast) -> ForecastInput {
     }
 }
 
-pub fn profit_series_with_summary(b: &AiBook) -> (HashMap<i32, f64>, HashMap<i32, f64>, i32, f64, f64) {
+pub fn profit_series_with_summary(b: &AiBook) -> (FxHashMap<i32, f64>, FxHashMap<i32, f64>, i32, f64, f64) {
     let (amt_all, fine_all) = b.profit_daily_series();
     let end = b.today - 1;
-    let mut amt_day = HashMap::new();
-    let mut fine_day = HashMap::new();
-    let mut first = 0i32;
-    let mut today_amt = 0.0;
-    let mut today_fine = 0.0;
+    let mut amt_day = FxHashMap::default();
+    let mut fine_day = FxHashMap::default();
+    let (mut first, mut today_amt, mut today_fine) = (0i32, 0.0, 0.0);
 
     for (d, v) in amt_all {
         if d == b.today {
@@ -1650,7 +1559,6 @@ pub fn profit_series_with_summary(b: &AiBook) -> (HashMap<i32, f64>, HashMap<i32
             }
         }
     }
-    let _ = (rate_milli_of, retail_rate, rate_basis, own_charge, work_charge, SELF_CUSTOMER);
     (amt_day, fine_day, first, today_amt, today_fine)
 }
 
@@ -1660,17 +1568,15 @@ pub async fn compute_insights(
     b: &AiBook,
     unit: &str,
 ) -> AiInsightsResponse {
-    let actuals = b.build_actual_lookup();
-    let (cal, stats_report) = evaluate_past_predictions(db, tid, &b.metal, &actuals).await;
+    let (cal, stats_report) =
+        evaluate_past_predictions(db, tid, &b.metal, b.today, || b.build_actual_lookup()).await;
 
-    let mut sales_by_day: [HashMap<i32, f64>; 3] = [HashMap::new(), HashMap::new(), HashMap::new()];
+    let mut sales_by_day: [FxHashMap<i32, f64>; 3] = Default::default();
     let mut sales_first = [0i32; 3];
     let mut sales_today = [0.0f64; 3];
     let end = b.today - 1;
     for r in &b.bills {
-        let Some(d) = day_number(&r.date) else {
-            continue;
-        };
+        let Some(d) = r.date_day else { continue };
         let sgn = sale_sign(r);
         if sgn == 0.0 {
             continue;
@@ -1678,11 +1584,7 @@ pub async fn compute_insights(
         let vals = [
             sgn * measure_of(r, "amount"),
             sgn * measure_of(r, "weight"),
-            if b.imitation {
-                0.0
-            } else {
-                sgn * measure_of(r, "fine")
-            },
+            if b.imitation { 0.0 } else { sgn * measure_of(r, "fine") },
         ];
         for i in 0..3 {
             if i == 2 && b.imitation {
@@ -1691,7 +1593,7 @@ pub async fn compute_insights(
             if d == b.today {
                 sales_today[i] += vals[i];
             } else if d <= end {
-                *sales_by_day[i].entry(d).or_insert(0.0) += vals[i];
+                *sales_by_day[i].entry(d).or_default() += vals[i];
                 if sales_first[i] == 0 || d < sales_first[i] {
                     sales_first[i] = d;
                 }
@@ -1701,49 +1603,85 @@ pub async fn compute_insights(
 
     let (p_amt_day, p_fine_day, p_first, p_today_amt, p_today_fine) = profit_series_with_summary(b);
 
-    let mut f_amt = forecast_series(b.today, &sales_by_day[0], sales_first[0], sales_today[0]);
-    let mut f_weight = forecast_series(b.today, &sales_by_day[1], sales_first[1], sales_today[1]);
-    let mut pf_amt = forecast_series(b.today, &p_amt_day, p_first, p_today_amt);
+    let (
+        mut f_amt,
+        mut f_weight,
+        mut pf_amt,
+        f_fine_opt,
+        pf_fine_opt,
+        d_intel,
+        mut customers,
+    ) = tokio::task::block_in_place(|| {
+        std::thread::scope(|s| {
+            let h_fa = s.spawn(|| forecast_series(b.today, &sales_by_day[0], sales_first[0], sales_today[0]));
+            let h_fw = s.spawn(|| forecast_series(b.today, &sales_by_day[1], sales_first[1], sales_today[1]));
+            let h_pa = s.spawn(|| forecast_series(b.today, &p_amt_day, p_first, p_today_amt));
+            let h_ff = (!b.imitation).then(|| s.spawn(|| forecast_series(b.today, &sales_by_day[2], sales_first[2], sales_today[2])));
+            let h_pf = (!b.imitation).then(|| s.spawn(|| forecast_series(b.today, &p_fine_day, p_first, p_today_fine)));
+            let h_in = s.spawn(|| build_intel_data(b, unit));
+            let h_cu = s.spawn(|| compute_customer_report(b, 1000));
+            (
+                h_fa.join().unwrap(),
+                h_fw.join().unwrap(),
+                h_pa.join().unwrap(),
+                h_ff.map(|h| h.join().unwrap()),
+                h_pf.map(|h| h.join().unwrap()),
+                h_in.join().unwrap(),
+                h_cu.join().unwrap(),
+            )
+        })
+    });
+
+    let season = ahead(f_weight.mult.as_ref(), b.today, 30, 56);
+    let (mut demand, rhythms, pay_ins, buy_chances, brief) = tokio::task::block_in_place(|| {
+        std::thread::scope(|s| {
+            let h_dm = s.spawn(|| compute_demand(b, season));
+            let h_rh = s.spawn(|| d_intel.rhythms());
+            let h_py = s.spawn(|| d_intel.pay_insight());
+            let h_bc = s.spawn(|| d_intel.buy_chances());
+            let eng = d_intel.brief();
+            (
+                h_dm.join().unwrap(),
+                h_rh.join().unwrap(),
+                h_py.join().unwrap(),
+                h_bc.join().unwrap(),
+                eng,
+            )
+        })
+    });
 
     let mut forecast = HashMap::new();
     let mut raw_forecast: HashMap<String, SalesForecast> = HashMap::new();
-    let raw_fa = apply_forecast_calibration(&mut f_amt, calibration_for(&cal, "sales_forecast", "amount"));
-    let raw_fw = apply_forecast_calibration(&mut f_weight, calibration_for(&cal, "sales_forecast", "weight"));
-    raw_forecast.insert("amount".into(), raw_fa);
-    raw_forecast.insert("weight".into(), raw_fw);
+    raw_forecast.insert("amount".into(), apply_forecast_calibration(&mut f_amt, calibration_for(&cal, "sales_forecast", "amount")));
+    raw_forecast.insert("weight".into(), apply_forecast_calibration(&mut f_weight, calibration_for(&cal, "sales_forecast", "weight")));
     forecast.insert("amount".into(), f_amt);
     forecast.insert("weight".into(), f_weight);
 
     let mut profit_forecast = HashMap::new();
     let mut raw_profit_forecast: HashMap<String, SalesForecast> = HashMap::new();
-    let raw_pfa = apply_forecast_calibration(&mut pf_amt, calibration_for(&cal, "profit", "amount"));
-    raw_profit_forecast.insert("amount".into(), raw_pfa);
+    raw_profit_forecast.insert("amount".into(), apply_forecast_calibration(&mut pf_amt, calibration_for(&cal, "profit", "amount")));
     profit_forecast.insert("amount".into(), pf_amt);
 
-    if !b.imitation {
-        let mut f_fine = forecast_series(b.today, &sales_by_day[2], sales_first[2], sales_today[2]);
-        let mut pf_fine = forecast_series(b.today, &p_fine_day, p_first, p_today_fine);
-        let raw_ff = apply_forecast_calibration(&mut f_fine, calibration_for(&cal, "sales_forecast", "fine"));
-        let raw_pff = apply_forecast_calibration(&mut pf_fine, calibration_for(&cal, "profit", "fine"));
-        raw_forecast.insert("fine".into(), raw_ff);
+    if let (Some(mut f_fine), Some(mut pf_fine)) = (f_fine_opt, pf_fine_opt) {
+        raw_forecast.insert("fine".into(), apply_forecast_calibration(&mut f_fine, calibration_for(&cal, "sales_forecast", "fine")));
         forecast.insert("fine".into(), f_fine);
-        raw_profit_forecast.insert("fine".into(), raw_pff);
+        raw_profit_forecast.insert("fine".into(), apply_forecast_calibration(&mut pf_fine, calibration_for(&cal, "profit", "fine")));
         profit_forecast.insert("fine".into(), pf_fine);
     }
 
-    let season = ahead(forecast["weight"].mult.as_ref(), b.today, 30, 56);
-    let mut demand = compute_demand(b, season);
-    let raw_demand = demand.clone();
-    if let Some(d_cal) = cal.get("demand") {
-        if d_cal.bias != 1.0 {
-            for item in &mut demand {
-                item.scale(d_cal.bias);
-            }
+    let raw_demand_inputs: Vec<DemandInput> = demand
+        .iter()
+        .map(|d| DemandInput {
+            id: d.id.clone(),
+            name: d.name.clone(),
+            next30: d.next30,
+        })
+        .collect();
+    if let Some(d_cal) = cal.get("demand").filter(|c| c.bias != 1.0) {
+        for item in &mut demand {
+            item.scale(d_cal.bias);
         }
     }
-
-    let d_intel = build_intel_data(b, unit);
-    let rhythms = d_intel.rhythms();
     for item in &mut demand {
         if let Some(r) = rhythms.get(&item.id) {
             item.rhythm = Some(r.clone());
@@ -1763,20 +1701,17 @@ pub async fn compute_insights(
         }
     }
 
-    let mut customers = compute_customer_report(b, 1000);
     customers.raw_value12 = customers.total_value12.get("amount").copied().unwrap_or(0.0);
-    if let Some(c_cal) = cal.get("customers") {
-        if c_cal.bias != 1.0 {
-            for item in &mut customers.list {
-                item.amount.value12 = (item.amount.value12 * c_cal.bias).max(0.0);
-                item.fine.value12 = (item.fine.value12 * c_cal.bias).max(0.0);
-            }
-            for v in customers.total_value12.values_mut() {
-                *v = (*v * c_cal.bias).max(0.0);
-            }
+    if let Some(c_cal) = cal.get("customers").filter(|c| c.bias != 1.0) {
+        for item in &mut customers.list {
+            item.amount.value12 = (item.amount.value12 * c_cal.bias).max(0.0);
+            item.fine.value12 = (item.fine.value12 * c_cal.bias).max(0.0);
+        }
+        for v in customers.total_value12.values_mut() {
+            *v = (*v * c_cal.bias).max(0.0);
         }
     }
-    if let Some((chances, auc)) = d_intel.buy_chances() {
+    if let Some((chances, auc)) = buy_chances {
         customers.buy_auc = Some(auc);
         for item in &mut customers.list {
             if let Some(&p) = chances.get(&item.key) {
@@ -1784,7 +1719,7 @@ pub async fn compute_insights(
             }
         }
     }
-    customers.pay = d_intel.pay_insight();
+    customers.pay = pay_ins;
 
     let found_patterns = discover_patterns(
         b,
@@ -1800,84 +1735,103 @@ pub async fn compute_insights(
     let mut series_patterns: HashMap<String, Vec<Pattern>> = HashMap::new();
     series_patterns.insert("sales:amount".into(), forecast["amount"].patterns.clone());
     series_patterns.insert("sales:weight".into(), forecast["weight"].patterns.clone());
-    series_patterns.insert(
-        "profit:amount".into(),
-        profit_forecast["amount"].patterns.clone(),
-    );
+    series_patterns.insert("profit:amount".into(), profit_forecast["amount"].patterns.clone());
     if !b.imitation {
         series_patterns.insert("sales:fine".into(), forecast["fine"].patterns.clone());
-        series_patterns.insert(
-            "profit:fine".into(),
-            profit_forecast["fine"].patterns.clone(),
-        );
+        series_patterns.insert("profit:fine".into(), profit_forecast["fine"].patterns.clone());
     }
 
     let pbook = pattern_book(db, tid, &b.metal, &today_str, &series_patterns).await;
-    let engine = d_intel.brief();
 
     let resp = AiInsightsResponse {
         metal: b.metal.clone(),
         imitation: b.imitation,
         today: today_str.clone(),
-        forecast: forecast.clone(),
-        profit_forecast: profit_forecast.clone(),
-        demand: demand.clone(),
+        forecast,
+        profit_forecast,
+        demand,
         groups,
-        customers: customers.clone(),
-        engine,
+        customers,
+        engine: brief,
         statistics: stats_report,
         patterns: found_patterns,
         pattern_book: pbook,
     };
 
-    if let Ok(snapshot_json) = serde_json::to_value(&resp) {
-        let req = PersistInsightsRequest {
-            tid: tid.to_string(),
-            metal: b.metal.clone(),
-            today_str,
-            forecast: forecast.iter().map(|(k, v)| (k.clone(), to_forecast_input(v))).collect(),
-            raw_forecast: raw_forecast.iter().map(|(k, v)| (k.clone(), to_forecast_input(v))).collect(),
-            profit_forecast: profit_forecast.iter().map(|(k, v)| (k.clone(), to_forecast_input(v))).collect(),
-            raw_profit_forecast: raw_profit_forecast.iter().map(|(k, v)| (k.clone(), to_forecast_input(v))).collect(),
-            demand: demand
-                .iter()
-                .map(|d| DemandInput {
-                    id: d.id.clone(),
-                    name: d.name.clone(),
-                    next30: d.next30,
-                })
-                .collect(),
-            raw_demand: raw_demand
-                .iter()
-                .map(|d| DemandInput {
-                    id: d.id.clone(),
-                    name: d.name.clone(),
-                    next30: d.next30,
-                })
-                .collect(),
-            customers_total: customers.total as i64,
-            customers_total_value12_amount: customers.total_value12.get("amount").copied().unwrap_or(0.0),
-            customers_raw_value12: customers.raw_value12,
-            snapshot_json,
-        };
-        if let Err(err) = persist_ai_insights(db, &req).await {
-            tracing::warn!("persist_ai_insights failed for {tid}: {err:#}");
-        }
+    let snapshot_json = serde_json::value::to_raw_value(&resp).ok();
+    let req = PersistInsightsRequest {
+        tid: tid.to_string(),
+        metal: b.metal.clone(),
+        today_str,
+        forecast: resp.forecast.iter().map(|(k, v)| (k.clone(), to_forecast_input(v))).collect(),
+        raw_forecast: raw_forecast.iter().map(|(k, v)| (k.clone(), to_forecast_input(v))).collect(),
+        profit_forecast: resp.profit_forecast.iter().map(|(k, v)| (k.clone(), to_forecast_input(v))).collect(),
+        raw_profit_forecast: raw_profit_forecast.iter().map(|(k, v)| (k.clone(), to_forecast_input(v))).collect(),
+        demand: resp
+            .demand
+            .iter()
+            .map(|d| DemandInput {
+                id: d.id.clone(),
+                name: d.name.clone(),
+                next30: d.next30,
+            })
+            .collect(),
+        raw_demand: raw_demand_inputs,
+        customers_total: resp.customers.total as i64,
+        customers_total_value12_amount: resp.customers.total_value12.get("amount").copied().unwrap_or(0.0),
+        customers_raw_value12: resp.customers.raw_value12,
+        snapshot_json,
+    };
+    if let Err(err) = persist_ai_insights(db, &req).await {
+        tracing::warn!("persist_ai_insights failed for {tid}: {err:#}");
     }
 
     resp
 }
 
 pub fn statistics_only(raw_json: &[u8]) -> Option<Vec<u8>> {
-    let map: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(raw_json).ok()?;
-    let mut out = serde_json::Map::new();
-    out.insert("full".into(), serde_json::Value::Bool(false));
-    for k in ["metal", "imitation", "today", "demand", "groups", "customers"] {
-        if let Some(v) = map.get(k) {
-            out.insert(k.into(), v.clone());
-        }
+    #[derive(Deserialize)]
+    struct View<'a> {
+        #[serde(borrow)]
+        metal: Option<&'a serde_json::value::RawValue>,
+        #[serde(borrow)]
+        imitation: Option<&'a serde_json::value::RawValue>,
+        #[serde(borrow)]
+        today: Option<&'a serde_json::value::RawValue>,
+        #[serde(borrow)]
+        demand: Option<&'a serde_json::value::RawValue>,
+        #[serde(borrow)]
+        groups: Option<&'a serde_json::value::RawValue>,
+        #[serde(borrow)]
+        customers: Option<&'a serde_json::value::RawValue>,
     }
-    serde_json::to_vec(&serde_json::Value::Object(out)).ok()
+    #[derive(Serialize)]
+    struct Out<'a> {
+        full: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        metal: Option<&'a serde_json::value::RawValue>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        imitation: Option<&'a serde_json::value::RawValue>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        today: Option<&'a serde_json::value::RawValue>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        demand: Option<&'a serde_json::value::RawValue>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        groups: Option<&'a serde_json::value::RawValue>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        customers: Option<&'a serde_json::value::RawValue>,
+    }
+    let v: View<'_> = serde_json::from_slice(raw_json).ok()?;
+    serde_json::to_vec(&Out {
+        full: false,
+        metal: v.metal,
+        imitation: v.imitation,
+        today: v.today,
+        demand: v.demand,
+        groups: v.groups,
+        customers: v.customers,
+    })
+    .ok()
 }
 
 // ---------- Reordering ----------
@@ -1894,7 +1848,7 @@ pub struct LeadStats {
 
 fn stats_of(leads: &[f64], source: &str) -> LeadStats {
     LeadStats {
-        days: mean_slice(leads),
+        days: mean(leads),
         sigma: var(leads).sqrt(),
         p90: quantile(leads, 0.9),
         n: leads.len(),
@@ -1902,26 +1856,24 @@ fn stats_of(leads: &[f64], source: &str) -> LeadStats {
     }
 }
 
-fn lead_times(b: &AiBook) -> HashMap<String, Vec<f64>> {
-    let mut by_seller: HashMap<String, Vec<i32>> = HashMap::new();
+fn lead_times(b: &AiBook) -> FxHashMap<String, Vec<f64>> {
+    let mut by_seller: FxHashMap<&str, Vec<i32>> = FxHashMap::default();
     for r in &b.aes_bills {
         if r.type_field != "purchase" {
-            if let Some(d) = day_number(&r.date) {
-                by_seller.entry(r.tenant_id.clone()).or_default().push(d);
+            if let Some(d) = r.date_day {
+                by_seller.entry(r.tenant_id.as_str()).or_default().push(d);
             }
         }
     }
     for days in by_seller.values_mut() {
         days.sort_unstable();
     }
-    let mut out: HashMap<String, Vec<f64>> = HashMap::new();
+    let mut out: FxHashMap<String, Vec<f64>> = FxHashMap::default();
     for o in &b.orders {
         if o.type_field != "purchase" || o.status == "cancelled" {
             continue;
         }
-        let Some(placed) = day_number(&o.date) else {
-            continue;
-        };
+        let Some(placed) = o.date_day else { continue };
         if !o.converted_id.is_empty() {
             if let Some(&got) = b.invoice_on.get(&o.converted_id) {
                 out.entry(o.customer_id.clone())
@@ -1931,7 +1883,7 @@ fn lead_times(b: &AiBook) -> HashMap<String, Vec<f64>> {
             }
         }
         if !o.aes_to.is_empty() {
-            if let Some(days) = by_seller.get(&o.aes_to) {
+            if let Some(days) = by_seller.get(o.aes_to.as_str()) {
                 let idx = days.partition_point(|&d| d < placed);
                 if idx < days.len() && days[idx] - placed <= 120 {
                     out.entry(o.customer_id.clone())
@@ -1980,8 +1932,9 @@ impl Terms {
         self.lines += 1;
     }
 
+    #[inline]
     fn price(&self, fine_rate: i64) -> f64 {
-        self.fine_pct / 10000.0 * (fine_rate as f64) + self.labour
+        self.fine_pct / 10000.0 * fine_rate as f64 + self.labour
     }
 }
 
@@ -2066,22 +2019,17 @@ pub struct ReorderResponse {
 }
 
 fn latest_touch(p: &Record) -> i64 {
-    let mut touch = 0i64;
-    let mut at = String::new();
+    let (mut touch, mut at) = (0i64, "");
     for s in &p.stocks {
-        if s.weight_mg > 0 && (touch == 0 || s.added_at > at) {
+        if s.weight_mg > 0 && (touch == 0 || s.added_at.as_str() > at) {
             touch = s.touch_bps;
-            at = s.added_at.clone();
+            at = s.added_at.as_str();
         }
     }
     touch
 }
 
-async fn resolve_aes_target(
-    db: &DocDb,
-    from: &Company,
-    party: &Record,
-) -> Option<(String, bool)> {
+async fn resolve_aes_target(db: &DocDb, from: &Company, party: &Record) -> Option<String> {
     if from.aes_send_off || (party.uname.is_empty() && party.gstin.is_empty()) {
         return None;
     }
@@ -2094,12 +2042,7 @@ async fn resolve_aes_target(
     if to.id == from.id || to.aes_receive_off {
         return None;
     }
-    let sure = named || party.aes_ok == to.id;
-    if sure {
-        Some((to.name, true))
-    } else {
-        None
-    }
+    (named || party.aes_ok == to.id).then_some(to.name)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2125,31 +2068,41 @@ pub async fn compute_reorder(
         def_lead,
         every,
     } = opts;
-    let mut weight_by_day: HashMap<i32, f64> = HashMap::new();
-    let mut w_first = 0i32;
-    let mut w_today = 0.0;
+    let mut weight_by_day: FxHashMap<i32, f64> = FxHashMap::default();
+    let (mut w_first, mut w_today) = (0i32, 0.0);
     let end = b.today - 1;
     for r in &b.bills {
-        let Some(d) = day_number(&r.date) else {
-            continue;
-        };
+        let Some(d) = r.date_day else { continue };
         let v = sale_sign(r) * measure_of(r, "weight");
         if d == b.today {
             w_today += v;
         } else if d <= end {
-            *weight_by_day.entry(d).or_insert(0.0) += v;
+            *weight_by_day.entry(d).or_default() += v;
             if w_first == 0 || d < w_first {
                 w_first = d;
             }
         }
     }
-    let weight_fc = forecast_series(b.today, &weight_by_day, w_first, w_today);
-    let actuals = b.build_actual_lookup();
-    let (cal, stats_report) = evaluate_past_predictions(db, tid, &b.metal, &actuals).await;
 
-    let mut demand = compute_demand(b, ahead(weight_fc.mult.as_ref(), b.today, 30, 56));
-    let d_bias = cal.get("demand").map(|c| c.bias).unwrap_or(1.0);
-    let r_bias = cal.get("reorder").map(|c| c.bias).unwrap_or(1.0);
+    let ((cal, stats_report), weight_fc) = tokio::join!(
+        evaluate_past_predictions(db, tid, &b.metal, b.today, || b.build_actual_lookup()),
+        async {
+            tokio::task::block_in_place(|| forecast_series(b.today, &weight_by_day, w_first, w_today))
+        },
+    );
+
+    let season = ahead(weight_fc.mult.as_ref(), b.today, 30, 56);
+    let (mut demand, leads, d_intel) = tokio::task::block_in_place(|| {
+        std::thread::scope(|s| {
+            let h_dm = s.spawn(|| compute_demand(b, season));
+            let h_ld = s.spawn(|| lead_times(b));
+            let intel = build_intel_data(b, unit);
+            (h_dm.join().unwrap(), h_ld.join().unwrap(), intel)
+        })
+    });
+
+    let d_bias = cal.get("demand").map_or(1.0, |c| c.bias);
+    let r_bias = cal.get("reorder").map_or(1.0, |c| c.bias);
     let reorder_bias = clamp_float(0.5 * (d_bias + r_bias), 0.75, 1.35);
     if reorder_bias != 1.0 {
         for item in &mut demand {
@@ -2157,7 +2110,6 @@ pub async fn compute_reorder(
         }
     }
 
-    let leads = lead_times(b);
     let all_leads: Vec<f64> = leads.values().flat_map(|v| v.iter().copied()).collect();
     let company_lead = if all_leads.len() >= 2 {
         stats_of(&all_leads, "company")
@@ -2171,78 +2123,11 @@ pub async fn compute_reorder(
         }
     };
     let lead_of = |vendor: &str| -> LeadStats {
-        if let Some(l) = leads.get(vendor) {
-            if l.len() >= 2 {
-                return stats_of(l, "supplier");
-            }
-        }
-        company_lead.clone()
+        leads
+            .get(vendor)
+            .filter(|l| l.len() >= 2)
+            .map_or_else(|| company_lead.clone(), |l| stats_of(l, "supplier"))
     };
-
-    let mut bought: HashMap<String, HashMap<String, Terms>> = HashMap::new();
-    let mut bought_group: HashMap<String, HashMap<String, Terms>> = HashMap::new();
-    for r in &b.purchases {
-        let Some(d) = day_number(&r.date) else {
-            continue;
-        };
-        if b.today - d > 730 || r.customer_id.is_empty() {
-            continue;
-        }
-        for l in &r.lines {
-            if !b.by_product.contains_key(&l.product_id) {
-                continue;
-            }
-            let pid = &l.product_id;
-            let t = bought
-                .entry(pid.clone())
-                .or_default()
-                .entry(r.customer_id.clone())
-                .or_default();
-            t.add(l, b.today - d, 120.0);
-            if r.date >= t.last_date {
-                t.last_date = r.date.clone();
-                t.last_line = l.clone();
-            }
-            if let Some(gkey) = b.group_of.get(pid) {
-                if !gkey.is_empty() {
-                    let tg = bought_group
-                        .entry(gkey.clone())
-                        .or_default()
-                        .entry(r.customer_id.clone())
-                        .or_default();
-                    tg.add(l, b.today - d, 120.0);
-                    if r.date >= tg.last_date {
-                        tg.last_date = r.date.clone();
-                        tg.last_line = l.clone();
-                    }
-                }
-            }
-        }
-    }
-
-    let mut sale: HashMap<String, Terms> = HashMap::new();
-    let mut mix: HashMap<String, HashMap<i64, f64>> = HashMap::new();
-    for r in &b.bills {
-        let Some(d) = day_number(&r.date) else {
-            continue;
-        };
-        if sale_sign(r) <= 0.0 || b.today - d > 365 {
-            continue;
-        }
-        for l in &r.lines {
-            if l.product_id.is_empty() {
-                continue;
-            }
-            sale.entry(l.product_id.clone())
-                .or_default()
-                .add(l, b.today - d, 90.0);
-            *mix
-                .entry(l.product_id.clone())
-                .or_default()
-                .entry(l.stock_touch())
-                .or_insert(0.0) += 0.5f64.powf((b.today - d) as f64 / 60.0) * (l.net_mg() as f64);
-        }
-    }
 
     #[derive(Clone, Copy)]
     struct Lot {
@@ -2260,248 +2145,265 @@ pub async fn compute_reorder(
         line_terms: Terms,
     }
 
-    let mut ordered: HashMap<String, HashMap<String, Habit>> = HashMap::new();
-    let mut order_mix: HashMap<String, HashMap<i64, f64>> = HashMap::new();
-    let mut lots: HashMap<String, Vec<Lot>> = HashMap::new();
-    for o in &b.orders {
-        let Some(d) = day_number(&o.date) else {
-            continue;
-        };
-        if o.type_field != "purchase"
-            || o.status == "cancelled"
-            || o.customer_id.is_empty()
-            || b.today - d > 730
-        {
-            continue;
-        }
-        let decay = 0.5f64.powf((b.today - d) as f64 / 120.0);
-        let mut per: HashMap<String, i64> = HashMap::new();
-        for l in &o.lines {
-            if !b.by_product.contains_key(&l.product_id) || l.net_mg() <= 0 {
-                continue;
-            }
-            *per.entry(l.product_id.clone()).or_insert(0) += l.net_mg();
-            *order_mix
-                .entry(l.product_id.clone())
-                .or_default()
-                .entry(l.order_touch())
-                .or_insert(0.0) += decay * (l.net_mg() as f64);
-            let h = ordered
-                .entry(l.product_id.clone())
-                .or_default()
-                .entry(o.customer_id.clone())
-                .or_default();
-            h.line_terms.add(l, b.today - d, 120.0);
-            if o.date >= h.line_terms.last_date {
-                h.line_terms.last_date = o.date.clone();
-                h.line_terms.last_line = l.clone();
-            }
-        }
-        for (id, qty) in per {
-            let h = ordered.entry(id.clone()).or_default().entry(o.customer_id.clone()).or_default();
-            h.weight += decay * (qty as f64);
-            h.net += qty;
-            h.orders += 1;
-            h.lots.push(Lot { qty: qty as f64, w: decay });
-            lots.entry(id).or_default().push(Lot { qty: qty as f64, w: decay });
-            if o.date >= h.last {
-                h.last = o.date.clone();
-                h.last_qty = qty;
-            }
-        }
-    }
-
     let usual = |list: &[Lot]| -> i64 {
         if list.is_empty() {
             return 0;
         }
         let mut sorted = list.to_vec();
         sorted.sort_by(|a, b| a.qty.total_cmp(&b.qty));
-        let total: f64 = sorted.iter().map(|l| l.w).sum();
+        let half = sorted.iter().map(|l| l.w).sum::<f64>() * 0.5;
         let mut run = 0.0;
         for l in &sorted {
             run += l.w;
-            if run >= total / 2.0 {
+            if run >= half {
                 return l.qty as i64;
             }
         }
         sorted.last().unwrap().qty as i64
     };
 
-    let shares = |m: &HashMap<i64, f64>| -> HashMap<i64, f64> {
+    let shares = |m: &FxHashMap<i64, f64>| -> FxHashMap<i64, f64> {
         let total: f64 = m.values().sum();
-        let mut out = HashMap::new();
-        if total > 0.0 {
-            for (&t, &v) in m {
-                out.insert(t, v / total);
-            }
+        if total <= 0.0 {
+            return FxHashMap::default();
         }
-        out
+        m.iter().map(|(&t, &v)| (t, v / total)).collect()
     };
 
-    let mut aes_cache: HashMap<String, Option<String>> = HashMap::new();
-    let mut items = Vec::new();
-    let d_intel = build_intel_data(b, unit);
-
-    for d in demand {
-        let idle = d.per_day <= 0.0 && d.committed == 0 && !d.trend_on;
-        if idle && !every {
-            continue;
-        }
-        let mut candidates: HashMap<String, (Terms, String)> = HashMap::new();
-        let mut source = "product";
-        if let Some(m) = bought.get(&d.id) {
-            if !m.is_empty() {
-                for (cid, t) in m {
-                    candidates.insert(cid.clone(), (t.clone(), source.to_string()));
-                }
+    let (items_raw, candidate_vendors) = tokio::task::block_in_place(|| {
+        let mut bought: FxHashMap<&str, FxHashMap<&str, Terms>> = FxHashMap::default();
+        let mut bought_group: FxHashMap<&str, FxHashMap<&str, Terms>> = FxHashMap::default();
+        for r in &b.purchases {
+            let Some(d) = r.date_day else { continue };
+            if b.today - d > 730 || r.customer_id.is_empty() {
+                continue;
             }
-        }
-        if candidates.is_empty() {
-            if let Some(g) = b.group_of.get(&d.id) {
-                if !g.is_empty() {
-                    if let Some(m) = bought_group.get(g) {
-                        source = "group";
-                        for (cid, t) in m {
-                            candidates.insert(cid.clone(), (t.clone(), source.to_string()));
-                        }
+            for l in &r.lines {
+                if !b.by_product.contains_key(&l.product_id) {
+                    continue;
+                }
+                let pid = l.product_id.as_str();
+                let cid = r.customer_id.as_str();
+                let t = bought.entry(pid).or_default().entry(cid).or_default();
+                t.add(l, b.today - d, 120.0);
+                if r.date >= t.last_date {
+                    t.last_date = r.date.clone();
+                    t.last_line = l.clone();
+                }
+                if let Some(gkey) = b.group_of.get(pid).filter(|g| !g.is_empty()) {
+                    let tg = bought_group
+                        .entry(gkey.as_str())
+                        .or_default()
+                        .entry(cid)
+                        .or_default();
+                    tg.add(l, b.today - d, 120.0);
+                    if r.date >= tg.last_date {
+                        tg.last_date = r.date.clone();
+                        tg.last_line = l.clone();
                     }
                 }
             }
         }
-        if let Some(ord_map) = ordered.get(&d.id) {
-            for (cid, h) in ord_map {
-                candidates
-                    .entry(cid.clone())
-                    .or_insert_with(|| (h.line_terms.clone(), "orders".into()));
+
+        let mut sale: FxHashMap<&str, Terms> = FxHashMap::default();
+        let mut mix: FxHashMap<&str, FxHashMap<i64, f64>> = FxHashMap::default();
+        for r in &b.bills {
+            let Some(d) = r.date_day else { continue };
+            if sale_sign(r) <= 0.0 || b.today - d > 365 {
+                continue;
+            }
+            let age_w = 0.5f64.powf((b.today - d) as f64 / 60.0);
+            for l in &r.lines {
+                if l.product_id.is_empty() {
+                    continue;
+                }
+                sale.entry(l.product_id.as_str())
+                    .or_default()
+                    .add(l, b.today - d, 90.0);
+                *mix.entry(l.product_id.as_str())
+                    .or_default()
+                    .entry(l.stock_touch())
+                    .or_default() += age_w * l.net_mg() as f64;
             }
         }
 
-        let sale_terms = sale.get(&d.id);
-        let mut vendors = Vec::with_capacity(candidates.len());
-        for (cid, (t, src)) in candidates {
-            let cname = b
-                .customers
-                .get(&cid)
-                .map(|c| c.name.as_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Supplier")
-                .to_string();
-            let mut v = VendorPick {
-                id: cid.clone(),
-                name: cname,
-                on_aes: false,
-                aes_name: String::new(),
-                source: src.clone(),
-                bought: if src == "orders" { 0 } else { t.net },
-                buys: if src == "orders" { 0 } else { t.lines },
-                last_date: if src == "orders" { String::new() } else { t.last_date.clone() },
-                fine_pct: round_to(t.fine_pct, 1),
-                labour: round_to(t.labour, 2),
-                margin: None,
-                fine_margin: 0.0,
-                lead: lead_of(&cid),
-                wastage_bps: t.last_line.wastage_bps,
-                rate_paise: t.last_line.rate_paise,
-                rate_type: if t.last_line.rate_type.is_empty() {
-                    "weight".into()
-                } else {
-                    t.last_line.rate_type.clone()
-                },
-                ordered: 0,
-                orders: 0,
-                last_order: String::new(),
-                last_qty: 0,
-                usual_qty: 0,
-                score: if b.fine_rate > 0 {
-                    -t.price(b.fine_rate)
-                } else {
-                    -(t.fine_pct * 1e6 + t.labour)
-                },
-                habit: 0.0,
-            };
-            if let Some(h) = ordered.get(&d.id).and_then(|m| m.get(&cid)) {
-                v.ordered = h.net;
-                v.orders = h.orders;
-                v.last_order = h.last.clone();
-                v.last_qty = h.last_qty;
-                v.usual_qty = usual(&h.lots);
-                v.habit = h.weight;
+        let mut ordered: FxHashMap<&str, FxHashMap<&str, Habit>> = FxHashMap::default();
+        let mut order_mix: FxHashMap<&str, FxHashMap<i64, f64>> = FxHashMap::default();
+        let mut lots: FxHashMap<&str, Vec<Lot>> = FxHashMap::default();
+        for o in &b.orders {
+            let Some(d) = o.date_day else { continue };
+            if o.type_field != "purchase"
+                || o.status == "cancelled"
+                || o.customer_id.is_empty()
+                || b.today - d > 730
+            {
+                continue;
             }
-            if let Some(st) = sale_terms {
-                v.fine_margin = round_to(st.fine_pct - t.fine_pct, 1);
-                if b.fine_rate > 0 {
-                    v.margin = Some(round_to(st.price(b.fine_rate) - t.price(b.fine_rate), 2));
+            let decay = 0.5f64.powf((b.today - d) as f64 / 120.0);
+            let mut per: FxHashMap<&str, i64> = FxHashMap::default();
+            for l in &o.lines {
+                let net = l.net_mg();
+                if !b.by_product.contains_key(&l.product_id) || net <= 0 {
+                    continue;
+                }
+                let pid = l.product_id.as_str();
+                *per.entry(pid).or_default() += net;
+                *order_mix
+                    .entry(pid)
+                    .or_default()
+                    .entry(l.order_touch())
+                    .or_default() += decay * net as f64;
+                let h = ordered
+                    .entry(pid)
+                    .or_default()
+                    .entry(o.customer_id.as_str())
+                    .or_default();
+                h.line_terms.add(l, b.today - d, 120.0);
+                if o.date >= h.line_terms.last_date {
+                    h.line_terms.last_date = o.date.clone();
+                    h.line_terms.last_line = l.clone();
                 }
             }
-            vendors.push(v);
-        }
-
-        vendors.sort_by(|x, y| {
-            y.habit
-                .total_cmp(&x.habit)
-                .then_with(|| y.score.total_cmp(&x.score))
-                .then_with(|| x.lead.days.total_cmp(&y.lead.days))
-                .then_with(|| x.name.cmp(&y.name))
-        });
-        vendors.truncate(3);
-        for v in &mut vendors {
-            let aes_name = if let Some(cached) = aes_cache.get(&v.id) {
-                cached.clone()
-            } else {
-                let res = match b.customers.get(&v.id) {
-                    Some(party) => resolve_aes_target(db, &b.company, party).await.map(|x| x.0),
-                    None => None,
-                };
-                aes_cache.insert(v.id.clone(), res.clone());
-                res
-            };
-            if let Some(an) = aes_name {
-                v.on_aes = true;
-                v.aes_name = an;
-            }
-        }
-
-        let chosen_vendor = vendors.first().cloned();
-        let item_lead = chosen_vendor
-            .as_ref()
-            .map(|v| v.lead.clone())
-            .unwrap_or_else(|| company_lead.clone());
-
-        let position = d.stock - d.committed + d.on_order;
-        let big_l = item_lead.days.max(1.0);
-        let span = (big_l.ceil() as i32) + cover;
-        let mut daily = 0.0;
-        for t in 1..=span {
-            daily += d.at(t);
-        }
-        daily /= span as f64;
-        let safety = z * (big_l * d.sigma * d.sigma + daily * daily * item_lead.sigma * item_lead.sigma).sqrt();
-        let point = daily * big_l + safety;
-        let up_to = daily * (big_l + cover as f64) + safety;
-        let pos_f = position as f64;
-        let stockout_in = d.lasting(pos_f);
-
-        let mut order_in = None;
-        if pos_f <= point {
-            order_in = Some(0);
-        } else {
-            let mut left = pos_f;
-            for t in 1..=365 {
-                left -= d.at(t);
-                if left <= point {
-                    order_in = Some(t);
-                    break;
+            for (pid, qty) in per {
+                let h = ordered
+                    .entry(pid)
+                    .or_default()
+                    .entry(o.customer_id.as_str())
+                    .or_default();
+                h.weight += decay * qty as f64;
+                h.net += qty;
+                h.orders += 1;
+                h.lots.push(Lot { qty: qty as f64, w: decay });
+                lots.entry(pid).or_default().push(Lot { qty: qty as f64, w: decay });
+                if o.date >= h.last {
+                    h.last = o.date.clone();
+                    h.last_qty = qty;
                 }
             }
         }
 
+        let mut vendor_ids: FxHashSet<String> = FxHashSet::default();
+        let mut items = Vec::with_capacity(demand.len());
         let gram = |mg: f64| -> i64 { (mg.max(0.0) / 1000.0).ceil() as i64 * 1000 };
-        let mut order_by = String::new();
-        let mut plan_qty = 0i64;
-        let mut qty = 0i64;
-        if let Some(oin) = order_in {
-            if !idle {
+
+        for d in demand {
+            let idle = d.per_day <= 0.0 && d.committed == 0 && !d.trend_on;
+            if idle && !every {
+                continue;
+            }
+            let pid = d.id.as_str();
+            let mut candidates: FxHashMap<&str, (Terms, &'static str)> = FxHashMap::default();
+            if let Some(m) = bought.get(pid).filter(|m| !m.is_empty()) {
+                for (&cid, t) in m {
+                    candidates.insert(cid, (t.clone(), "product"));
+                }
+            } else if let Some(g) = b.group_of.get(pid).filter(|g| !g.is_empty()) {
+                if let Some(m) = bought_group.get(g.as_str()) {
+                    for (&cid, t) in m {
+                        candidates.insert(cid, (t.clone(), "group"));
+                    }
+                }
+            }
+            if let Some(ord_map) = ordered.get(pid) {
+                for (&cid, h) in ord_map {
+                    candidates
+                        .entry(cid)
+                        .or_insert_with(|| (h.line_terms.clone(), "orders"));
+                }
+            }
+
+            let sale_terms = sale.get(pid);
+            let mut vendors: Vec<VendorPick> = candidates
+                .into_iter()
+                .map(|(cid, (t, src))| {
+                    let cname = b
+                        .customers
+                        .get(cid)
+                        .map(|c| c.name.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Supplier")
+                        .to_string();
+                    let mut v = VendorPick {
+                        id: cid.to_string(),
+                        name: cname,
+                        source: src.into(),
+                        bought: if src == "orders" { 0 } else { t.net },
+                        buys: if src == "orders" { 0 } else { t.lines },
+                        last_date: if src == "orders" { String::new() } else { t.last_date.clone() },
+                        fine_pct: round_to(t.fine_pct, 1),
+                        labour: round_to(t.labour, 2),
+                        lead: lead_of(cid),
+                        wastage_bps: t.last_line.wastage_bps,
+                        rate_paise: t.last_line.rate_paise,
+                        rate_type: if t.last_line.rate_type.is_empty() {
+                            "weight".into()
+                        } else {
+                            t.last_line.rate_type.clone()
+                        },
+                        score: if b.fine_rate > 0 {
+                            -t.price(b.fine_rate)
+                        } else {
+                            -(t.fine_pct * 1e6 + t.labour)
+                        },
+                        ..Default::default()
+                    };
+                    if let Some(h) = ordered.get(pid).and_then(|m| m.get(cid)) {
+                        v.ordered = h.net;
+                        v.orders = h.orders;
+                        v.last_order = h.last.clone();
+                        v.last_qty = h.last_qty;
+                        v.usual_qty = usual(&h.lots);
+                        v.habit = h.weight;
+                    }
+                    if let Some(st) = sale_terms {
+                        v.fine_margin = round_to(st.fine_pct - t.fine_pct, 1);
+                        if b.fine_rate > 0 {
+                            v.margin = Some(round_to(st.price(b.fine_rate) - t.price(b.fine_rate), 2));
+                        }
+                    }
+                    v
+                })
+                .collect();
+
+            vendors.sort_by(|x, y| {
+                y.habit
+                    .total_cmp(&x.habit)
+                    .then_with(|| y.score.total_cmp(&x.score))
+                    .then_with(|| x.lead.days.total_cmp(&y.lead.days))
+                    .then_with(|| x.name.cmp(&y.name))
+            });
+            vendors.truncate(3);
+            for v in &vendors {
+                vendor_ids.insert(v.id.clone());
+            }
+
+            let chosen_vendor = vendors.first().cloned();
+            let item_lead = chosen_vendor
+                .as_ref()
+                .map_or_else(|| company_lead.clone(), |v| v.lead.clone());
+            let position = d.stock - d.committed + d.on_order;
+            let big_l = item_lead.days.max(1.0);
+            let span = (big_l.ceil() as i32) + cover;
+            let daily = (1..=span).map(|t| d.at(t)).sum::<f64>() / span as f64;
+            let safety =
+                z * (big_l * d.sigma * d.sigma + daily * daily * item_lead.sigma * item_lead.sigma).sqrt();
+            let point = daily * big_l + safety;
+            let up_to = daily * (big_l + cover as f64) + safety;
+            let pos_f = position as f64;
+            let stockout_in = d.lasting(pos_f);
+
+            let order_in = if pos_f <= point {
+                Some(0)
+            } else {
+                let mut left = pos_f;
+                (1..=365).find(|&t| {
+                    left -= d.at(t);
+                    left <= point
+                })
+            };
+
+            let (mut order_by, mut plan_qty, mut qty) = (String::new(), 0i64, 0i64);
+            if let Some(oin) = order_in.filter(|_| !idle) {
                 order_by = day_string(b.today + oin);
                 plan_qty = gram(up_to - point);
                 if oin == 0 {
@@ -2509,161 +2411,181 @@ pub async fn compute_reorder(
                     plan_qty = qty;
                 }
             }
-        }
 
-        let mut qty_basis = "demand".to_string();
-        let usual_qty = if let Some(ref v) = chosen_vendor {
-            if v.orders >= 2 {
-                v.usual_qty
+            let mut qty_basis = "demand".to_string();
+            let usual_qty = chosen_vendor
+                .as_ref()
+                .filter(|v| v.orders >= 2)
+                .map(|v| v.usual_qty)
+                .unwrap_or_else(|| lots.get(pid).map_or(0, |l| usual(l)));
+            let need = if qty != 0 { qty } else { plan_qty };
+            if need > 0 && usual_qty > need && (usual_qty as f64) <= 1.5 * daily * (big_l + cover as f64) {
+                if qty > 0 {
+                    qty = gram(usual_qty as f64);
+                }
+                plan_qty = gram(usual_qty as f64);
+                qty_basis = "usual".into();
+            }
+
+            let mut urgency = if idle {
+                "idle"
+            } else if qty > 0 && (stockout_in.is_none_or(|so| so <= big_l) || pos_f <= safety) {
+                "now"
+            } else if qty > 0 {
+                "soon"
+            } else if order_in.is_some_and(|x| x <= 30) {
+                "planned"
+            } else if d.per_day > 0.0 && (d.stock as f64) > d.per_day * 180.0 {
+                "over"
             } else {
-                lots.get(&d.id).map(|l| usual(l)).unwrap_or(0)
+                "ok"
             }
-        } else {
-            lots.get(&d.id).map(|l| usual(l)).unwrap_or(0)
-        };
-        let need = if qty != 0 { qty } else { plan_qty };
-        if need > 0 && usual_qty > need && (usual_qty as f64) <= 1.5 * daily * (big_l + cover as f64) {
-            if qty > 0 {
-                qty = gram(usual_qty as f64);
+            .to_string();
+            if urgency == "now" && stockout_in.is_some_and(|so| so > big_l) && pos_f > safety {
+                urgency = "soon".into();
             }
-            plan_qty = gram(usual_qty as f64);
-            qty_basis = "usual".into();
-        }
 
-        let mut urgency = if idle {
-            "idle"
-        } else if qty > 0 && (stockout_in.map(|so| so <= big_l).unwrap_or(true) || pos_f <= safety) {
-            "now"
-        } else if qty > 0 {
-            "soon"
-        } else if order_in.map(|x| x <= 30).unwrap_or(false) {
-            "planned"
-        } else if d.per_day > 0.0 && (d.stock as f64) > d.per_day * 180.0 {
-            "over"
-        } else {
-            "ok"
-        }
-        .to_string();
-        if urgency == "now" && stockout_in.map(|so| so > big_l).unwrap_or(false) && pos_f > safety {
-            urgency = "soon".into();
-        }
-
-        let sold_mix = mix.get(&d.id).map(shares).unwrap_or_default();
-        let past_mix = order_mix.get(&d.id).map(shares).unwrap_or_default();
-        let mut sales_mix: Vec<PurityShare> = sold_mix
-            .iter()
-            .map(|(&t, &v)| PurityShare {
-                touch_bps: t,
-                share: round_to(v, 3),
-                weight_mg: 0,
-            })
-            .collect();
-        sales_mix.sort_by(|a, b| b.share.total_cmp(&a.share));
-
-        let (sold_part, past_part) = if !sold_mix.is_empty() && !past_mix.is_empty() {
-            (0.6, 0.4)
-        } else {
-            (1.0, 1.0)
-        };
-        let mut blend: HashMap<i64, f64> = HashMap::new();
-        for (&t, &v) in &sold_mix {
-            *blend.entry(t).or_insert(0.0) += v * sold_part;
-        }
-        for (&t, &v) in &past_mix {
-            *blend.entry(t).or_insert(0.0) += v * past_part;
-        }
-
-        let mut purity = Vec::new();
-        let target_qty = if qty != 0 { qty } else { plan_qty };
-        if !blend.is_empty() && !b.imitation {
-            let mut tv: Vec<(i64, f64)> = blend.into_iter().collect();
-            tv.sort_by(|a, b| b.1.total_cmp(&a.1));
-            let mut kept = Vec::new();
-            let mut sum_s = 0.0;
-            for x in tv {
-                if sum_s >= 0.9 || kept.len() >= 4 {
-                    break;
-                }
-                sum_s += x.1;
-                kept.push(x);
-            }
-            let mut given = 0i64;
-            let klen = kept.len();
-            for (i, (t, val)) in kept.into_iter().enumerate() {
-                let sh = if sum_s > 0.0 { val / sum_s } else { 0.0 };
-                let mut w = ((target_qty as f64 * sh / 1000.0).ceil() as i64) * 1000;
-                if i == klen - 1 {
-                    w = (target_qty - given).max(0);
-                }
-                given += w;
-                purity.push(PurityShare {
+            let sold_mix = mix.get(pid).map(shares).unwrap_or_default();
+            let past_mix = order_mix.get(pid).map(shares).unwrap_or_default();
+            let mut sales_mix: Vec<PurityShare> = sold_mix
+                .iter()
+                .map(|(&t, &v)| PurityShare {
                     touch_bps: t,
-                    share: round_to(sh, 3),
-                    weight_mg: w,
-                });
+                    share: round_to(v, 3),
+                    weight_mg: 0,
+                })
+                .collect();
+            sales_mix.sort_by(|a, b| b.share.total_cmp(&a.share));
+
+            let (sold_part, past_part) =
+                if !sold_mix.is_empty() && !past_mix.is_empty() { (0.6, 0.4) } else { (1.0, 1.0) };
+            let mut blend: FxHashMap<i64, f64> = FxHashMap::default();
+            for (&t, &v) in &sold_mix {
+                *blend.entry(t).or_default() += v * sold_part;
             }
-        } else if !b.imitation {
-            if let Some(&idx) = b.by_product.get(&d.id) {
-                let touch = latest_touch(&b.products[idx]);
-                if touch > 0 {
+            for (&t, &v) in &past_mix {
+                *blend.entry(t).or_default() += v * past_part;
+            }
+
+            let mut purity = Vec::new();
+            let target_qty = if qty != 0 { qty } else { plan_qty };
+            if !blend.is_empty() && !b.imitation {
+                let mut tv: Vec<(i64, f64)> = blend.into_iter().collect();
+                tv.sort_by(|a, b| b.1.total_cmp(&a.1));
+                let mut kept = Vec::new();
+                let mut sum_s = 0.0;
+                for x in tv {
+                    if sum_s >= 0.9 || kept.len() >= 4 {
+                        break;
+                    }
+                    sum_s += x.1;
+                    kept.push(x);
+                }
+                let (mut given, klen) = (0i64, kept.len());
+                for (i, (t, val)) in kept.into_iter().enumerate() {
+                    let sh = if sum_s > 0.0 { val / sum_s } else { 0.0 };
+                    let w = if i == klen - 1 {
+                        (target_qty - given).max(0)
+                    } else {
+                        ((target_qty as f64 * sh / 1000.0).ceil() as i64) * 1000
+                    };
+                    given += w;
                     purity.push(PurityShare {
-                        touch_bps: touch,
-                        share: 1.0,
-                        weight_mg: target_qty,
+                        touch_bps: t,
+                        share: round_to(sh, 3),
+                        weight_mg: w,
                     });
                 }
+            } else if !b.imitation {
+                if let Some(&idx) = b.by_product.get(pid) {
+                    let touch = latest_touch(&b.products[idx]);
+                    if touch > 0 {
+                        purity.push(PurityShare {
+                            touch_bps: touch,
+                            share: 1.0,
+                            weight_mg: target_qty,
+                        });
+                    }
+                }
             }
+
+            items.push(ReorderItem {
+                demand: d,
+                position,
+                lead: item_lead,
+                daily,
+                safety,
+                point,
+                up_to,
+                qty,
+                plan_qty,
+                order_in,
+                order_by,
+                stockout_in,
+                urgency,
+                vendor: chosen_vendor,
+                vendors,
+                purity,
+                sales_mix,
+                usual_qty,
+                qty_basis,
+                learned: None,
+            });
         }
 
-        items.push(ReorderItem {
-            demand: d,
-            position,
-            lead: item_lead,
-            daily,
-            safety,
-            point,
-            up_to,
-            qty,
-            plan_qty,
-            order_in,
-            order_by,
-            stockout_in,
-            urgency,
-            vendor: chosen_vendor,
-            vendors,
-            purity,
-            sales_mix,
-            usual_qty,
-            qty_basis,
-            learned: None,
-        });
-    }
-
-    let rank_of = |u: &str| -> i32 {
-        match u {
+        let rank_of = |u: &str| match u {
             "now" => 0,
             "soon" => 1,
             "planned" => 2,
             "ok" => 3,
             "over" => 4,
             _ => 5,
+        };
+        items.sort_by(|x, y| {
+            rank_of(&x.urgency)
+                .cmp(&rank_of(&y.urgency))
+                .then_with(|| x.order_in.unwrap_or(9999).cmp(&y.order_in.unwrap_or(9999)))
+                .then_with(|| x.demand.name.cmp(&y.demand.name))
+        });
+
+        let rl_input: Vec<(String, f64)> = items
+            .iter()
+            .map(|it| (it.demand.id.clone(), it.demand.per_day))
+            .collect();
+        let mut learned_map = d_intel.learn_rules_for(&rl_input, service);
+        for it in &mut items {
+            if let Some(lr) = learned_map.remove(&it.demand.id) {
+                it.learned = Some(lr);
+            }
         }
-    };
-    items.sort_by(|x, y| {
-        rank_of(&x.urgency)
-            .cmp(&rank_of(&y.urgency))
-            .then_with(|| x.order_in.unwrap_or(9999).cmp(&y.order_in.unwrap_or(9999)))
-            .then_with(|| x.demand.name.cmp(&y.demand.name))
+        (items, vendor_ids)
     });
 
-    let rl_input: Vec<(String, f64)> = items
-        .iter()
-        .map(|it| (it.demand.id.clone(), it.demand.per_day))
-        .collect();
-    let mut learned_map = d_intel.learn_rules_for(&rl_input, service);
+    // Resolve all candidate AES targets concurrently rather than per vendor sequentially.
+    let aes_resolved: FxHashMap<String, String> = stream::iter(candidate_vendors)
+        .map(|cid| async move {
+            let party = b.customers.get(&cid)?;
+            let an = resolve_aes_target(db, &b.company, party).await?;
+            Some((cid, an))
+        })
+        .buffer_unordered(16)
+        .filter_map(std::future::ready)
+        .collect()
+        .await;
+
+    let mut items = items_raw;
     for it in &mut items {
-        if let Some(lr) = learned_map.remove(&it.demand.id) {
-            it.learned = Some(lr);
+        for v in &mut it.vendors {
+            if let Some(an) = aes_resolved.get(&v.id) {
+                v.on_aes = true;
+                v.aes_name = an.clone();
+            }
+        }
+        if let Some(ref mut v) = it.vendor {
+            if let Some(an) = aes_resolved.get(&v.id) {
+                v.on_aes = true;
+                v.aes_name = an.clone();
+            }
         }
     }
 
@@ -2687,7 +2609,6 @@ pub async fn compute_reorder(
         tracing::warn!("persist_reorder_predictions failed for {tid}: {err:#}");
     }
 
-    let _ = first_nonzero(&[]);
     ReorderResponse {
         metal: b.metal.clone(),
         imitation: b.imitation,

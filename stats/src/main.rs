@@ -19,12 +19,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::State;
+use axum::http::header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, HeaderName, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS};
 use axum::http::{HeaderValue, Request};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
 use tower_http::compression::CompressionLayer;
+use tower_http::CompressionLevel;
 
 use crate::auth::AuthState;
 use crate::cache::RedisCache;
@@ -36,6 +38,19 @@ use crate::handlers::{
     internal_persist_insights, internal_persist_reorder, internal_works_due, AppState,
 };
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+const SEC_HEADERS: [(HeaderName, HeaderValue); 6] = [
+    (X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+    (X_FRAME_OPTIONS, HeaderValue::from_static("DENY")),
+    (HeaderName::from_static("referrer-policy"), HeaderValue::from_static("no-referrer")),
+    (CACHE_CONTROL, HeaderValue::from_static("no-store")),
+    (CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'")),
+    (HeaderName::from_static("cross-origin-resource-policy"), HeaderValue::from_static("same-site")),
+];
+const X_APP_VERSION: HeaderName = HeaderName::from_static("x-app-version");
+
 async fn security_headers(
     State(state): State<Arc<AppState>>,
     req: Request<axum::body::Body>,
@@ -43,22 +58,11 @@ async fn security_headers(
 ) -> Response {
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
-    headers.insert("X-Content-Type-Options", HeaderValue::from_static("nosniff"));
-    headers.insert("X-Frame-Options", HeaderValue::from_static("DENY"));
-    headers.insert("Referrer-Policy", HeaderValue::from_static("no-referrer"));
-    headers.insert("Cache-Control", HeaderValue::from_static("no-store"));
-    headers.insert(
-        "Content-Security-Policy",
-        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
-    );
-    headers.insert(
-        "Cross-Origin-Resource-Policy",
-        HeaderValue::from_static("same-site"),
-    );
-    if !state.version.is_empty() {
-        if let Ok(hv) = HeaderValue::from_str(&state.version) {
-            headers.insert("X-App-Version", hv);
-        }
+    for (k, v) in &SEC_HEADERS {
+        headers.insert(k, v.clone());
+    }
+    if let Some(ref hv) = state.version_hdr {
+        headers.insert(X_APP_VERSION, hv.clone());
     }
     resp
 }
@@ -85,14 +89,19 @@ async fn main() -> anyhow::Result<()> {
     let auth = AuthState::new();
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(8)
         .build()?;
 
+    let version_hdr = (!cfg.version.is_empty())
+        .then(|| HeaderValue::from_str(&cfg.version).ok())
+        .flatten();
     let state = Arc::new(AppState {
         db,
         redis,
         auth,
         http,
-        version: cfg.version.clone(),
+        version_hdr,
     });
 
     let app = Router::new()
@@ -109,7 +118,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/internal/stats/persist-insights", post(internal_persist_insights))
         .route("/internal/stats/persist-reorder", post(internal_persist_reorder))
         .route("/internal/stats/count", get(internal_count))
-        .layer(CompressionLayer::new().gzip(true))
+        .layer(CompressionLayer::new().gzip(true).quality(CompressionLevel::Fastest))
         .layer(middleware::from_fn_with_state(state.clone(), security_headers))
         .with_state(state);
 
@@ -117,7 +126,6 @@ async fn main() -> anyhow::Result<()> {
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
-
     Ok(())
 }
 
@@ -127,14 +135,12 @@ async fn shutdown_signal() {
     };
     #[cfg(unix)]
     let terminate = async {
-        if let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
+        if let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
             sig.recv().await;
         }
     };
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
-
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},

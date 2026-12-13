@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
@@ -6,13 +5,14 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
+use rustc_hash::FxHashMap;
 use serde::Deserialize;
 
 use crate::auth::{
-    authenticate_actor, enforce_plan, enforce_rate_limit, fail_resp, load_company,
-    require_full_ai, require_read, AuthState, AuthedActor,
+    authenticate_actor, enforce_plan, enforce_rate_limit, fail_resp, load_company, require_full_ai,
+    require_read, AuthState, AuthedActor,
 };
-use crate::book::{day_string, decode_record_bson, AiBook};
+use crate::book::{day_string, decode_record_bson, today_number, AiBook};
 use crate::cache::{ai_slot, RedisCache};
 use crate::docdb::DocDb;
 use crate::forecast::{active_fc_cache_kind, compute_forecast};
@@ -33,7 +33,7 @@ pub struct AppState {
     pub redis: RedisCache,
     pub auth: AuthState,
     pub http: reqwest::Client,
-    pub version: String,
+    pub version_hdr: Option<HeaderValue>,
 }
 
 #[derive(Deserialize)]
@@ -141,6 +141,22 @@ async fn resolve_metal(
     Ok((company, metal, imitation, unit))
 }
 
+async fn prepare_ai_call(
+    state: &AppState,
+    headers: &HeaderMap,
+    requested_metal: Option<&str>,
+    full_ai_required: bool,
+) -> Result<(AuthedActor, String, bool, String), Response> {
+    let actor = authorize_ai_request(headers, state, "ai", &["invoices", "products"], full_ai_required).await?;
+    let (_, metal, imitation, unit) = resolve_metal(state, &actor.tenant_id, requested_metal).await?;
+    Ok((actor, metal, imitation, unit))
+}
+
+fn err_500(label: &str, tid: &str, err: &anyhow::Error) -> Response {
+    tracing::error!("{label} failed for {tid}: {err:#}");
+    fail_resp(500, "Something went wrong")
+}
+
 pub async fn health(State(state): State<Arc<AppState>>) -> Response {
     if state.db.ping().await.is_err() {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({ "status": "down" }))).into_response();
@@ -156,41 +172,28 @@ pub async fn get_ai_insights(
     headers: HeaderMap,
     Query(query): Query<MetalQuery>,
 ) -> Response {
-    let actor = match authorize_ai_request(&headers, &state, "ai", &["invoices", "products"], false).await {
-        Ok(a) => a,
-        Err(r) => return r,
-    };
-    let (_, metal, imitation, unit) =
-        match resolve_metal(&state, &actor.tenant_id, query.metal.as_deref()).await {
+    let (actor, metal, imitation, unit) =
+        match prepare_ai_call(&state, &headers, query.metal.as_deref(), false).await {
             Ok(v) => v,
             Err(r) => return r,
         };
     let fresh = query.fresh.as_deref() == Some("1");
     let tid = &actor.tenant_id;
 
-    let res = state
+    match state
         .redis
         .live_cached_raw("ins", tid, &metal, fresh, |_ver, _today| async {
             let book = AiBook::load(&state.db, &state.auth, tid, &metal, imitation).await?;
             Ok(compute_insights(&state.db, tid, &book, &unit).await)
         })
-        .await;
-
-    match res {
-        Ok((raw, _cached)) => {
-            if !(actor.root || actor.ai_full) {
-                match statistics_only(&raw) {
-                    Some(stripped) => json_ok_envelope("Statistics", &stripped),
-                    None => fail_resp(500, "Something went wrong"),
-                }
-            } else {
-                json_ok_envelope("AI insights", &raw)
-            }
-        }
-        Err(err) => {
-            tracing::error!("get_ai_insights failed for {tid}: {err:#}");
-            fail_resp(500, "Something went wrong")
-        }
+        .await
+    {
+        Ok((raw, _)) if !(actor.root || actor.ai_full) => match statistics_only(&raw) {
+            Some(stripped) => json_ok_envelope("Statistics", &stripped),
+            None => fail_resp(500, "Something went wrong"),
+        },
+        Ok((raw, _)) => json_ok_envelope("AI insights", &raw),
+        Err(err) => err_500("get_ai_insights", tid, &err),
     }
 }
 
@@ -199,12 +202,8 @@ pub async fn get_ai_reorder(
     headers: HeaderMap,
     Query(query): Query<ReorderQuery>,
 ) -> Response {
-    let actor = match authorize_ai_request(&headers, &state, "ai", &["invoices", "products"], false).await {
-        Ok(a) => a,
-        Err(r) => return r,
-    };
-    let (_, metal, imitation, unit) =
-        match resolve_metal(&state, &actor.tenant_id, query.metal.as_deref()).await {
+    let (actor, metal, imitation, unit) =
+        match prepare_ai_call(&state, &headers, query.metal.as_deref(), false).await {
             Ok(v) => v,
             Err(r) => return r,
         };
@@ -220,7 +219,7 @@ pub async fn get_ai_reorder(
     let tid = &actor.tenant_id;
     let cache_kind = format!("reo:{service}:{cover}:{def_lead}:{every}");
 
-    let res = state
+    match state
         .redis
         .live_cached_raw(&cache_kind, tid, &metal, fresh, |_ver, _today| async {
             let book = AiBook::load(&state.db, &state.auth, tid, &metal, imitation).await?;
@@ -239,14 +238,10 @@ pub async fn get_ai_reorder(
             )
             .await)
         })
-        .await;
-
-    match res {
+        .await
+    {
         Ok((raw, _)) => json_ok_envelope("Reorder plan", &raw),
-        Err(err) => {
-            tracing::error!("get_ai_reorder failed for {tid}: {err:#}");
-            fail_resp(500, "Something went wrong")
-        }
+        Err(err) => err_500("get_ai_reorder", tid, &err),
     }
 }
 
@@ -255,34 +250,29 @@ pub async fn get_ai_statistics(
     headers: HeaderMap,
     Query(query): Query<MetalQuery>,
 ) -> Response {
-    let actor = match authorize_ai_request(&headers, &state, "ai", &["invoices", "products"], true).await {
-        Ok(a) => a,
-        Err(r) => return r,
-    };
-    let (_, metal, imitation, _) =
-        match resolve_metal(&state, &actor.tenant_id, query.metal.as_deref()).await {
+    let (actor, metal, imitation, _) =
+        match prepare_ai_call(&state, &headers, query.metal.as_deref(), true).await {
             Ok(v) => v,
             Err(r) => return r,
         };
     let fresh = query.fresh.as_deref() == Some("1");
     let tid = &actor.tenant_id;
 
-    let res = state
+    match state
         .redis
         .live_cached_raw("stat", tid, &metal, fresh, |_ver, _today| async {
             let book = AiBook::load(&state.db, &state.auth, tid, &metal, imitation).await?;
-            let actuals = book.build_actual_lookup();
-            let (_cal, rep) = evaluate_past_predictions(&state.db, tid, &metal, &actuals).await;
+            let (_cal, rep) =
+                evaluate_past_predictions(&state.db, tid, &metal, book.today, || {
+                    book.build_actual_lookup()
+                })
+                .await;
             Ok(rep)
         })
-        .await;
-
-    match res {
+        .await
+    {
         Ok((raw, _)) => json_ok_envelope("AI statistics", &raw),
-        Err(err) => {
-            tracing::error!("get_ai_statistics failed for {tid}: {err:#}");
-            fail_resp(500, "Something went wrong")
-        }
+        Err(err) => err_500("get_ai_statistics", tid, &err),
     }
 }
 
@@ -291,12 +281,8 @@ pub async fn get_ai_statistics_summary(
     headers: HeaderMap,
     Query(query): Query<SummaryQuery>,
 ) -> Response {
-    let actor = match authorize_ai_request(&headers, &state, "ai", &["invoices", "products"], false).await {
-        Ok(a) => a,
-        Err(r) => return r,
-    };
-    let (_, metal, imitation, _) =
-        match resolve_metal(&state, &actor.tenant_id, query.metal.as_deref()).await {
+    let (actor, metal, imitation, _) =
+        match prepare_ai_call(&state, &headers, query.metal.as_deref(), false).await {
             Ok(v) => v,
             Err(r) => return r,
         };
@@ -310,32 +296,31 @@ pub async fn get_ai_statistics_summary(
     let fresh = query.fresh.as_deref() == Some("1");
     let tid = &actor.tenant_id;
 
-    let params = SummaryParams {
-        period: period.clone(),
-        custom_from: custom_from.clone(),
-        custom_to: custom_to.clone(),
-        measure: measure.clone(),
-        profit_kind: profit_kind.clone(),
-        missing_scope: missing_scope.clone(),
-    };
     let cache_kind = format!(
         "sum:{period}:{custom_from}:{custom_to}:{measure}:{profit_kind}:{missing_scope}"
     );
+    let params = SummaryParams {
+        period,
+        custom_from,
+        custom_to,
+        measure,
+        profit_kind,
+        missing_scope,
+    };
 
-    let res = state
+    match state
         .redis
         .live_cached_raw(&cache_kind, tid, &metal, fresh, |_ver, _today| async {
             let book = AiBook::load(&state.db, &state.auth, tid, &metal, imitation).await?;
-            Ok(build_statistics_summary(&book, &params))
+            let rep = tokio::task::spawn_blocking(move || build_statistics_summary(&book, &params))
+                .await
+                .map_err(|e| anyhow::anyhow!("summary join: {e}"))?;
+            Ok(rep)
         })
-        .await;
-
-    match res {
+        .await
+    {
         Ok((raw, _)) => json_ok_envelope("Statistics summary", &raw),
-        Err(err) => {
-            tracing::error!("get_ai_statistics_summary failed for {tid}: {err:#}");
-            fail_resp(500, "Something went wrong")
-        }
+        Err(err) => err_500("get_ai_statistics_summary", tid, &err),
     }
 }
 
@@ -344,12 +329,8 @@ pub async fn get_ai_forecast(
     headers: HeaderMap,
     Query(query): Query<MetalQuery>,
 ) -> Response {
-    let actor = match authorize_ai_request(&headers, &state, "ai", &["invoices", "products"], true).await {
-        Ok(a) => a,
-        Err(r) => return r,
-    };
-    let (_, metal, imitation, _) =
-        match resolve_metal(&state, &actor.tenant_id, query.metal.as_deref()).await {
+    let (actor, metal, imitation, _) =
+        match prepare_ai_call(&state, &headers, query.metal.as_deref(), true).await {
             Ok(v) => v,
             Err(r) => return r,
         };
@@ -357,20 +338,16 @@ pub async fn get_ai_forecast(
     let tid = &actor.tenant_id;
     let cache_kind = active_fc_cache_kind(&state.db, &metal, imitation).await;
 
-    let res = state
+    match state
         .redis
         .live_cached_raw(&cache_kind, tid, &metal, fresh, |_ver, _today| async {
             let book = AiBook::load(&state.db, &state.auth, tid, &metal, imitation).await?;
             Ok(compute_forecast(&state.db, &state.http, tid, &book).await)
         })
-        .await;
-
-    match res {
+        .await
+    {
         Ok((raw, _)) => json_ok_envelope("Predictions", &raw),
-        Err(err) => {
-            tracing::error!("get_ai_forecast failed for {tid}: {err:#}");
-            fail_resp(500, "Something went wrong")
-        }
+        Err(err) => err_500("get_ai_forecast", tid, &err),
     }
 }
 
@@ -379,46 +356,51 @@ pub async fn get_ai_models(
     headers: HeaderMap,
     Query(query): Query<MetalQuery>,
 ) -> Response {
-    let actor = match authorize_ai_request(&headers, &state, "ai", &["invoices", "products"], true).await {
-        Ok(a) => a,
-        Err(r) => return r,
-    };
-    let (_, metal, imitation, _) =
-        match resolve_metal(&state, &actor.tenant_id, query.metal.as_deref()).await {
+    let (actor, metal, imitation, _) =
+        match prepare_ai_call(&state, &headers, query.metal.as_deref(), true).await {
             Ok(v) => v,
             Err(r) => return r,
         };
     let fresh = query.fresh.as_deref() == Some("1");
     let tid = &actor.tenant_id;
 
-    let res = state
+    match state
         .redis
         .live_cached_raw("rep", tid, &metal, fresh, |_ver, _today| async {
             let book = AiBook::load(&state.db, &state.auth, tid, &metal, imitation).await?;
             let (slot, _) = ai_slot();
             let today_str = day_string(book.today);
-            Ok(build_intel_report(&book, &slot, &today_str, false))
+            let rep = tokio::task::spawn_blocking(move || {
+                build_intel_report(&book, &slot, &today_str, false)
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("intel join: {e}"))?;
+            Ok(rep)
         })
-        .await;
-
-    match res {
-        Ok((raw, cached)) => {
-            if cached {
-                if let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&raw) {
-                    if let Some(obj) = v.as_object_mut() {
-                        obj.insert("cached".into(), serde_json::Value::Bool(true));
-                        if let Ok(patched) = serde_json::to_vec(&v) {
-                            return json_ok_envelope("Analytics models", &patched);
-                        }
+        .await
+    {
+        Ok((raw, true)) => {
+            // Patch the deterministic `"cached":false,"profile":` header slice without JSON reparsing.
+            const NEEDLE: &[u8] = br#""cached":false,"profile":"#;
+            if let Some(pos) = raw.windows(NEEDLE.len()).position(|w| w == NEEDLE) {
+                let mut patched = Vec::with_capacity(raw.len().saturating_sub(1));
+                patched.extend_from_slice(&raw[..pos + 9]);
+                patched.extend_from_slice(b"true");
+                patched.extend_from_slice(&raw[pos + 14..]);
+                return json_ok_envelope("Analytics models", &patched);
+            }
+            if let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("cached".into(), serde_json::Value::Bool(true));
+                    if let Ok(patched) = serde_json::to_vec(&v) {
+                        return json_ok_envelope("Analytics models", &patched);
                     }
                 }
             }
             json_ok_envelope("Analytics models", &raw)
         }
-        Err(err) => {
-            tracing::error!("get_ai_models failed for {tid}: {err:#}");
-            fail_resp(500, "Something went wrong")
-        }
+        Ok((raw, false)) => json_ok_envelope("Analytics models", &raw),
+        Err(err) => err_500("get_ai_models", tid, &err),
     }
 }
 
@@ -431,17 +413,11 @@ pub async fn get_ai_works(
         Err(r) => return r,
     };
     match DueBook::load(&state.db, &state.auth, &actor.tenant_id).await {
-        Ok(dbk) => {
-            let report = dbk.open_report();
-            match serde_json::to_vec(&report) {
-                Ok(raw) => json_ok_envelope("Work due dates", &raw),
-                Err(_) => fail_resp(500, "Something went wrong"),
-            }
-        }
-        Err(err) => {
-            tracing::error!("get_ai_works failed for {}: {err:#}", actor.tenant_id);
-            fail_resp(500, "Something went wrong")
-        }
+        Ok(dbk) => match serde_json::to_vec(&dbk.open_report()) {
+            Ok(raw) => json_ok_envelope("Work due dates", &raw),
+            Err(_) => fail_resp(500, "Something went wrong"),
+        },
+        Err(err) => err_500("get_ai_works", &actor.tenant_id, &err),
     }
 }
 
@@ -461,7 +437,7 @@ pub async fn internal_works_due(
             return fail_resp(500, "Failed to load works");
         }
     };
-    let mut customers = HashMap::new();
+    let mut customers = FxHashMap::default();
     if let Ok(rows) = cust_res {
         for (_, raw, _) in rows {
             if let Ok(r) = decode_record_bson("customers", &raw, None) {
@@ -479,18 +455,35 @@ pub async fn internal_evaluate(
     State(state): State<Arc<AppState>>,
     Json(req): Json<EvaluateRequest>,
 ) -> Response {
-    let actuals = match req.actuals {
-        Some(a) => a,
-        None => match AiBook::load(&state.db, &state.auth, &req.tid, &req.metal, req.imitation).await {
-            Ok(b) => b.build_actual_lookup(),
-            Err(err) => {
-                tracing::error!("internal_evaluate load failed: {err:#}");
-                return fail_resp(500, "Failed to load books");
+    let (calibration, report) = if let Some(actuals) = req.actuals {
+        evaluate_past_predictions(&state.db, &req.tid, &req.metal, actuals.today, || actuals).await
+    } else {
+        let today_n = today_number();
+        let m_bson = metal_to_bson(&req.metal);
+        let today_s = day_string(today_n);
+        let has_pending = state
+            .db
+            .find_pending_predictions(&req.tid, m_bson, &today_s, 1)
+            .await
+            .is_ok_and(|p| !p.is_empty());
+        if has_pending {
+            match AiBook::load(&state.db, &state.auth, &req.tid, &req.metal, req.imitation).await {
+                Ok(b) => {
+                    evaluate_past_predictions(&state.db, &req.tid, &req.metal, b.today, || {
+                        b.build_actual_lookup()
+                    })
+                    .await
+                }
+                Err(err) => {
+                    tracing::error!("internal_evaluate load failed: {err:#}");
+                    return fail_resp(500, "Failed to load books");
+                }
             }
-        },
+        } else {
+            evaluate_past_predictions(&state.db, &req.tid, &req.metal, today_n, Default::default)
+                .await
+        }
     };
-    let (calibration, report) =
-        evaluate_past_predictions(&state.db, &req.tid, &req.metal, &actuals).await;
     (StatusCode::OK, Json(EvaluateResponse { calibration, report })).into_response()
 }
 
