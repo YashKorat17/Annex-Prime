@@ -24,6 +24,7 @@ services:
       SCYLLA_MART_KEYSPACE: annexmart
       SCYLLA_FILES_KEYSPACE: annexfiles
       SCYLLA_STATS_KEYSPACE: statistics
+      STATS_API_URL: http://stats:8081
       # This deployment runs its own Redis and Qdrant below.
       USE_REDIS: "yes"
       USE_QDRANT: "yes"
@@ -56,6 +57,29 @@ services:
       net.ipv4.tcp_tw_reuse: "1"
       net.ipv4.tcp_fin_timeout: "15"
       net.ipv4.tcp_slow_start_after_idle: "0"
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      scylla: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      stats: { condition: service_started }
+    networks: [internal]
+  stats:
+    build: { context: ., dockerfile: stats/Dockerfile }
+    image: annexone-stats:latest
+    restart: unless-stopped
+    environment:
+      APP_ENV: production
+      STATS_ADDR: 0.0.0.0:8081
+      SCYLLA_HOSTS: scylla
+      SCYLLA_PORT: "9042"
+      SCYLLA_RF: "1"
+      SCYLLA_KEYSPACE: annexprime
+      SCYLLA_STATS_KEYSPACE: statistics
+      USE_REDIS: "yes"
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    ulimits:
+      nofile: { soft: 524288, hard: 524288 }
     security_opt: [no-new-privileges:true]
     depends_on:
       scylla: { condition: service_healthy }

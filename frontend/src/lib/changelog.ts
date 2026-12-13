@@ -5,6 +5,13 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.62', date: '2026-12-13',
+  changes: [
+   'Moved all statistics, summary projections, reorder planning, pattern discovery, work-due scoring, and prediction algorithms into the dedicated Rust Axum service.',
+   'Routed AI, forecast, model, work-due, reorder plan, and statistics summary API requests to the Rust service with updated server-side summary endpoints on the frontend.',
+  ],
+ },
+ {
   version: '1.61', date: '2026-12-11',
   changes: [
    'Invoices and Payments no longer fetch fine history automatically when choosing a party; press Alt+F or click See previous fine to open the fine modal and load history only when needed, and PDFs now include the party’s live fine with exact date and time.',

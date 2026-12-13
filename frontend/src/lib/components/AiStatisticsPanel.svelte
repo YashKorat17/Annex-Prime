@@ -9,8 +9,26 @@
  import { Input } from '$lib/components/ui/input';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import PriorityBadge from './PriorityBadge.svelte';
- import type { Insights, PatternItem } from '$lib/ai';
- import { canWrite, dateLabel, docFine, grams, isImitation, isLowRack, lowList, metalSetting, money, rackLimit, rateMilliOf, retailMetal, selfCustomer, settingsOf, stepFigures, stockTotal, today, workBilled, worksByStep, type BulkEdit, type ERPRecord, type MetalSetting } from '$lib/types';
+ import type {
+  Insights,
+  MissingProductRow,
+  PatternItem,
+  StatisticsSummaryReport,
+  SummaryRankingRow,
+} from '$lib/ai';
+ import {
+  canWrite,
+  dateLabel,
+  grams,
+  isImitation,
+  metalSetting,
+  money,
+  settingsOf,
+  today,
+  type BulkEdit,
+  type MetalSetting,
+ } from '$lib/types';
+ import { loadStatisticsSummary } from '$lib/ai';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
 
  // allModels: root, or someone root lets use every model of AI insights; without it no forecast is drawn (Statistics alone).
@@ -19,26 +37,16 @@
  type Measure = 'amount' | 'weight' | 'fine';
  type ProfitKind = 'amount' | 'fine';
  type PeriodKey = '1m' | '2m' | '6m' | '12m' | 'all' | 'custom';
- type Row = { id: string; name: string; sub: string; href: string; weight: number; fine: number; amount: number; docs: Set<string> };
- type Who = Pick<Row, 'id' | 'name' | 'sub' | 'href'>;
+ type Row = SummaryRankingRow;
 
  const periods: readonly [PeriodKey, string][] = [['1m', '1 month'], ['2m', '2 months'], ['6m', '6 months'], ['12m', '12 months'], ['all', 'All time'], ['custom', 'Custom']];
 
- const shiftDays = (date: string, days: number) => {
-  const d = new Date(date + 'T00:00:00Z');
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
- };
  const shiftMonths = (date: string, n: number) => {
   const [y, m, d] = date.split('-').map(Number);
   const t = new Date(Date.UTC(y, m - 1 - n, 1));
   const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
   t.setUTCDate(Math.min(d, last));
   return t.toISOString().slice(0, 10);
- };
- const addMonths = (ym: string, n: number) => {
-  const [y, m] = ym.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7);
  };
 
  const day = today();
@@ -69,47 +77,50 @@
  let canEditProducts = $derived(canWrite(store.user?.role ?? '', 'products'));
  let canEditSettings = $derived(['owner', 'admin'].includes(store.user?.role ?? ''));
 
- // Sales & retail bills less sales returns; drafts do not count.
- const sign: Record<string, number> = { sales: 1, retail: 1, sales_return: -1 };
- const s = (x: ERPRecord) => sign[x.type || 'sales'] ?? 0;
-
- let bills = $derived(records.filter(x => (x.kind === 'invoices' || x.kind === 'retail') && x.status !== 'draft' && s(x)));
- let products = $derived(records.filter(x => x.kind === 'products'));
- let byId = $derived(new Map(records.map(x => [x.id, x])));
- // A product's figures for profit: those saved here (profit*, for Statistics alone: saving them never changes the product's own
- // rates and wastages, nor what bills fill in), else the product's own; the metal's defaults stand in where both are blank.
- const pf = (p: ERPRecord) => ({ saleRate: p.profitSaleRatePaise || p.saleRatePaise || 0, buyRate: p.profitPurchaseRatePaise || p.purchaseRatePaise || 0, saleW: p.profitSaleWastageBps || p.saleWastageBps || 0, buyW: p.profitPurchaseWastageBps || p.purchaseWastageBps || 0 });
- // Actual wastage given on the invoice line comes first so real profit (e.g. 5.5% instead of saved 6%) is counted;
- // saved product/statistics defaults fill in when the line has none.
- const lineSaleW = (p: ERPRecord, l: ERPRecord['lines'][number]) => l.wastageBps || p.profitSaleWastageBps || p.saleWastageBps || 0;
-
- const weightOf = (x: ERPRecord) => x.lines.reduce((t, l) => t + l.netWeightMg, 0);
- const lineFine = (l: ERPRecord['lines'][number]) => (l.fineMg > 0 ? l.fineMg : Math.round(((l.netWeightMg || l.weightMg) * ((l.touchBps || 0) + (l.wastageBps || 0))) / 10000));
- const valueOf = (x: ERPRecord, m: Measure) => s(x) * (m === 'amount' ? x.amountPaise : m === 'fine' ? docFine(x) : weightOf(x));
-
  let from = $derived(period === 'all' ? '' : period === 'custom' ? customFrom : shiftMonths(day, Number(period.slice(0, -1))));
  let to = $derived(period === 'custom' ? (customTo || day) : day);
  let periodLabel = $derived(period === 'all' ? 'All time' : `${from ? dateLabel(from) : 'Start'} – ${dateLabel(to)}`);
- let inPeriod = $derived(bills.filter(x => (!from || x.date >= from) && (!to || x.date <= to)));
- let sold = $derived(inPeriod.filter(x => s(x) > 0));
 
- // A buyer as the server's AI knows one (ai.go partyKey): their account, else a retail buyer's phone, else name; a walk-in
- // with neither is no one in particular (counting every such bill as one "customer" was wrong).
- const buyerKey = (x: ERPRecord) => {
-  if (x.customerId) return `c:${x.customerId}`;
-  const phone = (x.phones?.[0] ?? '').replace(/\D/g, '').slice(-10);
-  if (phone) return `p:${phone}`;
-  const name = (x.name ?? '').trim().toLowerCase();
-  return name ? `n:${name}` : '';
- };
- let tiles = $derived([
-  { label: `${metal} sales`, value: money(inPeriod.reduce((t, x) => t + valueOf(x, 'amount'), 0)), sub: `${sold.length} bill${sold.length === 1 ? '' : 's'}, less returns` },
-  { label: 'Weight sold', value: grams(inPeriod.reduce((t, x) => t + valueOf(x, 'weight'), 0)), sub: 'Net weight, after bags' },
-  imit
-   ? { label: 'Pieces sold', value: inPeriod.reduce((t, x) => t + s(x) * x.lines.reduce((p, l) => p + l.pieces, 0), 0).toLocaleString('en-IN'), sub: 'Less returns' }
-   : { label: `Fine ${metal.toLowerCase()} sold`, value: grams(inPeriod.reduce((t, x) => t + s(x) * docFine(x), 0)), sub: 'With touch and wastage' },
-  { label: 'Average bill', value: money(sold.length ? Math.round(sold.reduce((t, x) => t + x.amountPaise, 0) / sold.length) : 0), sub: `${new Set(sold.map(buyerKey).filter(Boolean)).size} buyers bought` },
- ]);
+ let summary = $state<StatisticsSummaryReport | null>(null);
+ let summarySeq = 0;
+
+ async function fetchSummary(fresh = false) {
+  const seq = ++summarySeq;
+  try {
+   const res = await loadStatisticsSummary({
+    metal,
+    period,
+    from: period === 'custom' ? customFrom : undefined,
+    to: period === 'custom' ? customTo : undefined,
+    measure: activeMeasure,
+    profitKind: activeProfitKind,
+    missingScope,
+    fresh,
+   });
+   if (seq === summarySeq) summary = res;
+  } catch {
+   if (seq === summarySeq && !summary) summary = null;
+  }
+ }
+
+ let tiles = $derived.by(() => {
+  const t = summary?.tiles;
+  const sales = t?.salesPaise ?? 0;
+  const soldBills = t?.soldBills ?? 0;
+  const wt = t?.weightMg ?? 0;
+  const pcs = t?.piecesSold ?? 0;
+  const fine = t?.fineMg ?? 0;
+  const avg = t?.avgBillPaise ?? 0;
+  const buyers = t?.buyersCount ?? 0;
+  return [
+   { label: `${metal} sales`, value: money(sales), sub: `${soldBills} bill${soldBills === 1 ? '' : 's'}, less returns` },
+   { label: 'Weight sold', value: grams(wt), sub: 'Net weight, after bags' },
+   imit
+    ? { label: 'Pieces sold', value: pcs.toLocaleString('en-IN'), sub: 'Less returns' }
+    : { label: `Fine ${metal.toLowerCase()} sold`, value: grams(fine), sub: 'With touch and wastage' },
+   { label: 'Average bill', value: money(avg), sub: `${buyers} buyers bought` },
+  ];
+ });
 
  // ---------- General (metal-wide) default rates & wastages ----------
  let genSaleRate = $state<number | undefined>(undefined);
@@ -149,6 +160,7 @@
    await store.updateSettings({ ...settings, metals: nextMetals });
    store.setMetal(activeMetal);
    toast.success(`General defaults for ${activeMetal} saved`);
+   void fetchSummary(true);
    void onRefresh(true);
   } catch (e) {
    toast.error((e as Error).message);
@@ -169,30 +181,25 @@
  let bulkBuyWstg = $state<number | undefined>(undefined);
  let bulkBusy = $state(false);
 
- const productOf = (id: string, name: string): Who => {
-  const p = byId.get(id);
-  return { id, name: p?.name || name, sub: p?.code || '', href: p ? `/products/${id}` : '' };
- };
-
- function draftFor(p: ERPRecord): ProdDraft {
+ function draftFor(item: MissingProductRow): ProdDraft {
   return (
-   prodDrafts[p.id] ?? {
-    saleRate: pf(p).saleRate ? pf(p).saleRate / 100 : undefined,
-    buyRate: pf(p).buyRate ? pf(p).buyRate / 100 : undefined,
-    saleWstg: pf(p).saleW ? pf(p).saleW / 100 : undefined,
-    buyWstg: pf(p).buyW ? pf(p).buyW / 100 : undefined,
+   prodDrafts[item.id] ?? {
+    saleRate: item.saleRatePaise ? item.saleRatePaise / 100 : undefined,
+    buyRate: item.purchaseRatePaise ? item.purchaseRatePaise / 100 : undefined,
+    saleWstg: item.saleWastageBps ? item.saleWastageBps / 100 : undefined,
+    buyWstg: item.purchaseWastageBps ? item.purchaseWastageBps / 100 : undefined,
    }
   );
  }
- function patchDraft(p: ERPRecord, patch: Partial<ProdDraft>) {
-  prodDrafts[p.id] = { ...draftFor(p), ...patch };
+ function patchDraft(item: MissingProductRow, patch: Partial<ProdDraft>) {
+  prodDrafts[item.id] = { ...draftFor(item), ...patch };
  }
 
- async function saveProductDefaults(p: ERPRecord) {
+ async function saveProductDefaults(item: MissingProductRow) {
   if (!canEditProducts) return;
-  const d = draftFor(p);
+  const d = draftFor(item);
   const edit: BulkEdit = {
-   ids: [p.id],
+   ids: [item.id],
    profitSaleRatePaise: Math.max(0, Math.round((Number(d.saleRate) || 0) * 100)),
    profitPurchaseRatePaise: Math.max(0, Math.round((Number(d.buyRate) || 0) * 100)),
    ...(imit
@@ -202,16 +209,17 @@
        profitPurchaseWastageBps: Math.min(10000, Math.max(0, Math.round((Number(d.buyWstg) || 0) * 100))),
       }),
   };
-  savingProd[p.id] = true;
+  savingProd[item.id] = true;
   try {
    await store.bulkEdit(edit, 'products');
-   delete prodDrafts[p.id];
-   toast.success(`Saved ${p.name}: for profit only, the product's own rates stay as they are`);
+   delete prodDrafts[item.id];
+   toast.success(`Saved ${item.name}: for profit only, the product's own rates stay as they are`);
+   void fetchSummary(true);
    void onRefresh(true);
   } catch (e) {
    toast.error((e as Error).message);
   } finally {
-   savingProd[p.id] = false;
+   savingProd[item.id] = false;
   }
  }
 
@@ -232,6 +240,7 @@
    for (const id of selectedIds) delete prodDrafts[id];
    selectedIds = [];
    toast.success(reply.message || 'Updated selected products');
+   void fetchSummary(true);
    void onRefresh(true);
   } catch (e) {
    toast.error((e as Error).message);
@@ -240,162 +249,24 @@
   }
  }
 
- // ---------- Profit computation for the selected date range ----------
- type ProfitRow = { id: string; name: string; sub: string; href: string; net: number; fine: number; amount: number; retail: number; usedGeneral: boolean };
- // Fine margin on a metal line is (billed touch + sale wastage) minus (stock touch + purchase wastage).
- function lineProfit(p: ERPRecord, l: ERPRecord['lines'][number], retail: boolean, signX: number) {
-  const metalLine = !imit && (retail ? l.rateType === 'retail' && l.retailUnit !== 'fixed' : l.rateType !== 'qty');
-  const own = pf(p), ownSaleW = lineSaleW(p, l);
-  const effSaleW = ownSaleW || (metalDef.saleWastageBps ?? 0);
-  const effBuyW = own.buyW || (metalDef.purchaseWastageBps ?? 0);
-  const wastage = metalLine && effSaleW > 0 && effBuyW > 0;
-  const saleTouch = l.touchBps || 0;
-  const buyTouch = l.stockTouchBps || saleTouch;
-  const touchDiff = metalLine && saleTouch > 0 && buyTouch > 0 ? saleTouch - buyTouch : 0;
-  const fineDiff = touchDiff + (wastage ? effSaleW - effBuyW : 0);
-
-  const lineHasRate = !retail && (l.rateType === 'weight' || l.rateType === 'piece') && l.ratePaise > 0;
-  const effSaleRate = lineHasRate && l.rateType === 'weight' ? l.ratePaise / 1000 : own.saleRate || (metalDef.saleRatePaise ?? 0);
-  const effBuyRate = own.buyRate || (metalDef.purchaseRatePaise ?? 0);
-  const rate = retail ? effBuyRate > 0 : effBuyRate > 0 && (lineHasRate || effSaleRate > 0);
-
-  let fine = 0, amount = 0, retailAmt = 0;
-  if (retail) {
-   const metalSold = retailMetal(l);
-   if (wastage || touchDiff !== 0) {
-    const fineRate = rateMilliOf(l.fineRatePaise, l.fineRateMilli) / 10;
-    retailAmt += signX * Math.round((l.netWeightMg * fineRate * fineDiff) / 10000 / 1000);
-   }
-   if (rate) {
-    const making = l.amountPaise - (l.discountPaise ?? 0) - metalSold;
-    const cost = l.rateType === 'piece' || l.retailUnit === 'pc' || l.retailUnit === 'fixed' ? l.pieces * effBuyRate : Math.round((l.netWeightMg * effBuyRate) / 1000);
-    retailAmt += signX * (making - cost);
-   }
-  } else {
-   if (wastage || touchDiff !== 0) fine += Math.round((signX * l.netWeightMg * fineDiff) / 10000);
-   if (rate) {
-    if (l.rateType === 'piece' && l.ratePaise > 0) amount += signX * (l.pieces * l.ratePaise - Math.round((l.netWeightMg * effBuyRate) / 1000));
-    else amount += Math.round((signX * l.netWeightMg * (effSaleRate - effBuyRate)) / 1000);
-   }
-  }
-  return { metalLine, own, ownSaleW, effBuyW, wastage, touchDiff, lineHasRate, effBuyRate, rate, fine, amount, retail: retailAmt };
- }
-
- let profitBook = $derived.by(() => {
-  const rows = new Map<string, ProfitRow>();
-  const soldWeight = new Map<string, number>();
-  const missingTags = new Map<string, string[]>();
-  const uncountedTags = new Map<string, string[]>();
-  let fallbackLines = 0;
-
-  const noteMissing = (map: Map<string, string[]>, id: string, label: string) => {
-   const arr = map.get(id) ?? [];
-   if (!arr.includes(label)) arr.push(label);
-   map.set(id, arr);
-  };
-
-  for (const x of inPeriod) {
-   const retail = x.kind === 'retail' || x.type === 'retail';
-   const signX = s(x);
-   for (const l of x.lines) {
-    if (!l.productId) continue;
-    const p = byId.get(l.productId);
-    if (!p) continue;
-    soldWeight.set(p.id, (soldWeight.get(p.id) ?? 0) + signX * l.netWeightMg);
-    const who = productOf(l.productId, l.description);
-    const net = signX * l.netWeightMg;
-    const lp = lineProfit(p, l, retail, signX);
-
-    if (lp.metalLine) {
-     if (!lp.own.buyW) noteMissing(missingTags, p.id, 'No purchase wstg');
-     if (!lp.ownSaleW) noteMissing(missingTags, p.id, 'No sale wstg');
-     if (!lp.wastage) noteMissing(uncountedTags, p.id, !lp.effBuyW ? 'Purchase wstg' : 'Sale wstg');
-    }
-    if (!lp.own.buyRate) noteMissing(missingTags, p.id, 'No purchase rate');
-    if (!retail && !lp.lineHasRate && !lp.own.saleRate) noteMissing(missingTags, p.id, 'No sale rate');
-    if (!lp.rate) noteMissing(uncountedTags, p.id, !lp.effBuyRate ? 'Purchase rate' : 'Sale rate');
-
-    const usedGen =
-     (lp.metalLine && ((!lp.own.buyW && (metalDef.purchaseWastageBps ?? 0) > 0) || (!lp.ownSaleW && (metalDef.saleWastageBps ?? 0) > 0))) ||
-     (!lp.own.buyRate && (metalDef.purchaseRatePaise ?? 0) > 0) ||
-     (!retail && !lp.lineHasRate && !lp.own.saleRate && (metalDef.saleRatePaise ?? 0) > 0);
-    if (usedGen) fallbackLines++;
-
-    if (!lp.wastage && lp.touchDiff === 0 && !lp.rate) continue;
-    const r = rows.get(l.productId) ?? { ...who, net: 0, fine: 0, amount: 0, retail: 0, usedGeneral: false };
-    r.net += net;
-    r.usedGeneral = r.usedGeneral || usedGen;
-    r.fine += lp.fine;
-    r.amount += lp.amount;
-    r.retail += lp.retail;
-    rows.set(l.productId, r);
-   }
-  }
-
-  // Also allow viewing all products missing defaults when missingScope === 'all'
-  const candidateProducts = missingScope === 'all' ? products : products.filter(p => soldWeight.has(p.id) || missingTags.has(p.id));
-  const missingProducts = candidateProducts
-   .map(p => {
-    const tags: string[] = [], own = pf(p);
-    if (!own.saleRate) tags.push('No sale rate');
-    if (!own.buyRate) tags.push('No purchase rate');
-    if (!imit && !own.saleW) tags.push('No sale wstg');
-    if (!imit && !own.buyW) tags.push('No purchase wstg');
-    const coveredByGeneral =
-     (!own.saleRate && (metalDef.saleRatePaise ?? 0) > 0) ||
-     (!own.buyRate && (metalDef.purchaseRatePaise ?? 0) > 0) ||
-     (!imit && ((!own.saleW && (metalDef.saleWastageBps ?? 0) > 0) || (!own.buyW && (metalDef.purchaseWastageBps ?? 0) > 0)));
-    const uncounted = uncountedTags.get(p.id) ?? [];
-    return { p, tags, uncounted, coveredByGeneral, soldMg: soldWeight.get(p.id) ?? 0 };
-   })
-   .filter(x => x.tags.length > 0)
-   .sort((a, b) => b.soldMg - a.soldMg || a.p.name.localeCompare(b.p.name));
-
-  return {
-   rows: [...rows.values()].sort((a, b) => b.amount + b.retail - (a.amount + a.retail) || b.fine - a.fine),
-   missingProducts,
-   fallbackLines,
-  };
+ $effect(() => {
+  void metal;
+  void period;
+  void customFrom;
+  void customTo;
+  void activeMeasure;
+  void activeProfitKind;
+  void missingScope;
+  void ai;
+  void store.view;
+  void fetchSummary(false);
  });
 
- let profits = $derived(profitBook.rows);
-
- type WorkProfit = { name: string; steps: number; works: number; earned: number; cost: number; profit: number };
- let workProfits = $derived.by(() => {
-  const rows = new Map<string, WorkProfit>();
-  const by = worksByStep(records);
-  for (const p of products) {
-   for (const step of p.processes ?? []) {
-    if (!step.customerId || step.customerId === selfCustomer) continue;
-    const allWorks = by.get(step.id) ?? [];
-    const now = allWorks.filter(w => (!from || w.date >= from) && (!to || w.date <= to));
-    let earned = 0;
-    let cost = 0;
-    if (allWorks.length) {
-     for (const w of now) {
-      earned += workBilled(company, step, w, allWorks);
-      cost += w.amountPaise;
-     }
-    } else if (step.status === 'done') {
-     const doneDay = (step.completedAt ?? '').slice(0, 10);
-     if ((!from || doneDay >= from) && (!to || doneDay <= to)) {
-      const f = stepFigures(company, step);
-      earned = f.billedPaise;
-      cost = f.costPaise;
-     }
-    }
-    if (!now.length && !earned && !cost) continue;
-    const r = rows.get(step.name) ?? { name: step.name, steps: 0, works: 0, earned: 0, cost: 0, profit: 0 };
-    r.steps++;
-    r.works += now.length;
-    r.earned += earned;
-    r.cost += cost;
-    r.profit += earned - cost;
-    rows.set(step.name, r);
-   }
-  }
-  return [...rows.values()].sort((a, b) => b.profit - a.profit);
- });
+ // ---------- Profit & summary projections from Rust /api/ai/statistics/summary ----------
+ let profits = $derived(summary?.profits ?? []);
+ let missingProducts = $derived(summary?.missingProducts ?? []);
+ let fallbackLines = $derived(summary?.fallbackLines ?? 0);
+ let workProfits = $derived(summary?.workProfits ?? []);
 
  const sum = <T,>(list: T[], key: (x: T) => number) => list.reduce((t, x) => t + key(x), 0);
  let profitTiles = $derived([
@@ -403,41 +274,24 @@
   { label: 'Amount profit', value: money(sum(profits, x => x.amount)), sub: 'Sales bills: sale rate − purchase rate' },
   { label: 'Retail profit', value: money(sum(profits, x => x.retail)), sub: imit ? 'Retail bills: making less purchase rate' : 'Retail bills: touch, wastage and making margins' },
   { label: 'Works profit', value: money(sum(workProfits, x => x.profit)), sub: `${sum(workProfits, x => x.works)} work${sum(workProfits, x => x.works) === 1 ? '' : 's'} on processes` },
-  { label: 'In rupees, all', value: money(sum(profits, x => x.amount + x.retail) + sum(workProfits, x => x.profit)), sub: profitBook.fallbackLines ? `Includes ${profitBook.fallbackLines} line${profitBook.fallbackLines === 1 ? '' : 's'} via General defaults` : periodLabel },
+  { label: 'In rupees, all', value: money(sum(profits, x => x.amount + x.retail) + sum(workProfits, x => x.profit)), sub: fallbackLines ? `Includes ${fallbackLines} line${fallbackLines === 1 ? '' : 's'} via General defaults` : periodLabel },
  ]);
 
  // ---------- Charts: Monthly Sales + Monthly Profit + Forecast ----------
- const months = Array.from({ length: 16 }, (_, i) => addMonths(thisMonth, i - 12));
- function trend(ys: number[]) {
-  const n = ys.length;
-  const mx = (n - 1) / 2;
-  const my = ys.reduce((a, b) => a + b, 0) / n;
-  let num = 0;
-  let den = 0;
-  ys.forEach((y, x) => {
-   num += (x - mx) * (y - my);
-   den += (x - mx) ** 2;
-  });
-  const b = den ? num / den : 0;
-  return (x: number) => my + b * (x - mx);
- }
-
  let monthly = $derived.by(() => {
-  const sums = new Map<string, number>();
-  for (const x of bills) {
-   const k = x.date.slice(0, 7);
-   sums.set(k, (sums.get(k) ?? 0) + valueOf(x, activeMeasure));
-  }
   const aiSalesMonths = new Map((ai?.forecast?.[activeMeasure]?.months ?? []).map(m => [m.month, m]));
-  const full = months.slice(0, 12).map(m => sums.get(m) ?? 0);
-  const start = full.findIndex(v => v !== 0);
-  const fit = start >= 0 && 12 - start >= 3 ? trend(full.slice(start)) : null;
-  return months.map((month, i) => {
-   const am = aiSalesMonths.get(month);
+  return (summary?.monthlySales ?? []).map(m => {
+   const am = aiSalesMonths.get(m.month);
    return {
-    month,
-    actual: month <= thisMonth ? sums.get(month) ?? 0 : undefined,
-    forecast: !allModels ? undefined : am?.forecast !== undefined ? Math.round(am.forecast) : fit && i >= 12 ? Math.max(0, Math.round(fit(i - start))) : undefined,
+    month: m.month,
+    actual: m.actual,
+    forecast: !allModels
+     ? undefined
+     : am?.forecast !== undefined
+      ? Math.round(am.forecast)
+      : m.trendForecast !== undefined
+       ? Math.max(0, Math.round(m.trendForecast))
+       : undefined,
    };
   });
  });
@@ -446,7 +300,7 @@
   const p = 10 ** Math.floor(Math.log10(Math.max(1, v)));
   return [1, 2, 2.5, 5, 10].map(k => k * p).find(k => k >= v) ?? v;
  };
- let next = $derived(monthly[13]);
+ let next = $derived(monthly[13] ?? { month: thisMonth, actual: undefined, forecast: undefined });
  let topSalesChart = $derived(nice(Math.max(1, ...monthly.map(m => Math.max(m.actual ?? 0, m.forecast ?? 0)))));
  const show = (v: number) => (activeMeasure === 'amount' ? money(v) : grams(v));
  const axis = (v: number) =>
@@ -461,105 +315,31 @@
  const monthName = (ym: string, year = false) =>
   new Intl.DateTimeFormat('en-IN', { month: 'short', ...(year ? { year: 'numeric' } : {}), timeZone: 'UTC' }).format(new Date(ym + '-01T00:00:00Z'));
 
- // Monthly profit (actual from books + AI predicted profit from profitForecast, in amount or fine)
+ // Monthly profit (actual from Rust statistics summary + AI predicted profit from profitForecast, in amount or fine)
  let monthlyProfit = $derived.by(() => {
-  const pAmt = new Map<string, number>();
-  const pFine = new Map<string, number>();
-  for (const x of bills) {
-   const k = x.date.slice(0, 7);
-   const retail = x.kind === 'retail' || x.type === 'retail';
-   const signX = s(x);
-   for (const l of x.lines) {
-    if (!l.productId) continue;
-    const p = byId.get(l.productId);
-    if (!p) continue;
-    const lp = lineProfit(p, l, retail, signX);
-    pAmt.set(k, (pAmt.get(k) ?? 0) + lp.amount + lp.retail);
-    if (lp.fine) pFine.set(k, (pFine.get(k) ?? 0) + lp.fine);
-   }
-  }
-  const by = worksByStep(records);
-  for (const p of products) {
-   for (const step of p.processes ?? []) {
-    if (!step.customerId || step.customerId === selfCustomer) continue;
-    const allW = by.get(step.id) ?? [];
-    if (allW.length) {
-     for (const w of allW) {
-      const k = w.date.slice(0, 7);
-      pAmt.set(k, (pAmt.get(k) ?? 0) + workBilled(company, step, w, allW) - w.amountPaise);
-     }
-    } else if (step.status === 'done' && step.completedAt) {
-     const k = step.completedAt.slice(0, 7);
-     const f = stepFigures(company, step);
-     pAmt.set(k, (pAmt.get(k) ?? 0) + f.profitPaise);
-    }
-   }
-  }
-  const actualMap = activeProfitKind === 'fine' ? pFine : pAmt;
   const aiSeries = activeProfitKind === 'fine' ? ai?.profitForecast?.fine : ai?.profitForecast?.amount;
   const aiMonths = new Map((aiSeries?.months ?? []).map(m => [m.month, m]));
-  return months.map(m => {
-   const am = aiMonths.get(m);
+  return (summary?.monthlyProfit ?? []).map(m => {
+   const am = aiMonths.get(m.month);
    return {
-    month: m,
-    actual: m <= thisMonth ? actualMap.get(m) ?? 0 : undefined,
+    month: m.month,
+    actual: m.actual,
     forecast: allModels && am?.forecast !== undefined ? Math.round(am.forecast) : undefined,
    };
   });
  });
  let topProfitChart = $derived(nice(Math.max(1, ...monthlyProfit.map(m => Math.max(0, m.actual ?? 0, m.forecast ?? 0)))));
- let nextProfitMonth = $derived(monthlyProfit[13]);
+ let nextProfitMonth = $derived(monthlyProfit[13] ?? { month: thisMonth, actual: undefined, forecast: undefined });
 
- // ---------- Rankings & Stock health ----------
- function ranked(parts: (x: ERPRecord) => { who: Who; weight: number; fine: number; amount: number }[]) {
-  const rows = new Map<string, Row>();
-  for (const x of inPeriod) {
-   for (const { who, weight, fine, amount } of parts(x)) {
-    const r = rows.get(who.id) ?? { ...who, weight: 0, fine: 0, amount: 0, docs: new Set<string>() };
-    r.weight += s(x) * weight;
-    r.fine += s(x) * fine;
-    r.amount += s(x) * amount;
-    r.docs.add(x.id);
-    rows.set(who.id, r);
-   }
-  }
-  return [...rows.values()].sort((a, b) => b[activeMeasure] - a[activeMeasure]);
- }
- const customerOf = (x: ERPRecord): Who => {
-  const c = byId.get(x.customerId);
-  return { id: x.customerId, name: c?.name || x.customerName, sub: [c?.code, c?.phones[0]].filter(Boolean).join(' · '), href: `/customers/${x.customerId}` };
- };
- let topProducts = $derived(ranked(x => x.lines.filter(l => l.productId).map(l => ({ who: productOf(l.productId, l.description), weight: l.netWeightMg, fine: lineFine(l), amount: l.amountPaise }))));
- let topCustomers = $derived(ranked(x => (x.customerId ? [{ who: customerOf(x), weight: weightOf(x), fine: docFine(x), amount: x.amountPaise }] : [])));
- let byGroup = $derived.by(() => {
-  const sums = new Map<string, number>();
-  for (const x of inPeriod) {
-   for (const l of x.lines) {
-    const g = byId.get(l.productId)?.group || 'No group';
-    const val = activeMeasure === 'amount' ? l.amountPaise : activeMeasure === 'fine' ? lineFine(l) : l.netWeightMg;
-    sums.set(g, (sums.get(g) ?? 0) + s(x) * val);
-   }
-  }
-  return [...sums].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
- });
-
- let pace = $derived.by(() => {
-  const since = shiftDays(day, -89);
-  const out = new Map<string, number>();
-  for (const x of bills) {
-   if (x.date >= since) for (const l of x.lines) out.set(l.productId, (out.get(l.productId) ?? 0) + s(x) * l.netWeightMg);
-  }
-  return products.map(p => {
-   const perDay = Math.max(0, out.get(p.id) ?? 0) / 90;
-   const stock = stockTotal(p);
-   return { p, perDay, stock, days: perDay ? stock / perDay : Infinity, need: Math.max(0, Math.round(perDay * 30 - stock)) };
-  });
- });
- let runningOut = $derived(pace.filter(x => x.perDay > 0).sort((a, b) => a.days - b.days));
- let slow = $derived(pace.filter(x => x.stock > 0 && !x.perDay).sort((a, b) => b.stock - a.stock));
- const lasts = (days: number, stock: number) => (stock <= 0 ? 'Out of stock' : days < 1 ? 'Under a day' : `${Math.floor(days)} day${Math.floor(days) === 1 ? '' : 's'}`);
- let low = $derived(lowList(company, records, metal));
- let lowRacks = $derived(records.filter(r => isLowRack(r, settings)).sort((a, b) => a.weightMg - b.weightMg));
+ // ---------- Rankings & Stock health (from Rust statistics summary) ----------
+ let topProducts = $derived(summary?.topProducts ?? []);
+ let topCustomers = $derived(summary?.topCustomers ?? []);
+ let byGroup = $derived(summary?.byGroup ?? []);
+ let runningOut = $derived(summary?.runningOut ?? []);
+ let slow = $derived(summary?.slow ?? []);
+ const lasts = (days: number | null, stock: number) => (stock <= 0 ? 'Out of stock' : days === null || !Number.isFinite(days) ? '—' : days < 1 ? 'Under a day' : `${Math.floor(days)} day${Math.floor(days) === 1 ? '' : 's'}`);
+ let low = $derived(summary?.lowStock ?? []);
+ let lowRacks = $derived(summary?.lowRacks ?? []);
  async function lowPDF() {
   try {
    const { exportLowStockPDF } = await import('$lib/pdf');
@@ -596,8 +376,8 @@
  const monthPartNames = ['1st – 10th', '11th – 20th', '21st – end'];
 
  function toggleSelectAllMissing() {
-  if (selectedIds.length === profitBook.missingProducts.length) selectedIds = [];
-  else selectedIds = profitBook.missingProducts.map(x => x.p.id);
+  if (selectedIds.length === missingProducts.length) selectedIds = [];
+  else selectedIds = missingProducts.map(x => x.id);
  }
 </script>
 
@@ -628,7 +408,7 @@
     </span>
     <span class="text-right">
      <span class="block font-medium tabular-nums">{show(r[activeMeasure])}</span>
-     <span class="label block tabular-nums">{activeMeasure === 'amount' ? grams(r.weight) : money(r.amount)} · {r.docs.size} bill{r.docs.size === 1 ? '' : 's'}</span>
+     <span class="label block tabular-nums">{activeMeasure === 'amount' ? grams(r.weight) : money(r.amount)} · {r.billCount} bill{r.billCount === 1 ? '' : 's'}</span>
     </span>
    </li>
   {:else}
@@ -701,12 +481,12 @@
   </div>
 
   <!-- Missing wastage / rate products panel with inline product-wise editor -->
-  {#if profitBook.missingProducts.length || missingScope === 'all'}
+  {#if missingProducts.length || missingScope === 'all'}
    <div class="border-b bg-amber-50/40">
     <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5">
      <div class="flex items-center gap-2 text-sm font-medium text-amber-950">
       <AlertTriangle class="size-4 shrink-0 text-amber-700" />
-      <span>{profitBook.missingProducts.length} product{profitBook.missingProducts.length === 1 ? '' : 's'} missing own {imit ? 'rate' : 'wastage or rate'}</span>
+      <span>{missingProducts.length} product{missingProducts.length === 1 ? '' : 's'} missing own {imit ? 'rate' : 'wastage or rate'}</span>
      </div>
      <span class="label w-full">Rates and wastages set here count profit only: the products, and what bills fill in, stay as they are.</span>
      <div class="flex flex-wrap items-center gap-2">
@@ -714,7 +494,7 @@
      </div>
     </div>
 
-    {#if profitBook.missingProducts.length}
+    {#if missingProducts.length}
      {#if canEditProducts}
       <div class="flex flex-wrap items-end gap-2 border-b bg-white/70 px-4 py-2.5">
        <span class="label mr-1 font-medium text-foreground">Bulk set ({selectedIds.length} selected):</span>
@@ -731,7 +511,7 @@
       <Table.Root class="data-table w-full">
        <thead>
         <tr>
-         {#if canEditProducts}<th class="pl-4"><Checkbox aria-label="Select all missing products" checked={selectedIds.length > 0 && selectedIds.length === profitBook.missingProducts.length} onCheckedChange={toggleSelectAllMissing} /></th>{/if}
+         {#if canEditProducts}<th class="pl-4"><Checkbox aria-label="Select all missing products" checked={selectedIds.length > 0 && selectedIds.length === missingProducts.length} onCheckedChange={toggleSelectAllMissing} /></th>{/if}
          <th class={canEditProducts ? '' : 'pl-4'}>Product</th>
          <th>Missing</th>
          <th class="num">Sale ₹/g</th>
@@ -741,15 +521,15 @@
         </tr>
        </thead>
        <tbody>
-        {#each cap('missing', profitBook.missingProducts) as item (item.p.id)}
-         {@const d = draftFor(item.p)}
+        {#each cap('missing', missingProducts) as item (item.id)}
+         {@const d = draftFor(item)}
          <tr>
           {#if canEditProducts}
-           <td class="pl-4"><Checkbox aria-label={`Select ${item.p.name}`} checked={selectedIds.includes(item.p.id)} onCheckedChange={v => (selectedIds = v ? [...selectedIds, item.p.id] : selectedIds.filter(id => id !== item.p.id))} /></td>
+           <td class="pl-4"><Checkbox aria-label={`Select ${item.name}`} checked={selectedIds.includes(item.id)} onCheckedChange={v => (selectedIds = v ? [...selectedIds, item.id] : selectedIds.filter(id => id !== item.id))} /></td>
           {/if}
           <td class={canEditProducts ? '' : 'pl-4'}>
-           <a href={`/products/${item.p.id}/edit`} class="font-medium hover:underline">{item.p.name}</a>
-           <div class="label">{item.p.code}{item.soldMg ? ` · Sold ${grams(item.soldMg)}` : ''}</div>
+           <a href={`/products/${item.id}/edit`} class="font-medium hover:underline">{item.name}</a>
+           <div class="label">{item.sub}{item.soldMg ? ` · Sold ${grams(item.soldMg)}` : ''}</div>
           </td>
           <td>
            <div class="flex flex-wrap gap-1">
@@ -759,15 +539,15 @@
             {#if item.uncounted.length}Not counted: {item.uncounted.join(', ')}{:else if item.coveredByGeneral}Using General defaults{/if}
            </div>
           </td>
-          <td class="num"><Input class="ml-auto h-8 w-24 text-right" type="number" min="0" step="0.01" disabled={!canEditProducts} value={d.saleRate ?? ''} placeholder={metalDef.saleRatePaise ? String(metalDef.saleRatePaise / 100) : '0'} oninput={e => patchDraft(item.p, { saleRate: e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value) })} /></td>
-          <td class="num"><Input class="ml-auto h-8 w-24 text-right" type="number" min="0" step="0.01" disabled={!canEditProducts} value={d.buyRate ?? ''} placeholder={metalDef.purchaseRatePaise ? String(metalDef.purchaseRatePaise / 100) : '0'} oninput={e => patchDraft(item.p, { buyRate: e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value) })} /></td>
+          <td class="num"><Input class="ml-auto h-8 w-24 text-right" type="number" min="0" step="0.01" disabled={!canEditProducts} value={d.saleRate ?? ''} placeholder={metalDef.saleRatePaise ? String(metalDef.saleRatePaise / 100) : '0'} oninput={e => patchDraft(item, { saleRate: e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value) })} /></td>
+          <td class="num"><Input class="ml-auto h-8 w-24 text-right" type="number" min="0" step="0.01" disabled={!canEditProducts} value={d.buyRate ?? ''} placeholder={metalDef.purchaseRatePaise ? String(metalDef.purchaseRatePaise / 100) : '0'} oninput={e => patchDraft(item, { buyRate: e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value) })} /></td>
           {#if !imit}
-           <td class="num"><Input class="ml-auto h-8 w-20 text-right" type="number" min="0" max="100" step="0.01" disabled={!canEditProducts} value={d.saleWstg ?? ''} placeholder={metalDef.saleWastageBps ? String(metalDef.saleWastageBps / 100) : '0'} oninput={e => patchDraft(item.p, { saleWstg: e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value) })} /></td>
-           <td class="num"><Input class="ml-auto h-8 w-20 text-right" type="number" min="0" max="100" step="0.01" disabled={!canEditProducts} value={d.buyWstg ?? ''} placeholder={metalDef.purchaseWastageBps ? String(metalDef.purchaseWastageBps / 100) : '0'} oninput={e => patchDraft(item.p, { buyWstg: e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value) })} /></td>
+           <td class="num"><Input class="ml-auto h-8 w-20 text-right" type="number" min="0" max="100" step="0.01" disabled={!canEditProducts} value={d.saleWstg ?? ''} placeholder={metalDef.saleWastageBps ? String(metalDef.saleWastageBps / 100) : '0'} oninput={e => patchDraft(item, { saleWstg: e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value) })} /></td>
+           <td class="num"><Input class="ml-auto h-8 w-20 text-right" type="number" min="0" max="100" step="0.01" disabled={!canEditProducts} value={d.buyWstg ?? ''} placeholder={metalDef.purchaseWastageBps ? String(metalDef.purchaseWastageBps / 100) : '0'} oninput={e => patchDraft(item, { buyWstg: e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value) })} /></td>
           {/if}
           <td class="pr-4 text-right">
            {#if canEditProducts}
-            <Button size="sm" variant="outline" disabled={savingProd[item.p.id]} onclick={() => saveProductDefaults(item.p)}>{savingProd[item.p.id] ? '…' : 'Save'}</Button>
+            <Button size="sm" variant="outline" disabled={savingProd[item.id]} onclick={() => saveProductDefaults(item)}>{savingProd[item.id] ? '…' : 'Save'}</Button>
            {:else}
             <span class="label">Read only</span>
            {/if}
@@ -777,7 +557,7 @@
        </tbody>
       </Table.Root>
      </div>
-     {@render more('missing', profitBook.missingProducts.length)}
+     {@render more('missing', missingProducts.length)}
     {:else}
      <p class="label bg-white px-4 py-3">All products in {metal} have their own rates{imit ? '' : ' and wastages'} set.</p>
     {/if}
@@ -1070,12 +850,12 @@
     <Table.Root class="data-table w-full">
      <thead><tr><th class="pl-4">Product</th><th class="num">Sells a day</th><th class="num">Stock</th><th class="num">Lasts</th><th class="num pr-4">To order</th></tr></thead>
      <tbody>
-      {#each cap('running', runningOut) as x (x.p.id)}
+      {#each cap('running', runningOut) as x (x.id)}
        <tr>
-        <td class="pl-4"><a href={`/products/${x.p.id}`} class="font-medium hover:underline">{x.p.name}</a><div class="label">{x.p.code}</div></td>
+        <td class="pl-4"><a href={x.href} class="font-medium hover:underline">{x.name}</a><div class="label">{x.sub}</div></td>
         <td class="num">{grams(Math.round(x.perDay))}</td>
         <td class="num">{grams(x.stock)}</td>
-        <td class={['num', x.days < 15 && 'font-semibold']}>{lasts(x.days, x.stock)}</td>
+        <td class={['num', (x.days ?? Infinity) < 15 && 'font-semibold']}>{lasts(x.days, x.stock)}</td>
         <td class="num pr-4">{x.need ? grams(x.need) : '—'}</td>
        </tr>
       {:else}
@@ -1089,8 +869,8 @@
   <section class="min-w-0 rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(PackageX, 'Not selling', 'In stock, but no sales in the last 90 days. Heaviest first.')}</div>
    <ul>
-    {#each cap('slow', slow) as x (x.p.id)}
-     <li class="border-b last:border-0"><a href={`/products/${x.p.id}`} class="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{x.p.name}</span><span class="label">{x.p.code}{x.p.group ? ` · ${x.p.group}` : ''}</span></span><span class="num text-xs">{grams(x.stock)}</span></a></li>
+    {#each cap('slow', slow) as x (x.id)}
+     <li class="border-b last:border-0"><a href={x.href} class="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{x.name}</span><span class="label">{x.sub}</span></span><span class="num text-xs">{grams(x.stock)}</span></a></li>
     {:else}
      <li class="label px-4 py-3">Every product in stock sold in the last 90 days.</li>
     {/each}
@@ -1116,7 +896,7 @@
    <div class="border-b px-4 py-3">{@render head(Warehouse, 'Low racks', 'Racks at or below their low weight. Lightest first.')}</div>
    <ul>
     {#each cap('racks', lowRacks) as r (r.id)}
-     <li class="border-b last:border-0"><a href={`/racks/${r.id}?fill=1`} class="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{r.name}</span><span class="label">{r.code}{r.group ? ` · ${r.group}` : ''}</span></span><span class="num text-xs">{grams(r.weightMg)} of {grams(rackLimit(r, settings))}</span></a></li>
+     <li class="border-b last:border-0"><a href={`/racks/${r.id}?fill=1`} class="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{r.name}</span><span class="label">{r.code}</span></span><span class="num text-xs">{grams(r.weightMg)} of {grams(r.limitMg)}</span></a></li>
     {:else}
      <li class="label px-4 py-3">{settings.rackLowMg || records.some(r => r.kind === 'racks' && r.minStockMg) ? 'No rack is low.' : 'Set a low rack weight in Settings, Racks.'}</li>
     {/each}
@@ -1126,10 +906,10 @@
   <section class="min-w-0 rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(TrendingUp, 'Sales by product group', `In ${periodLabel} by ${activeMeasure}${activeMeasure === 'amount' ? ', before tax' : ''}.`)}</div>
    {#if byGroup.length}
-    {@const max = byGroup[0][1]}
+    {@const max = byGroup[0].value}
     <ul class="grid gap-3 p-4">
-     {#each cap('groups', byGroup) as [g, v] (g)}
-      <li class="grid gap-1"><div class="flex justify-between gap-3"><span class="truncate">{g}</span><span class="tabular-nums">{show(v)}</span></div><span class="block h-1.5 overflow-hidden rounded-full bg-muted"><span class="block h-full rounded-full bg-black" style:width={`${(v / max) * 100}%`}></span></span></li>
+     {#each cap('groups', byGroup) as r (r.name)}
+      <li class="grid gap-1"><div class="flex justify-between gap-3"><span class="truncate">{r.name}</span><span class="tabular-nums">{show(r.value)}</span></div><span class="block h-1.5 overflow-hidden rounded-full bg-muted"><span class="block h-full rounded-full bg-black" style:width={`${(r.value / max) * 100}%`}></span></span></li>
      {/each}
     </ul>
     {@render more('groups', byGroup.length)}

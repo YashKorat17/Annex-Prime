@@ -9,3 +9,4 @@ backend/*.exe
 .env.*
 **/*.log
 uploads
+stats/target

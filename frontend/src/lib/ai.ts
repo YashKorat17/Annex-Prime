@@ -164,6 +164,149 @@ export interface TemplateDue { templateId: string; start: number; learned: numbe
 export interface WorkDueReport { today: string; works: WorkDue[]; templates: TemplateDue[] }
 export const loadWorkDue = async () => (await api<Reply<WorkDueReport>>('/ai/works')).data;
 
+export interface SummaryTiles {
+  salesPaise: number;
+  soldBills: number;
+  weightMg: number;
+  piecesSold: number;
+  fineMg: number;
+  avgBillPaise: number;
+  buyersCount: number;
+}
+
+export interface ProfitSummaryRow {
+  id: string;
+  name: string;
+  sub: string;
+  href: string;
+  net: number;
+  fine: number;
+  amount: number;
+  retail: number;
+  usedGeneral: boolean;
+}
+
+export interface MissingProductRow {
+  id: string;
+  name: string;
+  sub: string;
+  href: string;
+  tags: string[];
+  uncounted: string[];
+  coveredByGeneral: boolean;
+  soldMg: number;
+  saleRatePaise: number;
+  purchaseRatePaise: number;
+  saleWastageBps: number;
+  purchaseWastageBps: number;
+}
+
+export interface WorkProfitRow {
+  name: string;
+  steps: number;
+  works: number;
+  earned: number;
+  cost: number;
+  profit: number;
+}
+
+export interface SummaryMonthlyPoint {
+  month: string;
+  actual?: number;
+  trendForecast?: number;
+}
+
+export interface SummaryRankingRow {
+  id: string;
+  name: string;
+  sub: string;
+  href: string;
+  weight: number;
+  fine: number;
+  amount: number;
+  billCount: number;
+}
+
+export interface GroupRankRow {
+  name: string;
+  value: number;
+}
+
+export interface PaceSummaryRow {
+  id: string;
+  name: string;
+  sub: string;
+  href: string;
+  perDay: number;
+  stock: number;
+  days: number | null;
+  need: number;
+}
+
+export interface LowSummaryRow {
+  key: string;
+  id: string;
+  name: string;
+  label: string;
+  href: string;
+  held: number;
+  min: number;
+  priority: string;
+}
+
+export interface LowRackRow {
+  id: string;
+  name: string;
+  code: string;
+  href: string;
+  weightMg: number;
+  limitMg: number;
+}
+
+export interface StatisticsSummaryReport {
+  metal: Metal;
+  imitation: boolean;
+  today: string;
+  from: string;
+  to: string;
+  tiles: SummaryTiles;
+  profits: ProfitSummaryRow[];
+  fallbackLines: number;
+  missingProducts: MissingProductRow[];
+  workProfits: WorkProfitRow[];
+  monthlySales: SummaryMonthlyPoint[];
+  monthlyProfit: SummaryMonthlyPoint[];
+  topProducts: SummaryRankingRow[];
+  topCustomers: SummaryRankingRow[];
+  byGroup: GroupRankRow[];
+  runningOut: PaceSummaryRow[];
+  slow: PaceSummaryRow[];
+  lowStock: LowSummaryRow[];
+  lowRacks: LowRackRow[];
+}
+
+export interface SummaryQueryParams {
+  metal: Metal;
+  period: string;
+  from?: string;
+  to?: string;
+  measure?: string;
+  profitKind?: string;
+  missingScope?: string;
+  fresh?: boolean;
+}
+
+export const loadStatisticsSummary = async (params: SummaryQueryParams): Promise<StatisticsSummaryReport> => {
+  const qs = new URLSearchParams({ metal: params.metal, period: params.period });
+  if (params.from) qs.set('from', params.from);
+  if (params.to) qs.set('to', params.to);
+  if (params.measure) qs.set('measure', params.measure);
+  if (params.profitKind) qs.set('profitKind', params.profitKind);
+  if (params.missingScope) qs.set('missingScope', params.missingScope);
+  if (params.fresh) qs.set('fresh', '1');
+  return (await api<Reply<StatisticsSummaryReport>>(`/ai/statistics/summary?${qs.toString()}`)).data;
+};
+
 // The analytics engine (backend intel.go, intelmodels.go, package quant): every model of the business's list, matched to the
 // data it fits. Each runs once the books hold what it needs (its gate), waits with how far along they are, or says why it never
 // applies. Reports are worked out live and kept in Redis until the books change; a changed book is worked out again in the

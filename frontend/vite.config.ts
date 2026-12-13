@@ -5,8 +5,13 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 
 // scripts/Start.ps1 sets these so phones get HTTPS, which browsers require before allowing the camera.
-// ANNEX_API points the /api proxy at another API address, e.g. a second copy on 8081.
-const { ANNEX_TLS_CERT: cert, ANNEX_TLS_KEY: key, ANNEX_API: apiTarget = 'http://127.0.0.1:8080' } = process.env
+// ANNEX_API points the /api proxy at another API address; STATS_API points GET /api/ai* at the Rust stats service.
+const {
+  ANNEX_TLS_CERT: cert,
+  ANNEX_TLS_KEY: key,
+  ANNEX_API: apiTarget = 'http://127.0.0.1:8080',
+  STATS_API: statsTarget = 'http://127.0.0.1:8081',
+} = process.env
 // The app's version: the VERSION file at the project's root, which the API reads too.
 const version = readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim()
 
@@ -39,5 +44,17 @@ export default defineConfig({
   // Libraries change less often than the app: their own chunk stays cached across app updates.
   // pluginTimings only reports that Svelte compiling takes time, on every build.
   build: { rolldownOptions: { input: { main: fileURLToPath(new URL('./index.html', import.meta.url)), master: fileURLToPath(new URL('./master.html', import.meta.url)) }, checks: { pluginTimings: false }, output: { codeSplitting: { groups: [{ name: 'vendor', test: /node_modules[\\/](svelte|bits-ui|@floating-ui|svelte-sonner|tailwind-variants|mode-watcher|runed|svelte-toolbelt|clsx|tailwind-merge)/ }] } } } },
-  server: { host: '127.0.0.1', strictPort: true, https: cert && key ? { cert: readFileSync(cert), key: readFileSync(key) } : undefined, proxy: { '/api': { target: apiTarget, changeOrigin: false } } },
+  server: {
+    host: '127.0.0.1',
+    strictPort: true,
+    https: cert && key ? { cert: readFileSync(cert), key: readFileSync(key) } : undefined,
+    proxy: {
+      '/api/ai/statistics': { target: statsTarget, changeOrigin: false },
+      '/api/ai/forecast': { target: statsTarget, changeOrigin: false },
+      '/api/ai/models': { target: statsTarget, changeOrigin: false },
+      '/api/ai/works': { target: statsTarget, changeOrigin: false },
+      '^/api/ai(?:\\?.*)?$': { target: statsTarget, changeOrigin: false },
+      '/api': { target: apiTarget, changeOrigin: false },
+    },
+  },
 })

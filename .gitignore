@@ -16,3 +16,4 @@ backend/cmd/server/tmp/
 *.exe
 graphify-out/
 session_memory.json
+stats/target/

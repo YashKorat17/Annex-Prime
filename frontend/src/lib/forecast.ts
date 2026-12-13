@@ -1,6 +1,6 @@
 import { api, type Reply } from './api';
 import type { Metal } from './types';
-// Predictions (backend forecast.go, GET /api/ai/forecast): sales and the MCX price predicted for tomorrow, 15 days, next month and
+// Predictions (Rust stats service forecast.rs, GET /api/ai/forecast): sales and the MCX price predicted for tomorrow, 15 days, next month and
 // 30 days, each horizon a blend of models weighted by their own errors, with the price's relations to sales and the record of
 // predictions saved before. Amounts paise, weights mg, MCX prices paise a kilogram.
 

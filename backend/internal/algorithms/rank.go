@@ -1,6 +1,7 @@
 package algorithms
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"time"
@@ -62,7 +63,7 @@ func WatchWeight(seconds, length float64) float64 {
 	if length <= 0 || seconds <= 0 {
 		return WeightView
 	}
-	return WeightView + WeightWhole*Clamp(seconds/length, 0, 1)
+	return WeightView + WeightWhole*clampFloat(seconds/length, 0, 1)
 }
 
 // The share watched whole every reel starts from, and how many views that prior counts as.
@@ -205,7 +206,7 @@ type Ranked struct {
 // is waiting: the next best of another business goes first (a greedy re-rank, as maximal marginal relevance does).
 func Diversify(in []Ranked, run int) []Ranked {
 	rest := slices.Clone(in)
-	slices.SortStableFunc(rest, func(x, y Ranked) int { return CmpFloat(y.Score, x.Score) })
+	slices.SortStableFunc(rest, func(x, y Ranked) int { return cmpFloat(y.Score, x.Score) })
 	out := make([]Ranked, 0, len(rest))
 	streak, last := 0, ""
 	for len(rest) > 0 {
@@ -241,4 +242,24 @@ func StoryParts(length, part float64, most int) [][2]float64 {
 		out = append(out, [2]float64{from, math.Min(from+part, length)})
 	}
 	return out
+}
+
+func clampFloat(v, lo, hi float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return (lo + hi) / 2
+	}
+	return min(max(v, lo), hi)
+}
+
+func cmpFloat(a, b float64) int {
+	if math.IsNaN(a) {
+		if math.IsNaN(b) {
+			return 0
+		}
+		return 1
+	}
+	if math.IsNaN(b) {
+		return -1
+	}
+	return cmp.Compare(a, b)
 }

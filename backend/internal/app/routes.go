@@ -290,7 +290,8 @@ func (a *App) toolRoutes(api *gin.RouterGroup) {
 	ai.GET("", a.aiInsights)
 	ai.GET("/reorder", a.aiReorder)
 	ai.GET("/statistics", a.aiStatistics)
-	// The analytics engine (intel.go): every model, gated by the data it needs, cached in Redis until the books change.
+	ai.GET("/statistics/summary", a.aiStatisticsSummary)
+	// The analytics engine (stats/): every model, gated by the data it needs, cached in Redis until the books change.
 	ai.GET("/models", a.aiModels)
 	ai.POST("/reorder", a.rateLimit("ai-send", 20, 10*time.Minute), a.aiSendReorder)
 	// Unfinished works' expected days, learned from the company's finished works (workdue.go).

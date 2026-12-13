@@ -12,7 +12,7 @@ import (
 )
 
 type Config struct {
-	Addr, Database, StatsDatabase, RedisAddr, RedisPassword, QdrantURL, QdrantKey string
+	Addr, Database, StatsDatabase, StatsAPIURL, RedisAddr, RedisPassword, QdrantURL, QdrantKey string
 	// ScyllaHosts, ScyllaPort, ScyllaUser, ScyllaPassword, ScyllaRF configure the ScyllaDB cluster.
 	ScyllaHosts                []string
 	ScyllaPort, ScyllaRF       int
@@ -94,7 +94,7 @@ func LoadConfig() (Config, error) {
 			return Config{}, err
 		}
 	}
-	c := Config{Addr: env("API_ADDR", "127.0.0.1:8080"), Database: env("SCYLLA_KEYSPACE", "annexprime"), StatsDatabase: env("SCYLLA_STATS_KEYSPACE", "statistics"), MartDatabase: env("SCYLLA_MART_KEYSPACE", "annexmart"), FilesDatabase: env("SCYLLA_FILES_KEYSPACE", "annexfiles"),
+	c := Config{Addr: env("API_ADDR", "127.0.0.1:8080"), Database: env("SCYLLA_KEYSPACE", "annexprime"), StatsDatabase: env("SCYLLA_STATS_KEYSPACE", "statistics"), StatsAPIURL: strings.TrimRight(env("STATS_API_URL", "http://127.0.0.1:8081"), "/"), MartDatabase: env("SCYLLA_MART_KEYSPACE", "annexmart"), FilesDatabase: env("SCYLLA_FILES_KEYSPACE", "annexfiles"),
 		ScyllaHosts: cleanList(strings.Split(env("SCYLLA_HOSTS", "127.0.0.1"), ",")), ScyllaPort: envInt("SCYLLA_PORT", 9042), ScyllaUser: os.Getenv("SCYLLA_USER"), ScyllaPassword: os.Getenv("SCYLLA_PASSWORD"), ScyllaRF: envInt("SCYLLA_RF", 1),
 		RedisAddr: env("REDIS_ADDR", "127.0.0.1:6379"), RedisPassword: os.Getenv("REDIS_PASSWORD"), QdrantURL: strings.TrimRight(env("QDRANT_URL", "http://127.0.0.1:6333"), "/"), QdrantKey: os.Getenv("QDRANT_API_KEY"), SecureCookies: os.Getenv("COOKIE_SECURE") == "true",
 		SMTPHost: os.Getenv("SMTP_HOST"), SMTPPort: env("SMTP_PORT", "587"), SMTPUser: os.Getenv("SMTP_USER"), SMTPPassword: env("SMTP_PASSWORD", os.Getenv("SMTP_PASS")), SMTPFrom: env("SMTP_FROM", os.Getenv("SMTP_USER")),
