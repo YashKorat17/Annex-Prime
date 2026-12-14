@@ -341,7 +341,7 @@ pub async fn list_tickets(
     Query(q): Query<LimitQuery>,
 ) -> Response {
     let actor = match auth_care(&state, &Method::GET, &headers, true).await { Ok(a) => a, Err(r) => return r };
-    let limit = q.limit.unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT);
+    let limit = q.limit.unwrap_or(15);
     if !(1..=500).contains(&limit) {
         return fail_resp(400, "Limit must be 1–500");
     }
@@ -535,9 +535,9 @@ pub async fn list_problems(
         Err(r) => return r,
     };
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
-    let limit = q.limit.unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT);
-    if !(1..=500).contains(&limit) {
-        return fail_resp(400, "Limit must be 1–500");
+    let limit = q.limit.unwrap_or(15);
+    if !(1..=200).contains(&limit) {
+        return fail_resp(400, "Limit must be 1–200");
     }
     let docs = if actor.role == "owner" || actor.role == "admin" {
         state.db.query_idx_docs(&state.db.main_ks, "problems", "tid_1_c_at_-1", encode_str_key(&actor.tenant_id), None, None, false, false, Some(limit as i32)).await

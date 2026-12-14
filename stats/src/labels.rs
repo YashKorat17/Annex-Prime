@@ -513,7 +513,7 @@ pub async fn list_product_labels(
         return fail_resp(400, "Choose a product");
     }
     let rid = q.range_id.as_deref().unwrap_or("").trim().to_string();
-    let limit = q.limit.filter(|&n| n > 0 && n <= 5000).unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT) as usize;
+    let limit = q.limit.filter(|&n| n > 0 && n <= 5000).unwrap_or(2000) as usize;
     let tid = &actor.tenant_id;
 
     let (docs_res, prod_res) = if !tag.is_empty() {

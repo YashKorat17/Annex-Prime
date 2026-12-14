@@ -465,14 +465,14 @@ pub struct Record {
     pub is_delete: bool,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default)]
 pub struct McxDayBar {
     pub day: String,
     pub expiry: String,
     pub close_paise: i64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct McxTickPoint {
     pub expiry: String,
     pub at: DateTime<Utc>,

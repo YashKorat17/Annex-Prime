@@ -923,9 +923,9 @@ pub async fn desktop_records(State(state): State<Arc<AppState>>, headers: Header
         return fail_resp(404, &format!("Layouts do not print {kind}"));
     }
     if let Err(r) = require_read(&actor, &kind) { return r; }
-    let limit = q.limit.unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT);
-    if !(1..=crate::records_ext::MAX_LIST_LIMIT).contains(&limit) { return fail_resp(400, "Limit must be 1–500"); }
-    let rows = state.db.query_idx_docs(&state.db.main_ks, &kind, "live_1", encode_str_key(&actor.tenant_id), None, None, false, false, Some((limit.max(200)) as i32)).await.unwrap_or_default();
+    let limit = q.limit.unwrap_or(20);
+    if !(1..=50).contains(&limit) { return fail_resp(400, "Limit must be 1–50"); }
+    let rows = state.db.query_idx_docs(&state.db.main_ks, &kind, "live_1", encode_str_key(&actor.tenant_id), None, None, false, false, Some(200)).await.unwrap_or_default();
     let ql = q.q.as_deref().unwrap_or("").trim().to_ascii_lowercase();
     let out: Vec<Value> = rows.into_iter().map(|(d, _)| d).filter(|d| !gbool(d, "is_delete")).filter(|d| {
         ql.is_empty() || gstr(d, "name").to_ascii_lowercase().contains(&ql) || gstr(d, "code").to_ascii_lowercase().contains(&ql)

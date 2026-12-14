@@ -5,23 +5,6 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
-  version: '1.67', date: '2026-12-14',
-  changes: [
-   'Fixed customers not showing in lists and dropdowns by returning all customer, product, invoice, retail, payment, order, employee, work, and settlement fields from the Rust backend (including metals, party types, opening/closing balances, credit limits, rates, wastages, marginers, processes, payment parts, and comments).',
-   'Fixed core record writes and settlements to store exact short BSON field names (cs, p_type, phk, op_fg/cl_fg, op_fs/cl_fs, op_ax/cl_ax, stk, amt, igst, dir, cmts), updated settlement listing/undo to use ScyllaDB indexes instead of full-table scans, and aligned customer due alerts.',
-   'Standardized all list APIs to a default limit of 50 records (extendable via ?limit= up to 200–5000 where supported).',
-   'Removed all remaining Go backend source and Go utility scripts so the repository is 100% pure Rust.',
-  ],
- },
- {
-  version: '1.66', date: '2026-12-14',
-  changes: [
-   'Converted the entire AnnexOne backend to a single compressed pure-Rust Axum server (zero Go runtime) serving pre-compressed static assets, authentication, master console, core records, settlements, AES, PhonePe payments, Redis 8.10 RediSearch, MCX rates, images, backups, root console, and background jobs.',
-   'Removed the split Go/Rust container hop so all API requests and unbuffered SSE streams run directly through one streamlined distroless container with lower memory and faster response times.',
-   'Kept AnnexMart disabled with existing data preserved.',
-  ],
- },
- {
   version: '1.65', date: '2026-12-14',
   changes: [
    'Moved Scanner, Orders, Racks & Barcode Labels, Customer Care & Problem Reports, Metal Stocks, Expenses, Settings (account, firms, devices, M-Pins, team, audit, categories), and Desktop & Printing APIs to the Rust Axum service with zero warnings and optimized ScyllaDB queries.',

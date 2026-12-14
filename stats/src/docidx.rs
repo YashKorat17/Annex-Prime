@@ -517,65 +517,6 @@ static IMAGES_IDX: &[IdxSpec] = &[
     s("tid_1_use_1_c_at_-1", &[("tid", false), ("use", false), ("c_at", true)]),
 ];
 
-static WAGES_IDX: &[IdxSpec] = &[
-    su("tid_1_code_1", &[("tid", false), ("code", false)]),
-    s("tid_1_c_at_-1__id_1", &[("tid", false), ("c_at", true), ("_id", false)]),
-    s("tid_1_u_at_1", &[("tid", false), ("u_at", false)]),
-    sp("live_1", &[("tid", false), ("c_at", true), ("_id", false)], Partial::Live),
-    s("tid_1_cus_id_1", &[("tid", false), ("cus_id", false)]),
-    sp("tid_1_stl_id_1", &[("tid", false), ("stl_id", false)], Partial::Filled("stl_id")),
-];
-
-static SETTLEMENTS_IDX: &[IdxSpec] = &[
-    s("tid_1_cus_id_1_c_at_-1", &[("tid", false), ("cus_id", false), ("c_at", true)]),
-];
-
-static PAY_LINKS_IDX: &[IdxSpec] = &[
-    sup("tok_1", &[("tok", false)], Partial::Filled("tok")),
-    s("tid_1_c_at_-1", &[("tid", false), ("c_at", true)]),
-    s("tid_1_ord_1", &[("tid", false), ("ord", false)]),
-    s("ords_1", &[("ords", false)]),
-    s("tid_1_web_id_1", &[("tid", false), ("web_id", false)]),
-];
-
-static PAY_SPLITS_IDX: &[IdxSpec] = &[
-    s("tid_1_at_-1", &[("tid", false), ("at", true)]),
-    s("tid_1_st_1_at_1", &[("tid", false), ("st", false), ("at", false)]),
-    sb("st_1_at_1", &[("st", false), ("at", false)]),
-    sb("at_-1", &[("at", true)]),
-];
-
-static PAY_SETTLEMENTS_IDX: &[IdxSpec] = &[
-    s("tid_1_at_-1", &[("tid", false), ("at", true)]),
-    sb("at_-1", &[("at", true)]),
-];
-
-static PLAN_ORDERS_IDX: &[IdxSpec] = &[
-    s("own_1_c_at_-1", &[("own", false), ("c_at", true)]),
-    sb("st_1_c_at_-1", &[("st", false), ("c_at", true)]),
-];
-
-static PLANS_IDX: &[IdxSpec] = &[
-    sup("dflt_1", &[("dflt", false)], Partial::BoolTrue("dflt")),
-];
-
-static SUBSCRIPTIONS_IDX: &[IdxSpec] = &[
-    sb("plan_1_to_1", &[("plan", false), ("to", false)]),
-    sb("to_1", &[("to", false)]),
-];
-
-static BACKUPS_IDX: &[IdxSpec] = &[
-    s("tid_1_c_at_-1", &[("tid", false), ("c_at", true)]),
-    s("tid_1_auto_1_c_at_-1", &[("tid", false), ("auto", false), ("c_at", true)]),
-    sb("c_at_-1", &[("c_at", true)]),
-    sb("auto_1_all_1_status_1_c_at_-1", &[("auto", false), ("all", false), ("status", false), ("c_at", true)]),
-];
-
-static BLOCKED_DEVICES_IDX: &[IdxSpec] = &[
-    sb("at_-1", &[("at", true)]),
-    sb("lift_at_1_until_1", &[("lift_at", false), ("until", false)]),
-];
-
 pub fn specs_for(col: &str) -> &'static [IdxSpec] {
     match col {
         "melting" => MELTING_IDX,
@@ -611,16 +552,6 @@ pub fn specs_for(col: &str) -> &'static [IdxSpec] {
         "retail" => RETAIL_IDX,
         "signins" => SIGNINS_IDX,
         "images" => IMAGES_IDX,
-        "wages" => WAGES_IDX,
-        "settlements" => SETTLEMENTS_IDX,
-        "pay_links" => PAY_LINKS_IDX,
-        "pay_splits" => PAY_SPLITS_IDX,
-        "pay_settlements" => PAY_SETTLEMENTS_IDX,
-        "plan_orders" => PLAN_ORDERS_IDX,
-        "plans" => PLANS_IDX,
-        "subscriptions" => SUBSCRIPTIONS_IDX,
-        "backups" => BACKUPS_IDX,
-        "blocked_devices" => BLOCKED_DEVICES_IDX,
         _ => &[],
     }
 }

@@ -229,14 +229,14 @@ function Get-HostIp([string]$preferred) {
     if ($route) { return (Get-NetIPAddress -InterfaceIndex $route.InterfaceIndex -AddressFamily IPv4 | Select-Object -First 1).IPAddress }
     return $null
 }
-# Browsers allow the camera only on HTTPS pages, so a self-signed certificate for this PC's addresses is made with
-# openssl and kept in .local/https, reused until the IP changes or it is nearly a year old.
+# Browsers allow the camera only on HTTPS pages, so a self-signed certificate for this PC's addresses is made by
+# scripts/dev-cert.go and kept in .local/https, reused until the IP changes or it is nearly a year old.
 function Get-Certificate([string]$hostIp) {
     $cert = Join-Path $root ".local\https\$hostIp.pem"
     $key = Join-Path $root ".local\https\$hostIp-key.pem"
     if (-not (Test-Path -LiteralPath $key) -or (Get-Item -LiteralPath $cert -ErrorAction SilentlyContinue).LastWriteTime -lt (Get-Date).AddDays(-330)) {
-        New-Item -ItemType Directory -Force -Path (Split-Path $cert) | Out-Null
-        & openssl req -x509 -newkey rsa:2048 -nodes -keyout $key -out $cert -days 365 -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:$hostIp"
+        Push-Location $root
+        try { & go run scripts/dev-cert.go -cert $cert -key $key localhost 127.0.0.1 $hostIp } finally { Pop-Location }
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the HTTPS certificate.' }
     }
     return @{ Cert = $cert; Key = $key }

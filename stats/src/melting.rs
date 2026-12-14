@@ -1192,7 +1192,7 @@ async fn list_melting_inner(state: &AppState, tid: &str, q: MeltListQuery) -> Re
     let co = load_company_fresh(&state.db, &state.auth, tid).await?;
     let metal = resolve_precious_metal(&co, q.metal.as_deref())?;
     let stock_mg = co.stock_mg(&metal);
-    let limit = q.limit.unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT as i32).clamp(1, crate::records_ext::MAX_LIST_LIMIT as i32);
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let status_f = q.status.as_deref().unwrap_or("").trim();
     let needle = q.q.as_deref().unwrap_or("").trim().to_lowercase();
 
@@ -1283,7 +1283,7 @@ async fn melting_suggestions_inner(state: &AppState, tid: &str, q: MeltSugQuery)
     let co = load_company(&state.db, &state.auth, tid).await?;
     let metal = resolve_precious_metal(&co, q.metal.as_deref())?;
     let mut sug = load_suggestions_cached(state, tid, &metal).await?;
-    let limit = q.limit.unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT as usize).clamp(1, 200);
+    let limit = q.limit.unwrap_or(20).clamp(1, 50);
     let prod_q = q.product.as_deref().unwrap_or("").trim().to_lowercase();
     let die_q = q.die.as_deref().unwrap_or("").trim().to_lowercase();
     let text_q = q.q.as_deref().unwrap_or("").trim().to_lowercase();

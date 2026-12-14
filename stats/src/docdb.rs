@@ -1326,60 +1326,6 @@ impl DocDb {
         Ok(out)
     }
 
-    /// Streams every live document in a collection table (`d_<col>`), used by backups, root reports, and search sync.
-    pub async fn scan_col_docs(&self, ks: &str, col: &str) -> Result<Vec<(Document, i64)>> {
-        let stmt = self.prep(&format!("SELECT doc, v FROM {ks}.d_{col}")).await?;
-        let pager = self.session.execute_iter(stmt, &[]).await?;
-        let mut stream = pager.rows_stream::<(Vec<u8>, i64)>()?;
-        let mut out = Vec::new();
-        while let Some(row) = stream.next().await {
-            let (raw, ver) = row?;
-            if raw.is_empty() {
-                continue;
-            }
-            if let Ok(doc) = bson::from_slice::<Document>(&raw) {
-                out.push((doc, ver));
-            }
-        }
-        Ok(out)
-    }
-
-    /// Removes every row and index entry from a collection (used exclusively during full backup restore).
-    pub async fn clear_col(&self, ks: &str, col: &str) -> Result<()> {
-        for pfx in ["d_", "x_", "u_"] {
-            let cql = format!("TRUNCATE TABLE {ks}.{pfx}{col}");
-            self.session.query_unpaged(cql, &[]).await?;
-        }
-        Ok(())
-    }
-
-    /// Writes a document and its index/unique entries directly without version checking (used by backup restore).
-    pub async fn upsert_doc_unchecked(&self, ks: &str, col: &str, id: &str, doc: &Document) -> Result<()> {
-        let id_key = encode_str_key(id);
-        let raw = bson::to_vec(doc)?;
-        let (xs, us) = build_doc_indexes(col, doc, &id_key);
-        self.mutate_x_entries(ks, col, &id_key, &xs, false).await?;
-        for (idx_name, uk) in &us {
-            let stmt = self.prep(&format!("INSERT INTO {ks}.u_{col} (i, k, id) VALUES (?, ?, ?)")).await?;
-            self.session.execute_unpaged(&stmt, (idx_name.as_str(), uk.as_slice(), id_key.as_slice())).await?;
-        }
-        let stmt = self.prep(&format!("INSERT INTO {ks}.d_{col} (k, doc, v, lk) VALUES (?, ?, ?, ?)")).await?;
-        self.session.execute_unpaged(&stmt, (id_key.as_slice(), raw.as_slice(), 1i64, "")).await?;
-        Ok(())
-    }
-
-    /// Ensures the document, index, and unique tables exist for a collection (no-op if already present).
-    pub async fn ensure_col(&self, ks: &str, col: &str) -> Result<()> {
-        for cql in [
-            format!("CREATE TABLE IF NOT EXISTS {ks}.d_{col} (k blob PRIMARY KEY, doc blob, v bigint, lk text)"),
-            format!("CREATE TABLE IF NOT EXISTS {ks}.x_{col} (i text, p blob, c blob, id blob, PRIMARY KEY ((i, p), c, id))"),
-            format!("CREATE TABLE IF NOT EXISTS {ks}.u_{col} (i text, k blob, id blob, PRIMARY KEY ((i, k)))"),
-        ] {
-            self.session.query_unpaged(cql, &[]).await?;
-        }
-        Ok(())
-    }
-
     /// Atomically adjusts a company's fine metal stock (`fg`, `fs`, or `fx.<metal>`) with CAS protection.
     /// Returns `Ok(Some(new_stock_mg))`, or `Ok(None)` if deducting would put stock below zero.
     pub async fn move_metal(&self, tid: &str, metal: &str, delta_mg: i64, auth: &AuthState) -> Result<Option<i64>> {

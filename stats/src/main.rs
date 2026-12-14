@@ -1,40 +1,27 @@
-mod aes;
 mod algorithms;
 mod auth;
-mod auth_api;
-mod backups;
-mod bg_jobs;
 mod book;
 mod cache;
 mod care;
 mod config;
-mod core_records;
 mod desktop;
 mod docdb;
 mod docidx;
 mod forecast;
 mod handlers;
-mod images;
 mod insights;
 mod intel;
 mod labels;
-mod live;
-mod mart;
 mod mcx;
-mod mcx_api;
 mod melting;
 mod models;
 mod ops;
 mod patterns;
-mod payments;
 mod planner;
 mod records_ext;
 mod reminders;
-mod root_console;
 mod scanner;
-mod search;
 mod settings;
-mod site;
 mod stats;
 mod storage;
 mod summary;
@@ -82,19 +69,10 @@ async fn security_headers(
     req: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
-    let path = req.uri().path();
-    let is_api = path == "/health" || path.starts_with("/api/") || path.starts_with("/internal/");
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
     for (k, v) in &SEC_HEADERS {
-        if !is_api && (*k == CONTENT_SECURITY_POLICY || *k == CACHE_CONTROL) {
-            continue;
-        }
-        if *k == CACHE_CONTROL {
-            headers.entry(k).or_insert_with(|| v.clone());
-        } else {
-            headers.insert(k, v.clone());
-        }
+        headers.insert(k, v.clone());
     }
     if let Some(ref hv) = state.version_hdr {
         headers.insert(X_APP_VERSION, hv.clone());
@@ -141,21 +119,14 @@ async fn main() -> anyhow::Result<()> {
         version_hdr,
     });
 
-    // Background cleaners, schedulers, RediSearch sync, MCX poller, and auto-backups.
+    // Background cleaners and reminder schedulers (moved from Go).
     storage::spawn_upload_cleaner(state.clone());
     reminders::spawn_reminder_loops(state.clone());
-    search::spawn_search_sync(state.clone());
-    backups::spawn_auto_backups(state.clone());
-    bg_jobs::spawn_all_bg_jobs(state.clone());
-    mcx_api::spawn_mcx_poller(state.clone());
 
     let upload_routes = Router::new()
         .route("/api/storage/files", post(storage::upload_storage_file))
         .route("/api/storage/uploads/{id}", put(storage::put_upload_chunk).delete(storage::cancel_upload))
         .route("/api/storage/uploads/{id}/finish", post(storage::finish_upload))
-        .route("/api/backups", post(backups::add_backup))
-        .route("/api/root/downloads", post(root_console::upload_download))
-        .route("/api/images", post(images::upload_image))
         .layer(DefaultBodyLimit::disable());
 
     // Print jobs carry up to 10 MB base64 PDFs; layout saves may carry embedded fonts.
@@ -169,98 +140,14 @@ async fn main() -> anyhow::Result<()> {
 
     let app = Router::new()
         .route("/health", get(health))
-        .route("/api/status", get(live::status))
-        .route("/robots.txt", get(live::robots))
-        .route("/sitemap.xml", get(live::sitemap))
-        .route("/api/live", get(live::live_events))
-        // Auth & M-Pin
-        .route("/api/auth/otp", post(auth_api::send_otp))
-        .route("/api/auth/register", post(auth_api::register))
-        .route("/api/auth/login", post(auth_api::login))
-        .route("/api/auth/reset", post(auth_api::reset_password))
-        .route("/api/auth/logout", post(auth_api::logout))
-        .route("/api/auth/mpin/challenge", post(auth_api::pin_challenge))
-        .route("/api/auth/mpin", get(auth_api::pin_status).post(auth_api::pin_login).delete(auth_api::forget_pin))
-        .route("/api/auth/login-approval", post(auth_api::login_approval))
-        // Public site, downloads, care, storage, payment links
-        .route("/api/public/plans", get(site::site_plans))
-        .route("/api/public/site", get(site::site_info))
-        .route("/api/public/downloads", get(site::site_downloads))
-        .route("/api/public/downloads/{file}", get(site::site_download))
-        .route("/api/public/pay/{token}", get(payments::public_pay_link))
-        .route("/api/public/pay/{token}/claim", post(payments::claim_pay_link))
-        .route("/api/public/pay/{token}/phonepe", post(payments::pay_link_checkout))
-        .route("/api/public/phonepe/{scope}", post(payments::phonepe_webhook))
         // AI & analytics
         .route("/api/ai", get(get_ai_insights))
-        .route("/api/ai/reorder", get(get_ai_reorder).post(core_records::ai_send_reorder))
+        .route("/api/ai/reorder", get(get_ai_reorder))
         .route("/api/ai/statistics", get(get_ai_statistics))
         .route("/api/ai/statistics/summary", get(get_ai_statistics_summary))
         .route("/api/ai/forecast", get(get_ai_forecast))
         .route("/api/ai/models", get(get_ai_models))
         .route("/api/ai/works", get(get_ai_works))
-        // Search, Images, MCX
-        .route("/api/search", get(search::search_records))
-        .route("/api/images/{id}", get(images::get_image))
-        .route("/api/mcx/prices", get(mcx_api::mcx_prices))
-        .route("/api/mcx/history", get(mcx_api::mcx_history))
-        .route("/api/mcx/expiries", get(mcx_api::mcx_expiries))
-        // Payments, paylinks, payouts, plans
-        .route("/api/paylinks", get(payments::list_pay_links).post(payments::create_pay_link))
-        .route("/api/paylinks/{id}/check", post(payments::check_pay_link))
-        .route("/api/paylinks/{id}/cancel", post(payments::cancel_pay_link))
-        .route("/api/paylinks/{id}/paid", post(payments::mark_pay_link))
-        .route("/api/payouts", get(payments::payouts))
-        .route("/api/plans/pay", get(payments::plan_pay_info))
-        .route("/api/plans/{id}/buy", post(payments::buy_plan))
-        .route("/api/plans/orders/{id}", get(payments::plan_order))
-        // AES & Notices
-        .route("/api/aes", get(aes::list_aes))
-        .route("/api/aes/find", get(aes::find_aes))
-        .route("/api/aes/matches", get(aes::list_matches).post(aes::decide_match))
-        .route("/api/aes/added/{id}", post(aes::mark_added))
-        .route("/api/aes/accept/{id}", post(aes::accept_aes))
-        .route("/api/aes/unaccept/{id}", post(aes::unaccept_aes).delete(aes::keep_accepted))
-        .route("/api/notices", get(aes::list_notices))
-        .route("/api/notices/read", post(aes::read_notices))
-        .route("/api/notices/archive", post(aes::archive_notices))
-        // Backups (master + root only)
-        .route("/api/backups", get(backups::list_backups))
-        .route("/api/backups/{id}", get(backups::download_backup).delete(backups::delete_backup))
-        .route("/api/backups/{id}/restore", post(backups::restore_backup))
-        // Root Console (master + root + unlock only)
-        .route("/api/root/unlock", get(root_console::root_lock_state).post(root_console::unlock_root).delete(root_console::lock_root))
-        .route("/api/root/overview", get(root_console::root_overview))
-        .route("/api/root/accounts", get(root_console::root_accounts))
-        .route("/api/root/accounts/{id}/subscription", put(root_console::give_subscription).delete(root_console::end_subscription))
-        .route("/api/root/accounts/{id}/suspend", post(root_console::suspend_account))
-        .route("/api/root/accounts/{id}/storage", patch(root_console::set_storage_limit))
-        .route("/api/root/people/{id}/ai", post(root_console::ai_access))
-        .route("/api/root/people/{id}/live-rate", post(root_console::live_rate_access))
-        .route("/api/root/plans", get(root_console::list_plans).post(root_console::create_plan))
-        .route("/api/root/plans/{id}", patch(root_console::update_plan).delete(root_console::delete_plan))
-        .route("/api/root/payments", get(root_console::root_payments).put(root_console::save_root_payments))
-        .route("/api/root/plan-orders/{id}", post(root_console::decide_plan_order))
-        .route("/api/root/settlements", get(root_console::root_settlements))
-        .route("/api/root/settlements/{tid}", post(root_console::settle))
-        .route("/api/root/site", put(root_console::save_site_flags))
-        .route("/api/root/problems", get(root_console::root_problems))
-        .route("/api/root/problems/{id}", patch(root_console::patch_problem))
-        .route("/api/root/usage", get(root_console::root_usage))
-        .route("/api/root/logs", get(root_console::root_logs))
-        .route("/api/root/logs/{day}", get(root_console::root_log_file))
-        .route("/api/root/activity", get(root_console::root_activity_all))
-        .route("/api/root/blocks", get(root_console::list_blocks))
-        .route("/api/root/blocks/{id}", patch(root_console::keep_block).delete(root_console::lift_block))
-        .route("/api/root/downloads/{file}", delete(root_console::delete_download))
-        .route("/api/root/companies/{tid}/data", get(root_console::root_company_data))
-        .route("/api/root/companies/{tid}/data/{kind}", get(root_console::root_company_records))
-        .route("/api/root/companies/{tid}/verified", put(root_console::set_verified))
-        .route("/api/root/mcx", get(root_console::root_mcx))
-        .route("/api/root/mcx/refresh", post(root_console::root_mcx_refresh))
-        .route("/api/root/mcx/expiries", post(root_console::root_mcx_add))
-        .route("/api/root/mcx/expiries/{commodity}/{date}", delete(root_console::root_mcx_remove))
-        .route("/api/root/mcx/default", put(root_console::root_mcx_default))
         // Melting Process
         .route("/api/melting", get(melting::list_melting).post(melting::create_melting))
         .route("/api/melting/suggestions", get(melting::melting_suggestions))
@@ -329,23 +216,6 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/records/orders", get(records_ext::list_orders).post(records_ext::create_order))
         .route("/api/records/orders/{id}", get(records_ext::get_order).patch(records_ext::update_order).delete(records_ext::delete_order))
         .route("/api/records/orders/{id}/convert", post(records_ext::convert_order_to_invoice))
-        // Core records (customers, products, invoices, retail, estimates, payments, wages) + sub-routes
-        .route("/api/records/{kind}", get(core_records::list_core_record).post(core_records::create_core_record).patch(core_records::bulk_update_core))
-        .route("/api/records/{kind}/{id}", get(core_records::get_core_record).patch(core_records::update_core_record).delete(core_records::delete_core_record))
-        .route("/api/records/{kind}/{id}/issue", post(core_records::issue_invoice))
-        .route("/api/records/{kind}/{id}/convert", post(core_records::convert_estimate))
-        .route("/api/records/{kind}/{id}/stock", post(core_records::adjust_stock))
-        .route("/api/records/{kind}/{id}/history", get(core_records::core_history))
-        .route("/api/records/{kind}/{id}/marginers", put(core_records::save_marginers))
-        .route("/api/records/{kind}/{id}/processes", post(core_records::add_process).put(core_records::save_job))
-        .route("/api/records/{kind}/{id}/processes/{pid}", patch(core_records::update_process).delete(core_records::delete_process))
-        .route("/api/records/{kind}/{id}/settle", post(core_records::settle_party))
-        .route("/api/records/{kind}/{id}/pay", post(core_records::pay_retail))
-        .route("/api/records/{kind}/{id}/pay/{pid}", delete(core_records::unpay_retail))
-        .route("/api/records/{kind}/{id}/comments", post(core_records::add_comment))
-        .route("/api/records/{kind}/{id}/email", post(core_records::email_record))
-        .route("/api/settlements", get(core_records::list_settlements))
-        .route("/api/settlements/{id}", get(core_records::get_settlement).delete(core_records::undo_settlement))
         // Settings, Account, Firms, Devices, Team, Audit
         .route("/api/auth/me", get(settings::me))
         .route("/api/auth/signature", put(settings::save_signature))
@@ -417,12 +287,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/printing/input/stream", get(desktop::device_input_stream))
         .route("/api/printing/input", post(desktop::send_device_input))
         .route("/api/printing/layouts", get(desktop::list_web_layouts))
-        // AnnexMart (disabled unless ANNEXMART_ENABLED=yes)
-        .route("/api/posts", axum::routing::any(mart::mart_disabled))
-        .route("/api/posts/{*rest}", axum::routing::any(mart::mart_disabled))
-        .route("/api/chat", axum::routing::any(mart::mart_disabled))
-        .route("/api/chat/{*rest}", axum::routing::any(mart::mart_disabled))
-        // Internal hooks (kept for compatibility, blocked externally by Caddy)
+        // Internal Go <-> Rust hooks
         .route("/internal/works/due", get(internal_works_due))
         .route("/internal/stats/evaluate", post(internal_evaluate))
         .route("/internal/stats/persist-insights", post(internal_persist_insights))
@@ -430,9 +295,6 @@ async fn main() -> anyhow::Result<()> {
         .route("/internal/stats/count", get(internal_count))
         .merge(upload_routes)
         .merge(print_large_routes)
-        .fallback(live::serve_static)
-        .layer(middleware::from_fn_with_state(state.clone(), auth_api::blocked_device))
-        .layer(middleware::from_fn_with_state(state.clone(), auth_api::host_gate))
         .layer(CompressionLayer::new().gzip(true).quality(CompressionLevel::Fastest))
         .layer(middleware::from_fn_with_state(state.clone(), security_headers))
         .with_state(state);
