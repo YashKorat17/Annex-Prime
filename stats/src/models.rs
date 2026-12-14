@@ -143,10 +143,13 @@ pub struct Session {
 pub struct User {
     pub id: String,
     pub tenant_id: String,
+    pub name: String,
+    pub email: String,
     pub role: String,
     pub active: bool,
     pub root: bool,
     pub ai_full: bool,
+    pub storage_mb: i32,
     pub firms: Vec<String>,
     pub deleted: bool,
     pub suspended_why: Option<String>,
@@ -189,6 +192,7 @@ pub struct MetalSetting {
     pub name: String,
     pub kind: String,
     pub unit: String,
+    pub decimals: i32,
     pub sale_rate_paise: i64,
     pub purchase_rate_paise: i64,
     pub sale_wastage_bps: i64,
@@ -226,16 +230,60 @@ impl RangeGroup {
 pub struct Company {
     pub id: String,
     pub name: String,
+    pub email: String,
+    pub owner: String,
+    pub gold_mg: i64,
+    pub silver_mg: i64,
+    pub metals_mg: FxHashMap<String, i64>,
     pub default_metal: String,
+    pub weight_decimals: i32,
+    pub mail_to: Vec<String>,
     pub rack_low_mg: i64,
     pub aes_send_off: bool,
     pub aes_receive_off: bool,
     pub metals: Vec<MetalSetting>,
     pub work_templates: Vec<WorkTemplate>,
     pub range_groups: Vec<RangeGroup>,
+    pub deleting: bool,
 }
 
 impl Company {
+    pub fn stock_mg(&self, metal: &str) -> i64 {
+        match metal {
+            "Gold" => self.gold_mg,
+            "Silver" => self.silver_mg,
+            other => self.metals_mg.get(other).copied().unwrap_or(0),
+        }
+    }
+
+    pub fn decimals_for(&self, metal: &str) -> i32 {
+        self.metals
+            .iter()
+            .find(|m| m.name == metal)
+            .map(|m| m.decimals)
+            .unwrap_or(self.weight_decimals)
+            .clamp(0, 3)
+    }
+
+    pub fn fine_step(&self, metal: &str) -> i64 {
+        let mut step = if self.unit_for(metal) == "kg" { 1_000_000i64 } else { 1_000i64 };
+        for _ in 0..self.decimals_for(metal) {
+            step /= 10;
+        }
+        step.max(1)
+    }
+
+    pub fn gram_step(&self, metal: &str) -> i64 {
+        let mut step = 1_000i64;
+        for _ in 0..self.decimals_for(metal) {
+            step /= 10;
+        }
+        step.max(1)
+    }
+
+    pub fn first_metal(&self) -> String {
+        self.metals.first().map(|m| m.name.clone()).unwrap_or_else(|| "Gold".into())
+    }
     pub fn metal_def(&self, metal: &str) -> Option<MetalSetting> {
         if self.metals.is_empty() {
             return matches!(metal, "Gold" | "Silver").then(|| MetalSetting {

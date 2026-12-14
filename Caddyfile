@@ -26,11 +26,56 @@
 			header_up Origin https://pritamspot.com
 		}
 	}
+	handle /internal/* {
+		respond 404
+	}
 	@stats_ai {
 		method GET
 		path /api/ai /api/ai/*
 	}
+	@rust_modules {
+		path /api/melting /api/melting/* /api/storage /api/storage/* /api/public/storage/* /api/planner /api/planner/* /api/reminders /api/reminders/* /api/records/works /api/records/employees
+	}
+	@rust_records_item {
+		path_regexp ^/api/records/(works|employees)/[^/]+$
+	}
+	@rust_emp_costs {
+		path_regexp ^/api/records/employees/[^/]+/costs$
+	}
 	handle @stats_ai {
+		reverse_proxy stats:8081 {
+			header_up X-Forwarded-For {client_ip}
+			transport http {
+				versions 1.1
+				keepalive 90s
+				keepalive_idle_conns 2048
+				keepalive_idle_conns_per_host 2048
+			}
+		}
+	}
+	handle @rust_modules {
+		reverse_proxy stats:8081 {
+			header_up X-Forwarded-For {client_ip}
+			transport http {
+				versions 1.1
+				keepalive 90s
+				keepalive_idle_conns 2048
+				keepalive_idle_conns_per_host 2048
+			}
+		}
+	}
+	handle @rust_records_item {
+		reverse_proxy stats:8081 {
+			header_up X-Forwarded-For {client_ip}
+			transport http {
+				versions 1.1
+				keepalive 90s
+				keepalive_idle_conns 2048
+				keepalive_idle_conns_per_host 2048
+			}
+		}
+	}
+	handle @rust_emp_costs {
 		reverse_proxy stats:8081 {
 			header_up X-Forwarded-For {client_ip}
 			transport http {

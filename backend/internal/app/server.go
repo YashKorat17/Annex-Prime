@@ -261,13 +261,18 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	go safely("search index", a.indexWorker)
 	go safely("search sync", a.syncSearchIndex)
 	go safely("search heal", a.healSearchIndex)
+	a.live.setOnMsg(func(ch string) {
+		if _, tid, ok := strings.Cut(ch, ":live:"); ok && tid != "" {
+			a.lists.bump(tid)
+			a.hotCompanies.forget(tid)
+		}
+	})
 	go a.autoBackups()
 	go a.autoClearRacks()
 	go a.autoDeleteAccounts()
 	go a.autoRemindAES()
-	go a.autoMailReminders()
+	// autoMailReminders and autoDueReminders moved to the Rust stats service (stats/src/reminders.rs).
 	go a.autoWorkDue()
-	go a.autoDueReminders()
 	go a.autoCustomerDues()
 	go a.autoExpireStories()
 	go safely("mcx prices", a.autoMCX)

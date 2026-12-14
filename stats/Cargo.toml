@@ -1,15 +1,15 @@
 [package]
 name = "annexprime-stats"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "High-performance Rust statistics and prediction algorithms API for AnnexOne on Axum and ScyllaDB"
+description = "High-performance Rust API for AnnexOne (statistics, predictions, melting, storage, works, employees, reminders, planner) on Axum and ScyllaDB"
 
 [lints.rust]
 warnings = "deny"
 
 [dependencies]
 anyhow = "1"
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 bson = { version = "2.15", features = ["chrono-0_4"] }
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
@@ -17,6 +17,7 @@ dashmap = "6"
 futures = "0.3"
 hex = "0.4"
 http = "1"
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls", "hostname"] }
 mimalloc = { version = "0.1", default-features = false }
 redis = { version = "1", features = ["tokio-comp", "connection-manager"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
@@ -25,11 +26,13 @@ scylla = "1.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal", "fs", "io-util", "process"] }
+tokio-util = { version = "0.7", features = ["io"] }
 tower-http = { version = "0.6", features = ["compression-gzip", "limit", "timeout"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 urlencoding = "2"
+uuid = { version = "1", features = ["v4"] }
 
 [profile.release]
 opt-level = 3

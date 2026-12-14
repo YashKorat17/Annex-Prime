@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"annexprime/backend/internal/docdb"
@@ -94,3 +95,72 @@ func (a *App) aiStatisticsSummary(c *gin.Context) { a.proxyStatsAI(c, "/api/ai/s
 func (a *App) aiForecast(c *gin.Context)          { a.proxyStatsAI(c, "/api/ai/forecast") }
 func (a *App) aiModels(c *gin.Context)            { a.proxyStatsAI(c, "/api/ai/models") }
 func (a *App) aiWorks(c *gin.Context)             { a.proxyStatsAI(c, "/api/ai/works") }
+
+// shouldRouteToRust matches every API route served by the Rust Axum service (stats/).
+// Caddy routes these directly to stats:8081; this fallback covers direct :8080 hits.
+func shouldRouteToRust(p string) bool {
+	if p == "/api/melting" || strings.HasPrefix(p, "/api/melting/") ||
+		p == "/api/storage" || strings.HasPrefix(p, "/api/storage/") ||
+		strings.HasPrefix(p, "/api/public/storage/") ||
+		p == "/api/planner" || strings.HasPrefix(p, "/api/planner/") ||
+		p == "/api/reminders" || strings.HasPrefix(p, "/api/reminders/") ||
+		p == "/api/records/works" || p == "/api/records/employees" {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(p, "/api/records/works/"); ok {
+		return rest != "" && !strings.ContainsRune(rest, '/')
+	}
+	if rest, ok := strings.CutPrefix(p, "/api/records/employees/"); ok {
+		if rest == "" {
+			return false
+		}
+		if !strings.ContainsRune(rest, '/') {
+			return true
+		}
+		id, tail, ok := strings.Cut(rest, "/")
+		return ok && id != "" && tail == "costs"
+	}
+	return false
+}
+
+func (a *App) routeToRust(c *gin.Context) {
+	if shouldRouteToRust(c.Request.URL.Path) {
+		a.proxyToStats(c)
+		c.Abort()
+		return
+	}
+	c.Next()
+}
+
+// proxyToStats streams any request directly to the Rust Axum service (used as fallback when Caddy is bypassed).
+func (a *App) proxyToStats(c *gin.Context) {
+	target := a.statsURL(c.Request.URL.RequestURI())
+	req, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, target, c.Request.Body)
+	if err != nil {
+		fail(c, 500, "Something went wrong")
+		return
+	}
+	req.ContentLength = c.Request.ContentLength
+	for _, h := range []string{"Cookie", "Authorization", "X-Firm", "X-CSRF-Token", "X-Tab", "X-Forwarded-For", "Content-Type", "Range", "Accept"} {
+		if v := c.GetHeader(h); v != "" {
+			req.Header.Set(h, v)
+		}
+	}
+	resp, err := statsHTTP.Do(req)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	defer resp.Body.Close()
+	for _, h := range []string{"Content-Type", "Content-Disposition", "Content-Range", "Accept-Ranges", "Cache-Control", "X-App-Version"} {
+		if v := resp.Header.Get(h); v != "" {
+			c.Header(h, v)
+		}
+	}
+	if resp.ContentLength >= 0 {
+		c.DataFromReader(resp.StatusCode, resp.ContentLength, cmp.Or(resp.Header.Get("Content-Type"), "application/json; charset=utf-8"), resp.Body, nil)
+		return
+	}
+	c.Status(resp.StatusCode)
+	_, _ = io.Copy(c.Writer, resp.Body)
+}

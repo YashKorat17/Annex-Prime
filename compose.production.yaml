@@ -74,10 +74,18 @@ services:
       SCYLLA_PORT: "9042"
       SCYLLA_RF: "1"
       SCYLLA_KEYSPACE: annexprime
+      SCYLLA_FILES_KEYSPACE: annexfiles
       SCYLLA_STATS_KEYSPACE: statistics
+      UPLOAD_DIR: /data/uploads
       USE_REDIS: "yes"
       REDIS_ADDR: redis:6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+    volumes: [app_data:/data]
     ulimits:
       nofile: { soft: 524288, hard: 524288 }
     security_opt: [no-new-privileges:true]

@@ -5,6 +5,13 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.63', date: '2026-12-14',
+  changes: [
+   'Added Melting Process completely in Rust with two parts: melting weight & differences (auto fine/alloy suggestion and automatic metal stock deduction) and die/product planning with groups and historical Suggest mode.',
+   'Shifted Storage, Works, Employees, Annex Reminder, and Planner to the high-speed Rust Axum service with direct Caddy routing, Redis live invalidation, ScyllaDB index optimizations, and background upload/reminder loops.',
+  ],
+ },
+ {
   version: '1.62', date: '2026-12-13',
   changes: [
    'Moved all statistics, summary projections, reorder planning, pattern discovery, work-due scoring, and prediction algorithms into the dedicated Rust Axum service.',

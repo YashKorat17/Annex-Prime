@@ -29,6 +29,7 @@ type liveHub struct {
 	mu    sync.Mutex
 	sub   *redis.PubSub
 	pages map[string]map[chan string]struct{} // Redis channel → the pages listening on it
+	onMsg func(channel string)
 }
 
 // pageBuffer is how many messages a page may fall behind before it misses one: a page that is that far behind
@@ -41,10 +42,17 @@ func newLiveHub(r *redis.Client) *liveHub {
 	return h
 }
 
+func (h *liveHub) setOnMsg(fn func(channel string)) {
+	h.mu.Lock()
+	h.onMsg = fn
+	h.mu.Unlock()
+}
+
 // run hands each message to the pages of its channel, never waiting for a slow one.
 func (h *liveHub) run() {
 	for m := range h.sub.Channel() {
 		h.mu.Lock()
+		fn := h.onMsg
 		for page := range h.pages[m.Channel] {
 			select {
 			case page <- m.Payload:
@@ -52,6 +60,9 @@ func (h *liveHub) run() {
 			}
 		}
 		h.mu.Unlock()
+		if fn != nil {
+			fn(m.Channel)
+		}
 	}
 }
 

@@ -58,6 +58,7 @@
  const MarginerPageView = lazy(() => import('$lib/components/MarginerPage.svelte'));
  const ProcessesPageView = lazy(() => import('$lib/components/ProcessesPage.svelte'));
  const ProcessPageView = lazy(() => import('$lib/components/ProcessPage.svelte'));
+ const MeltingPageView = lazy(() => import('$lib/components/MeltingPage.svelte'));
  const AppsPageView = lazy(() => import('$lib/components/AppsPage.svelte'));
  const RemindersPageView = lazy(() => import('$lib/components/RemindersPage.svelte'));
  const PlannerPageView = lazy(() => import('$lib/components/PlannerPage.svelte'));
@@ -308,6 +309,7 @@
   {:else if view.page==='scanner'}{#if ScannerView.current}{@const C=ScannerView.current}<C records={store.records}/>{/if}
   {:else if view.page==='marginer'}{#if MarginerPageView.current}{@const C=MarginerPageView.current}<C {store} writable={canWrite(user.role,'products')}/>{/if}
   {:else if view.page==='processes'}{#if ProcessesPageView.current}{@const C=ProcessesPageView.current}<C {store} writable={canWrite(user.role,'products')}/>{/if}
+  {:else if view.page==='melting'}{#if MeltingPageView.current}{@const C=MeltingPageView.current}<C {store} writable={canWrite(user.role,'commodities')}/>{/if}
   {:else if view.page==='process'}{#if ProcessPageView.current}{@const C=ProcessPageView.current}{#key `${view.product}/${view.customer}`}<C {store} productId={view.product} customer={view.customer} writable={canWrite(user.role,'products')} worksWritable={canWrite(user.role,'works')}/>{/key}{/if}
   {:else if view.page==='apps'}{#if AppsPageView.current}{@const C=AppsPageView.current}<C {user}/>{/if}
   {:else if view.page==='planner'}{#if PlannerPageView.current}{@const C=PlannerPageView.current}<C {store} writable={canWrite(user.role,'planner')}/>{/if}

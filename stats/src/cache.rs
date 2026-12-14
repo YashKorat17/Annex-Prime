@@ -104,9 +104,53 @@ impl RedisCache {
         Ok(())
     }
 
+    pub async fn set_nx_ex(&self, key: &str, val: &str, ttl_secs: u64) -> Result<bool> {
+        let Some(mut conn) = self.pick() else { return Ok(true) };
+        let r: Option<String> = redis::cmd("SET")
+            .arg(key)
+            .arg(val)
+            .arg("NX")
+            .arg("EX")
+            .arg(ttl_secs)
+            .query_async(&mut conn)
+            .await?;
+        Ok(r.is_some())
+    }
+
+    pub async fn del(&self, key: &str) {
+        if let Some(mut conn) = self.pick() {
+            let _: std::result::Result<(), _> = conn.del(key).await;
+        }
+    }
+
     pub async fn incr_rate_limit(&self, key: &str, window_secs: i64) -> Result<i64> {
         let Some(mut conn) = self.pick() else { return Ok(1) };
         Ok(RATE_LIMIT_SCRIPT.key(key).arg(window_secs).invoke_async(&mut conn).await?)
+    }
+
+    /// Announces a tenant mutation to Redis so Go's SSE live streams, list caches, and hot company caches stay in sync.
+    pub fn publish_changed(&self, tid: &str, area: &str, tab: &str, bump_lver: bool) {
+        if !self.enabled || tid.is_empty() {
+            return;
+        }
+        let Some(mut conn) = self.pick() else { return };
+        let db = self.database.clone();
+        let tid = tid.to_string();
+        let payload = serde_json::json!({ "area": area, "tab": tab }).to_string();
+        tokio::spawn(async move {
+            let live_key = format!("annexprime:{db}:live:{tid}");
+            if bump_lver {
+                let lver_key = format!("annexprime:{db}:lver:{tid}");
+                let mut pipe = redis::pipe();
+                pipe.atomic()
+                    .cmd("INCR").arg(&lver_key).ignore()
+                    .cmd("EXPIRE").arg(&lver_key).arg(30 * 24 * 3600i64).ignore()
+                    .cmd("PUBLISH").arg(&live_key).arg(&payload).ignore();
+                let _: std::result::Result<(), _> = pipe.query_async(&mut conn).await;
+            } else {
+                let _: std::result::Result<(), _> = conn.publish(live_key, payload).await;
+            }
+        });
     }
 
     pub fn intel_key(&self, kind: &str, tid: &str, metal: &str) -> String {
@@ -151,20 +195,7 @@ impl RedisCache {
             }
         }
 
-        let got_lock = if let Some(mut conn) = self.pick() {
-            redis::cmd("SET")
-                .arg(&lock_key)
-                .arg("1")
-                .arg("NX")
-                .arg("EX")
-                .arg(90)
-                .query_async::<Option<String>>(&mut conn)
-                .await
-                .unwrap_or(None)
-                .is_some()
-        } else {
-            false
-        };
+        let got_lock = self.set_nx_ex(&lock_key, "1", 90).await.unwrap_or(false);
 
         if !got_lock {
             for attempt in 0..240 {
@@ -183,9 +214,7 @@ impl RedisCache {
 
         let result = compute(slot.clone(), today.clone()).await;
         if got_lock {
-            if let Some(mut conn) = self.pick() {
-                let _: std::result::Result<(), _> = conn.del(&lock_key).await;
-            }
+            self.del(&lock_key).await;
         }
         let val = result?;
         let data_raw = serde_json::value::to_raw_value(&val)?;

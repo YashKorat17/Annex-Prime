@@ -62,9 +62,15 @@ impl AuthState {
 pub struct AuthedActor {
     pub tenant_id: String,
     pub user_id: String,
+    pub name: String,
+    pub email: String,
     pub role: String,
     pub root: bool,
     pub ai_full: bool,
+    pub csrf: String,
+    pub bearer: bool,
+    pub ip: String,
+    pub ua: String,
 }
 
 pub fn fail_resp(status: u16, msg: &str) -> Response {
@@ -88,12 +94,12 @@ fn session_key(token: &str) -> String {
     s
 }
 
-fn extract_token(headers: &HeaderMap) -> Option<&str> {
+fn extract_token(headers: &HeaderMap) -> Option<(&str, bool)> {
     if let Some(cookie_hdr) = headers.get("cookie").and_then(|h| h.to_str().ok()) {
         for part in cookie_hdr.split(';') {
             if let Some(val) = part.trim().strip_prefix("annexprime_session=") {
                 if val.len() == 64 {
-                    return Some(val);
+                    return Some((val, false));
                 }
             }
         }
@@ -102,7 +108,7 @@ fn extract_token(headers: &HeaderMap) -> Option<&str> {
         if auth.len() > 7 && auth[..7].eq_ignore_ascii_case("bearer ") {
             let tok = auth[7..].trim();
             if tok.len() == 64 {
-                return Some(tok);
+                return Some((tok, true));
             }
         }
     }
@@ -113,11 +119,73 @@ pub fn can_read(role: &str, kind: &str) -> bool {
     (role != "staff" && role != "viewer") || !matches!(kind, "expenses" | "employees" | "works" | "wages")
 }
 
+pub fn can_write(role: &str, kind: &str) -> bool {
+    match role {
+        "owner" | "admin" => true,
+        "manager" => kind != "team",
+        "accountant" => matches!(
+            kind,
+            "invoices" | "retail" | "estimates" | "payments" | "expenses" | "customers" | "employees" | "works" | "wages"
+        ),
+        "staff" => matches!(kind, "customers" | "orders" | "estimates"),
+        _ => false,
+    }
+}
+
 pub fn require_read(actor: &AuthedActor, kind: &str) -> Result<(), Response> {
     if !can_read(&actor.role, kind) {
         return Err(fail_resp(403, "Your role does not allow this"));
     }
     Ok(())
+}
+
+pub fn require_write(actor: &AuthedActor, kind: &str) -> Result<(), Response> {
+    if !can_write(&actor.role, kind) {
+        return Err(fail_resp(403, "Your role does not allow this action"));
+    }
+    Ok(())
+}
+
+fn const_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub fn enforce_csrf(method: &axum::http::Method, headers: &HeaderMap, actor: &AuthedActor) -> Result<(), Response> {
+    if actor.bearer || matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS") {
+        return Ok(());
+    }
+    let got = headers.get("x-csrf-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if actor.csrf.is_empty() || !const_eq(got.as_bytes(), actor.csrf.as_bytes()) {
+        return Err(fail_resp(403, "Invalid security token"));
+    }
+    Ok(())
+}
+
+pub fn client_ip(headers: &HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("127.0.0.1")
+        .to_string()
+}
+
+pub fn tab_header(headers: &HeaderMap) -> String {
+    headers
+        .get("x-tab")
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| s.len() <= 32)
+        .unwrap_or("")
+        .to_string()
 }
 
 pub fn require_full_ai(actor: &AuthedActor) -> Result<(), Response> {
@@ -136,7 +204,7 @@ pub async fn authenticate_actor(
     redis: &RedisCache,
     auth: &AuthState,
 ) -> Result<AuthedActor, Response> {
-    let token = extract_token(headers).ok_or_else(|| fail_resp(401, "Please sign in"))?;
+    let (token, bearer) = extract_token(headers).ok_or_else(|| fail_resp(401, "Please sign in"))?;
     let key = session_key(token);
 
     let sess: Session = if let Some(entry) = auth.hot_sessions.get(&key) {
@@ -150,6 +218,9 @@ pub async fn authenticate_actor(
         load_session_redis(&key, redis, auth).await?
     };
 
+    if sess.master {
+        return Err(fail_resp(401, "Please sign in"));
+    }
     let user = active_user(db, redis, auth, &sess.user_id, &sess.tenant_id).await?;
     if let Some(firm) = headers.get("x-firm").and_then(|h| h.to_str().ok()) {
         if !firm.is_empty() && firm != sess.tenant_id {
@@ -159,34 +230,75 @@ pub async fn authenticate_actor(
             ));
         }
     }
+    let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let ua = if ua.len() > 512 { &ua[..512] } else { ua }.to_string();
     Ok(AuthedActor {
         tenant_id: sess.tenant_id,
         user_id: user.id,
+        name: user.name,
+        email: user.email,
         role: user.role,
         root: user.root,
         ai_full: user.ai_full,
+        csrf: sess.csrf,
+        bearer,
+        ip: client_ip(headers),
+        ua,
     })
 }
 
 pub async fn enforce_rate_limit(actor: &AuthedActor, redis: &RedisCache) -> Result<(), Response> {
+    enforce_rate_limit_named(actor, "ai", 30, 60, redis).await
+}
+
+pub async fn enforce_rate_limit_named(
+    actor: &AuthedActor,
+    name: &str,
+    limit: i64,
+    window_secs: i64,
+    redis: &RedisCache,
+) -> Result<(), Response> {
     if !redis.enabled {
         return Ok(());
     }
-    let window_secs = 60i64;
     let bucket = Utc::now().timestamp() / window_secs;
-    let key = format!("annexprime:limit:ai:{}:{}:{bucket}", actor.tenant_id, actor.user_id);
+    let key = format!("annexprime:limit:{name}:{}:{}:{bucket}", actor.tenant_id, actor.user_id);
     let n = redis
         .incr_rate_limit(&key, window_secs)
         .await
-        .map_err(|_| fail_resp(503, "Authentication service unavailable"))?;
-    if n > 30 {
+        .map_err(|_| fail_resp(503, "Rate limit service unavailable"))?;
+    if n > limit {
         let mut resp = (
             StatusCode::TOO_MANY_REQUESTS,
             Json(serde_json::json!({ "error": "Too many requests. Please try again later." })),
         )
             .into_response();
-        resp.headers_mut().insert("Retry-After", HeaderValue::from_static("60"));
+        if let Ok(v) = HeaderValue::from_str(&window_secs.to_string()) {
+            resp.headers_mut().insert("Retry-After", v);
+        }
         return Err(resp);
+    }
+    Ok(())
+}
+
+pub async fn enforce_public_rate_limit(
+    headers: &HeaderMap,
+    name: &str,
+    limit: i64,
+    window_secs: i64,
+    redis: &RedisCache,
+) -> Result<(), Response> {
+    if !redis.enabled {
+        return Ok(());
+    }
+    let bucket = Utc::now().timestamp() / window_secs;
+    let key = format!("annexprime:limit:{name}:{}:{bucket}", client_ip(headers));
+    let n = redis
+        .incr_rate_limit(&key, window_secs)
+        .await
+        .map_err(|_| fail_resp(503, "Service temporarily unavailable"))?;
+    if n > limit {
+        return Err(fail_resp(429, "Too many requests. Please try again later."));
     }
     Ok(())
 }
@@ -211,6 +323,7 @@ pub async fn enforce_plan(
         let lbl = match feature {
             "work" => "Works, employees and wages",
             "ai" => "AI Insights and Predictions",
+            "reminders" => "Annex Reminder",
             other => other,
         };
         return Err(fail_resp(
@@ -221,7 +334,7 @@ pub async fn enforce_plan(
     Ok(())
 }
 
-async fn access_for(db: &DocDb, redis: &RedisCache, auth: &AuthState, tid: &str) -> anyhow::Result<Access> {
+pub async fn access_for(db: &DocDb, redis: &RedisCache, auth: &AuthState, tid: &str) -> anyhow::Result<Access> {
     let key = format!("annexprime:{}:access:{tid}", db.main_ks);
     let now = Utc::now();
     if let Some(entry) = auth.hot_access.get(&key) {
@@ -471,6 +584,38 @@ pub async fn load_company(db: &DocDb, auth: &AuthState, tid: &str) -> anyhow::Re
     Ok(co)
 }
 
+pub async fn load_company_fresh(db: &DocDb, auth: &AuthState, tid: &str) -> anyhow::Result<Company> {
+    let Some((raw, _, _)) = db.get_doc_raw(&db.main_ks, "companies", &encode_str_key(tid)).await? else {
+        anyhow::bail!("company not found");
+    };
+    let co = decode_company_bson(&raw)?;
+    auth.hot_companies.insert(tid.to_string(), (Instant::now(), co.clone()));
+    Ok(co)
+}
+
+pub async fn storage_owner(db: &DocDb, tid: &str) -> anyhow::Result<User> {
+    if let Some((raw, _, _)) = db.get_doc_raw(&db.main_ks, "companies", &encode_str_key(tid)).await? {
+        if let Ok(rd) = RawDocument::from_bytes(&raw) {
+            if let Ok(own) = rd.get_str("own") {
+                if !own.is_empty() {
+                    if let Some((uraw, _, _)) = db.get_doc_raw(&db.main_ks, "users", &encode_str_key(own)).await? {
+                        return decode_user_bson(&uraw);
+                    }
+                    anyhow::bail!("owner not found");
+                }
+            }
+        }
+    }
+    for (_k, raw, _v) in db.find_by_tid(&db.main_ks, "users", tid).await? {
+        if let Ok(u) = decode_user_bson(&raw) {
+            if u.role == "owner" {
+                return Ok(u);
+            }
+        }
+    }
+    anyhow::bail!("owner not found")
+}
+
 fn decode_user_bson(raw: &[u8]) -> anyhow::Result<User> {
     let rd = RawDocument::from_bytes(raw)?;
     let mut u = User::default();
@@ -485,10 +630,13 @@ fn decode_user_bson(raw: &[u8]) -> anyhow::Result<User> {
         match key {
             "_id" => if let Some(s) = val.as_str() { u.id = s.to_string(); },
             "tid" => if let Some(s) = val.as_str() { u.tenant_id = s.to_string(); },
+            "name" => if let Some(s) = val.as_str() { u.name = s.to_string(); },
+            "email" => if let Some(s) = val.as_str() { u.email = s.to_string(); },
             "role" => if let Some(s) = val.as_str() { u.role = s.to_string(); },
             "active" => u.active = val.as_bool().unwrap_or(false),
             "root" => u.root = val.as_bool().unwrap_or(false),
             "ai_full" => u.ai_full = val.as_bool().unwrap_or(false),
+            "st_mb" => u.storage_mb = raw_i64(val) as i32,
             "firms" => if let Some(arr) = val.as_array() {
                 for v in arr {
                     if let Ok(RawBsonRef::String(s)) = v {
@@ -514,15 +662,35 @@ pub fn decode_company_bson(raw: &[u8]) -> anyhow::Result<Company> {
         match key {
             "_id" => if let Ok(RawBsonRef::String(s)) = elem.value() { co.id = s.to_string(); },
             "name" => if let Ok(RawBsonRef::String(s)) = elem.value() { co.name = s.to_string(); },
+            "email" => if let Ok(RawBsonRef::String(s)) = elem.value() { co.email = s.to_string(); },
+            "own" => if let Ok(RawBsonRef::String(s)) = elem.value() { co.owner = s.to_string(); },
+            "fg" => if let Ok(v) = elem.value() { co.gold_mg = raw_i64(v); },
+            "fs" => if let Ok(v) = elem.value() { co.silver_mg = raw_i64(v); },
+            "fx" => if let Ok(RawBsonRef::Document(fd)) = elem.value() {
+                for fe in fd.iter_elements().flatten() {
+                    if let Ok(fv) = fe.value() {
+                        co.metals_mg.insert(fe.key().to_string(), raw_i64(fv));
+                    }
+                }
+            },
+            "del_at" => co.deleting = elem.element_type() == ElementType::DateTime,
             "set" => if let Ok(RawBsonRef::Document(set)) = elem.value() {
                 for se in set.iter_elements() {
                     let se = se?;
                     let sv = se.value()?;
                     match se.key() {
                         "c" => if let Some(s) = sv.as_str() { co.default_metal = metal_from_bson(s); },
+                        "w_dec" => co.weight_decimals = raw_i64(sv) as i32,
                         "rl_wt" => co.rack_low_mg = raw_i64(sv),
                         "aes_s_off" => co.aes_send_off = sv.as_bool().unwrap_or(false),
                         "aes_r_off" => co.aes_receive_off = sv.as_bool().unwrap_or(false),
+                        "ml_to" => if let Some(arr) = sv.as_array() {
+                            for v in arr {
+                                if let Ok(RawBsonRef::String(s)) = v {
+                                    co.mail_to.push(s.to_string());
+                                }
+                            }
+                        },
                         "metals" => if let Some(arr) = sv.as_array() {
                             for item in arr {
                                 if let Ok(RawBsonRef::Document(md)) = item {
@@ -534,6 +702,7 @@ pub fn decode_company_bson(raw: &[u8]) -> anyhow::Result<Company> {
                                             "name" => if let Some(s) = mv.as_str() { m.name = s.to_string(); },
                                             "type" => if let Some(s) = mv.as_str() { m.kind = s.to_string(); },
                                             "unit" => if let Some(s) = mv.as_str() { m.unit = s.to_string(); },
+                                            "w_dec" => m.decimals = raw_i64(mv) as i32,
                                             "s_rate" => m.sale_rate_paise = raw_i64(mv),
                                             "p_rate" => m.purchase_rate_paise = raw_i64(mv),
                                             "s_wst" => m.sale_wastage_bps = raw_i64(mv),

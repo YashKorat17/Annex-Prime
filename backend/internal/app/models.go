@@ -778,6 +778,8 @@ type Record struct {
 	AffSource      string `bson:"aff_src,omitempty" json:"affiliateSource,omitempty"`
 	// ReminderID: an expense Annex Reminder filed when a payment was marked on that reminder (reminders.go).
 	ReminderID string      `bson:"rem_id,omitempty" json:"reminderId,omitempty"`
+	// MeltID: a metal stock out record auto-created by the Rust Melting Process module (stats/src/melting.rs).
+	MeltID     string      `bson:"melt_id,omitempty" json:"meltId,omitempty"`
 	PieceRows  []WorkPiece `bson:"w_pcs,omitempty" json:"pieceRows,omitempty"`
 	WorkItems  []WorkItem  `bson:"w_items,omitempty" json:"workItems,omitempty"`
 	// RemoveStock: the work took its products' weights off their stock (workStock); editing or deleting it puts them back.

@@ -14,6 +14,7 @@ use crate::auth::{
 };
 use crate::book::{day_string, decode_record_bson, today_number, AiBook};
 use crate::cache::{ai_slot, RedisCache};
+use crate::config::Config;
 use crate::docdb::DocDb;
 use crate::forecast::{active_fc_cache_kind, compute_forecast};
 use crate::insights::{compute_insights, compute_reorder, statistics_only, ReorderOpts};
@@ -29,6 +30,7 @@ use crate::summary::{build_statistics_summary, SummaryParams};
 use crate::workdue::DueBook;
 
 pub struct AppState {
+    pub cfg: Config,
     pub db: Arc<DocDb>,
     pub redis: RedisCache,
     pub auth: AuthState,

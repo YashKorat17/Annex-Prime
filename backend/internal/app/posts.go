@@ -1081,7 +1081,7 @@ func (a *App) autoExpireStories() {
 	for {
 		safely("story clean-up", a.expireStories)
 		safely("upload clean-up", a.expireUploads)
-		safely("storage upload clean-up", a.expireStorageUploads)
+		// Storage upload clean-up moved to the Rust stats service (stats/src/storage.rs).
 		select {
 		case <-a.quit:
 			return

@@ -4,7 +4,9 @@ use std::{env, fs, path::Path};
 pub struct Config {
     pub addr: String,
     pub database: String,
+    pub files_database: String,
     pub stats_database: String,
+    pub upload_dir: String,
     pub scylla_hosts: Vec<String>,
     pub scylla_port: u16,
     pub scylla_user: String,
@@ -13,6 +15,11 @@ pub struct Config {
     pub redis_addr: String,
     pub redis_password: String,
     pub use_redis: bool,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_user: String,
+    pub smtp_password: String,
+    pub smtp_from: String,
     pub version: String,
 }
 
@@ -21,10 +28,18 @@ impl Config {
         load_dotenv_if_present();
         let prod = env_str("APP_ENV", "") == "production";
         let use_redis = (prod && env_yes("USE_REDIS")) || !env_str("REDIS_ADDR", "").is_empty();
-        let (database, stats_database) = if prod {
-            (env_str("SCYLLA_KEYSPACE", "annexprime"), env_str("SCYLLA_STATS_KEYSPACE", "statistics"))
+        let (database, files_database, stats_database) = if prod {
+            (
+                env_str("SCYLLA_KEYSPACE", "annexprime"),
+                env_str("SCYLLA_FILES_KEYSPACE", "annexfiles"),
+                env_str("SCYLLA_STATS_KEYSPACE", "statistics"),
+            )
         } else {
-            (env_str("DEV_SCYLLA_KEYSPACE", "annexprime_dev"), env_str("DEV_SCYLLA_STATS_KEYSPACE", "statistics_dev"))
+            (
+                env_str("DEV_SCYLLA_KEYSPACE", "annexprime_dev"),
+                env_str("DEV_SCYLLA_FILES_KEYSPACE", "annexfiles_dev"),
+                env_str("DEV_SCYLLA_STATS_KEYSPACE", "statistics_dev"),
+            )
         };
         let scylla_hosts = env_str("SCYLLA_HOSTS", "127.0.0.1")
             .split(',')
@@ -32,10 +47,25 @@ impl Config {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
             .collect();
+        let smtp_host = env_str("SMTP_HOST", "");
+        let mut smtp_user = env_str("SMTP_USER", "");
+        if smtp_host == "smtp.gmail.com" && !smtp_user.is_empty() && !smtp_user.contains('@') {
+            smtp_user.push_str("@gmail.com");
+        }
+        let smtp_password = {
+            let p = env_str("SMTP_PASSWORD", "");
+            if p.is_empty() { env_str("SMTP_PASS", "") } else { p }
+        };
+        let smtp_from = {
+            let f = env_str("SMTP_FROM", "");
+            if f.is_empty() { smtp_user.clone() } else { f }
+        };
         Self {
             addr: env_str("STATS_ADDR", "0.0.0.0:8081"),
             database,
+            files_database,
             stats_database,
+            upload_dir: env_str("UPLOAD_DIR", "../uploads"),
             scylla_hosts,
             scylla_port: env_str("SCYLLA_PORT", "9042").parse().unwrap_or(9042),
             scylla_user: env_str("SCYLLA_USER", ""),
@@ -44,6 +74,11 @@ impl Config {
             redis_addr: env_str("REDIS_ADDR", "127.0.0.1:6379"),
             redis_password: env_str("REDIS_PASSWORD", ""),
             use_redis,
+            smtp_host,
+            smtp_port: env_str("SMTP_PORT", "587").parse().unwrap_or(587),
+            smtp_user,
+            smtp_password,
+            smtp_from,
             version: read_version(),
         }
     }

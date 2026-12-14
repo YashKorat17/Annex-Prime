@@ -4,26 +4,33 @@ mod book;
 mod cache;
 mod config;
 mod docdb;
+mod docidx;
 mod forecast;
 mod handlers;
 mod insights;
 mod intel;
 mod mcx;
+mod melting;
 mod models;
+mod ops;
 mod patterns;
+mod planner;
+mod reminders;
 mod stats;
+mod storage;
 mod summary;
 mod workdue;
+mod workforce;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, HeaderName, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS};
 use axum::http::{HeaderValue, Request};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post, put};
 use axum::Router;
 use tower_http::compression::CompressionLayer;
 use tower_http::CompressionLevel;
@@ -78,10 +85,11 @@ async fn main() -> anyhow::Result<()> {
 
     let cfg = Config::load();
     tracing::info!(
-        "starting annex_stats (axum) on {} (db={}, stats_db={})",
+        "starting annex_stats (axum) on {} (db={}, stats_db={}, files_db={})",
         cfg.addr,
         cfg.database,
-        cfg.stats_database
+        cfg.stats_database,
+        cfg.files_database
     );
 
     let db = Arc::new(DocDb::connect(&cfg).await?);
@@ -97,6 +105,7 @@ async fn main() -> anyhow::Result<()> {
         .then(|| HeaderValue::from_str(&cfg.version).ok())
         .flatten();
     let state = Arc::new(AppState {
+        cfg: cfg.clone(),
         db,
         redis,
         auth,
@@ -104,8 +113,19 @@ async fn main() -> anyhow::Result<()> {
         version_hdr,
     });
 
+    // Background cleaners and reminder schedulers (moved from Go).
+    storage::spawn_upload_cleaner(state.clone());
+    reminders::spawn_reminder_loops(state.clone());
+
+    let upload_routes = Router::new()
+        .route("/api/storage/files", post(storage::upload_storage_file))
+        .route("/api/storage/uploads/{id}", put(storage::put_upload_chunk).delete(storage::cancel_upload))
+        .route("/api/storage/uploads/{id}/finish", post(storage::finish_upload))
+        .layer(DefaultBodyLimit::disable());
+
     let app = Router::new()
         .route("/health", get(health))
+        // AI & analytics
         .route("/api/ai", get(get_ai_insights))
         .route("/api/ai/reorder", get(get_ai_reorder))
         .route("/api/ai/statistics", get(get_ai_statistics))
@@ -113,11 +133,43 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/ai/forecast", get(get_ai_forecast))
         .route("/api/ai/models", get(get_ai_models))
         .route("/api/ai/works", get(get_ai_works))
+        // Melting Process
+        .route("/api/melting", get(melting::list_melting).post(melting::create_melting))
+        .route("/api/melting/suggestions", get(melting::melting_suggestions))
+        .route("/api/melting/calc", post(melting::calc_melting))
+        .route("/api/melting/{id}", get(melting::get_melting).patch(melting::update_melting).delete(melting::delete_melting))
+        .route("/api/melting/{id}/add-fine", post(melting::add_melting_fine))
+        // Storage (non-streaming routes keep default body limit)
+        .route("/api/storage", get(storage::list_storage))
+        .route("/api/storage/folders", post(storage::create_folder))
+        .route("/api/storage/uploads", post(storage::start_upload))
+        .route("/api/storage/{id}", get(storage::get_storage_item).patch(storage::update_storage_item).delete(storage::delete_storage_item))
+        .route("/api/storage/{id}/file", get(storage::download_storage_file))
+        .route("/api/storage/{id}/share", post(storage::share_storage_item))
+        .route("/api/public/storage/{token}", get(storage::public_storage))
+        .route("/api/public/storage/{token}/file", get(storage::public_storage_file))
+        // Planner
+        .route("/api/planner", get(planner::list_planners).post(planner::create_planner))
+        .route("/api/planner/{id}", patch(planner::update_planner).delete(planner::delete_planner))
+        .route("/api/planner/{id}/milestones/{mid}", post(planner::done_milestone))
+        // Reminders
+        .route("/api/reminders", get(reminders::list_reminders).post(reminders::create_reminder))
+        .route("/api/reminders/{id}", patch(reminders::update_reminder).delete(reminders::delete_reminder))
+        .route("/api/reminders/{id}/paid", post(reminders::pay_reminder))
+        .route("/api/reminders/{id}/email", post(reminders::email_reminder))
+        // Employees & Works
+        .route("/api/records/employees", get(workforce::list_employees).post(workforce::create_employee))
+        .route("/api/records/employees/{id}", get(workforce::get_employee).patch(workforce::update_employee).delete(workforce::delete_employee))
+        .route("/api/records/employees/{id}/costs", put(workforce::save_employee_costs))
+        .route("/api/records/works", get(workforce::list_works).post(workforce::create_work))
+        .route("/api/records/works/{id}", get(workforce::get_work).patch(workforce::update_work).delete(workforce::delete_work))
+        // Internal Go <-> Rust hooks
         .route("/internal/works/due", get(internal_works_due))
         .route("/internal/stats/evaluate", post(internal_evaluate))
         .route("/internal/stats/persist-insights", post(internal_persist_insights))
         .route("/internal/stats/persist-reorder", post(internal_persist_reorder))
         .route("/internal/stats/count", get(internal_count))
+        .merge(upload_routes)
         .layer(CompressionLayer::new().gzip(true).quality(CompressionLevel::Fastest))
         .layer(middleware::from_fn_with_state(state.clone(), security_headers))
         .with_state(state);
