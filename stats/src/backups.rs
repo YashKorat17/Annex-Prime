@@ -204,12 +204,17 @@ async fn run_backup_task(state: Arc<AppState>, mut bdoc: Document) {
     state.redis.publish_changed(&tid, "backups", "", false);
 }
 
-/// GET /api/backups
-pub async fn list_backups(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+/// GET /api/backups?limit=
+pub async fn list_backups(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<crate::settings::LimitQuery>,
+) -> Response {
     if let Err(r) = auth_root_backup(&state, &headers, None).await { return r; }
+    let limit = q.limit.unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT).clamp(1, crate::records_ext::MAX_LIST_LIMIT) as usize;
     let mut rows = state.db.scan_col_docs(&state.db.main_ks, "backups").await.unwrap_or_default();
     rows.sort_by(|a, b| gdt_ms(&b.0, "c_at").cmp(&gdt_ms(&a.0, "c_at")));
-    let data: Vec<Value> = rows.into_iter().take(100).map(|(d, _)| backup_to_json(&d)).collect();
+    let data: Vec<Value> = rows.into_iter().take(limit).map(|(d, _)| backup_to_json(&d)).collect();
     ok_val(StatusCode::OK, &format!("{} backups", data.len()), data)
 }
 

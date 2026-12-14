@@ -476,7 +476,7 @@ async fn auth_reminders(state: &AppState, method: &Method, headers: &HeaderMap, 
 /// GET /api/reminders?limit=
 pub async fn list_reminders(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<LimitQuery>) -> Response {
     let actor = match auth_reminders(&state, &Method::GET, &headers, false).await { Ok(a) => a, Err(r) => return r };
-    let limit = q.limit.unwrap_or(15).clamp(1, MAX_REMINDERS as i32);
+    let limit = q.limit.unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT as i32).clamp(1, MAX_REMINDERS as i32);
     match state.db.query_idx_docs(&state.db.main_ks, "reminders", "tid_1_due_1__id_1", encode_str_key(&actor.tenant_id), None, None, false, false, Some(limit)).await {
         Ok(docs) => {
             let list: Vec<Reminder> = docs.into_iter().map(|(d, _)| doc_to_reminder(&d)).collect();

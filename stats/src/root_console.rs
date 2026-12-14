@@ -1059,7 +1059,7 @@ pub async fn root_company_records(
 ) -> Response {
     if let Err(r) = root_unlocked(&state, &headers, None).await { return r; }
     let page = q.page.unwrap_or(1).clamp(1, 1000);
-    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let limit = q.limit.unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT).clamp(1, crate::records_ext::MAX_LIST_LIMIT);
     let skip = ((page - 1) * limit) as usize;
     let term = q.q.unwrap_or_default().trim().to_lowercase();
 

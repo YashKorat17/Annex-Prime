@@ -97,7 +97,7 @@ pub async fn list_aes(
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
     if let Err(r) = enforce_plan(&actor, "aes", &state.db, &state.redis, &state.auth).await { return r; }
     if let Err(r) = require_read(&actor, "invoices") { return r; }
-    let limit = q.limit.unwrap_or(50).clamp(1, 200) as usize;
+    let limit = q.limit.unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT).clamp(1, crate::records_ext::MAX_LIST_LIMIT) as usize;
     let tid = &actor.tenant_id;
     let kinds_list: Vec<&'static str> = match q.kind.as_deref() {
         Some(k) if AES_KINDS.contains(&k) => AES_KINDS.iter().copied().filter(|&x| x == k).collect(),
@@ -525,7 +525,7 @@ pub async fn list_notices(
         Err(r) => return r,
     };
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
-    let limit = q.limit.unwrap_or(50).clamp(1, 200) as usize;
+    let limit = q.limit.unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT).clamp(1, crate::records_ext::MAX_LIST_LIMIT) as usize;
     let archived = q.archived.unwrap_or(false);
     let rows = state
         .db

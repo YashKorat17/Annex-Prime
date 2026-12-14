@@ -138,7 +138,7 @@ pub async fn search_records(
     if let Err(r) = enforce_plan(&actor, "", &state.db, &state.redis, &state.auth).await {
         return r;
     }
-    let limit = query.limit.unwrap_or(20).clamp(1, 60) as usize;
+    let limit = query.limit.unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT).clamp(1, 200) as usize;
     let q = query.q.unwrap_or_default().trim().to_string();
     let kind = query.kind.unwrap_or_default().trim().to_string();
     if q.is_empty() || q.len() > 100 {

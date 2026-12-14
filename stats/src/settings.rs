@@ -2354,7 +2354,7 @@ pub async fn list_team(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
     if let Err(r) = enforce_plan(&actor, "", &state.db, &state.redis, &state.auth).await { return r; }
     if let Err(r) = require_write(&actor, "team") { return r; }
-    let limit = q.limit.unwrap_or(15).clamp(1, 200) as usize;
+    let limit = q.limit.unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT).clamp(1, crate::records_ext::MAX_LIST_LIMIT) as usize;
     let tid = &actor.tenant_id;
     let (rows, firms_rows) = tokio::join!(
         state.db.find_docs_by_tid(&state.db.main_ks, "users", tid),
@@ -2521,8 +2521,8 @@ pub async fn list_audit(State(state): State<Arc<AppState>>, headers: HeaderMap, 
         if let Err(r) = require_read(&actor, "products") { return r; }
     } else if let Err(r) = require_write(&actor, "team") { return r; }
     let page = q.page.unwrap_or(1);
-    let limit = q.limit.unwrap_or(15);
-    if !(1..=500).contains(&page) || !(1..=200).contains(&limit) { return fail_resp(400, "Audit page must be 1–500"); }
+    let limit = q.limit.unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT);
+    if !(1..=500).contains(&page) || !(1..=crate::records_ext::MAX_LIST_LIMIT).contains(&limit) { return fail_resp(400, "Audit page must be 1–500 and limit 1–500"); }
     if let Some(ref f) = q.from { if !valid_day(f) { return fail_resp(400, "Audit dates must use YYYY-MM-DD"); } }
     if let Some(ref t) = q.to { if !valid_day(t) { return fail_resp(400, "Audit dates must use YYYY-MM-DD"); } }
     let tid = &actor.tenant_id;

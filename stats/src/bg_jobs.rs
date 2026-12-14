@@ -249,7 +249,14 @@ async fn auto_customer_dues(state: &AppState) {
             .iter()
             .filter(|(c, _)| {
                 let cl_amt = gi64(c, "cl_amt").abs();
-                let cl_fine = gi64(c, "cl_fine").abs().max(gi64(c, "cl_sfine").abs());
+                let mut cl_fine = gi64(c, "cl_fg").abs().max(gi64(c, "cl_fs").abs());
+                if let Ok(fx) = c.get_document("cl_fx") {
+                    for v in fx.values() {
+                        if let Some(n) = v.as_i64().or_else(|| v.as_i32().map(i64::from)) {
+                            cl_fine = cl_fine.max(n.abs());
+                        }
+                    }
+                }
                 (min_amt > 0 && cl_amt >= min_amt) || (min_fine > 0 && cl_fine >= min_fine)
             })
             .count();

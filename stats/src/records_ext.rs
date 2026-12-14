@@ -25,6 +25,8 @@ use crate::ops::{
 use crate::reminders::{sync_reminder, ReminderLink};
 
 const MAX_KEYSET_PAGE: usize = 2000;
+pub(crate) const DEFAULT_LIST_LIMIT: i64 = 50;
+pub(crate) const MAX_LIST_LIMIT: i64 = 500;
 const SYNC_OVERLAP_MS: i64 = 30_000;
 const MAX_DELTA: usize = 1000;
 
@@ -169,12 +171,70 @@ fn add_closing_amount_metal(d: &mut Document, metal: &str, delta: i64) -> i64 {
     nv
 }
 
-fn group_path(raw: &str) -> String {
+pub(crate) fn group_path(raw: &str) -> String {
     raw.split('/')
         .map(|s| title_words(s.trim()))
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" / ")
+}
+
+pub(crate) fn phone_keys_of(phones: &[String]) -> Vec<Bson> {
+    let mut out = Vec::new();
+    let mut seen = FxHashSet::default();
+    for raw in phones {
+        let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
+        if digits.len() >= 10 {
+            let k = digits[digits.len() - 10..].to_string();
+            if seen.insert(k.clone()) {
+                out.push(Bson::String(k));
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn clean_i64_map(val: Option<&Value>) -> Option<Document> {
+    let obj = val?.as_object()?;
+    let mut d = Document::new();
+    for (k, v) in obj {
+        let key = k.trim();
+        let n = v.as_i64().unwrap_or(0);
+        if !key.is_empty() && n != 0 {
+            d.insert(key, n);
+        }
+    }
+    (!d.is_empty()).then_some(d)
+}
+
+pub(crate) fn json_to_bson_doc(obj: &Map<String, Value>) -> Document {
+    let mut d = Document::new();
+    for (k, v) in obj {
+        if let Ok(b) = Bson::try_from(v.clone()) {
+            d.insert(k.clone(), b);
+        }
+    }
+    d
+}
+
+pub(crate) fn bson_doc_to_json_clean(d: &Document) -> Value {
+    serde_json::to_value(d).unwrap_or(Value::Null)
+}
+
+fn push_str_arr(m: &mut Map<String, Value>, d: &Document, jk: &str, bk: &str) {
+    if let Ok(arr) = d.get_array(bk) {
+        let xs: Vec<String> = arr.iter().filter_map(Bson::as_str).map(String::from).collect();
+        if !xs.is_empty() { m.insert(jk.into(), json!(xs)); }
+    }
+}
+
+fn push_i64_map(m: &mut Map<String, Value>, d: &Document, jk: &str, bk: &str) {
+    if let Ok(sub) = d.get_document(bk) {
+        if !sub.is_empty() {
+            let j = bson_map_i64_json(sub);
+            if j.as_object().is_some_and(|o| !o.is_empty()) { m.insert(jk.into(), j); }
+        }
+    }
 }
 
 fn rack_holds(rack: &Document, imitation: bool) -> (bool, bool) {
@@ -293,65 +353,86 @@ pub fn record_to_json(kind: &str, d: &Document, names: &NameMaps) -> Value {
         if gbool(d, bk) { m.insert(jk.into(), json!(true)); }
     };
 
-    push_s(&mut m, "code", "code");
-    push_s(&mut m, "name", "name");
-    push_s(&mut m, "businessName", "bus_n");
-    push_s(&mut m, "email", "email");
-    if let Ok(arr) = d.get_array("phones") {
-        let ps: Vec<String> = arr.iter().filter_map(Bson::as_str).map(String::from).collect();
-        if !ps.is_empty() { m.insert("phones".into(), json!(ps)); }
+    for (jk, bk) in [
+        ("code", "code"), ("name", "name"), ("businessName", "bus_n"), ("email", "email"),
+        ("address", "addr"), ("city", "city"), ("state", "state"), ("gstin", "gstin"),
+        ("username", "uname"), ("aesOk", "aes_ok"), ("partyType", "p_type"), ("aesNo", "aes_no"),
+        ("category", "cat"), ("group", "grp"), ("purity", "purity"), ("hsn", "hsn"),
+        ("qrCode", "qr"), ("notes", "notes"), ("status", "status"), ("date", "date"),
+        ("dueDate", "due"), ("method", "method"), ("type", "type"), ("direction", "dir"),
+        ("invoiceId", "inv_id"), ("paymentId", "pay_id"), ("meltId", "melt_id"),
+        ("reminderId", "rem_id"), ("convertedId", "conv_id"), ("webOrderId", "web_ord"),
+        ("rackQty", "r_qty"), ("soldIn", "sold"), ("rangeType", "rng_t"),
+        ("templateId", "tpl_id"), ("employeeType", "e_type"), ("affiliateId", "aff_id"),
+        ("affiliateSource", "aff_src"), ("doneDate", "dn_d"),
+        ("processId", "prc_id"), ("processProductId", "prc_pro"), ("processCustomerId", "prc_cus"),
+        ("processChargeSettled", "prc_c_stl"),
+        ("aesTo", "aes_to"), ("aesName", "aes_tn"), ("aesConverted", "aes_cv"),
+        ("aesFrom", "aes_from"), ("aesFrom", "aes_fr"), ("aesFromName", "aes_fn"),
+        ("aesStatus", "aes_st"),
+    ] {
+        if jk == "aesFrom" && m.contains_key("aesFrom") { continue; }
+        push_s(&mut m, jk, bk);
     }
-    push_s(&mut m, "address", "addr");
-    push_s(&mut m, "city", "city");
-    push_s(&mut m, "state", "state");
-    push_s(&mut m, "gstin", "gstin");
-    push_s(&mut m, "category", "cat");
-    push_s(&mut m, "group", "grp");
+    for (jk, bk) in [
+        ("openingPaise", "op_amt"), ("closingPaise", "cl_amt"),
+        ("openingFineGoldMg", "op_fg"), ("openingFineSilverMg", "op_fs"),
+        ("closingFineGoldMg", "cl_fg"), ("closingFineSilverMg", "cl_fs"),
+        ("creditLimitPaise", "cr_lim"), ("debitLimitPaise", "dr_lim"),
+        ("saleRatePaise", "s_rate"), ("purchaseRatePaise", "p_rate"),
+        ("saleWastageBps", "s_wst"), ("purchaseWastageBps", "p_wst"),
+        ("profitSaleRatePaise", "pf_s_rate"), ("profitPurchaseRatePaise", "pf_p_rate"),
+        ("profitSaleWastageBps", "pf_s_wst"), ("profitPurchaseWastageBps", "pf_p_wst"),
+        ("boxWeightMg", "box_wt"), ("minTouchBps", "min_t"), ("maxTouchBps", "max_t"),
+        ("weightMg", "wt"), ("bookMg", "book_wt"), ("minStockMg", "min_wt"),
+        ("returnMg", "ret_wt"), ("netMg", "net"),
+        ("affInvoiceBps", "a_inv"), ("affiliateBps", "aff_bps"), ("affiliatePaise", "aff_amt"),
+        ("processCustomerAmountPaise", "prc_c_amt"),
+        ("processGramRatePaise", "prc_g_rate"), ("processGramRateMilli", "prc_g_rate_m"),
+        ("processPieces", "prc_pcs"), ("processPieceRatePaise", "prc_p_rate"),
+        ("processPieceRateMilli", "prc_p_rate_m"),
+        ("ratePaise", "rate"), ("rateMilli", "rate_m"),
+        ("amountPaise", "amt"), ("paidPaise", "paid"), ("taxBps", "tax"),
+        ("discountPaise", "disc"), ("returnPaise", "ret"),
+        ("fineMg", "fine"), ("cutFineMg", "cut_fine"), ("cutPaise", "cut_amt"),
+        ("settledDocs", "stl_n"),
+    ] {
+        push_i(&mut m, jk, bk);
+    }
+    for (jk, bk) in [
+        ("box", "box"), ("noTax", "no_tax"), ("igst", "igst"), ("remind", "rem"),
+        ("onProfile", "on_prof"), ("taxByPrice", "tax_bp"), ("removeStock", "rm_stk"),
+        ("open", "open"), ("processOwn", "prc_own"),
+    ] {
+        push_b(&mut m, jk, bk);
+    }
+
+    // Legacy fallback if a record stored amount under "total" instead of "amt".
+    if !m.contains_key("amountPaise") && gi64(d, "total") != 0 {
+        m.insert("amountPaise".into(), json!(gi64(d, "total")));
+    }
+
     let c = gstr(d, "c");
     if !c.is_empty() { m.insert("metal".into(), json!(metal_from_bson(&c))); }
-    push_s(&mut m, "purity", "purity");
-    push_s(&mut m, "hsn", "hsn");
-    push_s(&mut m, "qrCode", "qr");
-    if let Ok(arr) = d.get_array("imgs") {
-        let imgs: Vec<String> = arr.iter().filter_map(Bson::as_str).map(String::from).collect();
-        if !imgs.is_empty() { m.insert("images".into(), json!(imgs)); }
+    if let Ok(arr) = d.get_array("cs") {
+        let ms: Vec<String> = arr.iter().filter_map(Bson::as_str).map(metal_from_bson).filter(|s| !s.is_empty()).collect();
+        if !ms.is_empty() { m.insert("metals".into(), json!(ms)); }
     }
-    push_s(&mut m, "notes", "notes");
-    push_s(&mut m, "status", "status");
-    push_s(&mut m, "date", "date");
-    push_s(&mut m, "dueDate", "due");
-    push_s(&mut m, "method", "method");
-    push_s(&mut m, "type", "type");
-    push_s(&mut m, "direction", "dir");
-    push_s(&mut m, "paymentId", "pay_id");
-    push_s(&mut m, "meltId", "melt_id");
-    push_s(&mut m, "reminderId", "rem_id");
-    push_s(&mut m, "convertedId", "conv_id");
-    push_s(&mut m, "fromOrder", "from_ord");
-    push_s(&mut m, "rackQty", "r_qty");
-    push_b(&mut m, "box", "box");
-    push_i(&mut m, "boxWeightMg", "box_wt");
-    push_s(&mut m, "soldIn", "sold");
-    push_i(&mut m, "weightMg", "wt");
-    push_i(&mut m, "bookMg", "book_wt");
-    push_i(&mut m, "minStockMg", "min_wt");
-    push_i(&mut m, "amountPaise", "amt");
-    push_i(&mut m, "paidPaise", "paid");
-    push_i(&mut m, "taxBps", "tax");
-    push_b(&mut m, "noTax", "no_tax");
-    push_b(&mut m, "igst", "igst");
-    push_i(&mut m, "discountPaise", "disc");
-    push_b(&mut m, "remind", "rem");
-    push_s(&mut m, "aesFrom", "aes_fr");
-    push_s(&mut m, "aesTo", "aes_to");
-    push_s(&mut m, "aesFromName", "aes_fn");
-    push_s(&mut m, "aesToName", "aes_tn");
-    push_s(&mut m, "aesStatus", "aes_st");
+    push_str_arr(&mut m, d, "phones", "phones");
+    push_str_arr(&mut m, d, "images", "imgs");
+    push_str_arr(&mut m, d, "templateIds", "tpl_ids");
+
+    push_i64_map(&mut m, d, "openingFine", "op_fx");
+    push_i64_map(&mut m, d, "closingFine", "cl_fx");
+    push_i64_map(&mut m, d, "openingAmounts", "op_ax");
+    push_i64_map(&mut m, d, "closingAmounts", "cl_ax");
+    push_i64_map(&mut m, d, "creditFineMg", "cr_fine");
+    push_i64_map(&mut m, d, "debitFineMg", "dr_fine");
 
     let cus_id = gstr(d, "cus_id");
     if !cus_id.is_empty() {
         m.insert("customerId".into(), json!(cus_id));
-        let cname = if matches!(kind, "works" | "wages") {
+        let cname = if matches!(kind, "works" | "wages") || (kind == "settlements" && gstr(d, "type") == "employees") {
             names.employees.get(&cus_id).cloned()
         } else {
             names.customers.get(&cus_id).cloned()
@@ -360,17 +441,6 @@ pub fn record_to_json(kind: &str, d: &Document, names: &NameMaps) -> Value {
             m.insert("customerName".into(), json!(cn));
         }
     }
-
-    push_i(&mut m, "openingPaise", "op_amt");
-    push_i(&mut m, "closingPaise", "cl_amt");
-    push_i(&mut m, "openingFineGoldMg", "op_fg");
-    push_i(&mut m, "openingFineSilverMg", "op_fs");
-    push_i(&mut m, "closingFineGoldMg", "cl_fg");
-    push_i(&mut m, "closingFineSilverMg", "cl_fs");
-    if let Ok(fx) = d.get_document("op_fx") { if !fx.is_empty() { m.insert("openingFine".into(), bson_map_i64_json(fx)); } }
-    if let Ok(fx) = d.get_document("cl_fx") { if !fx.is_empty() { m.insert("closingFine".into(), bson_map_i64_json(fx)); } }
-    if let Ok(ax) = d.get_document("op_ax") { if !ax.is_empty() { m.insert("openingAmounts".into(), bson_map_i64_json(ax)); } }
-    if let Ok(ax) = d.get_document("cl_ax") { if !ax.is_empty() { m.insert("closingAmounts".into(), bson_map_i64_json(ax)); } }
 
     if let Ok(arr) = d.get_array("stk") {
         let stocks: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(|s| {
@@ -387,10 +457,9 @@ pub fn record_to_json(kind: &str, d: &Document, names: &NameMaps) -> Value {
     if let Ok(arr) = d.get_array("r_items") {
         let items: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(|it| {
             let pid = gstr(it, "pro_id");
-            let pname = names.products.get(&pid).cloned().unwrap_or_default();
             let mut im = Map::new();
             im.insert("productId".into(), json!(pid));
-            im.insert("productName".into(), json!(pname));
+            im.insert("productName".into(), json!(names.products.get(&pid).cloned().unwrap_or_default()));
             im.insert("touchBps".into(), json!(gi64(it, "touch")));
             if gi64(it, "wt") != 0 { im.insert("weightMg".into(), json!(gi64(it, "wt"))); }
             if gi64(it, "pcs") != 0 { im.insert("pieces".into(), json!(gi64(it, "pcs"))); }
@@ -398,6 +467,109 @@ pub fn record_to_json(kind: &str, d: &Document, names: &NameMaps) -> Value {
         }).collect();
         if !items.is_empty() { m.insert("rackItems".into(), Value::Array(items)); }
     }
+
+    if let Ok(arr) = d.get_array("w_rng") {
+        let rs: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(|r| {
+            let mut rm = json!({ "id": gstr(r, "id"), "minMg": gi64(r, "min_wt"), "maxMg": gi64(r, "max_wt") });
+            let o = rm.as_object_mut().unwrap();
+            if !gstr(r, "name").is_empty() { o.insert("name".into(), json!(gstr(r, "name"))); }
+            if !gstr(r, "size").is_empty() { o.insert("size".into(), json!(gstr(r, "size"))); }
+            push_str_arr(o, r, "sizes", "sizes");
+            rm
+        }).collect();
+        if !rs.is_empty() { m.insert("weightRanges".into(), Value::Array(rs)); }
+    }
+
+    if let Ok(sell) = d.get_document("sell") { m.insert("sell".into(), bson_doc_to_json_clean(sell)); }
+    if let Ok(rtl) = d.get_document("rtl") {
+        let mut ro = json!({ "wastageBps": gi64(rtl, "wst"), "ratePaise": gi64(rtl, "rate"), "unit": gstr(rtl, "u") });
+        let o = ro.as_object_mut().unwrap();
+        if gi64(rtl, "rate_m") != 0 { o.insert("rateMilli".into(), json!(gi64(rtl, "rate_m"))); }
+        let vars: Vec<Value> = rtl.get_array("vars").ok().map(|a| a.iter().filter_map(Bson::as_document).map(|v| {
+            let mut vo = json!({ "id": gstr(v, "id"), "name": gstr(v, "name"), "wastageBps": gi64(v, "wst"), "ratePaise": gi64(v, "rate"), "unit": gstr(v, "u"), "weightMg": gi64(v, "wt") });
+            if gi64(v, "rate_m") != 0 { vo.as_object_mut().unwrap().insert("rateMilli".into(), json!(gi64(v, "rate_m"))); }
+            vo
+        }).collect()).unwrap_or_default();
+        o.insert("variants".into(), Value::Array(vars));
+        m.insert("retail".into(), ro);
+    }
+
+    if let Ok(arr) = d.get_array("a_wks") {
+        let rules: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(|a| {
+            json!({ "templateId": gstr(a, "tpl"), "mode": gstr(a, "mode"), "value": gi64(a, "v") })
+        }).collect();
+        if !rules.is_empty() { m.insert("affWorks".into(), Value::Array(rules)); }
+    }
+    if let Ok(arr) = d.get_array("w_pcs") {
+        let pcs: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(|p| {
+            let mut po = json!({ "name": gstr(p, "name"), "pieces": gi64(p, "pcs"), "ratePaise": gi64(p, "rate"), "amountPaise": gi64(p, "amt") });
+            let o = po.as_object_mut().unwrap();
+            if gi64(p, "rate_m") != 0 { o.insert("rateMilli".into(), json!(gi64(p, "rate_m"))); }
+            if gi64(p, "c_rate") != 0 { o.insert("customerRatePaise".into(), json!(gi64(p, "c_rate"))); }
+            if gi64(p, "c_rate_m") != 0 { o.insert("customerRateMilli".into(), json!(gi64(p, "c_rate_m"))); }
+            po
+        }).collect();
+        if !pcs.is_empty() { m.insert("pieceRows".into(), Value::Array(pcs)); }
+    }
+    if let Ok(arr) = d.get_array("w_items") {
+        let items: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(|it| {
+            let mut io = json!({ "name": gstr(it, "name"), "weightMg": gi64(it, "wt"), "touchBps": gi64(it, "touch") });
+            let o = io.as_object_mut().unwrap();
+            if !gstr(it, "pro_id").is_empty() { o.insert("productId".into(), json!(gstr(it, "pro_id"))); }
+            if gi64(it, "ret") != 0 { o.insert("returnMg".into(), json!(gi64(it, "ret"))); }
+            if gbool(it, "hret") { o.insert("hasReturn".into(), json!(true)); }
+            if !gstr(it, "rsn").is_empty() { o.insert("reason".into(), json!(gstr(it, "rsn"))); }
+            io
+        }).collect();
+        if !items.is_empty() { m.insert("workItems".into(), Value::Array(items)); }
+    }
+    if let Ok(arr) = d.get_array("prc") {
+        let prcs: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(process_doc_to_json).collect();
+        if !prcs.is_empty() { m.insert("processes".into(), Value::Array(prcs)); }
+    }
+    if let Ok(arr) = d.get_array("mgn") {
+        let mgns: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(marginer_doc_to_json).collect();
+        if !mgns.is_empty() { m.insert("marginers".into(), Value::Array(mgns)); }
+    }
+    if let Ok(arr) = d.get_array("e_cst") {
+        let csts: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(empcost_doc_to_json).collect();
+        if !csts.is_empty() { m.insert("employeeCosts".into(), Value::Array(csts)); }
+    }
+    if let Ok(arr) = d.get_array("parts") {
+        let parts: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(|p| {
+            let mut po = json!({ "mode": gstr(p, "mode"), "amountPaise": gi64(p, "amt"), "method": gstr(p, "method"), "fineMg": gi64(p, "fine"), "ratePaise": gi64(p, "rate") });
+            let o = po.as_object_mut().unwrap();
+            if gi64(p, "rate_m") != 0 { o.insert("rateMilli".into(), json!(gi64(p, "rate_m"))); }
+            if gi64(p, "rate_kg") != 0 { o.insert("rateKgPaise".into(), json!(gi64(p, "rate_kg"))); }
+            if gi64(p, "wt") != 0 { o.insert("weightMg".into(), json!(gi64(p, "wt"))); }
+            if gi64(p, "touch") != 0 { o.insert("touchBps".into(), json!(gi64(p, "touch"))); }
+            po
+        }).collect();
+        if !parts.is_empty() { m.insert("parts".into(), Value::Array(parts)); }
+    }
+    if let Ok(arr) = d.get_array("cash") {
+        let notes: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(|n| json!({ "valuePaise": gi64(n, "v"), "count": gi64(n, "n") })).collect();
+        if !notes.is_empty() { m.insert("cash".into(), Value::Array(notes)); }
+    }
+    if let Ok(arr) = d.get_array("cmts") {
+        let cs: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(|c| {
+            json!({ "id": gstr(c, "id"), "text": gstr(c, "text"), "by": gstr(c, "by"), "at": bson_dt_rfc(c, "at") })
+        }).collect();
+        if !cs.is_empty() { m.insert("comments".into(), Value::Array(cs)); }
+    }
+    if let Ok(arr) = d.get_array("pays") {
+        let ps: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(|p| {
+            let mut po = json!({ "id": gstr(p, "id"), "amountPaise": gi64(p, "amt"), "method": if gstr(p, "method").is_empty() { gstr(p, "m") } else { gstr(p, "method") }, "date": gstr(p, "date") });
+            let o = po.as_object_mut().unwrap();
+            if !gstr(p, "by").is_empty() { o.insert("by".into(), json!(gstr(p, "by"))); }
+            if let Some(at) = bson_dt_rfc(p, "at") { o.insert("at".into(), json!(at)); }
+            if !gstr(p, "notes").is_empty() { o.insert("notes".into(), json!(gstr(p, "notes"))); }
+            po
+        }).collect();
+        if !ps.is_empty() { m.insert("pays".into(), Value::Array(ps)); }
+    }
+    if let Some(at) = bson_dt_rfc(d, "aes_add") { m.insert("aesAdded".into(), json!(at)); }
+    if let Ok(acc) = d.get_document("aes_accept") { m.insert("aesAccept".into(), bson_doc_to_json_clean(acc)); }
 
     if let Ok(arr) = d.get_array("lines") {
         let lines: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(|ln| {
@@ -413,43 +585,29 @@ pub fn record_to_json(kind: &str, d: &Document, names: &NameMaps) -> Value {
                 }).collect()
             }).unwrap_or_default();
             let mut lm = json!({
-                "productId": pid,
-                "description": desc,
-                "hsn": gstr(ln, "hsn"),
-                "metal": metal_from_bson(&gstr(ln, "c")),
-                "touchBps": gi64(ln, "touch"),
-                "weightMg": gi64(ln, "wt"),
-                "bags": bags,
-                "bagCount": gi64(ln, "bag_c"),
-                "bagWeightMg": gi64(ln, "bag_wt"),
-                "netWeightMg": gi64(ln, "net"),
-                "wastageBps": gi64(ln, "wst"),
-                "fineMg": gi64(ln, "fine"),
-                "rateType": gstr(ln, "rate_t"),
-                "pieces": gi64(ln, "pcs"),
-                "ratePaise": gi64(ln, "rate"),
-                "taxBps": gi64(ln, "tax"),
-                "amountPaise": gi64(ln, "amt"),
-                "taxPaise": gi64(ln, "tax_amt"),
-                "rackId": rid,
-                "rackName": rname,
+                "productId": pid, "description": desc, "hsn": gstr(ln, "hsn"),
+                "metal": metal_from_bson(&gstr(ln, "c")), "touchBps": gi64(ln, "touch"),
+                "weightMg": gi64(ln, "wt"), "bags": bags, "bagCount": gi64(ln, "bag_c"),
+                "bagWeightMg": gi64(ln, "bag_wt"), "netWeightMg": gi64(ln, "net"),
+                "wastageBps": gi64(ln, "wst"), "fineMg": gi64(ln, "fine"),
+                "rateType": gstr(ln, "rate_t"), "pieces": gi64(ln, "pcs"),
+                "ratePaise": gi64(ln, "rate"), "taxBps": gi64(ln, "tax"),
+                "amountPaise": gi64(ln, "amt"), "taxPaise": gi64(ln, "tax_amt"),
+                "rackId": rid, "rackName": rname,
             });
             let lo = lm.as_object_mut().unwrap();
             if gi64(ln, "rate_m") != 0 { lo.insert("rateMilli".into(), json!(gi64(ln, "rate_m"))); }
             if gi64(ln, "s_touch") != 0 { lo.insert("stockTouchBps".into(), json!(gi64(ln, "s_touch"))); }
+            if gi64(ln, "f_rate") != 0 { lo.insert("fineRatePaise".into(), json!(gi64(ln, "f_rate"))); }
+            if gi64(ln, "f_rate_m") != 0 { lo.insert("fineRateMilli".into(), json!(gi64(ln, "f_rate_m"))); }
+            if !gstr(ln, "r_u").is_empty() { lo.insert("retailUnit".into(), json!(gstr(ln, "r_u"))); }
             if gi64(ln, "t_to") != 0 { lo.insert("touchToBps".into(), json!(gi64(ln, "t_to"))); }
             if gi64(ln, "disc") != 0 { lo.insert("discountPaise".into(), json!(gi64(ln, "disc"))); }
             if !gstr(ln, "lbl").is_empty() { lo.insert("label".into(), json!(gstr(ln, "lbl"))); }
             if !gstr(ln, "note").is_empty() { lo.insert("note".into(), json!(gstr(ln, "note"))); }
-            if let Ok(low) = ln.get_array("low") {
-                let ls: Vec<String> = low.iter().filter_map(Bson::as_str).map(String::from).collect();
-                if !ls.is_empty() { lo.insert("lowFor".into(), json!(ls)); }
-            }
+            push_str_arr(lo, ln, "lowFor", "low");
             if !gstr(ln, "tag").is_empty() { lo.insert("tag".into(), json!(gstr(ln, "tag"))); }
-            if let Ok(tags) = ln.get_array("tags") {
-                let ts: Vec<String> = tags.iter().filter_map(Bson::as_str).map(String::from).collect();
-                if !ts.is_empty() { lo.insert("tags".into(), json!(ts)); }
-            }
+            push_str_arr(lo, ln, "tags", "tags");
             if !gstr(ln, "rng_id").is_empty() { lo.insert("rangeId".into(), json!(gstr(ln, "rng_id"))); }
             if gi64(ln, "rng_rm") != 0 { lo.insert("rangeRemoveCount".into(), json!(gi64(ln, "rng_rm"))); }
             lm
@@ -467,11 +625,78 @@ pub fn record_to_json(kind: &str, d: &Document, names: &NameMaps) -> Value {
         m.insert("balance".into(), Value::Object(bm));
     }
 
-    if let Some(ca) = bson_dt_rfc(d, "c_at") { m.insert("createdAt".into(), json!(ca)); }
-    if let Some(ua) = bson_dt_rfc(d, "u_at") { m.insert("updatedAt".into(), json!(ua)); }
     let rev = rev_of(&id, gdt_ms(d, "u_at"));
     if !rev.is_empty() { m.insert("rev".into(), json!(rev)); }
     Value::Object(m)
+}
+
+fn marginer_doc_to_json(d: &Document) -> Value {
+    let groups: Vec<Value> = d.get_array("grps").ok().map(|gs| gs.iter().filter_map(Bson::as_document).map(|g| {
+        let lines: Vec<Value> = g.get_array("lines").ok().map(|ls| ls.iter().filter_map(Bson::as_document).map(|l| {
+            let mut lm = json!({
+                "id": gstr(l, "id"), "kind": gstr(l, "kind"), "name": gstr(l, "name"),
+                "pieces": gi64(l, "pcs"), "qty": gi64(l, "qty"), "unit": gstr(l, "unit"),
+                "ratePaise": gi64(l, "rate"), "creditPaise": gi64(l, "cr_rate"), "days": gi64(l, "days"),
+            });
+            let o = lm.as_object_mut().unwrap();
+            if gi64(l, "rate_m") != 0 { o.insert("rateMilli".into(), json!(gi64(l, "rate_m"))); }
+            if gi64(l, "cr_rate_m") != 0 { o.insert("creditMilli".into(), json!(gi64(l, "cr_rate_m"))); }
+            lm
+        }).collect()).unwrap_or_default();
+        json!({ "id": gstr(g, "id"), "name": gstr(g, "name"), "lines": lines })
+    }).collect()).unwrap_or_default();
+    json!({
+        "id": gstr(d, "id"), "name": gstr(d, "name"), "primary": gbool(d, "main"),
+        "groups": groups, "materialPaise": gi64(d, "mat"), "otherPaise": gi64(d, "oth"),
+        "cashMarginBps": gi64(d, "cash"), "debitMarginBps": gi64(d, "debit"),
+        "gstBps": gi64(d, "gst"), "piecesPerKg": gi64(d, "pcs_kg"),
+        "notes": gstr(d, "notes"), "updatedAt": bson_dt_rfc(d, "u_at"),
+    })
+}
+
+fn empcost_doc_to_json(d: &Document) -> Value {
+    let costs: Vec<Value> = d.get_array("costs").ok().map(|cs| cs.iter().filter_map(Bson::as_document).map(|c| {
+        json!({ "id": gstr(c, "id"), "name": gstr(c, "name"), "amountPaise": gi64(c, "amt"), "per": gstr(c, "per") })
+    }).collect()).unwrap_or_default();
+    let outs: Vec<Value> = d.get_array("outs").ok().map(|os| os.iter().filter_map(Bson::as_document).map(|o| {
+        let mut om = json!({
+            "id": gstr(o, "id"), "name": gstr(o, "name"), "templateId": gstr(o, "tpl"),
+            "unit": gstr(o, "unit"), "qty": gi64(o, "qty"), "shareBps": gi64(o, "share"),
+            "payPaise": gi64(o, "pay"), "chargePaise": gi64(o, "chg"),
+        });
+        let m = om.as_object_mut().unwrap();
+        if gi64(o, "pay_m") != 0 { m.insert("payMilli".into(), json!(gi64(o, "pay_m"))); }
+        if gi64(o, "chg_m") != 0 { m.insert("chargeMilli".into(), json!(gi64(o, "chg_m"))); }
+        om
+    }).collect()).unwrap_or_default();
+    json!({
+        "id": gstr(d, "id"), "name": gstr(d, "name"), "primary": gbool(d, "main"),
+        "daysPerMonth": gi64(d, "days"), "minutesPerDay": gi64(d, "mins"),
+        "costs": costs, "outputs": outs, "notes": gstr(d, "notes"), "updatedAt": bson_dt_rfc(d, "u_at"),
+    })
+}
+
+fn process_doc_to_json(d: &Document) -> Value {
+    let steps: Vec<Value> = d.get_array("steps").ok().map(|a| a.iter().filter_map(Bson::as_document).map(bson_doc_to_json_clean).collect()).unwrap_or_default();
+    let mut pm = json!({ "id": gstr(d, "id"), "name": gstr(d, "name"), "seq": gi64(d, "seq") });
+    let o = pm.as_object_mut().unwrap();
+    for (jk, bk) in [("type", "type"), ("status", "status"), ("customerId", "cus_id"), ("employeeId", "emp_id"), ("notes", "notes"), ("aesTo", "aes_to"), ("aesFrom", "aes_from")] {
+        if !gstr(d, bk).is_empty() { o.insert(jk.into(), json!(gstr(d, bk))); }
+    }
+    push_str_arr(o, d, "employeeIds", "emp_ids");
+    if !steps.is_empty() { o.insert("steps".into(), Value::Array(steps)); }
+    if gi64(d, "rate") != 0 { o.insert("ratePaise".into(), json!(gi64(d, "rate"))); }
+    if gi64(d, "c_rate") != 0 { o.insert("customerRatePaise".into(), json!(gi64(d, "c_rate"))); }
+    if gi64(d, "c_rate_m") != 0 { o.insert("customerRateMilli".into(), json!(gi64(d, "c_rate_m"))); }
+    if let Some(at) = bson_dt_rfc(d, "u_at") { o.insert("updatedAt".into(), json!(at)); }
+    // Preserve any extra structured fields stored by the process editor.
+    for (k, v) in d {
+        if matches!(k.as_str(), "id" | "name" | "seq" | "type" | "status" | "cus_id" | "emp_id" | "emp_ids" | "notes" | "steps" | "rate" | "c_rate" | "c_rate_m" | "u_at" | "aes_to" | "aes_from") { continue; }
+        if !o.contains_key(k) {
+            if let Ok(jv) = serde_json::to_value(v) { o.insert(k.clone(), jv); }
+        }
+    }
+    pm
 }
 
 pub async fn get_live_doc(state: &AppState, tid: &str, col: &str, id: &str) -> Result<Option<Document>, AppErr> {
@@ -569,7 +794,7 @@ pub(crate) async fn list_kind_impl(state: &AppState, headers: &HeaderMap, kind: 
 
     // Keyset pagination (?after=<cursor>)
     if let Some(ref after) = q.after {
-        let limit = q.limit.unwrap_or(15);
+        let limit = q.limit.unwrap_or(DEFAULT_LIST_LIMIT);
         if !(1..=MAX_KEYSET_PAGE as i64).contains(&limit) {
             return fail_resp(400, &format!("Limit must be 1–{MAX_KEYSET_PAGE}"));
         }
@@ -619,9 +844,9 @@ pub(crate) async fn list_kind_impl(state: &AppState, headers: &HeaderMap, kind: 
 
     // Offset pagination (?page=&limit=)
     let page = q.page.unwrap_or(1);
-    let limit = q.limit.unwrap_or(15);
-    if !(1..=500).contains(&page) || !(1..=200).contains(&limit) {
-        return fail_resp(400, "Page must be 1–500 and limit 1–200");
+    let limit = q.limit.unwrap_or(DEFAULT_LIST_LIMIT);
+    if !(1..=500).contains(&page) || !(1..=MAX_KEYSET_PAGE as i64).contains(&limit) {
+        return fail_resp(400, &format!("Page must be 1–500 and limit 1–{MAX_KEYSET_PAGE}"));
     }
     let rows = match state.db.query_idx_docs(&state.db.main_ks, kind, "live_1", encode_str_key(tid), None, None, false, false, None).await {
         Ok(r) => r,

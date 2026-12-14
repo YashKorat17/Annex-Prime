@@ -396,7 +396,7 @@ async fn list_kind(state: &AppState, kind: &str, headers: &HeaderMap, q: ListQue
 
     // Keyset pagination (?after=)
     if let Some(after) = q.after {
-        let limit = q.limit.unwrap_or(15).clamp(1, MAX_KEYSET_PAGE as i64) as usize;
+        let limit = q.limit.unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT).clamp(1, MAX_KEYSET_PAGE as i64) as usize;
         let cursor = sync_cursor();
         let mut all: Vec<Document> = match state.db.query_idx_docs(&state.db.main_ks, kind, "live_1", encode_str_key(tid), None, None, false, false, if search.is_empty() && after.is_empty() { Some((limit + 1) as i32) } else { None }).await {
             Ok(rows) => rows.into_iter().map(|(d, _)| d).filter(is_live).collect(),
@@ -429,7 +429,7 @@ async fn list_kind(state: &AppState, kind: &str, headers: &HeaderMap, q: ListQue
 
     // Standard page/limit
     let page = q.page.unwrap_or(1).clamp(1, 500) as usize;
-    let limit = q.limit.unwrap_or(15).clamp(1, 200) as usize;
+    let limit = q.limit.unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT).clamp(1, MAX_KEYSET_PAGE as i64) as usize;
     let mut all: Vec<Document> = match state.db.query_idx_docs(&state.db.main_ks, kind, "live_1", encode_str_key(tid), None, None, false, false, None).await {
         Ok(rows) => rows.into_iter().map(|(d, _)| d).filter(is_live).collect(),
         Err(e) => return AppErr::from(e).into_response("paged"),

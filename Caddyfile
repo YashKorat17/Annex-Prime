@@ -53,7 +53,7 @@
 	redir https://{$DOMAIN}/ permanent
 }
 
-# The master console: the root account's own service (backend master.go), the same app and port, with its own certificate.
+# The master console: the root account's own service (stats/src/root_console.rs), the same app and port, with its own certificate.
 master.{$DOMAIN} {
 	header X-Robots-Tag "noindex, nofollow"
 	import app
