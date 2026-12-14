@@ -5,6 +5,14 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.66', date: '2026-12-14',
+  changes: [
+   'Converted the entire AnnexOne backend to a single compressed pure-Rust Axum server (zero Go runtime) serving pre-compressed static assets, authentication, master console, core records, settlements, AES, PhonePe payments, Redis 8.10 RediSearch, MCX rates, images, backups, root console, and background jobs.',
+   'Removed the split Go/Rust container hop so all API requests and unbuffered SSE streams run directly through one streamlined distroless container with lower memory and faster response times.',
+   'Kept AnnexMart disabled with existing data preserved.',
+  ],
+ },
+ {
   version: '1.65', date: '2026-12-14',
   changes: [
    'Moved Scanner, Orders, Racks & Barcode Labels, Customer Care & Problem Reports, Metal Stocks, Expenses, Settings (account, firms, devices, M-Pins, team, audit, categories), and Desktop & Printing APIs to the Rust Axum service with zero warnings and optimized ScyllaDB queries.',

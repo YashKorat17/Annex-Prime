@@ -34,7 +34,7 @@ const MAX_DELTA: usize = 1000;
 #[inline] pub fn gstr(d: &Document, k: &str) -> String { d.get_str(k).unwrap_or_default().to_string() }
 #[inline] pub fn gbool(d: &Document, k: &str) -> bool { d.get_bool(k).unwrap_or(false) }
 #[inline] pub fn gdt_ms(d: &Document, k: &str) -> i64 { d.get_datetime(k).ok().map(|t| t.timestamp_millis()).unwrap_or(0) }
-#[inline] pub fn is_live(d: &Document) -> bool { !gbool(d, "is_delete") && !gbool(d, "is_settle") }
+#[inline] pub(crate) fn is_live(d: &Document) -> bool { !gbool(d, "is_delete") && !gbool(d, "is_settle") }
 #[inline] pub fn set_s(d: &mut Document, k: &str, v: &str) { if v.is_empty() { d.remove(k); } else { d.insert(k, v); } }
 #[inline] pub fn set_i(d: &mut Document, k: &str, v: i64) { if v == 0 { d.remove(k); } else { d.insert(k, v); } }
 #[inline] pub fn set_b(d: &mut Document, k: &str, v: bool) { if v { d.insert(k, true); } else { d.remove(k); } }
@@ -107,7 +107,7 @@ fn signed_metal(d: &Document) -> i64 {
     }
 }
 
-fn invoice_sign(t: &str) -> i64 {
+pub(crate) fn invoice_sign(t: &str) -> i64 {
     match t {
         "" | "sales" | "retail" | "purchase_return" => 1,
         "purchase" | "sales_return" => -1,
@@ -528,7 +528,7 @@ pub struct ListQuery {
     pub limit: Option<i64>,
 }
 
-async fn auth_kind(state: &AppState, method: &Method, headers: &HeaderMap, kind: &str, write: bool) -> Result<AuthedActor, Response> {
+pub(crate) async fn auth_kind(state: &AppState, method: &Method, headers: &HeaderMap, kind: &str, write: bool) -> Result<AuthedActor, Response> {
     let actor = authenticate_actor(headers, &state.db, &state.redis, &state.auth).await?;
     enforce_csrf(method, headers, &actor)?;
     enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await?;
@@ -537,7 +537,7 @@ async fn auth_kind(state: &AppState, method: &Method, headers: &HeaderMap, kind:
     Ok(actor)
 }
 
-async fn list_kind_impl(state: &AppState, headers: &HeaderMap, kind: &str, q: ListQuery) -> Response {
+pub(crate) async fn list_kind_impl(state: &AppState, headers: &HeaderMap, kind: &str, q: ListQuery) -> Response {
     let actor = match auth_kind(state, &Method::GET, headers, kind, false).await { Ok(a) => a, Err(r) => return r };
     let tid = &actor.tenant_id;
     let search = q.q.as_deref().unwrap_or("").trim().to_string();
@@ -641,7 +641,7 @@ async fn list_kind_impl(state: &AppState, headers: &HeaderMap, kind: &str, q: Li
     (StatusCode::OK, Json(json!({ "message": format!("{total} {kind} found"), "data": data, "total": total, "page": page, "limit": limit }))).into_response()
 }
 
-async fn get_kind_impl(state: &AppState, headers: &HeaderMap, kind: &str, id: &str) -> Response {
+pub(crate) async fn get_kind_impl(state: &AppState, headers: &HeaderMap, kind: &str, id: &str) -> Response {
     let actor = match auth_kind(state, &Method::GET, headers, kind, false).await { Ok(a) => a, Err(r) => return r };
     let Some(doc) = (match get_live_doc(state, &actor.tenant_id, kind, id).await {
         Ok(v) => v,
@@ -653,7 +653,7 @@ async fn get_kind_impl(state: &AppState, headers: &HeaderMap, kind: &str, id: &s
     ok_val(StatusCode::OK, "Record", record_to_json(kind, &doc, &names))
 }
 
-fn check_metal_value(co: &Company, metal_in: &str) -> Result<String, AppErr> {
+pub(crate) fn check_metal_value(co: &Company, metal_in: &str) -> Result<String, AppErr> {
     let m = if metal_in.trim().is_empty() { co.first_metal() } else { metal_in.trim().to_string() };
     if !co.known_metal(&m) {
         return Err(AppErr::Biz(format!("Unknown metal {m}. Add it under Settings → Metal and weights")));
@@ -661,7 +661,7 @@ fn check_metal_value(co: &Company, metal_in: &str) -> Result<String, AppErr> {
     Ok(m)
 }
 
-fn touch_of_line(ln: &Document) -> i64 {
+pub(crate) fn touch_of_line(ln: &Document) -> i64 {
     let st = gi64(ln, "s_touch");
     if st > 0 { st } else { gi64(ln, "touch") }
 }
@@ -690,7 +690,7 @@ fn held_on_rack(rack: &Document, product_id: &str, touch_bps: i64) -> (i64, i64)
         .unwrap_or((0, 0))
 }
 
-async fn move_stock(
+pub(crate) async fn move_stock(
     state: &AppState,
     tid: &str,
     product_id: &str,
@@ -783,7 +783,7 @@ async fn rack_lines_for(state: &AppState, tid: &str, product_id: &str, touch_bps
     (lines, tw, tp)
 }
 
-async fn move_rack(
+pub(crate) async fn move_rack(
     state: &AppState,
     actor: &AuthedActor,
     rack_id: &str,
@@ -963,7 +963,7 @@ async fn fill_rack_items(state: &AppState, tid: &str, metal: &str, imitation: bo
     Ok(merged)
 }
 
-async fn post_rack_deltas(
+pub(crate) async fn post_rack_deltas(
     state: &AppState,
     actor: &AuthedActor,
     rack_name: &str,
@@ -2029,7 +2029,7 @@ async fn sync_order_reminder(state: &AppState, tid: &str, order: &Document) {
     let _ = sync_reminder(state, tid, link).await;
 }
 
-async fn price_order_or_invoice_lines(
+pub(crate) async fn price_order_or_invoice_lines(
     state: &AppState,
     co: &Company,
     tid: &str,
@@ -2236,7 +2236,7 @@ async fn price_order_or_invoice_lines(
     Ok((lines, total, igst))
 }
 
-async fn party_in_metal(state: &AppState, tid: &str, party_id: &str, metal: &str) {
+pub(crate) async fn party_in_metal(state: &AppState, tid: &str, party_id: &str, metal: &str) {
     let mb = metal_to_bson(metal).to_string();
     let _ = state.db.update_doc_with(&state.db.main_ks, "customers", party_id, |old| {
         if old.get_str("tid").ok() != Some(tid) { return Ok(None); }
@@ -2249,7 +2249,7 @@ async fn party_in_metal(state: &AppState, tid: &str, party_id: &str, metal: &str
     }).await;
 }
 
-async fn post_balance(
+pub(crate) async fn post_balance(
     state: &AppState,
     actor: &AuthedActor,
     customer_id: &str,

@@ -2,12 +2,13 @@
 name = "annexprime-stats"
 version = "0.3.0"
 edition = "2021"
-description = "High-performance Rust API for AnnexOne (statistics, predictions, melting, storage, works, employees, reminders, planner) on Axum and ScyllaDB"
+description = "Pure-Rust backend API and static server for AnnexOne on Axum, ScyllaDB, and Redis 8.10"
 
 [lints.rust]
 warnings = "deny"
 
 [dependencies]
+aes-gcm = "0.10"
 anyhow = "1"
 argon2 = "0.5"
 axum = { version = "0.8", features = ["multipart"] }
@@ -17,6 +18,7 @@ bson = { version = "2.15", features = ["chrono-0_4"] }
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 dashmap = "6"
+flate2 = "1"
 futures = "0.3"
 hex = "0.4"
 hmac = "0.12"
@@ -40,6 +42,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 urlencoding = "2"
 uuid = { version = "1", features = ["v4"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = 3

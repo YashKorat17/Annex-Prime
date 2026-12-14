@@ -1,33 +1,33 @@
-# AnnexOne for a real server: one small image with the API and the built app it serves.
-# compose.production.yaml builds and runs it with MongoDB, Redis, Qdrant and Caddy (HTTPS).
+# AnnexOne pure-Rust production image: built frontend (pre-compressed .gz) + stripped fat-LTO Rust server.
 FROM node:26-alpine AS web
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
-# The app's version, at the project's root, as vite.config.ts reads it.
 COPY VERSION /src/VERSION
-# The app's own address (the master console's is master.DOMAIN); .env is not copied in, so compose passes DOMAIN here.
 ARG DOMAIN=
-RUN npm run build
+RUN npm run build && find dist -type f \( -name '*.js' -o -name '*.css' -o -name '*.html' -o -name '*.svg' -o -name '*.json' -o -name '*.webmanifest' \) -size +512c -exec gzip -9 -k {} \;
 
-FROM golang:1.27-alpine AS api
-WORKDIR /src/backend
-COPY backend/go.mod backend/go.sum ./
-RUN go mod download
-COPY backend/ ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/annexprime ./cmd/server && mkdir -p /out/data/uploads /out/data/backups /out/data/logs
+FROM rust:alpine AS api
+RUN apk add --no-cache musl-dev
+WORKDIR /src/stats
+COPY stats/.cargo ./.cargo
+COPY stats/Cargo.toml stats/Cargo.lock ./
+RUN mkdir src && echo "fn main() {}" > src/main.rs && cargo build --release && rm -rf src
+COPY stats/src ./src
+COPY VERSION /src/VERSION
+RUN touch src/main.rs && cargo build --release && mkdir -p /out/data/uploads /out/data/downloads /out/data/backups /out/data/logs
+
+FROM mwader/static-ffmpeg:7.1 AS ffmpeg
 
 FROM gcr.io/distroless/static-debian13:nonroot
-COPY --from=mwader/static-ffmpeg:7.1 /ffmpeg /usr/local/bin/ffmpeg
-COPY --from=api /out/annexprime /app/annexprime
-# Uploaded files and backups live in the /data volume, owned by the image's non-root user.
+COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg
+COPY --from=api /src/stats/target/release/annexprime-stats /app/annexone
 COPY --from=api --chown=65532:65532 /out/data /data
 COPY --from=web /src/frontend/dist /app/dist
-# The API reads its version from VERSION beside it (WORKDIR /app).
 COPY VERSION /app/VERSION
-ENV APP_ENV=production API_ADDR=0.0.0.0:8080 STATIC_DIR=/app/dist UPLOAD_DIR=/data/uploads DOWNLOAD_DIR=/data/downloads BACKUP_DIR=/data/backups LOG_DIR=/data/logs COOKIE_SECURE=true
+ENV APP_ENV=production STATS_ADDR=0.0.0.0:8080 STATIC_DIR=/app/dist UPLOAD_DIR=/data/uploads DOWNLOAD_DIR=/data/downloads BACKUP_DIR=/data/backups LOG_DIR=/data/logs COOKIE_SECURE=true
 WORKDIR /app
 EXPOSE 8080
 USER nonroot
-ENTRYPOINT ["/app/annexprime"]
+ENTRYPOINT ["/app/annexone"]
