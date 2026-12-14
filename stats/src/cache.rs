@@ -11,10 +11,15 @@ use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
+use tokio::sync::mpsc;
+
 use crate::config::Config;
+use crate::models::metal_from_bson;
 
 const INTEL_CODE: &str = "4";
-const REDIS_POOL_SIZE: usize = 8;
+const REDIS_POOL_SIZE: usize = 32;
+const SEARCH_QUEUE_CAP: usize = 8192;
+const LIVE_QUEUE_CAP: usize = 4096;
 
 static RATE_LIMIT_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
     redis::Script::new(
@@ -37,6 +42,28 @@ pub struct RedisCache {
     pool: Arc<Vec<ConnectionManager>>,
     rr: Arc<AtomicUsize>,
     pub database: String,
+    index_tx: Option<mpsc::Sender<SearchEntry>>,
+    live_tx: Option<mpsc::Sender<PublishJob>>,
+}
+
+pub enum SearchEntry {
+    Delete(String),
+    Upsert {
+        key: String,
+        tid: String,
+        kind: String,
+        code: String,
+        qr: String,
+        name: String,
+        txt: String,
+        stamp: i64,
+    },
+}
+
+struct PublishJob {
+    tid: String,
+    payload: String,
+    bump_lver: bool,
 }
 
 #[derive(Deserialize)]
@@ -62,6 +89,8 @@ impl RedisCache {
                 pool: Arc::new(Vec::new()),
                 rr: Arc::new(AtomicUsize::new(0)),
                 database: cfg.database.clone(),
+                index_tx: None,
+                live_tx: None,
             });
         }
         let (host, port) = match cfg.redis_addr.rsplit_once(':') {
@@ -78,13 +107,66 @@ impl RedisCache {
         for _ in 0..REDIS_POOL_SIZE {
             conns.push(ConnectionManager::new(client.clone()).await.context("connect redis manager")?);
         }
+        let (index_tx, mut index_rx) = mpsc::channel::<SearchEntry>(SEARCH_QUEUE_CAP);
+        let (live_tx, mut live_rx) = mpsc::channel::<PublishJob>(LIVE_QUEUE_CAP);
+
+        let mut idx_conn = conns[0].clone();
+        tokio::spawn(async move {
+            let mut batch = Vec::with_capacity(64);
+            while let Some(first) = index_rx.recv().await {
+                batch.push(first);
+                while batch.len() < 64 {
+                    match index_rx.try_recv() {
+                        Ok(item) => batch.push(item),
+                        Err(_) => break,
+                    }
+                }
+                flush_search_pipe(&mut idx_conn, &batch).await;
+                batch.clear();
+            }
+        });
+
+        let mut live_conn = conns[1 % conns.len()].clone();
+        let db_live = cfg.database.clone();
+        tokio::spawn(async move {
+            let mut batch = Vec::with_capacity(64);
+            while let Some(first) = live_rx.recv().await {
+                batch.push(first);
+                while batch.len() < 64 {
+                    match live_rx.try_recv() {
+                        Ok(item) => batch.push(item),
+                        Err(_) => break,
+                    }
+                }
+                let mut pipe = redis::pipe();
+                for j in &batch {
+                    let live_key = format!("annexprime:{db_live}:live:{}", j.tid);
+                    if j.bump_lver {
+                        let lver_key = format!("annexprime:{db_live}:lver:{}", j.tid);
+                        pipe.cmd("INCR").arg(&lver_key).ignore()
+                            .cmd("EXPIRE").arg(&lver_key).arg(30 * 24 * 3600i64).ignore();
+                    }
+                    pipe.cmd("PUBLISH").arg(live_key).arg(&j.payload).ignore();
+                }
+                let _: std::result::Result<(), _> = pipe.query_async(&mut live_conn).await;
+                batch.clear();
+            }
+        });
+
         Ok(Self {
             enabled: true,
             client: Some(client),
             pool: Arc::new(conns),
             rr: Arc::new(AtomicUsize::new(0)),
             database: cfg.database.clone(),
+            index_tx: Some(index_tx),
+            live_tx: Some(live_tx),
         })
+    }
+
+    #[inline]
+    pub fn conn(&self) -> Option<ConnectionManager> {
+        self.pick()
     }
 
     #[inline]
@@ -197,6 +279,11 @@ impl RedisCache {
         Ok(RATE_LIMIT_SCRIPT.key(key).arg(window_secs).invoke_async(&mut conn).await?)
     }
 
+    pub async fn ttl_secs(&self, key: &str) -> Result<i64> {
+        let Some(mut conn) = self.pick() else { return Ok(-2) };
+        Ok(redis::cmd("TTL").arg(key).query_async(&mut conn).await?)
+    }
+
     pub async fn mget_bytes(&self, keys: &[String]) -> Vec<Option<Vec<u8>>> {
         if keys.is_empty() {
             return Vec::new();
@@ -205,19 +292,14 @@ impl RedisCache {
         conn.mget(keys).await.unwrap_or_else(|_| vec![None; keys.len()])
     }
 
-    /// Syncs a live record into Redis 8.10 RediSearch (`rs:rec:<db>:<id>`), or deletes it when removed/settled.
-    pub fn index_record_search(&self, tid: &str, kind: &str, id: &str, doc: &bson::Document) {
+    pub fn build_search_entry(&self, tid: &str, kind: &str, id: &str, doc: &bson::Document, stamp: i64) -> Option<SearchEntry> {
         if !self.enabled || id.len() != 36 {
-            return;
+            return None;
         }
-        let Some(mut conn) = self.pick() else { return };
         let key = format!("rs:rec:{}:{id}", self.database);
         let dead = doc.get_bool("is_delete").unwrap_or(false) || doc.get_bool("is_settle").unwrap_or(false);
         if dead {
-            tokio::spawn(async move {
-                let _: std::result::Result<(), _> = conn.del(&key).await;
-            });
-            return;
+            return Some(SearchEntry::Delete(key));
         }
         let name = doc
             .get_str("name")
@@ -227,10 +309,39 @@ impl RedisCache {
             .to_string();
         let code = doc.get_str("code").unwrap_or("").trim().to_ascii_lowercase();
         let qr = doc.get_str("qr").unwrap_or("").trim().to_ascii_lowercase();
-        let mut parts = Vec::with_capacity(16);
-        for f in ["name", "name", "bus_n", "code", "cat", "grp", "purity", "hsn", "email", "gstin", "uname", "method", "addr", "city", "type", "status", "date", "notes"] {
+        let mut parts = Vec::with_capacity(20);
+        for f in [
+            "name", "bus_n", "cus_n", "code", "cat", "grp", "purity", "hsn",
+            "email", "gstin", "uname", "method", "addr", "city", "type", "status", "date", "notes",
+        ] {
             if let Ok(s) = doc.get_str(f) {
+                let s = s.trim();
                 if !s.is_empty() { parts.push(s.to_string()); }
+            }
+        }
+        if let Ok(c) = doc.get_str("c") {
+            let m = metal_from_bson(c);
+            if !m.is_empty() { parts.push(m); }
+        }
+        if let Ok(st_grp) = doc.get_document("st_grp") {
+            if let Ok(gn) = st_grp.get_str("name") {
+                if !gn.is_empty() { parts.push(gn.to_string()); }
+            }
+        }
+        if let Ok(lines) = doc.get_array("lines") {
+            for ld in lines.iter().filter_map(bson::Bson::as_document) {
+                for lf in ["desc", "rac_name"] {
+                    if let Ok(s) = ld.get_str(lf) {
+                        if !s.is_empty() { parts.push(s.to_string()); }
+                    }
+                }
+            }
+        }
+        if let Ok(ritems) = doc.get_array("r_items") {
+            for rd in ritems.iter().filter_map(bson::Bson::as_document) {
+                if let Ok(s) = rd.get_str("pro_name") {
+                    if !s.is_empty() { parts.push(s.to_string()); }
+                }
             }
         }
         if !qr.is_empty() && qr != code { parts.push(qr.clone()); }
@@ -243,27 +354,43 @@ impl RedisCache {
         }
         let txt = parts.join(" ").to_lowercase();
         if txt.is_empty() {
-            tokio::spawn(async move {
-                let _: std::result::Result<(), _> = conn.del(&key).await;
-            });
+            return Some(SearchEntry::Delete(key));
+        }
+        Some(SearchEntry::Upsert {
+            key,
+            tid: tid.to_string(),
+            kind: kind.to_string(),
+            code,
+            qr,
+            name,
+            txt,
+            stamp,
+        })
+    }
+
+    pub async fn flush_search_entries(&self, batch: Vec<SearchEntry>) {
+        if batch.is_empty() {
             return;
         }
-        let tid = tid.to_string();
-        let kind = kind.to_string();
-        let stamp = Utc::now().timestamp_millis();
-        tokio::spawn(async move {
-            let _: std::result::Result<(), _> = redis::cmd("HSET")
-                .arg(&key)
-                .arg("tid").arg(&tid)
-                .arg("kind").arg(&kind)
-                .arg("code").arg(&code)
-                .arg("qr").arg(&qr)
-                .arg("name").arg(&name)
-                .arg("txt").arg(&txt)
-                .arg("sync").arg(stamp)
-                .query_async(&mut conn)
-                .await;
-        });
+        let Some(mut conn) = self.pick() else { return };
+        for chunk in batch.chunks(128) {
+            flush_search_pipe(&mut conn, chunk).await;
+        }
+    }
+
+    /// Syncs a live record into Redis 8.10 RediSearch (`rs:rec:<db>:<id>`), or deletes it when removed/settled.
+    pub fn index_record_search(&self, tid: &str, kind: &str, id: &str, doc: &bson::Document) {
+        let Some(entry) = self.build_search_entry(tid, kind, id, doc, Utc::now().timestamp_millis()) else {
+            return;
+        };
+        if let Some(tx) = &self.index_tx {
+            if let Err(mpsc::error::TrySendError::Full(entry)) = tx.try_send(entry) {
+                let Some(mut conn) = self.pick() else { return };
+                tokio::spawn(async move {
+                    flush_search_pipe(&mut conn, &[entry]).await;
+                });
+            }
+        }
     }
 
     pub fn database(&self) -> &str {
@@ -295,6 +422,7 @@ impl RedisCache {
             .arg(&idx)
             .arg("ON").arg("HASH")
             .arg("PREFIX").arg("1").arg(&prefix)
+            .arg("STOPWORDS").arg("0")
             .arg("SCHEMA")
             .arg("tid").arg("TAG")
             .arg("kind").arg("TAG")
@@ -373,34 +501,50 @@ impl RedisCache {
         }
     }
 
+    pub async fn srem_many(&self, key: &str, members: &[String]) {
+        if members.is_empty() {
+            return;
+        }
+        if let Some(mut conn) = self.pick() {
+            let _: std::result::Result<(), _> = conn.srem(key, members).await;
+        }
+    }
+
     pub async fn smembers_str(&self, key: &str) -> Vec<String> {
         let Some(mut conn) = self.pick() else { return Vec::new() };
         conn.smembers(key).await.unwrap_or_default()
     }
 
-    /// Announces a tenant mutation to Redis so Go's SSE live streams, list caches, and hot company caches stay in sync.
+    /// Announces a tenant mutation to Redis via bounded queue so SSE streams, list caches, and hot caches stay in sync.
     pub fn publish_changed(&self, tid: &str, area: &str, tab: &str, bump_lver: bool) {
         if !self.enabled || tid.is_empty() {
             return;
         }
-        let Some(mut conn) = self.pick() else { return };
-        let db = self.database.clone();
-        let tid = tid.to_string();
-        let payload = serde_json::json!({ "area": area, "tab": tab }).to_string();
-        tokio::spawn(async move {
-            let live_key = format!("annexprime:{db}:live:{tid}");
-            if bump_lver {
-                let lver_key = format!("annexprime:{db}:lver:{tid}");
-                let mut pipe = redis::pipe();
-                pipe.atomic()
-                    .cmd("INCR").arg(&lver_key).ignore()
-                    .cmd("EXPIRE").arg(&lver_key).arg(30 * 24 * 3600i64).ignore()
-                    .cmd("PUBLISH").arg(&live_key).arg(&payload).ignore();
-                let _: std::result::Result<(), _> = pipe.query_async(&mut conn).await;
-            } else {
-                let _: std::result::Result<(), _> = conn.publish(live_key, payload).await;
+        let job = PublishJob {
+            tid: tid.to_string(),
+            payload: serde_json::json!({ "area": area, "tab": tab }).to_string(),
+            bump_lver,
+        };
+        if let Some(tx) = &self.live_tx {
+            if let Err(mpsc::error::TrySendError::Full(job)) = tx.try_send(job) {
+                let Some(mut conn) = self.pick() else { return };
+                let db = self.database.clone();
+                tokio::spawn(async move {
+                    let live_key = format!("annexprime:{db}:live:{}", job.tid);
+                    if job.bump_lver {
+                        let lver_key = format!("annexprime:{db}:lver:{}", job.tid);
+                        let mut pipe = redis::pipe();
+                        pipe.atomic()
+                            .cmd("INCR").arg(&lver_key).ignore()
+                            .cmd("EXPIRE").arg(&lver_key).arg(30 * 24 * 3600i64).ignore()
+                            .cmd("PUBLISH").arg(&live_key).arg(&job.payload).ignore();
+                        let _: std::result::Result<(), _> = pipe.query_async(&mut conn).await;
+                    } else {
+                        let _: std::result::Result<(), _> = conn.publish(live_key, &job.payload).await;
+                    }
+                });
             }
-        });
+        }
     }
 
     pub fn intel_key(&self, kind: &str, tid: &str, metal: &str) -> String {
@@ -445,25 +589,29 @@ impl RedisCache {
             }
         }
 
-        let got_lock = self.set_nx_ex(&lock_key, "1", 90).await.unwrap_or(false);
+        let mut owns_lock = self.set_nx_ex(&lock_key, "1", 90).await.unwrap_or(false);
 
-        if !got_lock {
+        if !owns_lock {
             for attempt in 0..240 {
                 let wait_ms = if attempt < 12 { 50 } else { 150 };
                 tokio::time::sleep(Duration::from_millis(wait_ms)).await;
                 if let Some(v) = read_cached().await {
                     return Ok((v, true));
                 }
-                if let Some(mut conn) = self.pick() {
-                    if conn.exists::<_, i64>(&lock_key).await.unwrap_or(0) == 0 {
-                        break;
-                    }
+                if self.set_nx_ex(&lock_key, "1", 90).await.unwrap_or(false) {
+                    owns_lock = true;
+                    break;
+                }
+            }
+            if !owns_lock {
+                if let Some(v) = read_cached().await {
+                    return Ok((v, true));
                 }
             }
         }
 
         let result = compute(slot.clone(), today.clone()).await;
-        if got_lock {
+        if owns_lock {
             self.del(&lock_key).await;
         }
         let val = result?;
@@ -474,6 +622,33 @@ impl RedisCache {
         }
         Ok((out_bytes, false))
     }
+}
+
+async fn flush_search_pipe(conn: &mut ConnectionManager, batch: &[SearchEntry]) {
+    if batch.is_empty() {
+        return;
+    }
+    let mut pipe = redis::pipe();
+    for entry in batch {
+        match entry {
+            SearchEntry::Delete(key) => {
+                pipe.cmd("DEL").arg(key).ignore();
+            }
+            SearchEntry::Upsert { key, tid, kind, code, qr, name, txt, stamp } => {
+                pipe.cmd("HSET")
+                    .arg(key)
+                    .arg("tid").arg(tid)
+                    .arg("kind").arg(kind)
+                    .arg("code").arg(code)
+                    .arg("qr").arg(qr)
+                    .arg("name").arg(name)
+                    .arg("txt").arg(txt)
+                    .arg("sync").arg(*stamp)
+                    .ignore();
+            }
+        }
+    }
+    let _: std::result::Result<(), _> = pipe.query_async(conn).await;
 }
 
 pub fn ai_slot() -> (String, String) {

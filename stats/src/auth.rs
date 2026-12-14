@@ -1,4 +1,5 @@
 use std::fmt::Write;
+use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -20,6 +21,30 @@ const USER_CACHE_TTL: Duration = Duration::from_secs(20);
 const COMPANY_CACHE_TTL: Duration = Duration::from_secs(10);
 const ACCESS_CACHE_TTL: Duration = Duration::from_secs(600);
 const DEFAULT_PLAN_TTL: Duration = Duration::from_secs(60);
+const HOT_CACHE_CAP: usize = 16_384;
+
+static SWAP_SEEN_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(
+        "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL') end return 0",
+    )
+});
+
+static CSRF_STATE: OnceLock<std::sync::Weak<crate::handlers::AppState>> = OnceLock::new();
+
+pub fn init_auth_hook(state: std::sync::Weak<crate::handlers::AppState>) {
+    let _ = CSRF_STATE.set(state);
+}
+
+#[inline]
+fn cache_insert_capped<V>(map: &DashMap<String, (Instant, V), FxBuildHasher>, key: String, val: V, ttl: Duration) {
+    if map.len() >= HOT_CACHE_CAP {
+        map.retain(|_, (at, _)| at.elapsed() < ttl);
+        if map.len() >= HOT_CACHE_CAP {
+            map.clear();
+        }
+    }
+    map.insert(key, (Instant::now(), val));
+}
 
 #[derive(Clone)]
 pub(crate) struct PlanRec {
@@ -67,6 +92,7 @@ pub struct AuthedActor {
     pub role: String,
     pub root: bool,
     pub ai_full: bool,
+    pub live_rate: bool,
     pub csrf: String,
     pub bearer: bool,
     pub ip: String,
@@ -188,6 +214,12 @@ pub fn enforce_csrf(method: &axum::http::Method, headers: &HeaderMap, actor: &Au
     }
     let got = headers.get("x-csrf-token").and_then(|v| v.to_str().ok()).unwrap_or("");
     if actor.csrf.is_empty() || !const_eq(got.as_bytes(), actor.csrf.as_bytes()) {
+        if let Some(st) = CSRF_STATE.get().and_then(|w| w.upgrade()) {
+            let hdrs = headers.clone();
+            tokio::spawn(async move {
+                crate::auth_api::strike_csrf(&st, &hdrs).await;
+            });
+        }
         return Err(fail_resp(403, "Invalid security token"));
     }
     Ok(())
@@ -195,9 +227,8 @@ pub fn enforce_csrf(method: &axum::http::Method, headers: &HeaderMap, actor: &Au
 
 pub fn client_ip(headers: &HeaderMap) -> String {
     headers
-        .get("x-forwarded-for")
+        .get("x-annex-real-ip")
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("127.0.0.1")
@@ -241,30 +272,76 @@ pub async fn authenticate_actor_ex(
     auth: &AuthState,
     allow_master: bool,
 ) -> Result<(AuthedActor, Session, String), Response> {
-    let (token, bearer) = extract_token(headers).ok_or_else(|| fail_resp(401, "Please sign in"))?;
-    let key = session_key(token);
+    authenticate_actor_opts(headers, db, redis, auth, allow_master, false, None).await
+}
 
-    let sess: Session = if let Some(entry) = auth.hot_sessions.get(&key) {
-        if entry.0.elapsed() < SESSION_CACHE_TTL {
-            entry.1.clone()
-        } else {
-            drop(entry);
-            load_session_redis(&key, redis, auth).await?
+pub async fn authenticate_actor_logout(
+    headers: &HeaderMap,
+    db: &DocDb,
+    redis: &RedisCache,
+    auth: &AuthState,
+    allow_master: bool,
+) -> Result<(AuthedActor, Session, String), Response> {
+    authenticate_actor_opts(headers, db, redis, auth, allow_master, true, None).await
+}
+
+pub async fn authenticate_actor_live(
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+    db: &DocDb,
+    redis: &RedisCache,
+    auth: &AuthState,
+    allow_master: bool,
+) -> Result<(AuthedActor, Session, String), Response> {
+    authenticate_actor_opts(headers, db, redis, auth, allow_master, false, query_token).await
+}
+
+async fn authenticate_actor_opts(
+    headers: &HeaderMap,
+    db: &DocDb,
+    redis: &RedisCache,
+    auth: &AuthState,
+    allow_master: bool,
+    allow_firm_mismatch: bool,
+    query_token: Option<&str>,
+) -> Result<(AuthedActor, Session, String), Response> {
+    let (token, bearer) = match extract_token(headers) {
+        Some((t, b)) => (t.to_string(), b),
+        None => {
+            let qt = query_token.map(str::trim).filter(|s| s.len() == 64);
+            match qt {
+                Some(t) => (t.to_string(), true),
+                None => return Err(fail_resp(401, "Please sign in")),
+            }
         }
-    } else {
-        load_session_redis(&key, redis, auth).await?
+    };
+    let key = session_key(&token);
+    let ip_now = client_ip(headers);
+
+    let sess: Session = {
+        let cached = auth
+            .hot_sessions
+            .get(&key)
+            .filter(|e| e.0.elapsed() < SESSION_CACHE_TTL)
+            .map(|e| e.1.clone());
+        match cached {
+            Some(s) => s,
+            None => load_session_redis(&key, &ip_now, redis, auth).await?,
+        }
     };
 
     if sess.master && !allow_master {
         return Err(fail_resp(401, "Please sign in"));
     }
     let user = active_user(db, redis, auth, &sess.user_id, &sess.tenant_id).await?;
-    if let Some(firm) = headers.get("x-firm").and_then(|h| h.to_str().ok()) {
-        if !firm.is_empty() && firm != sess.tenant_id {
-            return Err(fail_resp(
-                412,
-                "You switched to another firm in another tab. This page reloads to show it.",
-            ));
+    if !allow_firm_mismatch {
+        if let Some(firm) = headers.get("x-firm").and_then(|h| h.to_str().ok()) {
+            if !firm.is_empty() && firm != sess.tenant_id {
+                return Err(fail_resp(
+                    412,
+                    "You switched to another firm in another tab. This page reloads to show it.",
+                ));
+            }
         }
     }
     let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -277,9 +354,10 @@ pub async fn authenticate_actor_ex(
         role: user.role,
         root: user.root,
         ai_full: user.ai_full,
+        live_rate: user.live_rate,
         csrf: sess.csrf.clone(),
         bearer,
-        ip: client_ip(headers),
+        ip: ip_now,
         ua,
     };
     Ok((actor, sess, key))
@@ -299,13 +377,10 @@ pub async fn active_user_public(
     active_user(db, redis, auth, id, tid).await
 }
 
-pub fn forget_user_cache(auth: &AuthState, redis: &RedisCache, db: &DocDb, id: &str) {
+pub async fn forget_user_cache(auth: &AuthState, redis: &RedisCache, db: &DocDb, id: &str) {
     let rkey = format!("annexprime:{}:user:{id}", db.main_ks);
     auth.hot_users.remove(&rkey);
-    let r = redis.clone();
-    tokio::spawn(async move {
-        r.del(&rkey).await;
-    });
+    redis.del(&rkey).await;
 }
 
 pub async fn enforce_rate_limit(actor: &AuthedActor, redis: &RedisCache) -> Result<(), Response> {
@@ -419,7 +494,7 @@ pub async fn access_for(db: &DocDb, redis: &RedisCache, auth: &AuthState, tid: &
     let key = format!("annexprime:{}:access:{tid}", db.main_ks);
     let now = Utc::now();
     if let Some(entry) = auth.hot_access.get(&key) {
-        if entry.0.elapsed() < Duration::from_secs(10) && entry.1.ends_at.is_none_or(|e| e > now) {
+        if entry.0.elapsed() < ACCESS_CACHE_TTL && entry.1.ends_at.is_none_or(|e| e > now) {
             return Ok(entry.1.clone());
         }
     }
@@ -427,7 +502,7 @@ pub async fn access_for(db: &DocDb, redis: &RedisCache, auth: &AuthState, tid: &
         if let Ok(Some(raw)) = redis.get_bytes(&key).await {
             if let Ok(x) = serde_json::from_slice::<Access>(&raw) {
                 if x.ends_at.is_none_or(|e| e > now) {
-                    auth.hot_access.insert(key.clone(), (Instant::now(), x.clone()));
+                    cache_insert_capped(&auth.hot_access, key.clone(), x.clone(), ACCESS_CACHE_TTL);
                     return Ok(x);
                 }
             }
@@ -443,7 +518,7 @@ pub async fn access_for(db: &DocDb, redis: &RedisCache, auth: &AuthState, tid: &
             let _ = redis.set_bytes_ex(&key, &raw, ttl).await;
         }
     }
-    auth.hot_access.insert(key, (Instant::now(), x.clone()));
+    cache_insert_capped(&auth.hot_access, key, x.clone(), ACCESS_CACHE_TTL);
     Ok(x)
 }
 
@@ -542,9 +617,9 @@ fn decode_plan_bson(raw: &[u8]) -> anyhow::Result<PlanRec> {
                     }
                 }
             },
-            "users" => out.max_users = raw_i64(val) as i32,
-            "firms" => out.max_firms = raw_i64(val) as i32,
-            "mb" => out.storage_mb = raw_i64(val) as i32,
+            "m_usr" | "users" => if out.max_users == 0 || key == "m_usr" { out.max_users = raw_i64(val) as i32; },
+            "m_firm" | "firms" => if out.max_firms == 0 || key == "m_firm" { out.max_firms = raw_i64(val) as i32; },
+            "st_mb" | "mb" => if out.storage_mb == 0 || key == "st_mb" { out.storage_mb = raw_i64(val) as i32; },
             _ => {}
         }
     }
@@ -599,14 +674,31 @@ fn access_from(owner: &User, sub: Option<&SubRec>, plan: Option<&PlanRec>, dflt:
     x
 }
 
-async fn load_session_redis(key: &str, redis: &RedisCache, auth: &AuthState) -> Result<Session, Response> {
+async fn load_session_redis(key: &str, ip_now: &str, redis: &RedisCache, auth: &AuthState) -> Result<Session, Response> {
     let sess_bytes = match redis.get_bytes(key).await {
         Ok(Some(b)) => b,
         Ok(None) => return Err(fail_resp(401, "Session expired. Please sign in.")),
         Err(_) => return Err(busy_resp("The server is busy; trying again")),
     };
-    let sess: Session = serde_json::from_slice(&sess_bytes).map_err(|_| fail_resp(401, "Session expired. Please sign in."))?;
-    auth.hot_sessions.insert(key.to_string(), (Instant::now(), sess.clone()));
+    let mut sess: Session = serde_json::from_slice(&sess_bytes).map_err(|_| fail_resp(401, "Session expired. Please sign in."))?;
+    let now = Utc::now();
+    if (now - sess.seen).num_seconds() >= 60 {
+        sess.seen = now;
+        sess.ip = ip_now.to_string();
+        if let (Ok(new_raw), Some(mut conn)) = (serde_json::to_vec(&sess), redis.conn()) {
+            let k = key.to_string();
+            let prev = sess_bytes;
+            tokio::spawn(async move {
+                let _: Result<(), _> = SWAP_SEEN_SCRIPT
+                    .key(&k)
+                    .arg(prev.as_slice())
+                    .arg(new_raw.as_slice())
+                    .invoke_async(&mut conn)
+                    .await;
+            });
+        }
+    }
+    cache_insert_capped(&auth.hot_sessions, key.to_string(), sess.clone(), SESSION_CACHE_TTL);
     Ok(sess)
 }
 
@@ -622,7 +714,7 @@ async fn active_user(db: &DocDb, redis: &RedisCache, auth: &AuthState, id: &str,
         if let Ok(Some(raw)) = redis.get_bytes(&rkey).await {
             if let Ok(u) = decode_user_bson(&raw) {
                 if u.id == id {
-                    auth.hot_users.insert(rkey.clone(), (Instant::now(), u.clone()));
+                    cache_insert_capped(&auth.hot_users, rkey.clone(), u.clone(), USER_CACHE_TTL);
                     loaded = Some(u);
                 }
             }
@@ -634,7 +726,7 @@ async fn active_user(db: &DocDb, redis: &RedisCache, auth: &AuthState, id: &str,
             Ok(Some((raw, _, _))) => match decode_user_bson(&raw) {
                 Ok(u) => {
                     let _ = redis.set_bytes_ex(&rkey, &raw, 20).await;
-                    auth.hot_users.insert(rkey, (Instant::now(), u.clone()));
+                    cache_insert_capped(&auth.hot_users, rkey, u.clone(), USER_CACHE_TTL);
                     loaded = Some(u);
                 }
                 Err(_) => return Err(fail_resp(500, "Something went wrong")),
@@ -647,6 +739,11 @@ async fn active_user(db: &DocDb, redis: &RedisCache, auth: &AuthState, id: &str,
     let u = loaded.ok_or_else(|| fail_resp(401, "Account unavailable"))?;
     if !u.active || u.deleted || (u.tenant_id != tid && !u.firms.iter().any(|f| f == tid)) {
         return Err(fail_resp(401, "Account unavailable"));
+    }
+    if let Ok(co) = load_company(db, auth, tid).await {
+        if co.deleting {
+            return Err(fail_resp(401, "Account unavailable"));
+        }
     }
     Ok(u)
 }
@@ -661,7 +758,7 @@ pub async fn load_company(db: &DocDb, auth: &AuthState, tid: &str) -> anyhow::Re
         anyhow::bail!("company not found");
     };
     let co = decode_company_bson(&raw)?;
-    auth.hot_companies.insert(tid.to_string(), (Instant::now(), co.clone()));
+    cache_insert_capped(&auth.hot_companies, tid.to_string(), co.clone(), COMPANY_CACHE_TTL);
     Ok(co)
 }
 
@@ -670,7 +767,7 @@ pub async fn load_company_fresh(db: &DocDb, auth: &AuthState, tid: &str) -> anyh
         anyhow::bail!("company not found");
     };
     let co = decode_company_bson(&raw)?;
-    auth.hot_companies.insert(tid.to_string(), (Instant::now(), co.clone()));
+    cache_insert_capped(&auth.hot_companies, tid.to_string(), co.clone(), COMPANY_CACHE_TTL);
     Ok(co)
 }
 
@@ -717,6 +814,7 @@ fn decode_user_bson(raw: &[u8]) -> anyhow::Result<User> {
             "active" => u.active = val.as_bool().unwrap_or(false),
             "root" => u.root = val.as_bool().unwrap_or(false),
             "ai_full" => u.ai_full = val.as_bool().unwrap_or(false),
+            "live_rate" => u.live_rate = val.as_bool().unwrap_or(false),
             "st_mb" => u.storage_mb = raw_i64(val) as i32,
             "firms" => if let Some(arr) = val.as_array() {
                 for v in arr {
@@ -742,6 +840,7 @@ pub fn decode_company_bson(raw: &[u8]) -> anyhow::Result<Company> {
         let key = elem.key();
         match key {
             "_id" => if let Ok(RawBsonRef::String(s)) = elem.value() { co.id = s.to_string(); },
+            "slug" => if let Ok(RawBsonRef::String(s)) = elem.value() { co.slug = s.to_string(); },
             "name" => if let Ok(RawBsonRef::String(s)) = elem.value() { co.name = s.to_string(); },
             "email" => if let Ok(RawBsonRef::String(s)) = elem.value() { co.email = s.to_string(); },
             "own" => if let Ok(RawBsonRef::String(s)) = elem.value() { co.owner = s.to_string(); },

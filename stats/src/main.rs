@@ -41,10 +41,11 @@ mod summary;
 mod workdue;
 mod workforce;
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, HeaderName, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS};
 use axum::http::{HeaderValue, Request};
 use axum::middleware::{self, Next};
@@ -54,7 +55,7 @@ use axum::Router;
 use tower_http::compression::CompressionLayer;
 use tower_http::CompressionLevel;
 
-use crate::auth::AuthState;
+use crate::auth::{init_auth_hook, AuthState};
 use crate::cache::RedisCache;
 use crate::config::Config;
 use crate::docdb::DocDb;
@@ -102,8 +103,115 @@ async fn security_headers(
     resp
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn ip_in_cidr(ip: std::net::IpAddr, cidr: &str) -> bool {
+    let s = cidr.trim();
+    if let Some((net_s, bits_s)) = s.split_once('/') {
+        let Ok(net_ip) = net_s.parse::<std::net::IpAddr>() else { return false };
+        let Ok(bits) = bits_s.parse::<u32>() else { return false };
+        return match (ip, net_ip) {
+            (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b)) if bits <= 32 => {
+                let mask = if bits == 0 { 0u32 } else { !0u32 << (32 - bits) };
+                (u32::from(a) & mask) == (u32::from(b) & mask)
+            }
+            (std::net::IpAddr::V6(a), std::net::IpAddr::V6(b)) if bits <= 128 => {
+                let mask = if bits == 0 { 0u128 } else { !0u128 << (128 - bits) };
+                (u128::from(a) & mask) == (u128::from(b) & mask)
+            }
+            _ => false,
+        };
+    }
+    s.parse::<std::net::IpAddr>().is_ok_and(|p| p == ip)
+}
+
+fn is_trusted_proxy(ip: std::net::IpAddr, cfg: &Config) -> bool {
+    ip.is_loopback() || cfg.trusted_proxies.iter().any(|c| ip_in_cidr(ip, c))
+}
+
+async fn resolve_client_ip(
+    State(state): State<Arc<AppState>>,
+    mut req: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
+    req.headers_mut().remove("x-annex-real-ip");
+    let resolved = match peer {
+        Some(p) if is_trusted_proxy(p, &state.cfg) => {
+            let mut chosen: Option<String> = None;
+            if let Some(xff) = req.headers().get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+                for raw in xff.split(',').rev() {
+                    let s = raw.trim();
+                    if let Ok(ip) = s.parse::<std::net::IpAddr>() {
+                        if !is_trusted_proxy(ip, &state.cfg) {
+                            chosen = Some(ip.to_string());
+                            break;
+                        }
+                    }
+                }
+                if chosen.is_none() {
+                    chosen = xff
+                        .split(',')
+                        .map(str::trim)
+                        .find(|s| s.parse::<std::net::IpAddr>().is_ok())
+                        .map(ToString::to_string);
+                }
+            }
+            chosen.unwrap_or_else(|| p.to_string())
+        }
+        Some(p) => p.to_string(),
+        None => req
+            .headers()
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("127.0.0.1")
+            .to_string(),
+    };
+    if let Ok(hv) = HeaderValue::from_str(&resolved) {
+        req.headers_mut().insert("x-annex-real-ip", hv);
+    }
+    next.run(req).await
+}
+
+fn run_healthcheck() -> ! {
+    use std::io::{Read, Write};
+    let port = std::env::var("STATS_ADDR")
+        .ok()
+        .and_then(|a| a.rsplit_once(':').map(|(_, p)| p.to_string()))
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(8080);
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
+        std::process::exit(1);
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    if stream.write_all(b"GET /api/status HTTP/1.0\r\nHost: localhost\r\n\r\n").is_err() {
+        std::process::exit(1);
+    }
+    let mut buf = [0u8; 64];
+    let Ok(n) = stream.read(&mut buf) else {
+        std::process::exit(1);
+    };
+    let head = String::from_utf8_lossy(&buf[..n]);
+    if head.starts_with("HTTP/1.") && head.contains(" 200 ") {
+        std::process::exit(0);
+    }
+    std::process::exit(1);
+}
+
+fn main() -> anyhow::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
+        run_healthcheck();
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(async_main())
+}
+
+async fn async_main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -140,6 +248,8 @@ async fn main() -> anyhow::Result<()> {
         http,
         version_hdr,
     });
+    ops::init_runtime(&state.cfg, &state.redis);
+    init_auth_hook(Arc::downgrade(&state));
 
     // Background cleaners, schedulers, RediSearch sync, MCX poller, and auto-backups.
     storage::spawn_upload_cleaner(state.clone());
@@ -296,6 +406,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/scan/{channel}", post(scanner::send_scan))
         // Customer Care & Problem reports
         .route("/api/public/care", post(care::open_ticket))
+        .route("/api/public/care/check", post(care::check_link))
         .route("/api/public/care/{track}", get(care::show_ticket).post(care::answer_ticket))
         .route("/api/care", get(care::list_tickets))
         .route("/api/care/safety", get(care::safety_report))
@@ -432,13 +543,14 @@ async fn main() -> anyhow::Result<()> {
         .merge(print_large_routes)
         .fallback(live::serve_static)
         .layer(middleware::from_fn_with_state(state.clone(), auth_api::blocked_device))
+        .layer(middleware::from_fn_with_state(state.clone(), resolve_client_ip))
         .layer(middleware::from_fn_with_state(state.clone(), auth_api::host_gate))
         .layer(CompressionLayer::new().gzip(true).quality(CompressionLevel::Fastest))
         .layer(middleware::from_fn_with_state(state.clone(), security_headers))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(&cfg.addr).await?;
-    axum::serve(listener, app)
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())

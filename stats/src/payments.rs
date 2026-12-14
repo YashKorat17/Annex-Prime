@@ -11,6 +11,7 @@ use axum::Json;
 use bson::{doc, Bson, DateTime as BsonDateTime, Document};
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
+use futures::future::join_all;
 use hmac::{Hmac, Mac};
 use rand_core::{OsRng, RngCore};
 use serde_json::{json, Value};
@@ -23,18 +24,40 @@ use crate::auth::{
 use crate::docdb::{encode_str_key, successor};
 use crate::handlers::AppState;
 use crate::ops::{
-    bson_now_ms, create_notice, half_away, new_token, new_uuid, ok_val, rupees, AppErr, MAX_MONEY,
+    bson_now_ms, create_notice, half_away, new_token, new_uuid, ok_val, rupees, spawn_audit,
+    valid_email, AppErr,
 };
 use crate::records_ext::{bson_dt_rfc, gbool, gdt_ms, gi64, gstr, set_i, set_s};
+use crate::root_console::{firm_ids_of, invalidate_access_for_firms};
 use crate::settings::{bare_host, load_pin_secret};
 
 type HmacSha256 = Hmac<Sha256>;
 
 pub const MAX_FEE_BPS: i64 = 1000;
 const LINK_DEFAULT_DAYS: i64 = 30;
-const LINK_MAX_DAYS: i64 = 365;
+const LINK_MAX_DAYS: i64 = 30;
+const MAX_LINK_AMOUNT: i64 = 10_00_000_00; // ₹10,00,000
 
 static PP_TOKENS: LazyLock<DashMap<String, (String, Instant)>> = LazyLock::new(DashMap::new);
+static PP_TOKEN_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+static GATEWAY_CACHE: LazyLock<DashMap<String, (Instant, Option<Document>)>> = LazyLock::new(DashMap::new);
+
+pub(crate) fn invalidate_gateway_cache(id: &str) {
+    GATEWAY_CACHE.remove(id);
+}
+
+fn phone_last10(raw: &str) -> String {
+    let mut d: String = raw.chars().filter(char::is_ascii_digit).collect();
+    if let Some(s) = d.strip_prefix("91").filter(|s| s.len() >= 10) {
+        d = s.to_string();
+    } else if let Some(s) = d.strip_prefix('0').filter(|s| s.len() >= 10) {
+        d = s.to_string();
+    }
+    if d.len() > 10 {
+        d = d[d.len() - 10..].to_string();
+    }
+    d
+}
 
 #[derive(Clone)]
 pub struct PhonePeCreds {
@@ -72,6 +95,12 @@ impl PhonePeCreds {
 
     pub async fn oauth_token(&self, http: &reqwest::Client) -> Result<String, String> {
         let ck = self.cache_key();
+        if let Some(entry) = PP_TOKENS.get(&ck) {
+            if Instant::now() + Duration::from_secs(60) < entry.1 {
+                return Ok(entry.0.clone());
+            }
+        }
+        let _guard = PP_TOKEN_LOCK.lock().await;
         if let Some(entry) = PP_TOKENS.get(&ck) {
             if Instant::now() + Duration::from_secs(60) < entry.1 {
                 return Ok(entry.0.clone());
@@ -213,13 +242,20 @@ pub fn open_secret(state: &AppState, id: &str, sealed: &[u8]) -> Option<String> 
 }
 
 pub async fn load_gateway(state: &AppState, id: &str) -> Option<Document> {
-    state
+    if let Some(hit) = GATEWAY_CACHE.get(id) {
+        if Instant::now().duration_since(hit.0) < Duration::from_secs(15) {
+            return hit.1.clone();
+        }
+    }
+    let val = state
         .db
         .get_doc(&state.db.main_ks, "pay_gateways", id)
         .await
         .ok()
         .flatten()
-        .map(|(d, _)| d)
+        .map(|(d, _)| d);
+    GATEWAY_CACHE.insert(id.to_string(), (Instant::now(), val.clone()));
+    val
 }
 
 pub fn gateway_is_set(d: Option<&Document>) -> bool {
@@ -334,7 +370,10 @@ fn claim_to_json(d: &Document) -> Value {
 
 fn effective_link_status(d: &Document) -> String {
     let st = gstr(d, "st");
-    if st == "open" && gdt_ms(d, "exp") > 0 && Utc::now().timestamp_millis() > gdt_ms(d, "exp") {
+    if (st == "open" || st == "claimed")
+        && gdt_ms(d, "exp") > 0
+        && Utc::now().timestamp_millis() > gdt_ms(d, "exp")
+    {
         return "expired".to_string();
     }
     st
@@ -407,7 +446,7 @@ pub fn settlement_to_json(d: &Document) -> Value {
 }
 
 pub fn plan_order_to_json(d: &Document) -> Value {
-    json!({
+    let mut obj = json!({
         "id": gstr(d, "_id"),
         "company": gstr(d, "co_n"),
         "ownerName": gstr(d, "own_n"),
@@ -419,11 +458,15 @@ pub fn plan_order_to_json(d: &Document) -> Value {
         "state": gstr(d, "st"),
         "ref": gstr(d, "ref"),
         "reason": gstr(d, "why"),
-        "paid": paid_to_json(d),
         "endsAt": bson_dt_rfc(d, "to"),
         "createdAt": bson_dt_rfc(d, "c_at"),
         "updatedAt": bson_dt_rfc(d, "u_at"),
-    })
+    });
+    let paid = paid_to_json(d);
+    if !paid.is_null() {
+        obj.as_object_mut().unwrap().insert("paid".into(), paid);
+    }
+    obj
 }
 
 async fn fee_bps(state: &AppState) -> i64 {
@@ -540,13 +583,18 @@ async fn record_split(
     let _ = state.db.insert_doc(&state.db.main_ks, "pay_splits", order, &s).await;
 }
 
-async fn mark_link_paid(state: &AppState, link_id: &str, paid: Document) -> Option<Document> {
+async fn mark_link_paid(
+    state: &AppState,
+    link_id: &str,
+    paid: Document,
+    allow_cancelled: bool,
+) -> Option<Document> {
     let now = bson_now_ms();
     let res = state
         .db
         .update_doc_with(&state.db.main_ks, "pay_links", link_id, |old| {
             let st = gstr(old, "st");
-            if st != "open" && st != "claimed" {
+            if st == "paid" || (st != "open" && st != "claimed" && !(allow_cancelled && st == "cancelled")) {
                 return Ok(None);
             }
             let mut n = old.clone();
@@ -575,17 +623,16 @@ async fn mark_link_paid(state: &AppState, link_id: &str, paid: Document) -> Opti
 
 async fn refresh_pay_link(state: &AppState, doc: &mut Document, force: bool) {
     let st = gstr(doc, "st");
-    if st != "open" && st != "claimed" {
-        return;
-    }
-    if !gbool(doc, "gw") {
-        return;
-    }
     let orders: Vec<String> = doc
         .get_array("ords")
         .map(|a| a.iter().filter_map(Bson::as_str).map(ToString::to_string).collect())
         .unwrap_or_default();
-    if orders.is_empty() {
+    if orders.is_empty() || st == "paid" {
+        return;
+    }
+    let tried_at = gdt_ms(doc, "t_at");
+    let recent = tried_at > 0 && Utc::now().timestamp_millis() - tried_at < 30 * 60_000;
+    if st == "cancelled" && !recent {
         return;
     }
     let last_chk = gdt_ms(doc, "chk");
@@ -602,11 +649,13 @@ async fn refresh_pay_link(state: &AppState, doc: &mut Document, force: bool) {
             Ok(Some((n, ())))
         })
         .await;
-    for order in orders.into_iter().rev() {
-        if let Ok(resp) = checkout_state(state, &order).await {
+    let rev_orders: Vec<String> = orders.into_iter().rev().collect();
+    let results = join_all(rev_orders.iter().map(|order| checkout_state(state, order))).await;
+    for (order, res) in rev_orders.into_iter().zip(results) {
+        if let Ok(resp) = res {
             if resp.get("state").and_then(Value::as_str) == Some("COMPLETED") {
                 let paid = completed_from_status(&resp);
-                if let Some(after) = mark_link_paid(state, &id, paid.clone()).await {
+                if let Some(after) = mark_link_paid(state, &id, paid.clone(), true).await {
                     record_split(
                         state,
                         &gstr(&after, "tid"),
@@ -657,17 +706,15 @@ pub async fn activate_plan_order(state: &AppState, order_id: &str, paid: Documen
     let ends_ms = base_ms + days * 86_400_000;
     let ends_dt = BsonDateTime::from_millis(ends_ms);
     let now = bson_now_ms();
-    let sub_doc = doc! {
-        "_id": &own,
-        "plan": &plan_id,
-        "to": ends_dt,
-        "by": "payment",
-        "at": now,
-    };
-    let _ = state.db.upsert_doc_unchecked(&state.db.main_ks, "subscriptions", &own, &sub_doc).await;
+
+    // Claim the order transition atomically FIRST so concurrent webhook/poll calls cannot double-credit days.
     let res = state
         .db
         .update_doc_with(&state.db.main_ks, "plan_orders", order_id, |old| {
+            let st = gstr(old, "st");
+            if st != "pending" && st != "claimed" {
+                return Ok(None);
+            }
             let mut n = old.clone();
             n.insert("st", "paid");
             n.insert("paid", paid.clone());
@@ -678,16 +725,37 @@ pub async fn activate_plan_order(state: &AppState, order_id: &str, paid: Documen
         .await
         .ok()
         .flatten()?;
+
+    let sub_doc = doc! {
+        "_id": &own,
+        "plan": &plan_id,
+        "to": ends_dt,
+        "by": "payment",
+        "at": now,
+    };
+    let _ = state.db.upsert_doc_unchecked(&state.db.main_ks, "subscriptions", &own, &sub_doc).await;
+
     let tid = gstr(&ord, "tid");
+    let mut fids = state
+        .db
+        .get_doc(&state.db.main_ks, "users", &own)
+        .await
+        .ok()
+        .flatten()
+        .map(|(u, _)| firm_ids_of(&u))
+        .unwrap_or_default();
+    if !tid.is_empty() && !fids.contains(&tid) {
+        fids.push(tid.clone());
+    }
+    invalidate_access_for_firms(state, &fids).await;
+
     if !tid.is_empty() {
-        let state_c = state;
         let plan_name = gstr(&ord, "plan_n");
         let end_day = DateTime::from_timestamp_millis(ends_ms)
             .map(|d| d.format("%Y-%m-%d").to_string())
             .unwrap_or_default();
-        let _ = state_c.redis.del(&format!("annexprime:{}:access:{tid}", state_c.redis.database())).await;
         create_notice(
-            &state_c.db,
+            &state.db,
             &tid,
             "plan",
             &format!("{plan_name} plan active until {end_day}"),
@@ -756,7 +824,7 @@ pub async fn list_pay_links(State(state): State<Arc<AppState>>, headers: HeaderM
             None,
             false,
             false,
-            Some(200),
+            Some(300),
         )
         .await
         .unwrap_or_default();
@@ -780,16 +848,48 @@ pub async fn create_pay_link(
     if let Err(r) = require_write(&actor, "payments") { return r; }
 
     let amount = body.get("amountPaise").and_then(Value::as_i64).unwrap_or(0);
-    if amount < 100 || amount > MAX_MONEY {
-        return fail_resp(400, "Enter an amount of at least ₹1");
+    if !(100..=MAX_LINK_AMOUNT).contains(&amount) {
+        return fail_resp(400, "Ask for ₹1 to ₹10,00,000");
     }
-    let purpose: String = body.get("purpose").and_then(Value::as_str).unwrap_or("").trim().chars().take(160).collect();
-    let days = body.get("days").and_then(Value::as_i64).unwrap_or(LINK_DEFAULT_DAYS).clamp(1, LINK_MAX_DAYS);
+    let purpose: String = body.get("purpose").and_then(Value::as_str).unwrap_or("").trim().chars().take(200).collect();
+    let days = body.get("days").and_then(Value::as_i64).unwrap_or(LINK_DEFAULT_DAYS);
+    if !(1..=LINK_MAX_DAYS).contains(&days) {
+        return fail_resp(400, "A payment link stays open for 1 to 30 days");
+    }
+    let mut name: String = body.get("name").and_then(Value::as_str).unwrap_or("").trim().chars().take(100).collect();
+    let raw_phone = body.get("phone").and_then(Value::as_str).unwrap_or("");
+    let mut phone = if raw_phone.trim().is_empty() { String::new() } else { phone_last10(raw_phone) };
+    if !phone.is_empty() && phone.len() != 10 {
+        return fail_resp(400, "A phone number is 10 digits");
+    }
+    let mut email = body.get("email").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+    if !email.is_empty() && !valid_email(&email) {
+        return fail_resp(400, "Enter a valid email, or leave it blank");
+    }
+    let cus_id = body.get("customerId").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let web_id = body.get("webOrderId").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let Some((co, _)) = state.db.get_doc(&state.db.main_ks, "companies", &actor.tenant_id).await.ok().flatten() else {
         return fail_resp(404, "Company not found");
     };
     if !direct_to(&co) {
-        return fail_resp(400, "Add your bank account or UPI ID in Settings → Business before making a payment link");
+        return fail_resp(409, "First add the bank account or UPI ID payments go to, in Settings → Business");
+    }
+    if !cus_id.is_empty() {
+        let Some((cus, _)) = state.db.get_doc(&state.db.main_ks, "customers", &cus_id).await.ok().flatten() else {
+            return fail_resp(400, "Choose a customer of this company");
+        };
+        if gstr(&cus, "tid") != actor.tenant_id || gbool(&cus, "is_delete") || gbool(&cus, "is_settle") {
+            return fail_resp(400, "Choose a customer of this company");
+        }
+        if name.is_empty() { name = gstr(&cus, "name"); }
+        if phone.is_empty() {
+            if let Ok(arr) = cus.get_array("phones") {
+                if let Some(p0) = arr.first().and_then(Bson::as_str) {
+                    phone = phone_last10(p0);
+                }
+            }
+        }
+        if email.is_empty() { email = gstr(&cus, "email"); }
     }
     let id = new_uuid();
     let tok = new_token()[..24].to_string();
@@ -814,16 +914,20 @@ pub async fn create_pay_link(
         "u_at": now,
     };
     set_s(&mut doc_obj, "purp", &purpose);
-    set_s(&mut doc_obj, "cus_id", body.get("customerId").and_then(Value::as_str).unwrap_or("").trim());
-    set_s(&mut doc_obj, "name", body.get("name").and_then(Value::as_str).unwrap_or("").trim());
-    set_s(&mut doc_obj, "phone", body.get("phone").and_then(Value::as_str).unwrap_or("").trim());
-    set_s(&mut doc_obj, "email", body.get("email").and_then(Value::as_str).unwrap_or("").trim());
+    set_s(&mut doc_obj, "cus_id", &cus_id);
+    set_s(&mut doc_obj, "name", &name);
+    set_s(&mut doc_obj, "phone", &phone);
+    set_s(&mut doc_obj, "email", &email);
+    set_s(&mut doc_obj, "web_id", &web_id);
 
     if let Err(e) = state.db.insert_doc(&state.db.main_ks, "pay_links", &id, &doc_obj).await {
         return AppErr::from(e).into_response("create_pay_link");
     }
+    let link_json = pay_link_to_json(&doc_obj);
+    let detail = format!("{code} · {} · {}", rupees(amount), if name.is_empty() { "anyone" } else { &name });
+    spawn_audit(&state.db, &actor, "made payment link", "pay_links", &id, &detail, "POST", "/api/paylinks", None::<&Value>, Some(&link_json));
     state.redis.publish_changed(&actor.tenant_id, "paylinks", "", false);
-    ok_val(StatusCode::CREATED, &format!("Payment link {code} created"), pay_link_to_json(&doc_obj))
+    ok_val(StatusCode::CREATED, &format!("Payment link {code} created"), link_json)
 }
 
 /// POST /api/paylinks/{id}/check
@@ -924,7 +1028,7 @@ pub async fn mark_pay_link(
     }
     let mut paid = doc! { "at": bson_now_ms(), "m": method, "by": &actor.name };
     set_s(&mut paid, "ref", &ref_use);
-    let Some(after) = mark_link_paid(&state, &id, paid).await else {
+    let Some(after) = mark_link_paid(&state, &id, paid, false).await else {
         return fail_resp(409, "This link changed meanwhile; reload it");
     };
     ok_val(StatusCode::OK, &format!("Payment link {} marked paid", gstr(&after, "code")), pay_link_to_json(&after))
@@ -947,17 +1051,17 @@ pub async fn payouts(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     let online = gateway_is_set(gw.as_ref());
     let live = gw.as_ref().is_some_and(|g| gbool(g, "live"));
     let fee = gw.as_ref().map(|g| gi64(g, "fee").clamp(0, MAX_FEE_BPS)).unwrap_or(0);
-    let all_splits = state
-        .db
-        .query_idx_docs(&state.db.main_ks, "pay_splits", "tid_1_at_-1", encode_str_key(tid), None, None, false, false, Some(200))
-        .await
-        .unwrap_or_default();
+    let due_lo = encode_str_key("due");
+    let (all_splits, due_splits) = tokio::join!(
+        state.db.query_idx_docs(&state.db.main_ks, "pay_splits", "tid_1_at_-1", encode_str_key(tid), None, None, false, false, Some(200)),
+        state.db.query_idx_docs(&state.db.main_ks, "pay_splits", "tid_1_st_1_at_1", encode_str_key(tid), Some(due_lo.clone()), successor(&due_lo), false, false, None),
+    );
+    let all_splits = all_splits.unwrap_or_default();
+    let due_splits = due_splits.unwrap_or_default();
     let (mut due_paise, mut due_count) = (0i64, 0i64);
-    for (s, _) in &all_splits {
-        if gstr(s, "st") == "due" {
-            due_paise += gi64(s, "net");
-            due_count += 1;
-        }
+    for (s, _) in &due_splits {
+        due_paise += gi64(s, "net");
+        due_count += 1;
     }
     let stls = state
         .db
@@ -1144,7 +1248,7 @@ pub async fn claim_pay_link(
     set_s(&mut claim, "name", &name);
     set_s(&mut claim, "note", &note);
     let id = gstr(&d, "_id");
-    let _ = state
+    let res = state
         .db
         .update_doc_with(&state.db.main_ks, "pay_links", &id, |old| {
             let s = gstr(old, "st");
@@ -1156,6 +1260,9 @@ pub async fn claim_pay_link(
             Ok(Some((n, ())))
         })
         .await;
+    if !matches!(res, Ok(Some(_))) {
+        return fail_resp(409, "This payment link changed meanwhile; reload the page");
+    }
     let tid = gstr(&d, "tid");
     let code = gstr(&d, "code");
     let who = if !name.is_empty() { name } else { gstr(&d, "name") };
@@ -1195,15 +1302,13 @@ pub async fn phonepe_webhook(
         }
     } else if order.starts_with("AOL") {
         let lo = encode_str_key(order);
-        if let Some(hi) = successor(&lo) {
-            if let Ok(hits) = state
-                .db
-                .query_idx_docs(&state.db.main_ks, "pay_links", "ords_1", lo, None, Some(hi), false, false, Some(1))
-                .await
-            {
-                if let Some((mut d, _)) = hits.into_iter().next() {
-                    refresh_pay_link(&state, &mut d, true).await;
-                }
+        if let Ok(hits) = state
+            .db
+            .query_idx_docs(&state.db.main_ks, "pay_links", "ords_1", lo, None, None, false, false, Some(1))
+            .await
+        {
+            if let Some((mut d, _)) = hits.into_iter().next() {
+                refresh_pay_link(&state, &mut d, true).await;
             }
         }
     }
@@ -1237,7 +1342,7 @@ pub async fn plan_pay_info(State(state): State<Arc<AppState>>, headers: HeaderMa
     };
     let orders = state
         .db
-        .query_idx_docs(&state.db.main_ks, "plan_orders", "own_1_c_at_-1", encode_str_key(&own_id), None, None, false, false, Some(50))
+        .query_idx_docs(&state.db.main_ks, "plan_orders", "own_1_c_at_-1", encode_str_key(&own_id), None, None, false, false, Some(30))
         .await
         .unwrap_or_default();
     ok_val(
@@ -1246,6 +1351,7 @@ pub async fn plan_pay_info(State(state): State<Arc<AppState>>, headers: HeaderMa
         json!({
             "phonepe": online,
             "sandbox": online && !live,
+            "owner": actor.role == "owner",
             "bank": bank_doc_to_json(bank),
             "upi": upi,
             "orders": orders.into_iter().map(|(d, _)| plan_order_to_json(&d)).collect::<Vec<_>>(),
@@ -1269,6 +1375,16 @@ pub async fn buy_plan(
     if actor.role != "owner" {
         return fail_resp(403, "Only the account owner can buy a plan");
     }
+    let plans_open = state
+        .db
+        .get_doc(&state.db.main_ks, "meta", "site")
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|(d, _)| gbool(&d, "plans"));
+    if !plans_open {
+        return fail_resp(409, "Plans are not open yet");
+    }
     let method = body.get("method").and_then(Value::as_str).unwrap_or("");
     let ref_in = body.get("ref").and_then(Value::as_str).unwrap_or("").trim();
     if method != "phonepe" && method != "bank" {
@@ -1284,8 +1400,8 @@ pub async fn buy_plan(
         return fail_resp(404, "Plan not available");
     }
     let amount = gi64(&plan, "price");
-    if amount <= 0 {
-        return fail_resp(400, "This plan is free");
+    if amount < 100 {
+        return fail_resp(409, &format!("{} is free; ask AnnexOne for it from Customer care", gstr(&plan, "name")));
     }
     let days = gi64(&plan, "days").max(1);
     let plan_name = gstr(&plan, "name");
@@ -1297,6 +1413,7 @@ pub async fn buy_plan(
         .flatten()
         .map(|(d, _)| gstr(&d, "name"))
         .unwrap_or_default();
+    let gw = load_gateway(&state, "root").await;
     let id = format!("AOP{}", new_uuid().replace('-', "")[..20].to_ascii_uppercase());
     let now = bson_now_ms();
     let mut ord = doc! {
@@ -1315,21 +1432,51 @@ pub async fn buy_plan(
         "u_at": now,
     };
     if method == "bank" {
+        let bank_ok = gw
+            .as_ref()
+            .and_then(|g| g.get_document("bank").ok())
+            .is_some_and(|b| !gstr(b, "acc").is_empty());
+        let upi_ok = gw.as_ref().is_some_and(|g| !gstr(g, "upi").is_empty());
+        if !bank_ok && !upi_ok {
+            return fail_resp(409, "AnnexOne takes no bank transfers for plans now; pay with PhonePe");
+        }
+        let claimed_n = state
+            .db
+            .query_idx_docs(&state.db.main_ks, "plan_orders", "own_1_c_at_-1", encode_str_key(&actor.user_id), None, None, false, false, Some(50))
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(d, _)| gstr(d, "st") == "claimed")
+            .count();
+        if claimed_n >= 3 {
+            return fail_resp(429, "Three transfers already wait for AnnexOne to check them");
+        }
         set_s(&mut ord, "ref", &ref_in.to_ascii_uppercase());
         if let Err(e) = state.db.insert_doc(&state.db.main_ks, "plan_orders", &id, &ord).await {
             return AppErr::from(e).into_response("buy_plan");
         }
         return ok_val(StatusCode::CREATED, "Thank you. AnnexOne will turn your plan on once the payment is confirmed.", json!({ "order": plan_order_to_json(&ord) }));
     }
-    let redirect = format!("{}/plans?order={id}", site_base(&state, &headers));
-    let url = match checkout_phonepe(&state, &id, amount, &format!("AnnexOne {plan_name} plan"), &redirect, &actor.tenant_id, &co_name).await {
-        Ok(u) => u,
-        Err(e) => return fail_resp(422, &e),
-    };
+    if !gateway_is_set(gw.as_ref()) {
+        return fail_resp(409, "AnnexOne takes no online payments for plans yet");
+    }
     set_i(&mut ord, "days", days);
+    // Insert pending order BEFORE calling PhonePe so immediate webhooks always find it.
     if let Err(e) = state.db.insert_doc(&state.db.main_ks, "plan_orders", &id, &ord).await {
         return AppErr::from(e).into_response("buy_plan");
     }
+    let redirect = format!("{}/plans?order={id}", site_base(&state, &headers));
+    let url = match checkout_phonepe(&state, &id, amount, &format!("AnnexOne {plan_name} plan"), &redirect, &actor.tenant_id, &co_name).await {
+        Ok(u) if u.starts_with("https://") => u,
+        Ok(_) => {
+            let _ = state.db.delete_doc(&state.db.main_ks, "plan_orders", &id).await;
+            return fail_resp(502, "PhonePe gave no page to pay on; try again");
+        }
+        Err(e) => {
+            let _ = state.db.delete_doc(&state.db.main_ks, "plan_orders", &id).await;
+            return fail_resp(422, &e);
+        }
+    };
     ok_val(StatusCode::CREATED, "Opening PhonePe", json!({ "order": plan_order_to_json(&ord), "redirectUrl": url }))
 }
 
@@ -1344,10 +1491,13 @@ pub async fn plan_order(
         Err(r) => return r,
     };
     if let Err(r) = enforce_rate_limit_named(&actor, "plan-order", 60, 60, &state.redis).await { return r; }
+    if actor.role != "owner" {
+        return fail_resp(403, "Only the account owner can check plan orders");
+    }
     let Some((mut ord, _)) = state.db.get_doc(&state.db.main_ks, "plan_orders", &id).await.ok().flatten() else {
         return fail_resp(404, "Order not found");
     };
-    if gstr(&ord, "own") != actor.user_id && gstr(&ord, "tid") != actor.tenant_id {
+    if gstr(&ord, "own") != actor.user_id {
         return fail_resp(404, "Order not found");
     }
     refresh_plan_order(&state, &mut ord).await;

@@ -1,57 +1,64 @@
-use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::Json;
-use bson::Document;
-use rustc_hash::{FxHashMap, FxHashSet};
+use axum::response::Response;
+use bson::{Bson, Document};
+use futures::future::join_all;
 use serde::Deserialize;
-use serde_json::{json, Value};
 
 use crate::auth::{
-    authenticate_actor, enforce_plan, enforce_rate_limit_named, fail_resp, require_read,
+    authenticate_actor, can_read, enforce_plan, enforce_rate_limit_named, fail_resp, load_company,
+    require_read,
 };
-use crate::docdb::encode_str_key;
+use crate::cache::SearchEntry;
+use crate::docdb::{encode_str_key, successor};
 use crate::handlers::AppState;
-use crate::records_ext::{gbool, gdt_ms, gstr, load_name_maps, record_to_json};
+use crate::models::metal_from_bson;
+use crate::ops::{bson_now_ms, ok_val};
+use crate::records_ext::{gbool, gstr, load_name_maps, record_to_json};
 
 pub const RECORD_KINDS: &[&str] = &[
     "customers",
     "products",
     "racks",
-    "invoices",
-    "retail",
-    "estimates",
-    "orders",
-    "payments",
-    "expenses",
-    "commodities",
     "employees",
+    "invoices",
+    "estimates",
+    "payments",
     "works",
+    "expenses",
+    "retail",
     "wages",
+    "commodities",
 ];
 
-const STAFF_HIDDEN: &[&str] = &["expenses", "commodities", "employees", "wages"];
+// Keep staff search parity with Go: staff cannot see financial/payroll tabs (commodities stay visible).
+const STAFF_HIDDEN: &[&str] = &["expenses", "employees", "wages"];
 
 #[derive(Deserialize)]
 pub struct SearchQuery {
-    pub q: Option<String>,
-    pub kind: Option<String>,
-    pub limit: Option<i64>,
+    #[serde(default)]
+    pub q: String,
+    #[serde(default)]
+    pub kind: String,
+    pub limit: Option<usize>,
 }
 
-/// Escapes RediSearch TAG punctuation so tenant IDs, codes, and QR strings match literally.
-fn escape_tag(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 8);
+fn staff_hidden(kind: &str) -> bool {
+    STAFF_HIDDEN.contains(&kind)
+}
+
+fn escape_rs_tag(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
     for ch in s.chars() {
         if matches!(
             ch,
-            ',' | '.' | '<' | '>' | '{' | '}' | '[' | ']' | '"' | '\'' | ':' | ';' | '!' | '@'
-                | '#' | '$' | '%' | '^' | '&' | '*' | '(' | ')' | '-' | '+' | '=' | '~' | '|'
-                | '\\' | '/' | ' '
+            ',' | '.' | '<' | '>' | '{' | '}' | '[' | ']' | '"' | '\'' | ':' | ';' | '!'
+                | '@' | '#' | '$' | '%' | '^' | '&' | '*' | '(' | ')' | '-' | '+' | '=' | '~'
+                | '/' | '\\' | ' '
         ) {
             out.push('\\');
         }
@@ -60,60 +67,82 @@ fn escape_tag(s: &str) -> String {
     out
 }
 
-fn build_search_terms(text: &str) -> Vec<String> {
-    let mut clauses = Vec::new();
-    let mut seen = FxHashSet::default();
-    for w in text
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-    {
-        if !seen.insert(w.to_string()) {
-            continue;
-        }
-        let n = w.chars().count();
-        let clause = if n >= 7 {
-            format!("({w}*|%%{w}%%)")
-        } else if n >= 4 {
-            format!("({w}*|%{w}%)")
-        } else if n >= 2 {
-            format!("{w}*")
+fn escape_rs_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if matches!(
+            ch,
+            ',' | '.' | '<' | '>' | '{' | '}' | '[' | ']' | '"' | '\'' | ':' | ';' | '!'
+                | '@' | '#' | '$' | '%' | '^' | '&' | '*' | '(' | ')' | '-' | '+' | '=' | '~'
+                | '/' | '\\'
+        ) {
+            out.push(' ');
         } else {
-            w.to_string()
-        };
-        clauses.push(clause);
-        if clauses.len() >= 12 {
-            break;
+            out.push(ch);
         }
     }
-    clauses
+    out
 }
 
-fn is_live(d: &Document) -> bool {
-    !gbool(d, "is_delete") && !gbool(d, "is_settle")
+pub(crate) fn is_live_record(doc: &Document) -> bool {
+    !gbool(doc, "is_delete") && !gbool(doc, "is_settle")
 }
 
-fn matches_literal(d: &Document, q_lower: &str, digits: &str) -> bool {
+fn matches_literal(doc: &Document, needle_lower: &str) -> bool {
+    if !is_live_record(doc) {
+        return false;
+    }
     for f in [
-        "name", "bus_n", "code", "qr", "cat", "grp", "purity", "hsn", "email", "gstin", "uname",
-        "method", "addr", "city", "type", "status", "date", "notes",
+        "name", "bus_n", "cus_n", "code", "qr", "cat", "grp", "purity", "hsn", "email", "gstin",
+        "uname", "method", "addr", "city", "type", "status", "date", "notes",
     ] {
-        if let Ok(s) = d.get_str(f) {
-            if s.to_lowercase().contains(q_lower) {
+        if let Ok(s) = doc.get_str(f) {
+            if s.to_ascii_lowercase().contains(needle_lower) {
                 return true;
             }
         }
     }
-    if let Ok(phones) = d.get_array("phones") {
-        for p in phones.iter().filter_map(bson::Bson::as_str) {
-            if p.to_lowercase().contains(q_lower) {
+    if let Ok(c) = doc.get_str("c") {
+        let metal = metal_from_bson(c);
+        if !metal.is_empty() && metal.to_ascii_lowercase().contains(needle_lower) {
+            return true;
+        }
+    }
+    if let Ok(st_grp) = doc.get_document("st_grp") {
+        if let Ok(name) = st_grp.get_str("name") {
+            if name.to_ascii_lowercase().contains(needle_lower) {
                 return true;
             }
-            if !digits.is_empty() {
-                let pd: String = p.chars().filter(char::is_ascii_digit).collect();
-                if pd.contains(digits) {
+        }
+    }
+    if let Ok(lines) = doc.get_array("lines") {
+        for ld in lines.iter().filter_map(Bson::as_document) {
+            for lf in ["desc", "rac_name", "pro_name"] {
+                if let Ok(s) = ld.get_str(lf) {
+                    if s.to_ascii_lowercase().contains(needle_lower) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(ritems) = doc.get_array("r_items") {
+        for rd in ritems.iter().filter_map(Bson::as_document) {
+            if let Ok(s) = rd.get_str("pro_name") {
+                if s.to_ascii_lowercase().contains(needle_lower) {
                     return true;
                 }
+            }
+        }
+    }
+    if let Ok(phones) = doc.get_array("phones") {
+        for p in phones.iter().filter_map(Bson::as_str) {
+            if p.to_ascii_lowercase().contains(needle_lower) {
+                return true;
+            }
+            let digits: String = p.chars().filter(char::is_ascii_digit).collect();
+            if !digits.is_empty() && digits.contains(needle_lower) {
+                return true;
             }
         }
     }
@@ -121,8 +150,6 @@ fn matches_literal(d: &Document, q_lower: &str, digits: &str) -> bool {
 }
 
 /// GET /api/search?q=&kind=&limit=
-/// Combines exact QR/code lookup (ScyllaDB index) with Redis 8.10 RediSearch BM25/fuzzy search
-/// and a bounded ScyllaDB literal fallback.
 pub async fn search_records(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -138,243 +165,280 @@ pub async fn search_records(
     if let Err(r) = enforce_plan(&actor, "", &state.db, &state.redis, &state.auth).await {
         return r;
     }
-    let limit = query.limit.unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT).clamp(1, 200) as usize;
-    let q = query.q.unwrap_or_default().trim().to_string();
-    let kind = query.kind.unwrap_or_default().trim().to_string();
-    if q.is_empty() || q.len() > 100 {
-        return fail_resp(400, "Enter a search of up to 100 characters");
+    let tid = &actor.tenant_id;
+    let q = query.q.trim();
+    if q.is_empty() {
+        return ok_val(StatusCode::OK, "Nothing searched", Vec::<serde_json::Value>::new());
     }
-    if !kind.is_empty() && !RECORD_KINDS.contains(&kind.as_str()) {
-        return fail_resp(404, "Unknown module");
-    }
-    if !kind.is_empty() {
-        if let Err(r) = require_read(&actor, &kind) {
+    let limit = query.limit.unwrap_or(15).clamp(1, 60);
+    let kind_filter = query.kind.trim();
+    if !kind_filter.is_empty() {
+        if !RECORD_KINDS.contains(&kind_filter) {
+            return fail_resp(404, "Unknown record kind");
+        }
+        if let Err(r) = require_read(&actor, kind_filter) {
             return r;
+        }
+        if actor.role == "staff" && staff_hidden(kind_filter) {
+            return ok_val(StatusCode::OK, "No matches", Vec::<serde_json::Value>::new());
         }
     }
 
-    let tid = &actor.tenant_id;
-    let searched: Vec<&'static str> = if !kind.is_empty() {
-        RECORD_KINDS.iter().copied().filter(|&k| k == kind).collect()
+    let searched: Vec<&'static str> = if !kind_filter.is_empty() {
+        vec![RECORD_KINDS.iter().copied().find(|k| *k == kind_filter).unwrap()]
     } else {
         RECORD_KINDS
             .iter()
             .copied()
-            .filter(|&k| !(matches!(actor.role.as_str(), "staff" | "viewer") && STAFF_HIDDEN.contains(&k)))
+            .filter(|k| can_read(&actor.role, k) && !(actor.role == "staff" && staff_hidden(k)))
             .collect()
     };
 
-    // Build RediSearch query with strict tenant TAG isolation.
-    let q_lower = q.to_lowercase();
-    let digits: String = q.chars().filter(char::is_ascii_digit).collect();
-    let terms = build_search_terms(&q);
-    let mut rs_filter = format!("@tid:{{{}}}", escape_tag(tid));
-    if !kind.is_empty() {
-        rs_filter.push_str(&format!(" @kind:{{{}}}", escape_tag(&kind)));
-    }
-    let mut match_parts = Vec::new();
-    if !q_lower.is_empty() && !q_lower.contains(char::is_whitespace) {
-        let esc = escape_tag(&q_lower);
-        match_parts.push(format!("@code:{{{esc}}}"));
-        match_parts.push(format!("@qr:{{{esc}}}"));
-    }
-    if !terms.is_empty() {
-        let joined = terms.join("|");
-        match_parts.push(format!("@name:({joined})"));
-        match_parts.push(format!("@txt:({joined})"));
-    }
-    let rs_query = if match_parts.is_empty() {
-        String::new()
-    } else {
-        format!("{rs_filter} ({})", match_parts.join(" | "))
-    };
+    let q_upper = q.to_ascii_uppercase();
+    let q_lower = q.to_ascii_lowercase();
+    let tid_key = encode_str_key(tid);
+    let code_lo = encode_str_key(&q_upper);
+    let qr_lo = encode_str_key(&q_lower);
+    let qr_hi = successor(&qr_lo);
 
-    // 1. Exact QR/code lookup on ScyllaDB unique/index tables.
-    let mut exact: Vec<(String, Document)> = Vec::new();
-    let q_key = encode_str_key(&q);
-    for &k in &searched {
-        if let Ok(Some((d, _))) = state
-            .db
-            .find_one_unique(&state.db.main_ks, k, "tid_1_code_1", &{
-                let mut uk = encode_str_key(tid);
-                uk.extend_from_slice(&q_key);
-                uk
-            })
-            .await
-        {
-            if is_live(&d) {
-                exact.push((k.to_string(), d));
-            }
-        }
-        if matches!(k, "products" | "racks") {
-            let qr_hits = state
-                .db
-                .query_idx_docs(
-                    &state.db.main_ks,
+    // 1. Concurrent exact code / QR lookup in ScyllaDB indexes.
+    let exact_futs = searched.iter().map(|&k| {
+        let db = state.db.clone();
+        let tid_k = tid_key.clone();
+        let c_lo = code_lo.clone();
+        let q_lo = qr_lo.clone();
+        let q_hi = qr_hi.clone();
+        async move {
+            let (code_res, qr_res) = tokio::join!(
+                db.query_idx_docs(
+                    &db.main_ks,
+                    k,
+                    "tid_1_code_1",
+                    tid_k.clone(),
+                    Some(c_lo.clone()),
+                    successor(&c_lo),
+                    false,
+                    false,
+                    Some(5),
+                ),
+                db.query_idx_docs(
+                    &db.main_ks,
                     k,
                     "tid_1_qr_1_is_delete_1",
-                    encode_str_key(tid),
-                    Some(q_key.clone()),
-                    None,
+                    tid_k,
+                    Some(q_lo),
+                    q_hi,
                     false,
                     false,
                     Some(5),
                 )
-                .await
-                .unwrap_or_default();
-            for (d, _) in qr_hits {
-                if gstr(&d, "qr") == q && is_live(&d) {
-                    exact.push((k.to_string(), d));
+            );
+            (k, code_res, qr_res)
+        }
+    });
+
+    let mut exact: Vec<(&'static str, Document)> = Vec::new();
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (k, code_res, qr_res) in join_all(exact_futs).await {
+        if let Ok(rows) = code_res {
+            for (d, _) in rows {
+                if is_live_record(&d) && gstr(&d, "code").eq_ignore_ascii_case(q) {
+                    let id = gstr(&d, "_id");
+                    if seen_ids.insert(id) {
+                        exact.push((k, d));
+                    }
+                }
+            }
+        }
+        if let Ok(rows) = qr_res {
+            for (d, _) in rows {
+                if is_live_record(&d) && gstr(&d, "qr").eq_ignore_ascii_case(q) {
+                    let id = gstr(&d, "_id");
+                    if seen_ids.insert(id) {
+                        exact.push((k, d));
+                    }
                 }
             }
         }
     }
 
-    // 2. Redis 8.10 RediSearch query.
-    let mut engine = "redis";
-    let mut similar: Vec<(String, Document)> = Vec::new();
+    // 2. RediSearch full-text + prefix search across all allowed kinds.
+    let mut similar: Vec<(&'static str, Document)> = Vec::new();
     let mut rs_ok = false;
-    let mut rank_map: FxHashMap<String, usize> = FxHashMap::default();
-    if !rs_query.is_empty() {
-        match state.redis.ft_search_records(&rs_query, limit.max(30)).await {
-            Ok(hits) => {
-                rs_ok = true;
-                let mut by_kind: FxHashMap<String, Vec<Vec<u8>>> = FxHashMap::default();
-                for (idx, (id, hkind)) in hits.into_iter().enumerate() {
-                    if !searched.contains(&hkind.as_str()) {
-                        continue;
-                    }
-                    rank_map.insert(id.clone(), idx + 1);
-                    by_kind.entry(hkind).or_default().push(encode_str_key(&id));
+    let terms: Vec<String> = escape_rs_text(&q_lower)
+        .split_whitespace()
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("({t}* | {t})"))
+        .collect();
+    if state.redis.enabled && !terms.is_empty() {
+        let mut q_str = format!("@tid:{{{}}} {}", escape_rs_tag(tid), terms.join(" "));
+        if searched.len() == 1 {
+            q_str.push_str(&format!(" @kind:{{{}}}", escape_rs_tag(searched[0])));
+        }
+        if let Ok(pairs) = state.redis.ft_search_records(&q_str, limit.saturating_mul(2)).await {
+            rs_ok = true;
+            let mut by_kind: HashMap<&'static str, Vec<Vec<u8>>> = HashMap::new();
+            let mut order: Vec<(&'static str, String)> = Vec::new();
+            for (k_str, id) in pairs {
+                let Some(&k_static) = searched.iter().find(|&&sk| sk == k_str) else {
+                    continue;
+                };
+                if seen_ids.contains(&id) {
+                    continue;
                 }
-                for (k, id_keys) in by_kind {
-                    let rows = state
-                        .db
-                        .batch_get_docs(&state.db.main_ks, &k, &id_keys)
-                        .await
-                        .unwrap_or_default();
+                by_kind.entry(k_static).or_default().push(encode_str_key(&id));
+                order.push((k_static, id));
+            }
+            let fetch_futs = by_kind.into_iter().map(|(k, id_keys)| {
+                let db = state.db.clone();
+                async move {
+                    let res = db.batch_get_docs(&db.main_ks, k, &id_keys).await;
+                    (k, res)
+                }
+            });
+            let mut fetched: HashMap<String, Document> = HashMap::new();
+            for (_k, res) in join_all(fetch_futs).await {
+                if let Ok(rows) = res {
                     for (_, raw, _) in rows {
-                        if let Ok(d) = bson::from_slice::<Document>(&raw) {
-                            if gstr(&d, "tid") == *tid && is_live(&d) {
-                                similar.push((k.clone(), d));
+                        if let Ok(doc) = bson::from_slice::<Document>(&raw) {
+                            if is_live_record(&doc) {
+                                fetched.insert(gstr(&doc, "_id"), doc);
                             }
                         }
                     }
                 }
-                similar.sort_by_key(|(_, d)| rank_map.get(&gstr(d, "_id")).copied().unwrap_or(usize::MAX));
             }
-            Err(_) => {
-                engine = "scylladb";
+            for (k, id) in order {
+                if similar.len() + exact.len() >= limit {
+                    break;
+                }
+                if let Some(doc) = fetched.remove(&id) {
+                    if seen_ids.insert(id) {
+                        similar.push((k, doc));
+                    }
+                }
             }
         }
     }
 
-    // 3. ScyllaDB literal fallback when RediSearch is unavailable or returns fewer matches than limit.
-    let mut literal: Vec<(String, Document)> = Vec::new();
-    if !rs_ok || exact.len() + similar.len() < limit {
-        for &k in &searched {
-            let rows = state
-                .db
-                .find_docs_by_tid(&state.db.main_ks, k, tid)
-                .await
-                .unwrap_or_default();
-            for (d, _) in rows {
-                if is_live(&d) && matches_literal(&d, &q_lower, &digits) {
-                    literal.push((k.to_string(), d));
-                }
+    // 3. Fallback when RediSearch is unavailable/errored (not merely empty results): bounded concurrent tenant scan.
+    if !rs_ok && exact.len() < limit {
+        let fb_futs = searched.iter().map(|&k| {
+            let db = state.db.clone();
+            let tid = tid.clone();
+            async move {
+                let res = db.find_docs_by_tid(&db.main_ks, k, &tid).await;
+                (k, res)
             }
-        }
-        literal.sort_by(|(_, a), (_, b)| {
-            let score = |d: &Document| {
-                let nm = gstr(d, "name").to_lowercase();
-                if nm.starts_with(&q_lower) {
-                    0
-                } else if nm.contains(&q_lower) {
-                    1
-                } else {
-                    2
-                }
-            };
-            score(a)
-                .cmp(&score(b))
-                .then_with(|| match (gdt_ms(b, "c_at"), gdt_ms(a, "c_at")) {
-                    (x, y) => x.cmp(&y),
-                })
-                .then_with(|| Ordering::Equal)
         });
-    }
-
-    // Deduplicate in exact -> Redis rank -> literal order.
-    let mut seen = FxHashSet::default();
-    let mut merged: Vec<(String, Document)> = Vec::with_capacity(limit);
-    for pair in exact.into_iter().chain(similar).chain(literal) {
-        let id = gstr(&pair.1, "_id");
-        if id.is_empty() || !seen.insert(id) {
-            continue;
-        }
-        merged.push(pair);
-        if merged.len() >= limit {
-            break;
-        }
-    }
-
-    // Hydrate party/product/rack names per tenant.
-    let mut grouped: FxHashMap<String, Vec<Document>> = FxHashMap::default();
-    for (k, d) in &merged {
-        grouped.entry(k.clone()).or_default().push(d.clone());
-    }
-    let all_docs: Vec<Document> = merged.iter().map(|(_, d)| d.clone()).collect();
-    let names = load_name_maps(&state, tid, &all_docs).await;
-    let data: Vec<Value> = merged
-        .into_iter()
-        .map(|(k, d)| {
-            let mut v = record_to_json(&k, &d, &names);
-            if let Some(obj) = v.as_object_mut() {
-                obj.entry("kind".to_string()).or_insert_with(|| Value::String(k));
-            }
-            v
-        })
-        .collect();
-
-    (
-        StatusCode::OK,
-        Json(json!({
-            "message": format!("{} matches", data.len()),
-            "data": data,
-            "engine": engine,
-        })),
-    )
-        .into_response()
-}
-
-/// Ensures the RediSearch index exists and performs a startup sync of all live records.
-pub fn spawn_search_sync(state: Arc<AppState>) {
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        state.redis.ensure_search_index().await;
-        let mut synced = 0usize;
-        for &kind in RECORD_KINDS {
-            match state.db.scan_col_docs(&state.db.main_ks, kind).await {
-                Ok(rows) => {
-                    for (doc, _) in rows {
-                        let id = gstr(&doc, "_id");
-                        let tid = gstr(&doc, "tid");
-                        if id.len() != 36 || tid.is_empty() {
-                            continue;
-                        }
-                        if !is_live(&doc) {
-                            state.redis.remove_record_search(&id).await;
-                        } else {
-                            state.redis.index_record_search(&tid, kind, &id, &doc);
-                            synced += 1;
+        if let Ok(batches) = tokio::time::timeout(Duration::from_millis(800), join_all(fb_futs)).await {
+            'outer: for (k, res) in batches {
+                let Ok(rows) = res else { continue };
+                for (d, _) in rows {
+                    if exact.len() + similar.len() >= limit {
+                        break 'outer;
+                    }
+                    if matches_literal(&d, &q_lower) {
+                        let id = gstr(&d, "_id");
+                        if seen_ids.insert(id) {
+                            similar.push((k, d));
                         }
                     }
                 }
-                Err(e) => {
-                    tracing::warn!("search sync {kind}: {e}");
-                }
             }
         }
-        tracing::info!("search: synced {synced} live records to Redis 8.10 RediSearch");
+    }
+
+    let _co = load_company(&state.db, &state.auth, tid).await;
+    exact.extend(similar);
+    exact.truncate(limit);
+    let raw_docs: Vec<Document> = exact.iter().map(|(_, d)| d.clone()).collect();
+    let names = load_name_maps(&state, tid, &raw_docs).await;
+    let results: Vec<serde_json::Value> = exact
+        .into_iter()
+        .map(|(k, d)| record_to_json(k, &d, &names))
+        .collect();
+    ok_val(StatusCode::OK, "OK", results)
+}
+
+async fn run_search_sync_inner(state: &AppState, force: bool) {
+    if !state.redis.enabled {
+        return;
+    }
+    let mark = format!("annexprime:{}:search-sync-v1", state.redis.database());
+    if !force && state.redis.exists(&mark).await {
+        return;
+    }
+    state.redis.ensure_search_index().await;
+    let stamp = bson_now_ms().timestamp_millis();
+    let mut had_err = false;
+    for &k in RECORD_KINDS {
+        let batch = Arc::new(tokio::sync::Mutex::new(Vec::<SearchEntry>::with_capacity(256)));
+        let batch_ref = batch.clone();
+        let redis = state.redis.clone();
+        let res = state
+            .db
+            .stream_col_docs_async(&state.db.main_ks, k, move |doc, _ver| {
+                let batch_ref = batch_ref.clone();
+                let redis = redis.clone();
+                async move {
+                    let tid = gstr(&doc, "tid");
+                    let id_str = gstr(&doc, "_id");
+                    if let Some(entry) = redis.build_search_entry(&tid, k, &id_str, &doc, stamp) {
+                        let flush = {
+                            let mut guard = batch_ref.lock().await;
+                            guard.push(entry);
+                            if guard.len() >= 256 {
+                                Some(std::mem::take(&mut *guard))
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(chunk) = flush {
+                            redis.flush_search_entries(chunk).await;
+                        }
+                    }
+                    Ok(())
+                }
+            })
+            .await;
+        if let Err(e) = res {
+            tracing::warn!("search sync failed for {k}: {e:#}");
+            had_err = true;
+        }
+        let rem = {
+            let mut guard = batch.lock().await;
+            std::mem::take(&mut *guard)
+        };
+        if !rem.is_empty() {
+            state.redis.flush_search_entries(rem).await;
+        }
+    }
+    if !had_err {
+        let _ = state.redis.set_str_ex(&mark, "1", 86_400 * 30).await;
+        tracing::info!("RediSearch full index sync completed");
+    }
+}
+
+/// Spawns one startup RediSearch backfill if the sync marker is absent.
+pub fn spawn_search_sync(state: Arc<AppState>) {
+    if !state.redis.enabled {
+        return;
+    }
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        run_search_sync_inner(&state, false).await;
+    });
+}
+
+/// Triggers an unconditional background RediSearch rebuild (used after backup restore).
+pub(crate) fn spawn_search_resync(state: Arc<AppState>) {
+    if !state.redis.enabled {
+        return;
+    }
+    tokio::spawn(async move {
+        let mark = format!("annexprime:{}:search-sync-v1", state.redis.database());
+        state.redis.del(&mark).await;
+        run_search_sync_inner(&state, true).await;
     });
 }

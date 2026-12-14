@@ -1,4 +1,5 @@
-use bson::{Bson, Document};
+use bson::{doc, Bson, Document};
+use rustc_hash::FxHashSet;
 
 use crate::docdb::{encode_datetime_key, encode_null_key, encode_str_key, invert_bytes};
 
@@ -48,9 +49,43 @@ pub fn encode_number_key(i: Option<i64>, f_opt: Option<f64>, tag: u8) -> Vec<u8>
     out
 }
 
+fn append_text_body(out: &mut Vec<u8>, s: &str) {
+    for &b in s.as_bytes() {
+        if b == 0 {
+            out.extend_from_slice(&[0, 0xFF]);
+        } else {
+            out.push(b);
+        }
+    }
+    out.extend_from_slice(&[0, 0]);
+}
+
+#[inline]
+fn bson_class(val: &Bson) -> u8 {
+    match val {
+        Bson::MinKey => 1,
+        Bson::Null | Bson::Undefined => 2,
+        Bson::Int32(_) | Bson::Int64(_) | Bson::Double(_) | Bson::Decimal128(_) => 3,
+        Bson::String(_) | Bson::Symbol(_) => 4,
+        Bson::Document(_) => 5,
+        Bson::Array(_) => 6,
+        Bson::Binary(_) => 7,
+        Bson::ObjectId(_) => 8,
+        Bson::Boolean(_) => 9,
+        Bson::DateTime(_) => 10,
+        Bson::Timestamp(_) => 11,
+        Bson::RegularExpression(_) => 12,
+        Bson::MaxKey => 13,
+        _ => 14,
+    }
+}
+
 pub fn encode_bson_val(val: Option<&Bson>, eq_only: bool) -> Vec<u8> {
     match val {
-        Some(Bson::String(s)) => encode_str_key(s),
+        Some(Bson::MinKey) => vec![1],
+        Some(Bson::MaxKey) => vec![13],
+        None | Some(Bson::Null) | Some(Bson::Undefined) => encode_null_key(),
+        Some(Bson::String(s)) | Some(Bson::Symbol(s)) => encode_str_key(s),
         Some(Bson::Boolean(v)) => vec![9, u8::from(*v)],
         Some(Bson::DateTime(dt)) => encode_datetime_key(*dt),
         Some(Bson::Int32(n)) => {
@@ -68,6 +103,46 @@ pub fn encode_bson_val(val: Option<&Bson>, eq_only: bool) -> Vec<u8> {
             if eq_only { v.truncate(17); }
             v
         }
+        Some(Bson::Decimal128(d)) => {
+            let f = d.to_string().parse::<f64>().unwrap_or(f64::NAN);
+            let mut v = encode_number_key(None, Some(f), 4);
+            if eq_only { v.truncate(17); }
+            v
+        }
+        Some(Bson::Document(d)) => {
+            let mut v = vec![5];
+            for (k, ev) in d {
+                v.push(1);
+                v.push(bson_class(ev));
+                append_text_body(&mut v, k);
+                v.extend_from_slice(&encode_bson_val(Some(ev), false));
+            }
+            v.push(0);
+            v
+        }
+        Some(Bson::Array(arr)) => {
+            let mut v = vec![6];
+            for ev in arr {
+                v.push(1);
+                v.extend_from_slice(&encode_bson_val(Some(ev), false));
+            }
+            v.push(0);
+            v
+        }
+        Some(Bson::Timestamp(ts)) => {
+            let mut v = Vec::with_capacity(9);
+            v.push(11);
+            v.extend_from_slice(&ts.time.to_be_bytes());
+            v.extend_from_slice(&ts.increment.to_be_bytes());
+            v
+        }
+        Some(Bson::RegularExpression(re)) => {
+            let mut v = Vec::with_capacity(5 + re.pattern.len() + re.options.len());
+            v.push(12);
+            append_text_body(&mut v, &re.pattern);
+            append_text_body(&mut v, &re.options);
+            v
+        }
         Some(Bson::ObjectId(oid)) => {
             let mut v = Vec::with_capacity(13);
             v.push(8);
@@ -82,7 +157,14 @@ pub fn encode_bson_val(val: Option<&Bson>, eq_only: bool) -> Vec<u8> {
             v.extend_from_slice(&bin.bytes);
             v
         }
-        _ => encode_null_key(),
+        Some(other) => {
+            let raw = bson::to_vec(&doc! { "v": other }).unwrap_or_default();
+            let mut v = Vec::with_capacity(5 + raw.len());
+            v.push(14);
+            v.extend_from_slice(&(raw.len() as u32).to_be_bytes());
+            v.extend_from_slice(&raw);
+            v
+        }
     }
 }
 
@@ -156,12 +238,12 @@ fn field_vals<'a>(doc: &'a Document, path: &str) -> Vec<Option<&'a Bson>> {
     if raw.len() <= 1 {
         return raw;
     }
-    let mut seen = Vec::with_capacity(raw.len());
+    let mut seen = FxHashSet::default();
+    seen.reserve(raw.len());
     let mut out = Vec::with_capacity(raw.len());
     for v in raw {
         let k = eq_prefix_val(v);
-        if !seen.contains(&k) {
-            seen.push(k);
+        if seen.insert(k) {
             out.push(v);
         }
     }
@@ -173,6 +255,7 @@ enum Partial {
     None,
     Filled(&'static str),
     FilledNoDelete(&'static str),
+    FilledNotDeleted(&'static str),
     Live,
     BoolTrue(&'static str),
     EqStr(&'static str, &'static str),
@@ -180,6 +263,7 @@ enum Partial {
     CompanyEmailUnique,
     RootTrue,
     FilledAt(&'static str),
+    NotDoneDue(&'static str),
 }
 
 fn matches_partial(p: Partial, doc: &Document) -> bool {
@@ -193,6 +277,7 @@ fn matches_partial(p: Partial, doc: &Document) -> bool {
         Partial::None => true,
         Partial::Filled(f) => str_filled(f),
         Partial::FilledNoDelete(f) => str_filled(f) && matches!(doc.get("is_delete"), None | Some(Bson::Null)),
+        Partial::FilledNotDeleted(f) => str_filled(f) && doc.get_bool("is_delete").ok() != Some(true),
         Partial::Live => !is_true("is_delete") && !is_true("is_settle"),
         Partial::BoolTrue(f) => is_true(f),
         Partial::EqStr(f, want) => doc.get_str(f).ok() == Some(want),
@@ -200,6 +285,7 @@ fn matches_partial(p: Partial, doc: &Document) -> bool {
         Partial::CompanyEmailUnique => str_filled("email") && matches!(doc.get("own"), None | Some(Bson::Null)),
         Partial::RootTrue => is_true("root"),
         Partial::FilledAt(path) => has_elem_filled(path),
+        Partial::NotDoneDue(f) => str_filled(f) && doc.get_bool("done").ok() != Some(true),
     }
 }
 
@@ -210,25 +296,29 @@ pub struct IdxSpec {
     pub unique: bool,
     partial: Partial,
     bucketed: bool,
+    pub ttl: i32,
 }
 
 const fn s(name: &'static str, fields: &'static [(&'static str, bool)]) -> IdxSpec {
-    IdxSpec { name, fields, unique: false, partial: Partial::None, bucketed: false }
+    IdxSpec { name, fields, unique: false, partial: Partial::None, bucketed: false, ttl: 0 }
 }
 const fn sb(name: &'static str, fields: &'static [(&'static str, bool)]) -> IdxSpec {
-    IdxSpec { name, fields, unique: false, partial: Partial::None, bucketed: true }
+    IdxSpec { name, fields, unique: false, partial: Partial::None, bucketed: true, ttl: 0 }
+}
+const fn sb_ttl(name: &'static str, fields: &'static [(&'static str, bool)], ttl: i32) -> IdxSpec {
+    IdxSpec { name, fields, unique: false, partial: Partial::None, bucketed: true, ttl }
 }
 const fn sp(name: &'static str, fields: &'static [(&'static str, bool)], partial: Partial) -> IdxSpec {
-    IdxSpec { name, fields, unique: false, partial, bucketed: false }
+    IdxSpec { name, fields, unique: false, partial, bucketed: false, ttl: 0 }
 }
 const fn spb(name: &'static str, fields: &'static [(&'static str, bool)], partial: Partial) -> IdxSpec {
-    IdxSpec { name, fields, unique: false, partial, bucketed: true }
+    IdxSpec { name, fields, unique: false, partial, bucketed: true, ttl: 0 }
 }
 const fn su(name: &'static str, fields: &'static [(&'static str, bool)]) -> IdxSpec {
-    IdxSpec { name, fields, unique: true, partial: Partial::None, bucketed: false }
+    IdxSpec { name, fields, unique: true, partial: Partial::None, bucketed: false, ttl: 0 }
 }
 const fn sup(name: &'static str, fields: &'static [(&'static str, bool)], partial: Partial) -> IdxSpec {
-    IdxSpec { name, fields, unique: true, partial, bucketed: false }
+    IdxSpec { name, fields, unique: true, partial, bucketed: false, ttl: 0 }
 }
 
 pub static MELTING_IDX: &[IdxSpec] = &[
@@ -256,6 +346,7 @@ static STORAGE_UPLOADS_IDX: &[IdxSpec] = &[
 static REMINDERS_IDX: &[IdxSpec] = &[
     s("tid_1_due_1__id_1", &[("tid", false), ("due", false), ("_id", false)]),
     spb("due_1", &[("due", false)], Partial::BoolTrue("mail")),
+    spb("due_open_1", &[("due", false)], Partial::NotDoneDue("due")),
     sup("tid_1_src_k_1_src_id_1", &[("tid", false), ("src_k", false), ("src_id", false)], Partial::Filled("src_k")),
 ];
 
@@ -347,7 +438,7 @@ static PRODUCTS_IDX: &[IdxSpec] = &[
     s("tid_1_qr_1_is_delete_1", &[("tid", false), ("qr", false), ("is_delete", false)]),
     sp("phk_1", &[("phk", false)], Partial::Exists("phk")),
     s("tid_1_c_1_grp_1_name_1", &[("tid", false), ("c", false), ("grp", false), ("name", false)]),
-    sp("tid_1_cat_live", &[("tid", false), ("cat", false)], Partial::FilledNoDelete("cat")),
+    sp("tid_1_cat_live", &[("tid", false), ("cat", false)], Partial::FilledNotDeleted("cat")),
     s("tid_1_imgs_1", &[("tid", false), ("imgs", false)]),
     s("tid_1_min_wt_1", &[("tid", false), ("min_wt", false)]),
     s("tid_1_st_grp.min_wt_1", &[("tid", false), ("st_grp.min_wt", false)]),
@@ -428,7 +519,7 @@ static TICKETS_IDX: &[IdxSpec] = &[
 static PROBLEMS_IDX: &[IdxSpec] = &[
     s("tid_1_c_at_-1", &[("tid", false), ("c_at", true)]),
     s("tid_1_uid_1_c_at_-1", &[("tid", false), ("uid", false), ("c_at", true)]),
-    sb("status_1_c_at_-1", &[("status", false), ("c_at", true)]),
+    s("status_1_c_at_-1", &[("status", false), ("c_at", true)]),
     sb("c_at_-1", &[("c_at", true)]),
 ];
 
@@ -444,7 +535,7 @@ static PRINTING_DEVICES_IDX: &[IdxSpec] = &[
 static PRINTING_JOBS_IDX: &[IdxSpec] = &[
     s("tid_1_dev_1_status_1_c_at_1", &[("tid", false), ("dev", false), ("status", false), ("c_at", false)]),
     s("tid_1_c_at_-1", &[("tid", false), ("c_at", true)]),
-    sb("c_at_1", &[("c_at", false)]),
+    sb_ttl("c_at_1", &[("c_at", false)], 90 * 24 * 3600),
 ];
 
 static PRINTING_LAYOUTS_IDX: &[IdxSpec] = &[
@@ -452,7 +543,7 @@ static PRINTING_LAYOUTS_IDX: &[IdxSpec] = &[
 ];
 
 static PRINTING_FILES_IDX: &[IdxSpec] = &[
-    sb("c_at_1", &[("c_at", false)]),
+    sb_ttl("c_at_1", &[("c_at", false)], 2 * 24 * 3600),
 ];
 
 static MPINS_IDX: &[IdxSpec] = &[
@@ -510,7 +601,7 @@ static RETAIL_IDX: &[IdxSpec] = &[
 
 static SIGNINS_IDX: &[IdxSpec] = &[
     s("lk_1_at_-1", &[("lk", false), ("at", true)]),
-    s("at_1", &[("at", false)]),
+    sb_ttl("at_1", &[("at", false)], 30 * 24 * 3600),
 ];
 
 static IMAGES_IDX: &[IdxSpec] = &[
@@ -527,6 +618,10 @@ static WAGES_IDX: &[IdxSpec] = &[
 ];
 
 static SETTLEMENTS_IDX: &[IdxSpec] = &[
+    su("tid_1_code_1", &[("tid", false), ("code", false)]),
+    s("tid_1_c_at_-1__id_1", &[("tid", false), ("c_at", true), ("_id", false)]),
+    s("tid_1_u_at_1", &[("tid", false), ("u_at", false)]),
+    sp("live_1", &[("tid", false), ("c_at", true), ("_id", false)], Partial::Live),
     s("tid_1_cus_id_1_c_at_-1", &[("tid", false), ("cus_id", false), ("c_at", true)]),
 ];
 
@@ -541,7 +636,7 @@ static PAY_LINKS_IDX: &[IdxSpec] = &[
 static PAY_SPLITS_IDX: &[IdxSpec] = &[
     s("tid_1_at_-1", &[("tid", false), ("at", true)]),
     s("tid_1_st_1_at_1", &[("tid", false), ("st", false), ("at", false)]),
-    sb("st_1_at_1", &[("st", false), ("at", false)]),
+    s("st_1_at_1", &[("st", false), ("at", false)]),
     sb("at_-1", &[("at", true)]),
 ];
 
@@ -552,7 +647,7 @@ static PAY_SETTLEMENTS_IDX: &[IdxSpec] = &[
 
 static PLAN_ORDERS_IDX: &[IdxSpec] = &[
     s("own_1_c_at_-1", &[("own", false), ("c_at", true)]),
-    sb("st_1_c_at_-1", &[("st", false), ("c_at", true)]),
+    s("st_1_c_at_-1", &[("st", false), ("c_at", true)]),
 ];
 
 static PLANS_IDX: &[IdxSpec] = &[
@@ -560,7 +655,7 @@ static PLANS_IDX: &[IdxSpec] = &[
 ];
 
 static SUBSCRIPTIONS_IDX: &[IdxSpec] = &[
-    sb("plan_1_to_1", &[("plan", false), ("to", false)]),
+    s("plan_1_to_1", &[("plan", false), ("to", false)]),
     sb("to_1", &[("to", false)]),
 ];
 
@@ -568,12 +663,70 @@ static BACKUPS_IDX: &[IdxSpec] = &[
     s("tid_1_c_at_-1", &[("tid", false), ("c_at", true)]),
     s("tid_1_auto_1_c_at_-1", &[("tid", false), ("auto", false), ("c_at", true)]),
     sb("c_at_-1", &[("c_at", true)]),
-    sb("auto_1_all_1_status_1_c_at_-1", &[("auto", false), ("all", false), ("status", false), ("c_at", true)]),
+    s("auto_1_all_1_status_1_c_at_-1", &[("auto", false), ("all", false), ("status", false), ("c_at", true)]),
 ];
 
 static BLOCKED_DEVICES_IDX: &[IdxSpec] = &[
     sb("at_-1", &[("at", true)]),
-    sb("lift_at_1_until_1", &[("lift_at", false), ("until", false)]),
+    s("lift_at_1_until_1", &[("lift_at", false), ("until", false)]),
+];
+
+static DUE_NOTICES_IDX: &[IdxSpec] = &[
+    s("tid_1", &[("tid", false)]),
+];
+
+static MCX_DAYS_IDX: &[IdxSpec] = &[
+    s("sym_1_day_-1", &[("sym", false), ("day", true)]),
+];
+static MCX_TICKS_IDX: &[IdxSpec] = &[
+    s("sym_1_at_-1", &[("sym", false), ("at", true)]),
+];
+static MCX_QUOTES_IDX: &[IdxSpec] = &[
+    s("sym_1_exp_1_at_-1", &[("sym", false), ("exp", false), ("at", true)]),
+];
+static LINKS_IDX: &[IdxSpec] = &[
+    su("slug_1", &[("slug", false)]),
+    s("tid_1_c_at_-1", &[("tid", false), ("c_at", true)]),
+];
+static POSTS_IDX: &[IdxSpec] = &[
+    s("tid_1_kind_1_at_-1", &[("tid", false), ("kind", false), ("at", true)]),
+    s("tid_1_tags_1_at_-1", &[("tid", false), ("tags", false), ("at", true)]),
+    s("tid_1_kind_1_exp_1", &[("tid", false), ("kind", false), ("exp", false)]),
+    s("kind_1_exp_1", &[("kind", false), ("exp", false)]),
+    s("kind_1_hot_-1_at_-1", &[("kind", false), ("hot", true), ("at", true)]),
+    s("tid_1_media.path_1", &[("tid", false), ("media.path", false)]),
+    s("tags_1_at_-1", &[("tags", false), ("at", true)]),
+];
+static POST_VIEWS_IDX: &[IdxSpec] = &[
+    s("tid_1_pid_1_at_-1", &[("tid", false), ("pid", false), ("at", true)]),
+    s("vu_1_pid_1", &[("vu", false), ("pid", false)]),
+];
+static POST_LIKES_IDX: &[IdxSpec] = &[s("pid_1", &[("pid", false)])];
+static POST_TAGS_IDX: &[IdxSpec] = &[s("tid_1_n_-1_tag_1", &[("tid", false), ("n", true), ("tag", false)])];
+static FOLLOWS_IDX: &[IdxSpec] = &[
+    s("a_1_at_-1", &[("a", false), ("at", true)]),
+    s("b_1_at_-1", &[("b", false), ("at", true)]),
+];
+static BIZ_BLOCKS_IDX: &[IdxSpec] = &[s("a_1", &[("a", false)]), s("b_1", &[("b", false)])];
+static PROFILES_IDX: &[IdxSpec] = &[sp("private_1", &[("private", false)], Partial::BoolTrue("private"))];
+static POST_UPLOADS_IDX: &[IdxSpec] = &[s("tid_1", &[("tid", false)]), sb("at_1", &[("at", false)])];
+static CHATS_IDX: &[IdxSpec] = &[s("m_1_at_-1", &[("m", false), ("at", true)])];
+static CHAT_MESSAGES_IDX: &[IdxSpec] = &[s("cid_1_at_-1", &[("cid", false), ("at", true)])];
+static AI_PREDICTIONS_IDX: &[IdxSpec] = &[
+    s("tid_1_c_1_status_1_target_day_1", &[("tid", false), ("c", false), ("status", false), ("target_day", false)]),
+    s("tid_1_c_1_eval_at_-1", &[("tid", false), ("c", false), ("eval_at", true)]),
+    s("tid_1_c_1_kind_1_made_day_-1", &[("tid", false), ("c", false), ("kind", false), ("made_day", true)]),
+    s("tid_1_c_1_c_at_-1", &[("tid", false), ("c", false), ("c_at", true)]),
+];
+static AI_SNAPSHOTS_IDX: &[IdxSpec] = &[
+    s("tid_1_c_1_kind_1_made_day_-1", &[("tid", false), ("c", false), ("kind", false), ("made_day", true)]),
+];
+static AI_PATTERNS_IDX: &[IdxSpec] = &[s("tid_1_c_1", &[("tid", false), ("c", false)])];
+static AI_PATTERN_CHECKS_IDX: &[IdxSpec] = &[s("tid_1_c_1_day_1", &[("tid", false), ("c", false), ("day", false)])];
+static FC_PREDICTIONS_IDX: &[IdxSpec] = &[
+    s("tid_1_c_1_st_1_to_1", &[("tid", false), ("c", false), ("st", false), ("to", false)]),
+    s("tid_1_c_1_st_1_e_at_-1", &[("tid", false), ("c", false), ("st", false), ("e_at", true)]),
+    s("tid_1_c_1_st_1_hit_1", &[("tid", false), ("c", false), ("st", false), ("hit", false)]),
 ];
 
 pub fn specs_for(col: &str) -> &'static [IdxSpec] {
@@ -621,6 +774,26 @@ pub fn specs_for(col: &str) -> &'static [IdxSpec] {
         "subscriptions" => SUBSCRIPTIONS_IDX,
         "backups" => BACKUPS_IDX,
         "blocked_devices" => BLOCKED_DEVICES_IDX,
+        "due_notices" => DUE_NOTICES_IDX,
+        "mcx_days" => MCX_DAYS_IDX,
+        "mcx_ticks" => MCX_TICKS_IDX,
+        "mcx_quotes" => MCX_QUOTES_IDX,
+        "links" => LINKS_IDX,
+        "posts" => POSTS_IDX,
+        "post_views" => POST_VIEWS_IDX,
+        "post_likes" => POST_LIKES_IDX,
+        "post_tags" => POST_TAGS_IDX,
+        "follows" => FOLLOWS_IDX,
+        "biz_blocks" => BIZ_BLOCKS_IDX,
+        "profiles" => PROFILES_IDX,
+        "post_uploads" => POST_UPLOADS_IDX,
+        "chats" => CHATS_IDX,
+        "chat_messages" => CHAT_MESSAGES_IDX,
+        "ai_predictions" => AI_PREDICTIONS_IDX,
+        "ai_snapshots" => AI_SNAPSHOTS_IDX,
+        "ai_patterns" => AI_PATTERNS_IDX,
+        "ai_pattern_checks" => AI_PATTERN_CHECKS_IDX,
+        "fc_predictions" => FC_PREDICTIONS_IDX,
         _ => &[],
     }
 }
@@ -656,7 +829,7 @@ pub fn build_doc_indexes(col: &str, doc: &Document, id_key: &[u8]) -> (Vec<XEntr
         }
         walk(&fvals, 0, &mut cur, &mut combos);
 
-        let mut seen: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(combos.len());
+        let mut seen: FxHashSet<(Vec<u8>, Vec<u8>)> = FxHashSet::default();
         for combo in combos {
             let (p, c) = if spec.bucketed {
                 (vec![fnv1a_bucket(id_key)], encode_field_val(combo[0], spec.fields[0].1))
@@ -668,10 +841,8 @@ pub fn build_doc_indexes(col: &str, doc: &Document, id_key: &[u8]) -> (Vec<XEntr
                 }
                 (p, c)
             };
-            let pair = (p, c);
-            if !seen.contains(&pair) {
-                xs.push((spec.name.to_string(), pair.0.clone(), pair.1.clone()));
-                seen.push(pair);
+            if seen.insert((p.clone(), c.clone())) {
+                xs.push((spec.name.to_string(), p, c));
             }
             if spec.unique {
                 let mut uk = Vec::new();
@@ -685,6 +856,49 @@ pub fn build_doc_indexes(col: &str, doc: &Document, id_key: &[u8]) -> (Vec<XEntr
     (xs, us)
 }
 
+fn partial_to_doc(p: Partial) -> Option<Document> {
+    let mut pd = Document::new();
+    match p {
+        Partial::None => return None,
+        Partial::Filled(f) | Partial::FilledAt(f) => {
+            pd.insert(f, doc! { "$gt": "" });
+        }
+        Partial::FilledNoDelete(f) => {
+            pd.insert(f, doc! { "$gt": "" });
+            pd.insert("is_delete", Bson::Null);
+        }
+        Partial::FilledNotDeleted(f) => {
+            pd.insert(f, doc! { "$gt": "" });
+            pd.insert("is_delete", doc! { "$ne": true });
+        }
+        Partial::Live => {
+            pd.insert("is_delete", doc! { "$ne": true });
+            pd.insert("is_settle", doc! { "$ne": true });
+        }
+        Partial::BoolTrue(f) => {
+            pd.insert(f, true);
+        }
+        Partial::EqStr(f, v) => {
+            pd.insert(f, v);
+        }
+        Partial::Exists(f) => {
+            pd.insert(f, doc! { "$exists": true });
+        }
+        Partial::CompanyEmailUnique => {
+            pd.insert("email", doc! { "$gt": "" });
+            pd.insert("own", Bson::Null);
+        }
+        Partial::RootTrue => {
+            pd.insert("root", true);
+        }
+        Partial::NotDoneDue(f) => {
+            pd.insert(f, doc! { "$gt": "" });
+            pd.insert("done", doc! { "$ne": true });
+        }
+    }
+    Some(pd)
+}
+
 pub fn index_meta_doc(specs: &[IdxSpec]) -> Document {
     let list: Vec<Bson> = specs
         .iter()
@@ -696,6 +910,12 @@ pub fn index_meta_doc(specs: &[IdxSpec]) -> Document {
             let mut d = bson::doc! { "name": spec.name, "keys": keys };
             if spec.unique {
                 d.insert("unique", true);
+            }
+            if let Some(pd) = partial_to_doc(spec.partial) {
+                d.insert("partial", pd);
+            }
+            if spec.ttl > 0 {
+                d.insert("ttl", spec.ttl);
             }
             Bson::Document(d)
         })

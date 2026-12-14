@@ -3,14 +3,16 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Multipart, Path as AxPath, Query, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::Response;
 use bson::doc;
 use chrono::Utc;
+use futures::future::join_all;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
+use tokio_util::io::ReaderStream;
 
 use crate::auth::{
     authenticate_actor, enforce_csrf, enforce_plan, enforce_rate_limit_named, fail_resp,
@@ -92,7 +94,12 @@ pub async fn upload_image(
     let mut file_bytes: Option<Vec<u8>> = None;
     let mut thumb_bytes: Option<Vec<u8>> = None;
 
-    while let Ok(Some(field)) = multipart.next_field().await {
+    loop {
+        let field = match multipart.next_field().await {
+            Ok(Some(f)) => f,
+            Ok(None) => break,
+            Err(_) => return fail_resp(400, "Could not read image upload"),
+        };
         let name = field.name().unwrap_or("").to_string();
         match name.as_str() {
             "use" => {
@@ -237,6 +244,12 @@ pub async fn get_image(
         Ok(a) => a,
         Err(r) => return r,
     };
+    if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await {
+        return r;
+    }
+    if let Err(r) = enforce_plan(&actor, "", &state.db, &state.redis, &state.auth).await {
+        return r;
+    }
     let tid = &actor.tenant_id;
 
     let mut img_doc = state
@@ -274,29 +287,30 @@ pub async fn get_image(
     }
 
     if img_doc.is_some() && !allowed {
-        // AES acceptance signature is visible to both sender and recipient.
-        for &k in AES_KINDS {
-            let hits = state
-                .db
-                .query_idx_docs(
-                    &state.db.main_ks,
-                    k,
-                    "aes_accept.sign_1",
-                    encode_str_key(&id),
-                    None,
-                    None,
-                    false,
-                    false,
-                    Some(10),
-                )
-                .await
-                .unwrap_or_default();
-            if hits
-                .iter()
-                .any(|(d, _)| gstr(d, "tid") == *tid || gstr(d, "aes_to") == *tid)
-            {
-                allowed = true;
-                break;
+        // AES acceptance signature is visible to both sender and recipient (check concurrently, no 10-doc limit).
+        let id_k = encode_str_key(&id);
+        let aes_futs = AES_KINDS.iter().map(|&k| {
+            state.db.query_idx_docs(
+                &state.db.main_ks,
+                k,
+                "aes_accept.sign_1",
+                id_k.clone(),
+                None,
+                None,
+                false,
+                false,
+                None,
+            )
+        });
+        for res in join_all(aes_futs).await {
+            if let Ok(hits) = res {
+                if hits
+                    .iter()
+                    .any(|(d, _)| gstr(d, "tid") == *tid || gstr(d, "aes_to") == *tid)
+                {
+                    allowed = true;
+                    break;
+                }
             }
         }
     }
@@ -308,27 +322,68 @@ pub async fn get_image(
     let img_tid = gstr(&img, "tid");
     let want_thumb = q.size.as_deref() == Some("thumb");
     let thumb_rel = gstr(&img, "thumb");
-    let (rel, mime) = if want_thumb && !thumb_rel.is_empty() && valid_upload(&img_tid, &thumb_rel) {
-        let p = upload_path(&state.cfg, &thumb_rel);
-        if p.exists() {
-            (thumb_rel, gstr(&img, "thumb_t"))
-        } else {
-            (gstr(&img, "path"), gstr(&img, "type"))
+    let main_rel = gstr(&img, "path");
+    let main_type = gstr(&img, "type");
+
+    let (file, chosen_rel, mime) = if want_thumb && !thumb_rel.is_empty() && valid_upload(&img_tid, &thumb_rel) {
+        match tokio::fs::File::open(upload_path(&state.cfg, &thumb_rel)).await {
+            Ok(f) => (f, thumb_rel, gstr(&img, "thumb_t")),
+            Err(_) => {
+                if !valid_upload(&img_tid, &main_rel) {
+                    return fail_resp(404, "The image is missing from storage; restore it from a backup");
+                }
+                let Ok(f) = tokio::fs::File::open(upload_path(&state.cfg, &main_rel)).await else {
+                    return fail_resp(404, "The image is missing from storage; restore it from a backup");
+                };
+                (f, main_rel, main_type)
+            }
         }
     } else {
-        (gstr(&img, "path"), gstr(&img, "type"))
+        if !valid_upload(&img_tid, &main_rel) {
+            return fail_resp(404, "The image is missing from storage; restore it from a backup");
+        }
+        let Ok(f) = tokio::fs::File::open(upload_path(&state.cfg, &main_rel)).await else {
+            return fail_resp(404, "The image is missing from storage; restore it from a backup");
+        };
+        (f, main_rel, main_type)
     };
+    let _ = &chosen_rel;
 
-    if !valid_upload(&img_tid, &rel) {
-        return fail_resp(404, "The image is missing from storage; restore it from a backup");
+    let meta = file.metadata().await.ok();
+    let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let mtime_ns = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tag_val = format!("\"{id}-{}-{len}-{mtime_ns}\"", if want_thumb { "t" } else { "f" });
+    if let Some(inm) = headers.get(IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
+        if inm.split(',').any(|p| p.trim() == tag_val) {
+            let mut r304 = Response::new(Body::empty());
+            *r304.status_mut() = StatusCode::NOT_MODIFIED;
+            if let Ok(hv) = HeaderValue::from_str(&tag_val) {
+                r304.headers_mut().insert(ETAG, hv);
+            }
+            r304.headers_mut().insert(
+                CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=31536000, immutable"),
+            );
+            return r304;
+        }
     }
-    let Ok(bytes) = tokio::fs::read(upload_path(&state.cfg, &rel)).await else {
-        return fail_resp(404, "The image is missing from storage; restore it from a backup");
-    };
 
-    let mut resp = Response::new(Body::from(bytes));
+    let mut resp = Response::new(Body::from_stream(ReaderStream::new(file)));
     if let Ok(hv) = HeaderValue::from_str(if mime.is_empty() { "application/octet-stream" } else { &mime }) {
         resp.headers_mut().insert(CONTENT_TYPE, hv);
+    }
+    if len > 0 {
+        if let Ok(hv) = HeaderValue::from_str(&len.to_string()) {
+            resp.headers_mut().insert(CONTENT_LENGTH, hv);
+        }
+    }
+    if let Ok(hv) = HeaderValue::from_str(&tag_val) {
+        resp.headers_mut().insert(ETAG, hv);
     }
     resp.headers_mut().insert(
         CACHE_CONTROL,

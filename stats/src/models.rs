@@ -153,6 +153,7 @@ pub struct User {
     pub firms: Vec<String>,
     pub deleted: bool,
     pub suspended_why: Option<String>,
+    pub live_rate: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -241,6 +242,7 @@ impl RangeGroup {
 #[derive(Clone, Debug, Default)]
 pub struct Company {
     pub id: String,
+    pub slug: String,
     pub name: String,
     pub email: String,
     pub owner: String,
@@ -375,10 +377,21 @@ pub struct Line {
 impl Line {
     #[inline] pub fn net_mg(&self) -> i64 { if self.net_weight_mg != 0 { self.net_weight_mg } else { self.weight_mg } }
     #[inline] pub fn fine_mg_eff(&self) -> i64 {
-        if self.fine_mg > 0 { self.fine_mg } else { (self.net_mg() * (self.touch_bps + self.wastage_bps) + 5000) / 10000 }
+        if self.fine_mg > 0 {
+            self.fine_mg
+        } else {
+            let num = self.net_mg() * (self.touch_bps + self.wastage_bps);
+            if num >= 0 { (num + 5000) / 10000 } else { (num - 5000) / 10000 }
+        }
     }
     #[inline] pub fn stock_touch(&self) -> i64 { if self.stock_touch_bps > 0 { self.stock_touch_bps } else { self.touch_bps } }
-    #[inline] pub fn order_touch(&self) -> i64 { if self.touch_to_bps > 0 { self.touch_to_bps } else { self.touch_bps } }
+    #[inline] pub fn order_touch(&self) -> i64 {
+        if self.touch_to_bps > 0 && self.stock_touch_bps == 0 {
+            (self.touch_bps + self.touch_to_bps) / 2
+        } else {
+            self.stock_touch()
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -466,6 +479,7 @@ pub struct Record {
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct McxDayBar {
     pub day: String,
     pub expiry: String,
@@ -473,6 +487,7 @@ pub struct McxDayBar {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct McxTickPoint {
     pub expiry: String,
     pub at: DateTime<Utc>,

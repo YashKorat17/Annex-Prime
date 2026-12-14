@@ -310,7 +310,7 @@ async fn authenticate_printer(state: &AppState, headers: &HeaderMap, feature: &s
     }
     let actor = AuthedActor {
         tenant_id: tid, user_id: user.id, name: user.name, email: user.email, role: user.role,
-        root: user.root, ai_full: user.ai_full, csrf: String::new(), bearer: true,
+        root: user.root, ai_full: user.ai_full, live_rate: user.live_rate, csrf: String::new(), bearer: true,
         ip: client_ip(headers), ua: headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("").to_string(),
     };
     enforce_rate_limit_named(&actor, "printer", 240, 60, &state.redis).await?;

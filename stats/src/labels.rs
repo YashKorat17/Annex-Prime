@@ -346,9 +346,7 @@ async fn adjust_batch_totals(state: &AppState, tid: &str, deltas: FxHashMap<Stri
             if cur.get_str("tid").ok() != Some(tid) {
                 return;
             }
-            let (cnt, net) = if !cur.get_bool("sync").unwrap_or(false) {
-                let mut p = encode_str_key(tid);
-                p.extend_from_slice(&encode_str_key(&bid));
+            let unsync_totals = if !cur.get_bool("sync").unwrap_or(false) {
                 let c_lo = encode_str_key(&bid);
                 let c_hi = successor(&c_lo);
                 let rows = state
@@ -357,9 +355,9 @@ async fn adjust_batch_totals(state: &AppState, tid: &str, deltas: FxHashMap<Stri
                     .await
                     .unwrap_or_default();
                 let total_net: i64 = rows.iter().map(|(r, _)| gi64(r, "net")).sum();
-                (rows.len() as i64, total_net)
+                Some((rows.len() as i64, total_net))
             } else {
-                ((gi64(&cur, "cnt") + delta.pieces).max(0), (gi64(&cur, "net") + delta.net_mg).max(0))
+                None
             };
             let _ = state
                 .db
@@ -367,6 +365,15 @@ async fn adjust_batch_totals(state: &AppState, tid: &str, deltas: FxHashMap<Stri
                     if old.get_str("tid").ok() != Some(tid) {
                         return Ok(None);
                     }
+                    let (cnt, net) = if !old.get_bool("sync").unwrap_or(false) {
+                        if let Some(t) = unsync_totals {
+                            t
+                        } else {
+                            ((gi64(old, "cnt") + delta.pieces).max(0), (gi64(old, "net") + delta.net_mg).max(0))
+                        }
+                    } else {
+                        ((gi64(old, "cnt") + delta.pieces).max(0), (gi64(old, "net") + delta.net_mg).max(0))
+                    };
                     let mut n = old.clone();
                     n.insert("cnt", cnt);
                     n.insert("net", net);
@@ -513,7 +520,7 @@ pub async fn list_product_labels(
         return fail_resp(400, "Choose a product");
     }
     let rid = q.range_id.as_deref().unwrap_or("").trim().to_string();
-    let limit = q.limit.filter(|&n| n > 0 && n <= 5000).unwrap_or(crate::records_ext::DEFAULT_LIST_LIMIT) as usize;
+    let limit = q.limit.filter(|&n| n > 0 && n <= 5000).unwrap_or(2000) as usize;
     let tid = &actor.tenant_id;
 
     let (docs_res, prod_res) = if !tag.is_empty() {
@@ -1130,6 +1137,7 @@ pub async fn list_label_batches(
                 e.net_mg += gi64(&l, "net");
             }
         }
+        let mut updates = Vec::new();
         for b in &mut batches {
             if b.get_bool("sync").unwrap_or(false) { continue; }
             let bid = b.get_str("_id").unwrap_or_default().to_string();
@@ -1137,15 +1145,26 @@ pub async fn list_label_batches(
             b.insert("cnt", c.pieces);
             b.insert("net", c.net_mg);
             b.insert("sync", true);
-            let _ = state.db.update_doc_with(&state.db.main_ks, "label_batches", &bid, |old| {
-                if old.get_str("tid").ok() != Some(tid.as_str()) { return Ok(None); }
-                let mut n = old.clone();
-                n.insert("cnt", c.pieces);
-                n.insert("net", c.net_mg);
-                n.insert("sync", true);
-                Ok(Some((n, ())))
-            }).await;
+            updates.push((bid, c));
         }
+        stream::iter(updates)
+            .for_each_concurrent(8, |(bid, c)| {
+                let st = state.clone();
+                let tid_c = tid.clone();
+                async move {
+                    let _ = st.db.update_doc_with(&st.db.main_ks, "label_batches", &bid, |old| {
+                        if old.get_str("tid").ok() != Some(tid_c.as_str()) || old.get_bool("sync").unwrap_or(false) {
+                            return Ok(None);
+                        }
+                        let mut n = old.clone();
+                        n.insert("cnt", c.pieces);
+                        n.insert("net", c.net_mg);
+                        n.insert("sync", true);
+                        Ok(Some((n, ())))
+                    }).await;
+                }
+            })
+            .await;
     }
     let out: Vec<Value> = batches.iter().map(batch_to_json).collect();
     ok_val(StatusCode::OK, "Batches", out)
@@ -1177,6 +1196,9 @@ async fn upsert_batch_labels(
     for l in inputs.iter_mut() {
         l.tag = l.tag.trim().to_ascii_uppercase();
         if !valid_label_tag(&l.tag) { return Err(AppErr::Biz("Each label needs a valid tag".into())); }
+        if !(0..=10_000).contains(&l.touch_bps) {
+            return Err(AppErr::Biz("Touch must be between 0% and 100%".into()));
+        }
         if !(1..=MAX_WEIGHT).contains(&l.net_mg) || !(0..=MAX_WEIGHT).contains(&l.gross_mg) || !(0..=MAX_WEIGHT).contains(&l.bag_mg) {
             return Err(AppErr::Biz("Each label needs a valid net weight".into()));
         }
@@ -1290,13 +1312,9 @@ pub async fn create_label_batch(
         name = format!("Batch {}", n + 1);
     }
     let batch_id = new_uuid();
-    let (saved, added_cnt, added_net) = match upsert_batch_labels(&state, &actor, &prod, &batch_id, &rack_id, body.touch_bps, &mut body.labels).await {
-        Ok(v) => v,
-        Err(e) => return e.into_response("create_label_batch"),
-    };
     let mut bdoc = doc! {
         "_id": &batch_id, "tid": tid, "pro_id": &pid, "touch": body.touch_bps,
-        "name": &name, "cnt": added_cnt, "net": added_net, "sync": true, "c_at": bson_now_ms(),
+        "name": &name, "cnt": 0i64, "net": 0i64, "sync": true, "c_at": bson_now_ms(),
     };
     if !rack_id.is_empty() { bdoc.insert("rac_id", &rack_id); }
     if !rack_name.is_empty() { bdoc.insert("rac_nm", &rack_name); }
@@ -1305,6 +1323,23 @@ pub async fn create_label_batch(
     if let Err(e) = state.db.insert_doc(&state.db.main_ks, "label_batches", &batch_id, &bdoc).await {
         return AppErr::from(e).into_response("create_label_batch");
     }
+    let (saved, added_cnt, added_net) = match upsert_batch_labels(&state, &actor, &prod, &batch_id, &rack_id, body.touch_bps, &mut body.labels).await {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = state.db.delete_doc(&state.db.main_ks, "label_batches", &batch_id).await;
+            return e.into_response("create_label_batch");
+        }
+    };
+    bdoc.insert("cnt", added_cnt);
+    bdoc.insert("net", added_net);
+    let _ = state.db.update_doc_with(&state.db.main_ks, "label_batches", &batch_id, |old| {
+        if old.get_str("tid").ok() != Some(tid.as_str()) { return Ok(None); }
+        let mut n = old.clone();
+        n.insert("cnt", gi64(old, "cnt") + added_cnt);
+        n.insert("net", gi64(old, "net") + added_net);
+        n.insert("sync", true);
+        Ok(Some((n, ())))
+    }).await;
     ok_val(StatusCode::CREATED, &format!("Batch {name} saved"), json!({ "batch": batch_to_json(&bdoc), "labels": saved }))
 }
 
@@ -1463,19 +1498,16 @@ pub async fn add_labels_to_batch(
             batch = refreshed;
         }
     } else {
-        let cnt = gi64(&batch, "cnt") + added_cnt;
-        let net = gi64(&batch, "net") + added_net;
-        batch.insert("cnt", cnt);
-        batch.insert("net", net);
-        batch.insert("sync", true);
-        let _ = state.db.update_doc_with(&state.db.main_ks, "label_batches", id, |old| {
+        if let Ok(Some((_, after, _))) = state.db.update_doc_with(&state.db.main_ks, "label_batches", id, |old| {
             if old.get_str("tid").ok() != Some(tid.as_str()) { return Ok(None); }
             let mut n = old.clone();
-            n.insert("cnt", cnt);
-            n.insert("net", net);
+            n.insert("cnt", gi64(old, "cnt") + added_cnt);
+            n.insert("net", gi64(old, "net") + added_net);
             n.insert("sync", true);
             Ok(Some((n, ())))
-        }).await;
+        }).await {
+            batch = after;
+        }
     }
     let name = batch.get_str("name").unwrap_or("batch").to_string();
     ok_val(StatusCode::OK, &format!("Added {} label(s) to {name}", saved.len()), json!({ "batch": batch_to_json(&batch), "labels": saved }))
@@ -1499,9 +1531,6 @@ pub async fn delete_label_batch(
     if batch.get_str("tid").ok() != Some(tid.as_str()) {
         return fail_resp(404, "Batch not found");
     }
-    if let Err(e) = state.db.delete_doc(&state.db.main_ks, "label_batches", id).await {
-        return AppErr::Internal(e).into_response("delete_label_batch");
-    }
     let c_lo = encode_str_key(id);
     let c_hi = successor(&c_lo);
     let rows = state
@@ -1520,5 +1549,8 @@ pub async fn delete_label_batch(
             }
         })
         .await;
+    if let Err(e) = state.db.delete_doc(&state.db.main_ks, "label_batches", id).await {
+        return AppErr::Internal(e).into_response("delete_label_batch");
+    }
     ok_val(StatusCode::OK, "Batch deleted", Value::Null)
 }

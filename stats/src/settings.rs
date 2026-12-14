@@ -24,17 +24,23 @@ use sha2::{Digest, Sha256};
 
 use crate::auth::{
     access_for, authenticate_actor_ex, client_ip, device_of, enforce_csrf,
-    enforce_plan, enforce_rate_limit_named, fail_resp, forget_user_cache, require_read,
-    require_write, user_sessions_key, AuthedActor,
+    enforce_plan, enforce_rate_limit_named, fail_resp, forget_user_cache, load_company,
+    load_company_fresh, require_read, require_write, user_sessions_key, AuthedActor,
 };
-use crate::docdb::{encode_str_key, successor};
+use crate::auth_api::{
+    bcrypt_hash_async, bcrypt_verify_async, fail_key, industry_is_gold, secure_cookies, state_of,
+    strike, valid_bank_account, valid_gstin, valid_hsn, valid_ifsc, valid_pan, valid_pincode,
+    valid_upi, BUSINESS_TYPES,
+};
+use crate::docdb::{encode_datetime_key, encode_str_key, successor};
 use crate::handlers::AppState;
 use crate::models::{metal_from_bson, metal_to_bson, Session};
 use crate::ops::{
     bson_now_ms, clean_list, new_token, new_uuid, ok_val, send_mail, spawn_audit,
-    title_words, valid_day, valid_email, AppErr, MAX_WEIGHT,
+    title_words, valid_day, valid_email, valid_phone, AppErr, MAX_MONEY, MAX_WEIGHT,
 };
 use crate::records_ext::{bson_dt_rfc, gbool, gdt_ms, gi64, gstr, rework_fine_for_metal, set_i, set_s};
+use crate::workforce::ensure_self_employee;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -154,10 +160,6 @@ fn hash12(s: &str) -> String {
     hex::encode(&sum[..6])
 }
 
-fn fail_key(ip: &str, login: &str) -> String {
-    format!("annexprime:fail:{}:{}", ip, login_hash(login))
-}
-
 fn otp_key(purpose: &str, email: &str) -> String {
     format!("annexprime:otp:{purpose}:{}", hex::encode(Sha256::digest(email.as_bytes())))
 }
@@ -166,8 +168,13 @@ fn otp_hash(purpose: &str, email: &str, code: &str) -> String {
     hex::encode(Sha256::digest(format!("{purpose}\0{email}\0{code}").as_bytes()))
 }
 
-fn clear_session_cookie(resp: &mut Response) {
-    if let Ok(v) = HeaderValue::from_str("annexprime_session=; Path=/api; Max-Age=0; HttpOnly; SameSite=Strict") {
+fn clear_session_cookie(resp: &mut Response, secure: bool) {
+    let cookie = if secure {
+        "annexprime_session=; Path=/api; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
+    } else {
+        "annexprime_session=; Path=/api; Max-Age=0; HttpOnly; SameSite=Strict"
+    };
+    if let Ok(v) = HeaderValue::from_str(cookie) {
         resp.headers_mut().append(SET_COOKIE, v);
     }
 }
@@ -213,6 +220,12 @@ pub fn pin_hash(secret: &[u8], device: &str, company: &str, pin: &str, salt: &[u
     let mut out = vec![0u8; 32];
     let _ = argon.hash_password_into(&digest, salt, &mut out);
     out
+}
+
+pub async fn pin_hash_async(secret: Vec<u8>, device: String, company: String, pin: String, salt: Vec<u8>) -> Vec<u8> {
+    tokio::task::spawn_blocking(move || pin_hash(&secret, &device, &company, &pin, &salt))
+        .await
+        .unwrap_or_default()
 }
 
 pub fn pin_live(doc: &Document, kid: &str) -> bool {
@@ -331,9 +344,10 @@ async fn pin_check(
         let _ = state.db.delete_doc(&state.db.main_ks, "mpins", &pk).await;
         return Err(fail_resp(410, "This M-Pin was removed after too many wrong tries. Use the password."));
     }
-    let salt = after.get_binary_generic("salt").map(|b| b.as_slice()).unwrap_or(&[]);
-    let hash = after.get_binary_generic("hash").map(|b| b.as_slice()).unwrap_or(&[]);
-    if !const_eq(&pin_hash(&secret, device, company_id, pin, salt), hash) {
+    let salt = after.get_binary_generic("salt").map(|b| b.to_vec()).unwrap_or_default();
+    let hash = after.get_binary_generic("hash").map(|b| b.to_vec()).unwrap_or_default();
+    let computed = pin_hash_async(secret, device.to_string(), company_id.to_string(), pin.to_string(), salt).await;
+    if !const_eq(&computed, &hash) {
         let left = MAX_PIN_TRIES - fails;
         if left <= 0 {
             let _ = state.db.delete_doc(&state.db.main_ks, "mpins", &pk).await;
@@ -369,10 +383,7 @@ async fn send_otp_code(state: &Arc<AppState>, purpose: &str, email: &str) -> Res
         OsRng.fill_bytes(&mut buf);
         format!("{:06}", u32::from_be_bytes(buf) % 1_000_000)
     };
-    let Some(client) = state.redis.client.as_ref() else {
-        return Err(fail_resp(503, "Verification service unavailable; try again"));
-    };
-    let Ok(mut conn) = client.get_multiplexed_async_connection().await else {
+    let Some(mut conn) = state.redis.conn() else {
         return Err(fail_resp(503, "Verification service unavailable; try again"));
     };
     let h = otp_hash(purpose, email, &code);
@@ -381,7 +392,8 @@ async fn send_otp_code(state: &Arc<AppState>, purpose: &str, email: &str) -> Res
         .cmd("DEL").arg(&key).ignore()
         .cmd("HSET").arg(&key).arg("hash").arg(&h).arg("tries").arg(0).ignore()
         .cmd("EXPIRE").arg(&key).arg(OTP_TTL_SECS as i64).ignore();
-    let _: Result<(), _> = pipe.query_async(&mut conn).await;
+    let _: () = pipe.query_async(&mut conn).await
+        .map_err(|_| fail_resp(503, "Verification service unavailable; try again"))?;
 
     let what = match purpose {
         "main" => "make a device your main AnnexOne device, the one that signs out your others",
@@ -407,10 +419,7 @@ async fn check_otp_code(state: &AppState, purpose: &str, email: &str, code: &str
     let trimmed = code.trim();
     let expected = if trimmed.len() == 6 { otp_hash(purpose, email, trimmed) } else { String::new() };
     let key = otp_key(purpose, email);
-    let Some(client) = state.redis.client.as_ref() else {
-        return Err(fail_resp(503, "Verification service unavailable; try again"));
-    };
-    let Ok(mut conn) = client.get_multiplexed_async_connection().await else {
+    let Some(mut conn) = state.redis.conn() else {
         return Err(fail_resp(503, "Verification service unavailable; try again"));
     };
     let res: i64 = OTP_CHECK_SCRIPT
@@ -429,6 +438,9 @@ async fn check_otp_code(state: &AppState, purpose: &str, email: &str, code: &str
 }
 
 pub async fn sessions_of(state: &AppState, user_id: &str) -> Result<BTreeMap<String, Session>, AppErr> {
+    if state.redis.enabled && state.redis.conn().is_none() {
+        return Err(AppErr::Internal(anyhow::anyhow!("Redis unavailable")));
+    }
     let skey = user_sessions_key(user_id);
     let keys = state.redis.smembers_str(&skey).await;
     if keys.is_empty() { return Ok(BTreeMap::new()); }
@@ -444,7 +456,7 @@ pub async fn sessions_of(state: &AppState, user_id: &str) -> Result<BTreeMap<Str
         }
         ended.push(k);
     }
-    for k in ended { state.redis.srem_str(&skey, &k).await; }
+    state.redis.srem_many(&skey, &ended).await;
     Ok(live)
 }
 
@@ -456,9 +468,9 @@ async fn end_sessions(state: &AppState, user_id: &str, keep_key: &str) {
         if k != keep_key {
             to_del.push(k.clone());
             state.auth.hot_sessions.remove(k);
-            state.redis.srem_str(&skey, k).await;
         }
     }
+    state.redis.srem_many(&skey, &to_del).await;
     state.redis.del_many(&to_del).await;
     if keep_key.is_empty() {
         end_printers_for_user(state, user_id).await;
@@ -473,9 +485,9 @@ async fn end_sessions_in_firm(state: &AppState, user_id: &str, tid: &str, keep_k
         if k != keep_key && s.tenant_id == tid {
             to_del.push(k.clone());
             state.auth.hot_sessions.remove(&k);
-            state.redis.srem_str(&skey, &k).await;
         }
     }
+    state.redis.srem_many(&skey, &to_del).await;
     state.redis.del_many(&to_del).await;
 }
 
@@ -518,8 +530,7 @@ async fn drop_pins_in_firm(state: &AppState, tid: &str) {
 
 async fn save_session_keep_ttl(state: &AppState, key: &str, sess: &Session) -> bool {
     let Ok(data) = serde_json::to_vec(sess) else { return false };
-    let Some(client) = state.redis.client.as_ref() else { return false };
-    let Ok(mut conn) = client.get_multiplexed_async_connection().await else { return false };
+    let Some(mut conn) = state.redis.conn() else { return false };
     let r: Result<Option<String>, _> = redis::cmd("SET").arg(key).arg(data).arg("KEEPTTL").arg("XX").query_async(&mut conn).await;
     if matches!(r, Ok(Some(_))) {
         state.auth.hot_sessions.remove(key);
@@ -839,9 +850,7 @@ async fn valid_images(state: &AppState, tid: &str, ids: &[String]) -> Result<(),
 }
 
 async fn password_is(_state: &AppState, user_doc: &Document, password: &str) -> bool {
-    if password.is_empty() || password.len() > 72 { return false; }
-    let hash = gstr(user_doc, "pwd_h");
-    !hash.is_empty() && bcrypt::verify(password, &hash).unwrap_or(false)
+    bcrypt_verify_async(password.to_string(), gstr(user_doc, "pwd_h")).await
 }
 
 async fn taken_check(state: &AppState, username: &str, slug: &str, gstin: &str) -> Result<String, AppErr> {
@@ -913,12 +922,18 @@ pub async fn save_signature(State(state): State<Arc<AppState>>, headers: HeaderM
             return e.into_response("save_signature");
         }
     }
-    let _ = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
+    match state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
         let mut n = old.clone();
         set_s(&mut n, "sign", &img);
         Ok(Some((n, ())))
-    }).await;
-    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
+    }).await {
+        Ok(Some((before, after, _))) => {
+            spawn_audit(&state.db, &actor, if img.is_empty() { "removed signature" } else { "updated signature" }, "users", &actor.user_id, &actor.name, "PUT", "/api/auth/signature", Some(&user_doc_to_json(&before)), Some(&user_doc_to_json(&after)));
+        }
+        Ok(None) => return fail_resp(404, "Account not found"),
+        Err(e) => return AppErr::Internal(e).into_response("save_signature"),
+    }
+    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id).await;
     let msg = if img.is_empty() { "Your signature is removed" } else { "Your signature is saved" };
     ok_val(StatusCode::OK, msg, json!({ "signature": img }))
 }
@@ -972,92 +987,321 @@ pub async fn patch_company(State(state): State<Arc<AppState>>, headers: HeaderMa
     fail_resp(400, "Choose what company setting to save")
 }
 
-async fn update_company_details(state: &AppState, actor: &AuthedActor, in_v: &Value) -> Response {
-    let tid = &actor.tenant_id;
+const PRINT_PAGES: &[&str] = &[
+    "invoice-tax", "invoice", "retail", "delivery", "estimates", "orders",
+    "payments", "works", "racks", "products", "statement", "employee",
+];
+const PRINT_ACCENTS: &[&str] = &["black", "blue", "green", "maroon", "gold", "purple"];
+const PRINT_TEXT_SIZES: &[&str] = &["xsmall", "small", "large", "xlarge", "xxlarge"];
+const PRINT_PARTS: &[&str] = &[
+    "businessType", "companyAddress", "companyPhone", "companyEmail", "companyGstin", "companyPan",
+    "partyBusiness", "partyAddress", "partyPhone", "partyEmail", "partyGstin", "hsn", "bags",
+    "balance", "notes", "comments", "signature", "amountWords", "upiQr", "slipTouch", "slipRates", "slipReceiver",
+];
+const PRINT_COPIES: &[&str] = &["Original", "Duplicate", "Triplicate"];
+
+pub(crate) struct CleanedDetails {
+    pub name: String,
+    pub b_type: String,
+    pub email: String,
+    pub phone: String,
+    pub addr: String,
+    pub city: String,
+    pub state: String,
+    pub pin: String,
+    pub gstin: String,
+    pub pan: String,
+    pub upi: String,
+    pub bank: Option<Document>,
+}
+
+pub(crate) fn clean_company_details_input(in_v: &Value) -> Result<CleanedDetails, Response> {
     let name = title_words(in_v.get("name").and_then(Value::as_str).unwrap_or(""));
-    let b_type = title_words(in_v.get("businessType").and_then(Value::as_str).unwrap_or(""));
+    let b_type = in_v.get("businessType").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let email = in_v.get("email").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
     let phone = in_v.get("phone").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let addr = in_v.get("address").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let city = title_words(in_v.get("city").and_then(Value::as_str).unwrap_or(""));
-    let st = title_words(in_v.get("state").and_then(Value::as_str).unwrap_or(""));
+    let st_raw = title_words(in_v.get("state").and_then(Value::as_str).unwrap_or(""));
     let pin = in_v.get("pincode").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let gstin = in_v.get("gstin").and_then(Value::as_str).unwrap_or("").trim().to_ascii_uppercase();
     let pan = in_v.get("pan").and_then(Value::as_str).unwrap_or("").trim().to_ascii_uppercase();
     let upi = in_v.get("upi").and_then(Value::as_str).unwrap_or("").trim().to_string();
-    let ind = in_v.get("industry").and_then(Value::as_str).unwrap_or("").trim().to_string();
-    if name.chars().count() < 2 || name.len() > 160 { return fail_resp(400, "Enter a business name of 2–160 characters"); }
-    if !email.is_empty() && !valid_email(&email) { return fail_resp(400, "Enter a valid business email"); }
-    if !upi.is_empty() && (!upi.contains('@') || upi.len() > 130) { return fail_resp(400, "Enter a UPI ID like shop@okaxis, or leave it blank"); }
 
-    let bank_doc = in_v.get("bank").and_then(Value::as_object).and_then(|b| {
+    if !(2..=100).contains(&name.chars().count()) {
+        return Err(fail_resp(400, "Business name must be 2–100 characters"));
+    }
+    if !BUSINESS_TYPES.contains(&b_type.as_str()) {
+        return Err(fail_resp(400, "Choose a business type"));
+    }
+    if !valid_email(&email) {
+        return Err(fail_resp(400, "Enter a valid business email"));
+    }
+    if !valid_phone(&phone) {
+        return Err(fail_resp(400, "Enter a valid business phone number"));
+    }
+    if addr.chars().count() < 5 || addr.chars().count() > 500 {
+        return Err(fail_resp(400, "Enter the business address (5–500 characters)"));
+    }
+    let st_norm = state_of(&st_raw).unwrap_or("");
+    if !(2..=80).contains(&city.chars().count()) || st_raw.chars().count() < 2 {
+        return Err(fail_resp(400, "Enter the city and state"));
+    }
+    if st_norm.is_empty() {
+        return Err(fail_resp(400, "Choose the state from the list of states"));
+    }
+    if !valid_pincode(&pin) {
+        return Err(fail_resp(400, "Enter a 6-digit PIN code"));
+    }
+    if !valid_gstin(&gstin) {
+        return Err(fail_resp(400, "Enter a valid 15-character GSTIN, or leave it blank"));
+    }
+    if !valid_pan(&pan) {
+        return Err(fail_resp(400, "Enter a valid 10-character PAN, or leave it blank"));
+    }
+    if !upi.is_empty() && !valid_upi(&upi) {
+        return Err(fail_resp(400, "Enter a UPI ID like shop@okaxis, or leave it blank"));
+    }
+    let bank = if let Some(b) = in_v.get("bank").and_then(Value::as_object) {
         let nm = title_words(b.get("name").and_then(Value::as_str).unwrap_or(""));
         let hl = b.get("holder").and_then(Value::as_str).unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
-        let ac = b.get("account").and_then(Value::as_str).unwrap_or("").replace(' ', "");
+        let ac = b.get("account").and_then(Value::as_str).unwrap_or("").trim().replace(' ', "");
         let ifsc = b.get("ifsc").and_then(Value::as_str).unwrap_or("").trim().to_ascii_uppercase();
         let br = title_words(b.get("branch").and_then(Value::as_str).unwrap_or(""));
-        if nm.is_empty() && hl.is_empty() && ac.is_empty() && ifsc.is_empty() && br.is_empty() { return None; }
-        let mut d = Document::new();
-        set_s(&mut d, "name", &nm); set_s(&mut d, "holder", &hl); set_s(&mut d, "account", &ac);
-        set_s(&mut d, "ifsc", &ifsc); set_s(&mut d, "branch", &br);
-        Some(d)
-    });
+        if nm.is_empty() && hl.is_empty() && ac.is_empty() && ifsc.is_empty() && br.is_empty() {
+            None
+        } else {
+            if nm.chars().count() > 80 || hl.chars().count() > 100 || br.chars().count() > 80 {
+                return Err(fail_resp(400, "The bank, account name and branch are up to 80, 100 and 80 characters"));
+            }
+            if !ac.is_empty() && !valid_bank_account(&ac) {
+                return Err(fail_resp(400, "An account number is 6 to 20 digits"));
+            }
+            if !ifsc.is_empty() && !valid_ifsc(&ifsc) {
+                return Err(fail_resp(400, "An IFSC is 11 characters, like SBIN0001234"));
+            }
+            let mut d = Document::new();
+            set_s(&mut d, "name", &nm);
+            set_s(&mut d, "holder", &hl);
+            set_s(&mut d, "account", &ac);
+            set_s(&mut d, "ifsc", &ifsc);
+            set_s(&mut d, "branch", &br);
+            Some(d)
+        }
+    } else {
+        None
+    };
+    Ok(CleanedDetails {
+        name,
+        b_type,
+        email,
+        phone,
+        addr,
+        city,
+        state: st_norm.to_string(),
+        pin,
+        gstin,
+        pan,
+        upi,
+        bank,
+    })
+}
 
-    let mut email_err: Option<&'static str> = None;
+fn clean_print_look_obj(acc_in: &str, txt_in: &str, mrg_in: &str, terms: &str, foot: &str) -> Result<(String, String, String, String, String), Response> {
+    let mut acc = acc_in.trim().to_string();
+    let mut txt = txt_in.trim().to_string();
+    let mut mrg = mrg_in.trim().to_string();
+    let t = terms.trim().to_string();
+    let f = foot.trim().to_string();
+    if acc == "black" { acc.clear(); }
+    if txt == "normal" { txt.clear(); }
+    if mrg == "normal" { mrg.clear(); }
+    if !acc.is_empty() && !PRINT_ACCENTS.contains(&acc.as_str()) {
+        return Err(fail_resp(400, "Choose a print colour from the list"));
+    }
+    if !txt.is_empty() && !PRINT_TEXT_SIZES.contains(&txt.as_str()) {
+        return Err(fail_resp(400, "Choose a text size from extra small to huge"));
+    }
+    if !mrg.is_empty() && mrg != "narrow" && mrg != "wide" {
+        return Err(fail_resp(400, "Choose narrow, normal or wide margins"));
+    }
+    if t.chars().count() > 1500 || t.matches('\n').count() > 15 {
+        return Err(fail_resp(400, "Terms and conditions are up to 1500 characters on up to 16 lines"));
+    }
+    if f.chars().count() > 150 || f.contains(['\r', '\n']) {
+        return Err(fail_resp(400, "The footer is one line of up to 150 characters"));
+    }
+    Ok((acc, txt, mrg, t, f))
+}
+
+fn clean_list_unique(arr: Option<&Vec<Value>>, allowed: &[&str]) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    if let Some(a) = arr {
+        for v in a {
+            let s = v.as_str()?;
+            if !allowed.contains(&s) || out.iter().any(|x| x == s) {
+                return None;
+            }
+            out.push(s.to_string());
+        }
+    }
+    Some(out)
+}
+
+fn valid_metal_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    (2..=30).contains(&b.len())
+        && b[0].is_ascii_alphabetic()
+        && b[1..].iter().all(|c| c.is_ascii_alphanumeric() || *c == b' ' || *c == b'-')
+}
+
+fn valid_rack_clear(after: i64, unit: &str) -> bool {
+    (unit == "months" && matches!(after, 1 | 2 | 6 | 12))
+        || (unit == "days" && (1..=3650).contains(&after))
+}
+
+async fn update_company_details(state: &AppState, actor: &AuthedActor, in_v: &Value) -> Response {
+    let tid = &actor.tenant_id;
+    let cd = match clean_company_details_input(in_v) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let ind_in = in_v.get("industry").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+    let Some((before_co_doc, _)) = (match state.db.get_doc(&state.db.main_ks, "companies", tid).await {
+        Ok(v) => v,
+        Err(e) => return AppErr::Internal(e).into_response("update_company_details"),
+    }) else {
+        return fail_resp(404, "Company not found");
+    };
+    let old_email = gstr(&before_co_doc, "email");
+    if cd.email != old_email {
+        if actor.role != "owner" {
+            return fail_resp(422, "Only the company owner can change the business email");
+        }
+        let Some((owner_doc, _)) = (match state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await {
+            Ok(v) => v,
+            Err(e) => return AppErr::Internal(e).into_response("update_company_details_user"),
+        }) else {
+            return fail_resp(404, "Account not found");
+        };
+        if let Err(r) = email_free(state, &cd.email, &owner_doc).await {
+            return r;
+        }
+    }
+    let old_ind = gstr(&before_co_doc, "ind");
+    if !ind_in.is_empty() && ind_in != old_ind {
+        let Some(ind_gold) = industry_is_gold(&ind_in) else {
+            return fail_resp(400, "Choose what kind of business it is from the list");
+        };
+        let works_precious = before_co_doc
+            .get_document("set")
+            .ok()
+            .and_then(|st| st.get_array("metals").ok())
+            .filter(|a| !a.is_empty())
+            .is_none_or(|a| {
+                a.iter()
+                    .filter_map(Bson::as_document)
+                    .any(|m| gstr(m, "type") != "imitation")
+            });
+        if ind_gold != works_precious {
+            let def_m = before_co_doc
+                .get_document("set")
+                .ok()
+                .map(|st| metal_from_bson(&gstr(st, "c")))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Gold".into());
+            let msg = if ind_gold {
+                format!("Jewellery is for a business that works in gold or silver; this one works in {def_m}")
+            } else {
+                "This business works in gold or silver, so it stays jewellery".into()
+            };
+            return fail_resp(422, &msg);
+        }
+    }
+
+    let mut race_err: Option<&'static str> = None;
     let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
-        if email != gstr(old, "email") && actor.role != "owner" {
-            email_err = Some("Only the company owner can change the business email");
+        if gstr(old, "email") != old_email && cd.email != gstr(old, "email") {
+            race_err = Some("The business email changed while saving; reload and try again");
             return Ok(None);
         }
         let mut d = old.clone();
-        d.insert("name", &name);
-        set_s(&mut d, "b_type", &b_type);
-        set_s(&mut d, "email", &email);
-        set_s(&mut d, "phone", &phone);
-        set_s(&mut d, "addr", &addr);
-        set_s(&mut d, "city", &city);
-        set_s(&mut d, "state", &st);
-        set_s(&mut d, "pin", &pin);
-        set_s(&mut d, "gstin", &gstin);
-        set_s(&mut d, "pan", &pan);
-        if !ind.is_empty() { d.insert("ind", &ind); }
-        set_s(&mut d, "upi", &upi);
-        if let Some(ref bk) = bank_doc { d.insert("bank", bk.clone()); } else { d.remove("bank"); }
+        d.insert("name", &cd.name);
+        set_s(&mut d, "b_type", &cd.b_type);
+        set_s(&mut d, "email", &cd.email);
+        set_s(&mut d, "phone", &cd.phone);
+        set_s(&mut d, "addr", &cd.addr);
+        set_s(&mut d, "city", &cd.city);
+        set_s(&mut d, "state", &cd.state);
+        set_s(&mut d, "pin", &cd.pin);
+        set_s(&mut d, "gstin", &cd.gstin);
+        set_s(&mut d, "pan", &cd.pan);
+        if !ind_in.is_empty() { d.insert("ind", &ind_in); }
+        set_s(&mut d, "upi", &cd.upi);
+        if let Some(ref bk) = cd.bank { d.insert("bank", bk.clone()); } else { d.remove("bank"); }
         Ok(Some((d, ())))
     }).await;
-    if let Some(msg) = email_err { return fail_resp(422, msg); }
-    let Some((before, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("update_company_details") }) else {
+    if let Some(msg) = race_err { return fail_resp(409, msg); }
+    let Some((before, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::from(e).into_response("update_company_details") }) else {
         return fail_resp(404, "Company not found");
     };
     state.auth.hot_companies.remove(tid);
     state.redis.publish_changed(tid, "company", "", false);
-    spawn_audit(&state.db, actor, "updated company", "companies", tid, &name, "PATCH", "/api/company", Some(&company_doc_to_json(&before)), Some(&company_doc_to_json(&after)));
+    spawn_audit(&state.db, actor, "updated company", "companies", tid, &cd.name, "PATCH", "/api/company", Some(&company_doc_to_json(&before)), Some(&company_doc_to_json(&after)));
     ok_val(StatusCode::OK, "Business details saved", company_doc_to_json(&after))
 }
 
 async fn update_company_logo(state: &AppState, actor: &AuthedActor, body: &Value) -> Response {
     let tid = &actor.tenant_id;
     let logo = body.get("logo").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let logo_fit = if logo.is_empty() || body.get("logoFit").is_none_or(Value::is_null) {
+        None
+    } else if let Some(f) = body.get("logoFit").and_then(Value::as_object) {
+        let sz = f.get("size").and_then(Value::as_f64).unwrap_or(0.0);
+        let zm = f.get("zoom").and_then(Value::as_f64).unwrap_or(0.0);
+        let x = f.get("x").and_then(Value::as_f64).unwrap_or(0.5);
+        let y = f.get("y").and_then(Value::as_f64).unwrap_or(0.5);
+        let sh = f.get("shape").and_then(Value::as_str).unwrap_or("");
+        if !sz.is_finite() || !zm.is_finite() || !x.is_finite() || !y.is_finite() {
+            return fail_resp(400, "Invalid logo size");
+        }
+        if sz != 0.0 && !(10.0..=30.0).contains(&sz) {
+            return fail_resp(400, "The logo's height must be 10 to 30 mm");
+        }
+        if zm != 0.0 && !(1.0..=4.0).contains(&zm) {
+            return fail_resp(400, "The logo's zoom must be 1 to 4 times");
+        }
+        if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+            return fail_resp(400, "Invalid logo position");
+        }
+        if !matches!(sh, "" | "square" | "wide") {
+            return fail_resp(400, "The logo's shape must be its own, square or wide");
+        }
+        let mut sz_r = (sz * 10.0).round() / 10.0;
+        let mut zm_r = (zm * 100.0).round() / 100.0;
+        let x_r = (x * 1000.0).round() / 1000.0;
+        let y_r = (y * 1000.0).round() / 1000.0;
+        if sz_r == 20.0 { sz_r = 0.0; }
+        if zm_r == 1.0 { zm_r = 0.0; }
+        if sz_r == 0.0 && sh.is_empty() && zm_r == 0.0 && x_r == 0.5 && y_r == 0.5 {
+            None
+        } else {
+            let mut d = Document::new();
+            if sz_r != 0.0 { d.insert("size", sz_r); }
+            if !sh.is_empty() { d.insert("shape", sh); }
+            if zm_r != 0.0 { d.insert("zoom", zm_r); }
+            d.insert("x", x_r);
+            d.insert("y", y_r);
+            Some(d)
+        }
+    } else {
+        return fail_resp(400, "Invalid logo");
+    };
     if !logo.is_empty() {
         if let Err(e) = valid_images(state, tid, std::slice::from_ref(&logo)).await {
             return e.into_response("update_logo");
         }
     }
-    let logo_fit = if logo.is_empty() { None } else {
-        body.get("logoFit").and_then(Value::as_object).map(|f| {
-            let mut d = Document::new();
-            let sz = f.get("size").and_then(Value::as_f64).unwrap_or(0.0);
-            let zm = f.get("zoom").and_then(Value::as_f64).unwrap_or(0.0);
-            let x = f.get("x").and_then(Value::as_f64).unwrap_or(0.5);
-            let y = f.get("y").and_then(Value::as_f64).unwrap_or(0.5);
-            let sh = f.get("shape").and_then(Value::as_str).unwrap_or("");
-            if sz != 0.0 && (sz - 20.0).abs() > 0.01 { d.insert("size", sz); }
-            if !sh.is_empty() { d.insert("shape", sh); }
-            if zm != 0.0 && (zm - 1.0).abs() > 0.01 { d.insert("zoom", zm); }
-            d.insert("x", x); d.insert("y", y);
-            d
-        })
-    };
     let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
         let mut d = old.clone();
         if logo.is_empty() { d.remove("logo_img"); d.remove("logo_fit"); } else {
@@ -1066,11 +1310,12 @@ async fn update_company_logo(state: &AppState, actor: &AuthedActor, body: &Value
         }
         Ok(Some((d, ())))
     }).await;
-    let Some((_, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("update_logo") }) else {
+    let Some((before, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("update_logo") }) else {
         return fail_resp(404, "Company not found");
     };
     state.auth.hot_companies.remove(tid);
     state.redis.publish_changed(tid, "company", "", false);
+    spawn_audit(&state.db, actor, "updated logo", "companies", tid, &gstr(&after, "name"), "PUT", "/api/company/logo", Some(&company_doc_to_json(&before)), Some(&company_doc_to_json(&after)));
     ok_val(StatusCode::OK, if logo.is_empty() { "Logo removed" } else { "Logo saved" }, company_doc_to_json(&after))
 }
 
@@ -1081,62 +1326,186 @@ pub async fn update_company_print(state: &AppState, actor: &AuthedActor, in_v: &
     let mut orient = in_v.get("orientation").and_then(Value::as_str).unwrap_or("").to_string();
     if orient == "portrait" { orient.clear(); }
     if per_page == 2 { orient = "landscape".into(); }
-    let copies: Vec<String> = in_v.get("copies").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
-    let show: Vec<String> = in_v.get("show").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
-    if !matches!(page_size, "A4" | "A5" | "Letter" | "Legal") || !(per_page == 1 || per_page == 2) || copies.is_empty() {
+    let sign_l = in_v.get("signLabel").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let Some(copies) = clean_list_unique(in_v.get("copies").and_then(Value::as_array), PRINT_COPIES) else {
+        return fail_resp(400, "Choose a page size, portrait or landscape, 1 or 2 copies a sheet, at least one copy and a signature label of up to 60 characters");
+    };
+    let Some(show) = clean_list_unique(in_v.get("show").and_then(Value::as_array), PRINT_PARTS) else {
+        return fail_resp(400, "Choose a page size, portrait or landscape, 1 or 2 copies a sheet, at least one copy and a signature label of up to 60 characters");
+    };
+    if !matches!(page_size, "A4" | "A5" | "Letter" | "Legal")
+        || (!orient.is_empty() && orient != "landscape")
+        || !(per_page == 1 || per_page == 2)
+        || copies.is_empty()
+        || sign_l.chars().count() > 60
+    {
         return fail_resp(400, "Choose a page size, portrait or landscape, 1 or 2 copies a sheet, at least one copy and a signature label of up to 60 characters");
     }
-    let sign_img = in_v.get("signImage").and_then(Value::as_str).unwrap_or("").to_string();
-    if !sign_img.is_empty() {
-        if let Err(e) = valid_images(state, tid, std::slice::from_ref(&sign_img)).await {
-            return e.into_response("update_print_sign");
+    let (acc, txt, mrg, terms, foot) = match clean_print_look_obj(
+        in_v.get("accent").and_then(Value::as_str).unwrap_or(""),
+        in_v.get("textSize").and_then(Value::as_str).unwrap_or(""),
+        in_v.get("margin").and_then(Value::as_str).unwrap_or(""),
+        in_v.get("terms").and_then(Value::as_str).unwrap_or(""),
+        in_v.get("footer").and_then(Value::as_str).unwrap_or(""),
+    ) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let sign_img = in_v.get("signImage").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let legacy_logo = in_v.get("logoImage").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    for id in [&sign_img, &legacy_logo] {
+        if !id.is_empty() {
+            if let Err(e) = valid_images(state, tid, std::slice::from_ref(id)).await {
+                return e.into_response("update_print_img");
+            }
         }
     }
-    let pages_sent = in_v.get("pages").is_some();
-    let stmt_sent = in_v.get("statement").is_some();
+    let pages_sent = in_v.get("pages").is_some_and(|v| !v.is_null());
+    let stmt_sent = in_v.get("statement").is_some_and(|v| !v.is_null());
     let mut pr_doc = doc! { "size": page_size, "per_pg": per_page, "copies": copies, "show": show };
     set_s(&mut pr_doc, "orient", &orient);
     set_s(&mut pr_doc, "sign_img", &sign_img);
-    set_s(&mut pr_doc, "sign_l", in_v.get("signLabel").and_then(Value::as_str).unwrap_or("").trim());
-    let acc = in_v.get("accent").and_then(Value::as_str).unwrap_or("");
-    if acc != "black" { set_s(&mut pr_doc, "accent", acc); }
-    let txt = in_v.get("textSize").and_then(Value::as_str).unwrap_or("");
-    if txt != "normal" { set_s(&mut pr_doc, "txt", txt); }
-    let mrg = in_v.get("margin").and_then(Value::as_str).unwrap_or("");
-    if mrg != "normal" { set_s(&mut pr_doc, "mrg", mrg); }
-    set_s(&mut pr_doc, "terms", in_v.get("terms").and_then(Value::as_str).unwrap_or("").trim());
-    set_s(&mut pr_doc, "foot", in_v.get("footer").and_then(Value::as_str).unwrap_or("").trim());
+    set_s(&mut pr_doc, "sign_l", &sign_l);
+    set_s(&mut pr_doc, "accent", &acc);
+    set_s(&mut pr_doc, "txt", &txt);
+    set_s(&mut pr_doc, "mrg", &mrg);
+    set_s(&mut pr_doc, "terms", &terms);
+    set_s(&mut pr_doc, "foot", &foot);
+
     if let Some(st) = in_v.get("statement").and_then(Value::as_object) {
-        let mut sd = Document::new();
-        for (jk, bk) in [("pageSize", "size"), ("orientation", "orient"), ("margin", "mrg"), ("textSize", "txt")] {
-            let s = st.get(jk).and_then(Value::as_str).unwrap_or("");
-            if !s.is_empty() && s != "portrait" && s != "normal" { sd.insert(bk, s); }
+        let s_size = st.get("pageSize").and_then(Value::as_str).unwrap_or("");
+        let mut s_orient = st.get("orientation").and_then(Value::as_str).unwrap_or("").to_string();
+        if s_orient == "portrait" { s_orient.clear(); }
+        let mut s_mrg = st.get("margin").and_then(Value::as_str).unwrap_or("").to_string();
+        if s_mrg == "normal" { s_mrg.clear(); }
+        let s_per = st.get("perPage").and_then(Value::as_i64).unwrap_or(0);
+        if s_per == 2 { s_orient = "landscape".into(); }
+        let s_txt = st.get("textSize").and_then(Value::as_str).unwrap_or("");
+        if (!s_size.is_empty() && !matches!(s_size, "A4" | "A5" | "Letter" | "Legal"))
+            || (!s_orient.is_empty() && s_orient != "landscape")
+            || (!s_mrg.is_empty() && s_mrg != "narrow" && s_mrg != "wide")
+            || !(0..=2).contains(&s_per)
+            || (!s_txt.is_empty() && s_txt != "normal" && !PRINT_TEXT_SIZES.contains(&s_txt))
+        {
+            return fail_resp(400, "Choose the statements' page size, portrait or landscape, margins, 1 or 2 copies a sheet and a text size");
         }
-        let sp = st.get("perPage").and_then(Value::as_i64).unwrap_or(0);
-        if sp > 0 { sd.insert("per_pg", sp); }
+        let mut sd = Document::new();
+        set_s(&mut sd, "size", s_size);
+        set_s(&mut sd, "orient", &s_orient);
+        set_s(&mut sd, "mrg", &s_mrg);
+        if s_txt != "normal" { set_s(&mut sd, "txt", s_txt); }
+        if s_per > 0 { sd.insert("per_pg", s_per); }
         if !sd.is_empty() { pr_doc.insert("stmt", sd); }
     }
+
     if let Some(pgs) = in_v.get("pages").and_then(Value::as_object) {
         let mut pd = Document::new();
+        let mut page_imgs = Vec::new();
+        let mut page_layouts = Vec::new();
+        let mut page_devs: Vec<(String, String)> = Vec::new();
         for (k, v) in pgs {
-            if let Some(po) = v.as_object() {
-                let mut one = Document::new();
-                if po.get("own").and_then(Value::as_bool).unwrap_or(false) { one.insert("own", true); }
-                for (jk, bk) in [("pageSize", "size"), ("orientation", "orient"), ("signImage", "sign_img"), ("signLabel", "sign_l"), ("accent", "accent"), ("textSize", "txt"), ("margin", "mrg"), ("terms", "terms"), ("footer", "foot"), ("layoutId", "layout"), ("deviceId", "dev"), ("printer", "printer")] {
-                    let s = po.get(jk).and_then(Value::as_str).unwrap_or("").trim();
-                    if !s.is_empty() { one.insert(bk, s); }
+            if !PRINT_PAGES.contains(&k.as_str()) {
+                return fail_resp(400, &format!("Unknown print page {k}"));
+            }
+            if v.is_null() { continue; }
+            let Some(po) = v.as_object() else {
+                return fail_resp(400, "Invalid print page settings");
+            };
+            let prints = po.get("prints").and_then(Value::as_i64).unwrap_or(0);
+            if !(0..=99).contains(&prints) {
+                return fail_resp(400, "A page prints 1 to 99 times");
+            }
+            let own = po.get("own").and_then(Value::as_bool).unwrap_or(false);
+            let layout_id = po.get("layoutId").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let dev_id = po.get("deviceId").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let printer: String = po.get("printer").and_then(Value::as_str).unwrap_or("").trim().chars().take(200).collect();
+            if !layout_id.is_empty() { page_layouts.push(layout_id.clone()); }
+            if !dev_id.is_empty() { page_devs.push((dev_id.clone(), printer.clone())); }
+            if !own && layout_id.is_empty() && dev_id.is_empty() && prints == 0 {
+                continue;
+            }
+            let mut one = Document::new();
+            set_s(&mut one, "layout", &layout_id);
+            set_s(&mut one, "dev", &dev_id);
+            set_s(&mut one, "printer", &printer);
+            if prints > 0 { one.insert("n", prints); }
+            if own {
+                one.insert("own", true);
+                let p_size = po.get("pageSize").and_then(Value::as_str).unwrap_or("");
+                let mut p_orient = po.get("orientation").and_then(Value::as_str).unwrap_or("").to_string();
+                if p_orient == "portrait" { p_orient.clear(); }
+                let p_per = po.get("perPage").and_then(Value::as_i64).unwrap_or(0);
+                if p_per == 2 { p_orient = "landscape".into(); }
+                let p_sign_l = po.get("signLabel").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                let Some(p_copies) = clean_list_unique(po.get("copies").and_then(Value::as_array), PRINT_COPIES) else {
+                    return fail_resp(400, "Each page with its own settings needs a page size, portrait or landscape, 1 or 2 copies a sheet, at least one copy and a signature label of up to 60 characters");
+                };
+                let Some(p_show) = clean_list_unique(po.get("show").and_then(Value::as_array), PRINT_PARTS) else {
+                    return fail_resp(400, "Each page with its own settings needs a page size, portrait or landscape, 1 or 2 copies a sheet, at least one copy and a signature label of up to 60 characters");
+                };
+                if !matches!(p_size, "A4" | "A5" | "Letter" | "Legal")
+                    || (!p_orient.is_empty() && p_orient != "landscape")
+                    || !(p_per == 1 || p_per == 2)
+                    || p_copies.is_empty()
+                    || p_sign_l.chars().count() > 60
+                {
+                    return fail_resp(400, "Each page with its own settings needs a page size, portrait or landscape, 1 or 2 copies a sheet, at least one copy and a signature label of up to 60 characters");
                 }
-                for (jk, bk) in [("perPage", "per_pg"), ("prints", "n")] {
-                    let n = po.get(jk).and_then(Value::as_i64).unwrap_or(0);
-                    if n > 0 { one.insert(bk, n); }
+                let (pa, pt, pm, pterms, pfoot) = match clean_print_look_obj(
+                    po.get("accent").and_then(Value::as_str).unwrap_or(""),
+                    po.get("textSize").and_then(Value::as_str).unwrap_or(""),
+                    po.get("margin").and_then(Value::as_str).unwrap_or(""),
+                    po.get("terms").and_then(Value::as_str).unwrap_or(""),
+                    po.get("footer").and_then(Value::as_str).unwrap_or(""),
+                ) {
+                    Ok(v) => v,
+                    Err(r) => return r,
+                };
+                let p_sign_img = po.get("signImage").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                if !p_sign_img.is_empty() { page_imgs.push(p_sign_img.clone()); }
+                one.insert("size", p_size);
+                set_s(&mut one, "orient", &p_orient);
+                one.insert("per_pg", p_per);
+                one.insert("copies", p_copies);
+                one.insert("show", p_show);
+                set_s(&mut one, "sign_img", &p_sign_img);
+                set_s(&mut one, "sign_l", &p_sign_l);
+                set_s(&mut one, "accent", &pa);
+                set_s(&mut one, "txt", &pt);
+                set_s(&mut one, "mrg", &pm);
+                set_s(&mut one, "terms", &pterms);
+                set_s(&mut one, "foot", &pfoot);
+            }
+            pd.insert(k.clone(), one);
+        }
+        page_imgs.sort(); page_imgs.dedup();
+        if !page_imgs.is_empty() {
+            if let Err(e) = valid_images(state, tid, &page_imgs).await {
+                return e.into_response("update_print_page_img");
+            }
+        }
+        for lid in page_layouts {
+            if !lid.starts_with("preset-") {
+                let Ok(Some((ld, _))) = state.db.get_doc(&state.db.main_ks, "printing_layouts", &lid).await else {
+                    return fail_resp(400, "A page names a print layout that is no longer there");
+                };
+                if gstr(&ld, "tid") != *tid {
+                    return fail_resp(400, "A page names a print layout that is no longer there");
                 }
-                if let Some(c) = po.get("copies").and_then(Value::as_array) {
-                    one.insert("copies", c.iter().filter_map(Value::as_str).collect::<Vec<_>>());
+            }
+        }
+        for (did, printer) in page_devs {
+            let Ok(Some((dev, _))) = state.db.get_doc(&state.db.main_ks, "printing_devices", &did).await else {
+                return fail_resp(400, "A page names a printing computer that is no longer there; choose another");
+            };
+            if gstr(&dev, "tid") != *tid {
+                return fail_resp(400, "A page names a printing computer that is no longer there; choose another");
+            }
+            if !printer.is_empty() {
+                let has_p = dev.get_array("printers").ok().is_some_and(|a| a.iter().filter_map(Bson::as_document).any(|p| gstr(p, "name") == printer));
+                if !has_p {
+                    return fail_resp(400, &format!("{} has no printer named {printer}", gstr(&dev, "name")));
                 }
-                if let Some(s) = po.get("show").and_then(Value::as_array) {
-                    one.insert("show", s.iter().filter_map(Value::as_str).collect::<Vec<_>>());
-                }
-                if !one.is_empty() { pd.insert(k.clone(), one); }
             }
         }
         if !pd.is_empty() { pr_doc.insert("pages", pd); }
@@ -1150,13 +1519,15 @@ pub async fn update_company_print(state: &AppState, actor: &AuthedActor, in_v: &
             if !pages_sent { if let Ok(pg) = old_p.get_document("pages") { p.insert("pages", pg.clone()); } }
         }
         d.insert("print", p);
+        if !legacy_logo.is_empty() { d.insert("logo_img", &legacy_logo); }
         Ok(Some((d, ())))
     }).await;
-    let Some((_, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("update_print") }) else {
+    let Some((before, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("update_print") }) else {
         return fail_resp(404, "Company not found");
     };
     state.auth.hot_companies.remove(tid);
     state.redis.publish_changed(tid, "company", "", false);
+    spawn_audit(&state.db, actor, "updated print settings", "companies", tid, &gstr(&after, "name"), "PATCH", "/api/company", Some(&company_doc_to_json(&before)), Some(&company_doc_to_json(&after)));
     ok_val(StatusCode::OK, "Print settings saved", company_doc_to_json(&after))
 }
 
@@ -1175,28 +1546,29 @@ async fn update_company_print_routes(state: &AppState, actor: &AuthedActor, in_v
                 let has_p = dev.get_array("printers").ok().is_some_and(|a| a.iter().filter_map(Bson::as_document).any(|p| gstr(p, "name") == printer));
                 if !has_p { return fail_resp(400, &format!("{} has no printer named {printer}", gstr(&dev, "name"))); }
             }
+            let mut rd = Document::new();
+            set_s(&mut rd, "dev", dev_id);
+            set_s(&mut rd, "printer", printer);
+            rt_doc.insert(bk, rd);
         }
-        let mut rd = Document::new();
-        set_s(&mut rd, "dev", dev_id);
-        set_s(&mut rd, "printer", printer);
-        if !rd.is_empty() { rt_doc.insert(bk, rd); }
     }
     let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
         let mut d = old.clone();
         d.insert("p_rt", rt_doc.clone());
         Ok(Some((d, ())))
     }).await;
-    let Some((_, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("update_print_routes") }) else {
+    let Some((before, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("update_print_routes") }) else {
         return fail_resp(404, "Company not found");
     };
     state.auth.hot_companies.remove(tid);
     state.redis.publish_changed(tid, "company", "", false);
+    spawn_audit(&state.db, actor, "updated print routes", "companies", tid, &gstr(&after, "name"), "PATCH", "/api/company", Some(&company_doc_to_json(&before)), Some(&company_doc_to_json(&after)));
     ok_val(StatusCode::OK, "Printing saved", company_doc_to_json(&after))
 }
 
 async fn update_company_settings(state: &AppState, actor: &AuthedActor, in_v: &Value) -> Response {
     let tid = &actor.tenant_id;
-    let before_co = match crate::auth::load_company_fresh(&state.db, &state.auth, tid).await {
+    let before_co = match load_company_fresh(&state.db, &state.auth, tid).await {
         Ok(c) => c,
         Err(e) => return AppErr::Internal(e).into_response("update_settings_co"),
     };
@@ -1208,94 +1580,203 @@ async fn update_company_settings(state: &AppState, actor: &AuthedActor, in_v: &V
     if mail_to.len() > 5 || mail_to.iter().any(|e| !valid_email(e)) {
         return fail_resp(400, "Enter valid email addresses for low-stock emails");
     }
-    let mut st_doc = Document::new();
+    let Some(raw_metals) = in_v.get("metals").and_then(Value::as_array) else {
+        return fail_resp(400, "Keep 1 to 20 metals");
+    };
+    if raw_metals.is_empty() || raw_metals.len() > 20 {
+        return fail_resp(400, "Keep 1 to 20 metals");
+    }
+    let mut metals_bson = Vec::with_capacity(raw_metals.len());
+    let mut metal_names: Vec<String> = Vec::with_capacity(raw_metals.len());
+    let mut metal_types: Vec<(String, bool)> = Vec::with_capacity(raw_metals.len());
+    for m in raw_metals {
+        let mut nm = title_words(&m.get("name").and_then(Value::as_str).unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" "));
+        let mut m_type = if m.get("type").and_then(Value::as_str).unwrap_or("precious") == "imitation" { "imitation" } else { "precious" };
+        if nm.eq_ignore_ascii_case("Gold") {
+            nm = "Gold".into();
+            m_type = "precious";
+        } else if nm.eq_ignore_ascii_case("Silver") {
+            nm = "Silver".into();
+            m_type = "precious";
+        }
+        if !valid_metal_name(&nm) {
+            return fail_resp(400, "A metal's name is 2–30 letters, digits, spaces or hyphens, starting with a letter");
+        }
+        if metal_names.iter().any(|x| x.eq_ignore_ascii_case(&nm)) {
+            return fail_resp(400, &format!("Two metals are named {nm}"));
+        }
+        let dec = m.get("decimals").and_then(Value::as_i64).unwrap_or(0);
+        if !(0..=3).contains(&dec) {
+            return fail_resp(400, "Weights show 0 to 3 decimals");
+        }
+        let s_rate = m.get("saleRatePaise").and_then(Value::as_i64).unwrap_or(0);
+        let p_rate = m.get("purchaseRatePaise").and_then(Value::as_i64).unwrap_or(0);
+        let mut s_wst = m.get("saleWastageBps").and_then(Value::as_i64).unwrap_or(0);
+        let mut p_wst = m.get("purchaseWastageBps").and_then(Value::as_i64).unwrap_or(0);
+        if !(0..=MAX_MONEY).contains(&s_rate) || !(0..=MAX_MONEY).contains(&p_rate) || !(0..=10_000).contains(&s_wst) || !(0..=10_000).contains(&p_wst) {
+            return fail_resp(400, &format!("Default rates of {nm} are zero or more, and wastages 0–100%"));
+        }
+        if m_type == "imitation" {
+            s_wst = 0;
+            p_wst = 0;
+        }
+        let unit = if m.get("unit").and_then(Value::as_str) == Some("kg") { "kg" } else { "g" };
+        let qty = if m_type == "imitation" && m.get("qty").and_then(Value::as_str) == Some("pcs") { "pcs" } else { "" };
+        let mut md = doc! { "name": &nm, "type": m_type };
+        set_s(&mut md, "unit", unit);
+        set_i(&mut md, "w_dec", dec);
+        set_s(&mut md, "qty", qty);
+        set_i(&mut md, "s_rate", s_rate);
+        set_i(&mut md, "p_rate", p_rate);
+        set_i(&mut md, "s_wst", s_wst);
+        set_i(&mut md, "p_wst", p_wst);
+        metals_bson.push(Bson::Document(md));
+        metal_types.push((nm.clone(), m_type == "imitation"));
+        metal_names.push(nm);
+    }
+
     let metal = in_v.get("metal").and_then(Value::as_str).unwrap_or("Gold");
+    let w_dec = in_v.get("weightDecimals").and_then(Value::as_i64).unwrap_or(3);
+    if !metal_names.iter().any(|x| x == metal) || !(0..=3).contains(&w_dec) {
+        return fail_resp(400, "Choose a metal from the list, 0 to 3 decimals for weights and up to 5 email addresses");
+    }
+    let rc_on = in_v.get("rackClear").and_then(Value::as_bool).unwrap_or(false);
+    let rc_wt = in_v.get("rackClearMg").and_then(Value::as_i64).unwrap_or(0);
+    let rc_n = in_v.get("rackClearAfter").and_then(Value::as_i64).unwrap_or(0);
+    let rc_u = in_v.get("rackClearUnit").and_then(Value::as_str).unwrap_or("");
+    if rc_on && (!(1..=MAX_WEIGHT).contains(&rc_wt) || !valid_rack_clear(rc_n, rc_u)) {
+        return fail_resp(400, "For rack auto-remove, enter a weight above zero and 1, 2, 6 or 12 months, or 1–3650 days");
+    }
+    let rl_wt = in_v.get("rackLowMg").and_then(Value::as_i64).unwrap_or(0);
+    if !(0..=MAX_WEIGHT).contains(&rl_wt) {
+        return fail_resp(400, "Enter a low rack weight of zero or more");
+    }
+    let e_days = in_v.get("workDays").and_then(Value::as_i64).unwrap_or(0);
+    let e_mins = in_v.get("workMinutes").and_then(Value::as_i64).unwrap_or(0);
+    if !(0..=31).contains(&e_days) || !(0..=24 * 60).contains(&e_mins) || (e_mins > 0 && e_mins < 30) {
+        return fail_resp(400, "Working days are 1–31 a month and working hours ½–24 a day");
+    }
+    let due_on = in_v.get("dueAlert").and_then(Value::as_bool).unwrap_or(false);
+    let due_d = in_v.get("dueDays").and_then(Value::as_i64).unwrap_or(0);
+    let due_amt = in_v.get("dueMinPaise").and_then(Value::as_i64).unwrap_or(0);
+    let due_fine = in_v.get("dueMinFineMg").and_then(Value::as_i64).unwrap_or(0);
+    if !(0..=3650).contains(&due_d) || (due_on && due_d < 1) || !(0..=MAX_MONEY).contains(&due_amt) || !(0..=MAX_WEIGHT).contains(&due_fine) {
+        return fail_resp(400, "For customer dues, enter 1 to 3650 days and an amount and fine of zero or more");
+    }
+    let aes_acc = in_v.get("aesAccept").and_then(Value::as_str).unwrap_or("");
+    if !matches!(aes_acc, "" | "sign") {
+        return fail_resp(400, "Accept received invoices with a click or with a signature");
+    }
+
+    let mut st_doc = Document::new();
     set_s(&mut st_doc, "c", metal_to_bson(metal));
     if in_v.get("oneMetal").and_then(Value::as_bool).unwrap_or(false) { st_doc.insert("one_c", true); }
-    set_i(&mut st_doc, "w_dec", in_v.get("weightDecimals").and_then(Value::as_i64).unwrap_or(3).clamp(0, 3));
+    set_i(&mut st_doc, "w_dec", w_dec);
     if in_v.get("lowStockMail").and_then(Value::as_bool).unwrap_or(false) { st_doc.insert("low_ml", true); }
     if !mail_to.is_empty() { st_doc.insert("ml_to", mail_to); }
-    if in_v.get("rackClear").and_then(Value::as_bool).unwrap_or(false) { st_doc.insert("rc_on", true); }
-    set_i(&mut st_doc, "rc_wt", in_v.get("rackClearMg").and_then(Value::as_i64).unwrap_or(0));
-    set_i(&mut st_doc, "rc_n", in_v.get("rackClearAfter").and_then(Value::as_i64).unwrap_or(0));
-    set_s(&mut st_doc, "rc_u", in_v.get("rackClearUnit").and_then(Value::as_str).unwrap_or(""));
-    set_i(&mut st_doc, "rl_wt", in_v.get("rackLowMg").and_then(Value::as_i64).unwrap_or(0));
+    if rc_on { st_doc.insert("rc_on", true); }
+    set_i(&mut st_doc, "rc_wt", rc_wt);
+    set_i(&mut st_doc, "rc_n", rc_n);
+    set_s(&mut st_doc, "rc_u", rc_u);
+    set_i(&mut st_doc, "rl_wt", rl_wt);
     if in_v.get("aesSendOff").and_then(Value::as_bool).unwrap_or(false) { st_doc.insert("aes_s_off", true); }
     if in_v.get("aesReceiveOff").and_then(Value::as_bool).unwrap_or(false) { st_doc.insert("aes_r_off", true); }
-    set_i(&mut st_doc, "e_days", in_v.get("workDays").and_then(Value::as_i64).unwrap_or(0));
-    set_i(&mut st_doc, "e_mins", in_v.get("workMinutes").and_then(Value::as_i64).unwrap_or(0));
-    if in_v.get("dueAlert").and_then(Value::as_bool).unwrap_or(false) { st_doc.insert("due_on", true); }
-    set_i(&mut st_doc, "due_d", in_v.get("dueDays").and_then(Value::as_i64).unwrap_or(0));
-    set_i(&mut st_doc, "due_amt", in_v.get("dueMinPaise").and_then(Value::as_i64).unwrap_or(0));
-    set_i(&mut st_doc, "due_fine", in_v.get("dueMinFineMg").and_then(Value::as_i64).unwrap_or(0));
+    set_i(&mut st_doc, "e_days", e_days);
+    set_i(&mut st_doc, "e_mins", e_mins);
+    if due_on { st_doc.insert("due_on", true); }
+    set_i(&mut st_doc, "due_d", due_d);
+    set_i(&mut st_doc, "due_amt", due_amt);
+    set_i(&mut st_doc, "due_fine", due_fine);
     if in_v.get("dueMail").and_then(Value::as_bool).unwrap_or(false) { st_doc.insert("due_ml", true); }
     if in_v.get("retailNoTax").and_then(Value::as_bool).unwrap_or(false) { st_doc.insert("rt_ntx", true); }
-    set_s(&mut st_doc, "aes_acc", in_v.get("aesAccept").and_then(Value::as_str).unwrap_or(""));
-    let mut metals_bson = Vec::new();
-    let mut metal_names = Vec::new();
-    if let Some(arr) = in_v.get("metals").and_then(Value::as_array) {
-        for m in arr {
-            let nm = m.get("name").and_then(Value::as_str).unwrap_or("").trim();
-            if nm.is_empty() { continue; }
-            let mut md = doc! { "name": nm, "type": m.get("type").and_then(Value::as_str).unwrap_or("precious") };
-            set_s(&mut md, "unit", m.get("unit").and_then(Value::as_str).unwrap_or("g"));
-            set_i(&mut md, "w_dec", m.get("decimals").and_then(Value::as_i64).unwrap_or(3).clamp(0, 3));
-            set_s(&mut md, "qty", m.get("qty").and_then(Value::as_str).unwrap_or(""));
-            set_i(&mut md, "s_rate", m.get("saleRatePaise").and_then(Value::as_i64).unwrap_or(0));
-            set_i(&mut md, "p_rate", m.get("purchaseRatePaise").and_then(Value::as_i64).unwrap_or(0));
-            set_i(&mut md, "s_wst", m.get("saleWastageBps").and_then(Value::as_i64).unwrap_or(0));
-            set_i(&mut md, "p_wst", m.get("purchaseWastageBps").and_then(Value::as_i64).unwrap_or(0));
-            metals_bson.push(Bson::Document(md));
-            metal_names.push(nm.to_string());
-        }
-    }
-    if !metals_bson.is_empty() { st_doc.insert("metals", metals_bson); }
-    // Refuse to drop a metal that is still referenced by any record, balance, link, or web order.
-    let kept: FxHashSet<String> = metal_names.iter().cloned().collect();
-    for om in &before_co.metals {
-        if !om.name.is_empty() && !kept.contains(&om.name) {
-            let used = metal_uses(state, tid, &om.name).await;
-            if used > 0 {
-                return fail_resp(409, &format!("Cannot remove {} because {used} record(s) or balances use it", om.name));
-            }
-        }
-    }
+    set_s(&mut st_doc, "aes_acc", aes_acc);
+    st_doc.insert("metals", metals_bson);
+
     if let Some(gst) = in_v.get("gst").and_then(Value::as_object) {
+        let scheme = gst.get("scheme").and_then(Value::as_str).unwrap_or("");
+        let tax = gst.get("taxBps").and_then(Value::as_i64).unwrap_or(0);
+        let hsn = gst.get("hsn").and_then(Value::as_str).unwrap_or("").trim();
+        if !matches!(scheme, "" | "composition" | "none") {
+            return fail_resp(400, "GST registration is regular, composition or not registered");
+        }
+        if !(0..=10_000).contains(&tax) || (!hsn.is_empty() && !valid_hsn(hsn)) {
+            return fail_resp(400, "The usual GST slab is 0–100%, and the HSN or SAC code 4–8 digits");
+        }
         let mut gd = Document::new();
-        set_s(&mut gd, "scheme", gst.get("scheme").and_then(Value::as_str).unwrap_or(""));
-        set_i(&mut gd, "tax", gst.get("taxBps").and_then(Value::as_i64).unwrap_or(0));
-        set_s(&mut gd, "hsn", gst.get("hsn").and_then(Value::as_str).unwrap_or(""));
+        set_s(&mut gd, "scheme", scheme);
+        set_i(&mut gd, "tax", tax);
+        set_s(&mut gd, "hsn", hsn);
         if gst.get("itc").and_then(Value::as_bool).unwrap_or(false) { gd.insert("itc", true); }
         if let Some(sl) = gst.get("priceSlab").and_then(Value::as_object) {
-            gd.insert("slab", doc! {
-                "lim": sl.get("limitPaise").and_then(Value::as_i64).unwrap_or(0),
-                "low": sl.get("lowBps").and_then(Value::as_i64).unwrap_or(0),
-                "high": sl.get("highBps").and_then(Value::as_i64).unwrap_or(0),
-            });
+            let lim = sl.get("limitPaise").and_then(Value::as_i64).unwrap_or(0);
+            let low = sl.get("lowBps").and_then(Value::as_i64).unwrap_or(0);
+            let high = sl.get("highBps").and_then(Value::as_i64).unwrap_or(0);
+            if !(100..=MAX_MONEY).contains(&lim) || !(0..=10_000).contains(&low) || !(0..=10_000).contains(&high) {
+                return fail_resp(400, "The slab by price needs a value a piece above ₹1 and two slabs of 0–100%");
+            }
+            gd.insert("slab", doc! { "lim": lim, "low": low, "high": high });
         }
         st_doc.insert("gst", gd);
     }
+
+    // Refuse to drop or change type (precious <-> imitation) of any metal with records, balances, or stock.
+    let old_metals_list: Vec<(String, String)> = if before_co.metals.is_empty() {
+        vec![("Gold".into(), "precious".into()), ("Silver".into(), "precious".into())]
+    } else {
+        before_co.metals.iter().map(|m| (m.name.clone(), m.kind.clone())).collect()
+    };
+    for (om_name, om_kind) in &old_metals_list {
+        if om_name.is_empty() { continue; }
+        let kept_pair = metal_types.iter().find(|(nm, _)| nm == om_name);
+        if let Some((_, new_imit)) = kept_pair {
+            if *new_imit == (om_kind == "imitation") {
+                continue;
+            }
+        }
+        let used = metal_uses(state, tid, om_name).await;
+        if used > 0 || before_co.stock_mg(om_name) != 0 {
+            if kept_pair.is_some() {
+                return fail_resp(409, &format!("{om_name} holds products, documents, balances or metal stock, so it stays {om_kind}"));
+            }
+            return fail_resp(409, &format!("{om_name} holds products, racks, documents, balances or metal stock, deleted ones too, so it cannot be renamed or removed"));
+        }
+    }
+
     let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
         let mut d = old.clone();
         d.insert("set", st_doc.clone());
         Ok(Some((d, ())))
     }).await;
-    let Some((_, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("update_settings") }) else {
+    let Some((before, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("update_settings") }) else {
         return fail_resp(404, "Company not found");
     };
     state.auth.hot_companies.remove(tid);
-    let after_co = crate::auth::load_company_fresh(&state.db, &state.auth, tid).await.unwrap_or(before_co.clone());
+    let after_co = load_company_fresh(&state.db, &state.auth, tid).await.unwrap_or(before_co.clone());
     let mut reworked = 0usize;
     for nm in metal_names {
         if before_co.known_metal(&nm) && before_co.fine_step(&nm) != after_co.fine_step(&nm) {
-            reworked += rework_fine_for_metal(state, actor, &after_co, &nm).await.unwrap_or(0);
+            match rework_fine_for_metal(state, actor, &after_co, &nm).await {
+                Ok(n) => reworked += n,
+                Err(e) => tracing::error!("rework_fine_for_metal {nm} failed: {e:?}"),
+            }
+        }
+    }
+    let mut racks_cleared = 0usize;
+    if gbool(&st_doc, "rc_on") {
+        match crate::bg_jobs::clear_racks_for_company(state, &after).await {
+            Ok(n) => racks_cleared = n,
+            Err(e) => tracing::error!("clear_racks_for_company {tid} failed: {e:?}"),
         }
     }
     state.redis.publish_changed(tid, "company", "", false);
-    if reworked > 0 { state.redis.publish_changed(tid, "records", "", true); }
-    let msg = if reworked > 0 {
-        format!("Settings saved. Fine of open bills, payments and balances is now to the new decimals ({reworked} changed)")
-    } else { "Settings saved".into() };
+    if reworked > 0 || racks_cleared > 0 { state.redis.publish_changed(tid, "records", "", true); }
+    spawn_audit(&state.db, actor, "updated settings", "companies", tid, &gstr(&after, "name"), "PATCH", "/api/company", Some(&company_doc_to_json(&before)), Some(&company_doc_to_json(&after)));
+    let msg = match (reworked > 0, racks_cleared > 0) {
+        (true, true) => format!("Settings saved. Fine of open bills, payments and balances is now to the new decimals ({reworked} changed), and {racks_cleared} unused rack line(s) removed"),
+        (true, false) => format!("Settings saved. Fine of open bills, payments and balances is now to the new decimals ({reworked} changed)"),
+        (false, true) => format!("Settings saved. {racks_cleared} unused rack line(s) removed"),
+        (false, false) => "Settings saved".into(),
+    };
     ok_val(StatusCode::OK, &msg, company_doc_to_json(&after))
 }
 
@@ -1305,10 +1786,21 @@ async fn save_work_templates(state: &AppState, actor: &AuthedActor, body: &Value
     if arr.len() > 50 { return fail_resp(400, "Up to 50 work templates"); }
     let mut docs = Vec::with_capacity(arr.len());
     let mut ids = Vec::with_capacity(arr.len());
+    let mut seen_names: Vec<String> = Vec::with_capacity(arr.len());
     for v in arr {
         let name = title_words(v.get("name").and_then(Value::as_str).unwrap_or(""));
         if !(2..=60).contains(&name.chars().count()) { return fail_resp(400, "A template's name is 2–60 characters"); }
-        let t_raw = v.get("type").and_then(Value::as_str).unwrap_or("");
+        if seen_names.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
+            return fail_resp(400, &format!("Two templates are named {name}"));
+        }
+        seen_names.push(name.clone());
+        let t_raw = match v.get("type").and_then(Value::as_str).unwrap_or("") {
+            "multi" => "weight",
+            other => other,
+        };
+        if !matches!(t_raw, "weight" | "piece" | "both" | "diff") {
+            return fail_resp(400, &format!("Choose a work type for {name}"));
+        }
         let days = v.get("days").and_then(Value::as_i64).unwrap_or(0);
         if !(0..=365).contains(&days) { return fail_resp(400, "A template's days are 1–365"); }
         let raw_id = v.get("id").and_then(Value::as_str).unwrap_or("");
@@ -1331,11 +1823,12 @@ async fn save_work_templates(state: &AppState, actor: &AuthedActor, body: &Value
         }
         Ok(Some((d, ())))
     }).await;
-    let Some((_, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("save_work_templates") }) else {
+    let Some((before, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("save_work_templates") }) else {
         return fail_resp(404, "Company not found");
     };
     state.auth.hot_companies.remove(tid);
     state.redis.publish_changed(tid, "company", "", false);
+    spawn_audit(&state.db, actor, "updated work templates", "companies", tid, &gstr(&after, "name"), "PATCH", "/api/company", Some(&company_doc_to_json(&before)), Some(&company_doc_to_json(&after)));
     ok_val(StatusCode::OK, "Work templates saved", company_doc_to_json(&after))
 }
 
@@ -1344,96 +1837,368 @@ async fn save_process_types(state: &AppState, actor: &AuthedActor, body: &Value)
     let arr = body.get("processTypes").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
     if arr.len() > 100 { return fail_resp(400, "Up to 100 process types"); }
     let mut docs = Vec::with_capacity(arr.len());
+    let mut seen_names: Vec<String> = Vec::with_capacity(arr.len());
+    let mut tpl_checks: Vec<(String, String)> = Vec::new();
     for v in arr {
         let name = title_words(v.get("name").and_then(Value::as_str).unwrap_or(""));
         if !(2..=60).contains(&name.chars().count()) { return fail_resp(400, "A process type's name is 2–60 characters"); }
+        if seen_names.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
+            return fail_resp(400, &format!("A process type with this name already exists: {name}"));
+        }
+        seen_names.push(name.clone());
         let raw_id = v.get("id").and_then(Value::as_str).unwrap_or("");
         let id = if uuid::Uuid::parse_str(raw_id).is_ok() { raw_id.to_string() } else { new_uuid() };
-        let mut d = doc! { "id": id, "name": name };
-        set_s(&mut d, "tpl", v.get("templateId").and_then(Value::as_str).unwrap_or(""));
-        for (jk, bk) in [("ratePaise", "rate"), ("rateMilli", "rate_m"), ("employeeRatePaise", "e_rate"), ("employeeRateMilli", "e_rate_m"), ("pieceRatePaise", "p_rate"), ("pieceRateMilli", "p_rate_m"), ("employeePieceRatePaise", "e_p_rate"), ("employeePieceRateMilli", "e_p_rate_m")] {
-            set_i(&mut d, bk, v.get(jk).and_then(Value::as_i64).unwrap_or(0));
+        let mut d = doc! { "id": id, "name": &name };
+        let tpl_id = v.get("templateId").and_then(Value::as_str).unwrap_or("").trim();
+        if !tpl_id.is_empty() { tpl_checks.push((tpl_id.to_string(), name.clone())); }
+        set_s(&mut d, "tpl", tpl_id);
+        for (jk, bk, max_v) in [
+            ("ratePaise", "rate", MAX_MONEY), ("rateMilli", "rate_m", MAX_MONEY * 1000),
+            ("employeeRatePaise", "e_rate", MAX_MONEY), ("employeeRateMilli", "e_rate_m", MAX_MONEY * 1000),
+            ("pieceRatePaise", "p_rate", MAX_MONEY), ("pieceRateMilli", "p_rate_m", MAX_MONEY * 1000),
+            ("employeePieceRatePaise", "e_p_rate", MAX_MONEY), ("employeePieceRateMilli", "e_p_rate_m", MAX_MONEY * 1000),
+        ] {
+            let rv = v.get(jk).and_then(Value::as_i64).unwrap_or(0);
+            if !(0..=max_v).contains(&rv) {
+                return fail_resp(400, &format!("The rates of {name} are outside the supported range"));
+            }
+            set_i(&mut d, bk, rv);
         }
         docs.push(Bson::Document(d));
     }
+    let mut tpl_err: Option<String> = None;
     let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
+        for (tpl_id, nm) in &tpl_checks {
+            let has_tpl = old.get_array("w_tpl").ok().is_some_and(|a| a.iter().filter_map(Bson::as_document).any(|w| gstr(w, "id") == *tpl_id));
+            if !has_tpl {
+                tpl_err = Some(format!("Work template for {nm} was removed; choose another"));
+                return Ok(None);
+            }
+        }
         let mut d = old.clone();
         if docs.is_empty() { d.remove("prc_t"); } else { d.insert("prc_t", docs.clone()); }
         Ok(Some((d, ())))
     }).await;
-    let Some((_, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("save_process_types") }) else {
+    if let Some(m) = tpl_err { return fail_resp(422, &m); }
+    let Some((before, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("save_process_types") }) else {
         return fail_resp(404, "Company not found");
     };
     state.auth.hot_companies.remove(tid);
     state.redis.publish_changed(tid, "company", "", false);
+    spawn_audit(&state.db, actor, "updated process types", "companies", tid, &gstr(&after, "name"), "PATCH", "/api/company", Some(&company_doc_to_json(&before)), Some(&company_doc_to_json(&after)));
     ok_val(StatusCode::OK, "Process types saved", company_doc_to_json(&after))
+}
+
+const MAX_RANGE_DEPTH: usize = 6;
+const MAX_RANGE_GROUPS: usize = 100;
+const MAX_RANGE_PRODUCTS: usize = 2000;
+
+fn rg_path(groups: &[Document], g: &Document) -> String {
+    let mut parts = vec![gstr(g, "name")];
+    let mut cur = g.clone();
+    let mut seen = FxHashSet::default();
+    seen.insert(gstr(g, "id"));
+    for _ in 0..MAX_RANGE_DEPTH * 2 {
+        let par = gstr(&cur, "par");
+        if par.is_empty() { break; }
+        let Some(next) = groups.iter().find(|x| gstr(x, "id") == par) else { break };
+        if !seen.insert(gstr(next, "id")) { break; }
+        parts.push(gstr(next, "name"));
+        cur = next.clone();
+    }
+    parts.reverse();
+    parts.join(" / ")
+}
+
+fn rg_nest_products(groups: &mut [Document], at: usize) -> (Vec<(String, usize)>, usize) {
+    let g_id = gstr(&groups[at], "id");
+    let mut inside_idx = Vec::new();
+    let mut stack = vec![(g_id.clone(), 0usize)];
+    while let Some((pid, lvl)) = stack.pop() {
+        if lvl >= MAX_RANGE_DEPTH * 2 || pid.is_empty() { continue; }
+        for (i, x) in groups.iter().enumerate() {
+            if gstr(x, "par") == pid && !gstr(x, "id").is_empty() && !inside_idx.contains(&i) {
+                inside_idx.push(i);
+                stack.push((gstr(x, "id"), lvl + 1));
+            }
+        }
+    }
+    let mut below = FxHashSet::default();
+    for &i in &inside_idx {
+        if let Ok(arr) = groups[i].get_array("pro_ids") {
+            for p in arr.iter().filter_map(Bson::as_str) { below.insert(p.to_string()); }
+        }
+    }
+    let mut kept = 0usize;
+    let cur_pids: Vec<String> = groups[at].get_array("pro_ids").ok().map(|a| a.iter().filter_map(Bson::as_str).map(String::from).collect()).unwrap_or_default();
+    let mut own = Vec::with_capacity(cur_pids.len());
+    for pid in cur_pids {
+        if below.contains(&pid) {
+            kept += 1;
+            if let Ok(pm) = groups[at].get_document_mut("p_min") { pm.remove(&pid); }
+        } else {
+            own.push(pid);
+        }
+    }
+    groups[at].insert("pro_ids", &own);
+    let mut above_idx = Vec::new();
+    let mut cur = groups[at].clone();
+    for _ in 0..MAX_RANGE_DEPTH * 2 {
+        let par = gstr(&cur, "par");
+        if par.is_empty() { break; }
+        let Some(pi) = groups.iter().position(|x| gstr(x, "id") == par) else { break };
+        if above_idx.contains(&pi) || gstr(&groups[pi], "id") == g_id { break; }
+        above_idx.push(pi);
+        cur = groups[pi].clone();
+    }
+    let own_set: FxHashSet<String> = own.into_iter().collect();
+    let snap = groups.to_vec();
+    let mut left = Vec::new();
+    for pi in above_idx {
+        let up_pids: Vec<String> = groups[pi].get_array("pro_ids").ok().map(|a| a.iter().filter_map(Bson::as_str).map(String::from).collect()).unwrap_or_default();
+        let mut rest = Vec::with_capacity(up_pids.len());
+        let mut removed = 0usize;
+        for pid in up_pids {
+            if own_set.contains(&pid) {
+                removed += 1;
+                if let Ok(pm) = groups[pi].get_document_mut("p_min") { pm.remove(&pid); }
+            } else {
+                rest.push(pid);
+            }
+        }
+        if removed > 0 {
+            groups[pi].insert("pro_ids", rest);
+            left.push((rg_path(&snap, &snap[pi]), removed));
+        }
+    }
+    (left, kept)
 }
 
 async fn save_range_group(state: &AppState, actor: &AuthedActor, body: &Value) -> Response {
     let tid = &actor.tenant_id;
     let drop_id = body.get("dropRangeGroup").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let rg_opt = body.get("rangeGroup").filter(|v| !v.is_null());
-    let mut msg = "Group saved".to_string();
-    let mut err_msg: Option<String> = None;
+
+    struct ParsedGroup {
+        id: String,
+        name: String,
+        metal_name: String,
+        metal_bson: String,
+        parent: String,
+        min_t: i64,
+        max_t: i64,
+        min_wt: i64,
+        pids: Vec<String>,
+        p_min: Document,
+    }
+
+    let parsed = if let Some(rg) = rg_opt {
+        let name = title_words(rg.get("name").and_then(Value::as_str).unwrap_or(""));
+        if !(2..=60).contains(&name.chars().count()) || name.contains('/') {
+            return fail_resp(400, "A group's name is 2–60 characters, without /");
+        }
+        let max_t = rg.get("maxTouchBps").and_then(Value::as_i64).unwrap_or(0);
+        let min_t = if max_t == 0 { 0 } else { rg.get("minTouchBps").and_then(Value::as_i64).unwrap_or(0) };
+        if max_t != 0 && (min_t < 0 || !(1..=10_000).contains(&max_t) || min_t > max_t) {
+            return fail_resp(400, "Enter a touch range from low to high within 0–100%, such as 50 to 60, or none");
+        }
+        let min_wt = rg.get("minStockMg").and_then(Value::as_i64).unwrap_or(0);
+        if !(0..=MAX_WEIGHT).contains(&min_wt) {
+            return fail_resp(400, "Enter a valid minimum stock (0 is no alert)");
+        }
+        let mut pids: Vec<String> = rg.get("productIds").and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+            .unwrap_or_default();
+        pids.sort(); pids.dedup();
+        if pids.len() > MAX_RANGE_PRODUCTS {
+            return fail_resp(400, &format!("Up to {MAX_RANGE_PRODUCTS} products in {name}"));
+        }
+        let mut p_min = Document::new();
+        if let Some(pm) = rg.get("productMins").and_then(Value::as_object) {
+            for (k, v) in pm {
+                if !pids.contains(k) { continue; }
+                let Some(mv) = v.as_i64() else {
+                    return fail_resp(400, "Enter a valid minimum stock for each product (0 is no alert)");
+                };
+                if !(0..=MAX_WEIGHT).contains(&mv) {
+                    return fail_resp(400, "Enter a valid minimum stock for each product (0 is no alert)");
+                }
+                p_min.insert(k.clone(), mv);
+            }
+        }
+        let metal_name = rg.get("metal").and_then(Value::as_str).unwrap_or("Gold").to_string();
+        let metal_bson = metal_to_bson(&metal_name).to_string();
+        if !pids.is_empty() {
+            let keys: Vec<Vec<u8>> = pids.iter().map(|id| encode_str_key(id)).collect();
+            let rows = match state.db.batch_get_docs(&state.db.main_ks, "products", &keys).await {
+                Ok(r) => r,
+                Err(e) => return AppErr::Internal(e).into_response("save_range_group_products"),
+            };
+            let ok_cnt = rows.into_iter().filter(|(_, raw, _)| {
+                bson::from_slice::<Document>(raw).ok().is_some_and(|p| {
+                    gstr(&p, "tid") == *tid && gstr(&p, "c") == metal_bson && !gbool(&p, "is_delete")
+                })
+            }).count();
+            if ok_cnt != pids.len() {
+                return fail_resp(422, "A chosen product is unavailable or of another metal; reload and try again");
+            }
+        }
+        let raw_id = rg.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        Some(ParsedGroup {
+            id: raw_id,
+            name,
+            metal_name,
+            metal_bson,
+            parent: rg.get("parent").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+            min_t,
+            max_t,
+            min_wt,
+            pids,
+            p_min,
+        })
+    } else if !drop_id.is_empty() {
+        None
+    } else {
+        return fail_resp(400, "Say which range group to save or delete");
+    };
+
+    let co_meta = match load_company_fresh(&state.db, &state.auth, tid).await {
+        Ok(c) => c,
+        Err(e) => return AppErr::Internal(e).into_response("save_range_group_co"),
+    };
+    if let Some(ref pg) = parsed {
+        if !co_meta.known_metal(&pg.metal_name) {
+            return fail_resp(422, &format!("Choose a metal of the company for {}", pg.name));
+        }
+        if co_meta.is_imitation(&pg.metal_name) && pg.max_t != 0 {
+            return fail_resp(422, &format!("{} has no touch, so its groups have no touch range", pg.metal_name));
+        }
+    }
+
+    let mut msg = "Group deleted; its products and stock stay".to_string();
+    let mut err_resp: Option<(u16, String)> = None;
 
     let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
         let mut d = old.clone();
         let mut groups: Vec<Document> = d.get_array("r_grp").ok().map(|a| a.iter().filter_map(Bson::as_document).cloned().collect()).unwrap_or_default();
-        if let Some(rg) = rg_opt {
-            let name = title_words(rg.get("name").and_then(Value::as_str).unwrap_or(""));
-            if !(2..=60).contains(&name.chars().count()) || name.contains('/') {
-                err_msg = Some("A group's name is 2–60 characters, without /".into());
-                return Ok(None);
-            }
-            let min_t = rg.get("minTouchBps").and_then(Value::as_i64).unwrap_or(0);
-            let max_t = rg.get("maxTouchBps").and_then(Value::as_i64).unwrap_or(0);
-            let min_wt = rg.get("minStockMg").and_then(Value::as_i64).unwrap_or(0);
-            if !(0..=MAX_WEIGHT).contains(&min_wt) { err_msg = Some("Enter a valid minimum stock (0 is no alert)".into()); return Ok(None); }
-            let raw_id = rg.get("id").and_then(Value::as_str).unwrap_or("").trim();
-            let id = if raw_id.is_empty() { new_uuid() } else { raw_id.to_string() };
-            let mut pids: Vec<String> = rg.get("productIds").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
-            pids.sort(); pids.dedup();
-            let mut gd = doc! { "id": &id, "name": &name, "c": metal_to_bson(rg.get("metal").and_then(Value::as_str).unwrap_or("Gold")) };
-            set_s(&mut gd, "par", rg.get("parent").and_then(Value::as_str).unwrap_or(""));
-            if max_t > 0 { set_i(&mut gd, "min_t", min_t); set_i(&mut gd, "max_t", max_t); }
-            set_i(&mut gd, "min_wt", min_wt);
-            if !pids.is_empty() { gd.insert("pro_ids", &pids); }
-            if let Some(pm) = rg.get("productMins").and_then(Value::as_object) {
-                let mut pmd = Document::new();
-                for (k, v) in pm {
-                    if pids.contains(k) {
-                        let mv = v.as_i64().unwrap_or(0);
-                        if mv >= 0 && mv <= MAX_WEIGHT { pmd.insert(k.clone(), mv); }
+        if let Some(ref pg) = parsed {
+            if !pg.parent.is_empty() {
+                let Some(pi) = groups.iter().position(|x| gstr(x, "id") == pg.parent) else {
+                    err_resp = Some((422, format!("The group to put {} in was deleted or is of another metal; reload and try again", pg.name)));
+                    return Ok(None);
+                };
+                if gstr(&groups[pi], "c") != pg.metal_bson {
+                    err_resp = Some((422, format!("The group to put {} in was deleted or is of another metal; reload and try again", pg.name)));
+                    return Ok(None);
+                }
+                let mut depth = 1usize;
+                let mut at = groups[pi].clone();
+                loop {
+                    if !pg.id.is_empty() && gstr(&at, "id") == pg.id {
+                        err_resp = Some((422, format!("{} cannot go inside itself or a group inside it", pg.name)));
+                        return Ok(None);
+                    }
+                    let apar = gstr(&at, "par");
+                    let Some(next) = groups.iter().find(|x| !apar.is_empty() && gstr(x, "id") == apar) else {
+                        break;
+                    };
+                    at = next.clone();
+                    depth += 1;
+                    if depth > MAX_RANGE_DEPTH * 2 { break; }
+                }
+                let mut below = 0usize;
+                if !pg.id.is_empty() {
+                    let mut stack = vec![(pg.id.clone(), 0usize)];
+                    while let Some((cur_id, lvl)) = stack.pop() {
+                        below = below.max(lvl);
+                        if lvl < MAX_RANGE_DEPTH * 2 {
+                            for x in &groups {
+                                if gstr(x, "par") == cur_id && !gstr(x, "id").is_empty() {
+                                    stack.push((gstr(x, "id"), lvl + 1));
+                                }
+                            }
+                        }
                     }
                 }
-                if !pmd.is_empty() { gd.insert("p_min", pmd); }
+                if depth + 1 + below > MAX_RANGE_DEPTH {
+                    err_resp = Some((422, format!("Groups go up to {MAX_RANGE_DEPTH} levels deep")));
+                    return Ok(None);
+                }
             }
-            if let Some(pos) = groups.iter().position(|x| gstr(x, "id") == id) { groups[pos] = gd; } else { groups.push(gd); }
-            msg = format!("{name} saved");
-        } else if !drop_id.is_empty() {
+            if groups.iter().any(|x| {
+                gstr(x, "id") != pg.id
+                    && gstr(x, "c") == pg.metal_bson
+                    && gstr(x, "par") == pg.parent
+                    && gstr(x, "name").eq_ignore_ascii_case(&pg.name)
+            }) {
+                err_resp = Some((422, format!("Another {} group there is named {}; give this one another name", pg.metal_name, pg.name)));
+                return Ok(None);
+            }
+            let gid = if pg.id.is_empty() { new_uuid() } else { pg.id.clone() };
+            let mut gd = doc! { "id": &gid, "name": &pg.name, "c": &pg.metal_bson };
+            set_s(&mut gd, "par", &pg.parent);
+            if pg.max_t > 0 { set_i(&mut gd, "min_t", pg.min_t); set_i(&mut gd, "max_t", pg.max_t); }
+            set_i(&mut gd, "min_wt", pg.min_wt);
+            gd.insert("pro_ids", &pg.pids);
+            if !pg.p_min.is_empty() { gd.insert("p_min", pg.p_min.clone()); }
+            let at = if let Some(pos) = groups.iter().position(|x| !pg.id.is_empty() && gstr(x, "id") == pg.id) {
+                groups[pos] = gd;
+                pos
+            } else {
+                if groups.len() >= MAX_RANGE_GROUPS {
+                    err_resp = Some((422, format!("Up to {MAX_RANGE_GROUPS} groups")));
+                    return Ok(None);
+                }
+                groups.push(gd);
+                groups.len() - 1
+            };
+            let (left, kept) = rg_nest_products(&mut groups, at);
+            let saved_g = &groups[at];
+            let range_lbl = if gi64(saved_g, "max_t") > 0 {
+                format!("{:.2}–{:.2}%", gi64(saved_g, "min_t") as f64 / 100.0, gi64(saved_g, "max_t") as f64 / 100.0)
+            } else {
+                "all touches".into()
+            };
+            let cnt = saved_g.get_array("pro_ids").map(|a| a.len()).unwrap_or(0);
+            let plur = if cnt == 1 { "" } else { "s" };
+            msg = format!("{} saved: {range_lbl}, {cnt} product{plur}", rg_path(&groups, saved_g));
+            for (path, n) in left {
+                let p2 = if n == 1 { "" } else { "s" };
+                msg.push_str(&format!("; {n} product{p2} moved out of {path}"));
+            }
+            if kept > 0 {
+                let ks = if kept == 1 { "s" } else { "" };
+                msg.push_str(&format!("; {kept} already in a group inside it stay{ks} there"));
+            }
+        } else {
             let Some(pos) = groups.iter().position(|x| gstr(x, "id") == drop_id) else {
-                err_msg = Some("This group was already deleted; reload the page".into());
+                err_resp = Some((422, "This group was already deleted; reload the page".into()));
                 return Ok(None);
             };
             let parent = gstr(&groups[pos], "par");
             groups.remove(pos);
+            let mut moved = 0usize;
             for g in &mut groups {
-                if gstr(g, "par") == drop_id { set_s(g, "par", &parent); }
+                if gstr(g, "par") == drop_id {
+                    set_s(g, "par", &parent);
+                    moved += 1;
+                }
             }
-            msg = "Group deleted; its products and stock stay".into();
-        } else {
-            err_msg = Some("Say which range group to save or delete".into());
-            return Ok(None);
+            if moved > 0 {
+                let s = if moved == 1 { "" } else { "s" };
+                msg.push_str(&format!("; the {moved} group{s} inside it moved up a level"));
+            }
         }
         if groups.is_empty() { d.remove("r_grp"); } else { d.insert("r_grp", groups.into_iter().map(Bson::Document).collect::<Vec<_>>()); }
         Ok(Some((d, ())))
     }).await;
-    if let Some(m) = err_msg { return fail_resp(422, &m); }
-    let Some((_, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("save_range_group") }) else {
+    if let Some((code, m)) = err_resp { return fail_resp(code, &m); }
+    let Some((before, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("save_range_group") }) else {
         return fail_resp(404, "Company not found");
     };
     state.auth.hot_companies.remove(tid);
     state.redis.publish_changed(tid, "company", "", false);
+    spawn_audit(&state.db, actor, "updated range groups", "companies", tid, &gstr(&after, "name"), "PATCH", "/api/company", Some(&company_doc_to_json(&before)), Some(&company_doc_to_json(&after)));
     ok_val(StatusCode::OK, &msg, company_doc_to_json(&after))
 }
 
@@ -1442,26 +2207,42 @@ pub async fn list_categories(State(state): State<Arc<AppState>>, headers: Header
     let (actor, _, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
     let tid = &actor.tenant_id;
-    let list: Vec<String> = if let Ok(Some((co, _))) = state.db.get_doc(&state.db.main_ks, "companies", tid).await {
-        let saved: Vec<String> = co.get_array("cats").ok().map(|a| a.iter().filter_map(Bson::as_str).map(String::from).collect()).unwrap_or_default();
-        if gbool(&co, "cats_set") || !saved.is_empty() {
-            saved
-        } else {
-            let mut out = Vec::new();
-            if let Ok(rows) = state.db.find_docs_by_tid(&state.db.main_ks, "products", tid).await {
-                for (p, _) in rows {
-                    if !gbool(&p, "is_delete") {
-                        let c = gstr(&p, "cat").split_whitespace().collect::<Vec<_>>().join(" ");
-                        if !c.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&c)) {
-                            out.push(c);
-                        }
+    let Ok(co) = load_company(&state.db, &state.auth, tid).await else {
+        return ok_val(StatusCode::OK, "0 categories", Vec::<String>::new());
+    };
+    let saved: Vec<String> = state
+        .db
+        .get_doc(&state.db.main_ks, "companies", tid)
+        .await
+        .ok()
+        .flatten()
+        .map(|(doc, _)| {
+            let list: Vec<String> = doc.get_array("cats").ok().map(|a| a.iter().filter_map(Bson::as_str).map(String::from).collect()).unwrap_or_default();
+            (gbool(&doc, "cats_set"), list)
+        })
+        .filter(|(set, list)| *set || !list.is_empty())
+        .map(|(_, list)| list)
+        .unwrap_or_default();
+    let _ = co;
+    let list: Vec<String> = if !saved.is_empty() {
+        saved
+    } else if state.db.get_doc(&state.db.main_ks, "companies", tid).await.ok().flatten().is_some_and(|(d, _)| gbool(&d, "cats_set")) {
+        Vec::new()
+    } else {
+        let mut out = Vec::new();
+        if let Ok(rows) = state.db.query_idx_docs(&state.db.main_ks, "products", "tid_1_cat_live", encode_str_key(tid), None, None, false, false, None).await {
+            for (p, _) in rows {
+                if !gbool(&p, "is_delete") {
+                    let c = gstr(&p, "cat").split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !c.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&c)) {
+                        out.push(c);
                     }
                 }
             }
-            out.sort_by_key(|a| a.to_ascii_lowercase());
-            out
         }
-    } else { Vec::new() };
+        out.sort_by_key(|a| a.to_ascii_lowercase());
+        out
+    };
     ok_val(StatusCode::OK, &format!("{} categories", list.len()), list)
 }
 
@@ -1477,7 +2258,7 @@ pub async fn save_categories(State(state): State<Arc<AppState>>, headers: Header
         for raw in arr.iter().filter_map(Value::as_str) {
             let nm = raw.split_whitespace().collect::<Vec<_>>().join(" ");
             if nm.is_empty() || list.iter().any(|x: &String| x.eq_ignore_ascii_case(&nm)) { continue; }
-            if nm.len() > MAX_CATEGORY_NAME { return fail_resp(400, "A category name is at most 80 characters"); }
+            if nm.chars().count() > MAX_CATEGORY_NAME { return fail_resp(400, "A category name is at most 80 characters"); }
             list.push(nm);
         }
     }
@@ -1495,7 +2276,7 @@ pub async fn save_categories(State(state): State<Arc<AppState>>, headers: Header
     }
     let tid = &actor.tenant_id;
     let now = bson_now_ms();
-    let _ = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
+    let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
         let mut d = old.clone();
         d.insert("cats", list.clone());
         d.insert("cats_set", true);
@@ -1503,8 +2284,12 @@ pub async fn save_categories(State(state): State<Arc<AppState>>, headers: Header
         if colors_doc.is_empty() { d.remove("cat_clr"); } else { d.insert("cat_clr", colors_doc.clone()); }
         Ok(Some((d, ())))
     }).await;
+    let Some((before, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("save_categories") }) else {
+        return fail_resp(404, "Company not found");
+    };
     state.auth.hot_companies.remove(tid);
     state.redis.publish_changed(tid, "company", "", false);
+    spawn_audit(&state.db, &actor, "updated categories", "companies", tid, &gstr(&after, "name"), "PUT", "/api/categories", Some(&company_doc_to_json(&before)), Some(&company_doc_to_json(&after)));
     ok_val(StatusCode::OK, "Categories saved", list)
 }
 
@@ -1518,27 +2303,34 @@ pub async fn update_account(State(state): State<Arc<AppState>>, headers: HeaderM
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
     let uname = body.get("username").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
     if !valid_username(&uname) { return fail_resp(400, "Username must be 3–30 lowercase letters, digits, ., _ or -"); }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
-        return fail_resp(404, "Account not found");
-    };
-    if !gstr(&user_doc, "uname").is_empty() { return fail_resp(409, "A username cannot change once it is set"); }
     match taken_check(&state, &uname, "", "").await {
         Ok(m) if !m.is_empty() => return fail_resp(409, &m),
         Err(e) => return e.into_response("update_account"),
         _ => {}
     }
+    let mut set_err: Option<&'static str> = None;
     let res = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
+        if !gstr(old, "uname").is_empty() {
+            set_err = Some("A username cannot change once it is set");
+            return Ok(None);
+        }
         let mut n = old.clone(); n.insert("uname", &uname); Ok(Some((n, ())))
     }).await;
-    let Some((_, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::from(e).into_response("update_account") }) else {
+    if let Some(m) = set_err { return fail_resp(409, m); }
+    let Some((before, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::from(e).into_response("update_account") }) else {
         return fail_resp(404, "Account not found");
     };
     if actor.role == "owner" {
-        let _ = state.db.update_doc_with(&state.db.main_ks, "companies", &gstr(&after, "tid"), |old| {
+        let tid = gstr(&after, "tid");
+        if let Err(e) = state.db.update_doc_with(&state.db.main_ks, "companies", &tid, |old| {
             let mut n = old.clone(); n.insert("uname", &uname); Ok(Some((n, ())))
-        }).await;
+        }).await {
+            return AppErr::from(e).into_response("update_account_co");
+        }
+        state.auth.hot_companies.remove(&tid);
     }
-    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
+    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id).await;
+    spawn_audit(&state.db, &actor, "updated username", "users", &actor.user_id, &uname, "PATCH", "/api/account", Some(&user_doc_to_json(&before)), Some(&user_doc_to_json(&after)));
     ok_val(StatusCode::OK, "Username saved", user_doc_to_json(&after))
 }
 
@@ -1558,18 +2350,29 @@ pub async fn sign_in_safety(State(state): State<Arc<AppState>>, headers: HeaderM
             wrong += String::from_utf8_lossy(&raw).trim().parse::<i64>().unwrap_or(0);
         }
         let lh = login_hash(login);
-        let rows = state.db.query_idx_docs(&state.db.main_ks, "signins", "lk_1_at_-1", encode_str_key(&lh), None, None, false, false, Some(25)).await.unwrap_or_default();
+        let rows = state.db.query_idx_docs(&state.db.main_ks, "signins", "lk_1_at_-1", encode_str_key(&lh), None, None, false, false, Some(50)).await.unwrap_or_default();
         for (d, _) in rows { events.push(d); }
     }
     events.sort_by_key(|d| std::cmp::Reverse(gdt_ms(d, "at")));
-    events.truncate(25);
-    let out: Vec<Value> = events.iter().map(|d| json!({
-        "at": bson_dt_rfc(d, "at").unwrap_or_default(),
-        "action": gstr(d, "act"), "score": gi64(d, "score"),
-        "decision": gstr(d, "dec"), "ip": gstr(d, "ip"),
-        "device": gstr(d, "dev"), "reasons": d.get_array("why").ok().map(|a| a.iter().filter_map(Bson::as_str).collect::<Vec<_>>()).unwrap_or_default(),
-    })).collect();
-    ok_val(StatusCode::OK, &format!("{} sign-in decisions", out.len()), json!({ "events": out, "wrongNow": wrong, "medium": 35, "high": 70, "lockAt": 5 }))
+    events.truncate(50);
+    let out: Vec<Value> = events.iter().map(|d| {
+        let pick = |a: &str, b: &str| {
+            let s = gstr(d, a);
+            if s.is_empty() { gstr(d, b) } else { s }
+        };
+        let reasons: Vec<String> = d.get_array("why")
+            .or_else(|_| d.get_array("reasons"))
+            .ok()
+            .map(|a| a.iter().filter_map(Bson::as_str).map(String::from).collect())
+            .unwrap_or_default();
+        json!({
+            "at": bson_dt_rfc(d, "at").unwrap_or_default(),
+            "action": pick("act", "action"), "score": gi64(d, "score"),
+            "decision": pick("dec", "decision"), "ip": gstr(d, "ip"),
+            "device": pick("dev", "device"), "reasons": reasons,
+        })
+    }).collect();
+    ok_val(StatusCode::OK, &format!("{} sign-in decisions", out.len()), json!({ "events": out, "wrongNow": wrong, "medium": 30, "high": 70, "lockAt": 5 }))
 }
 
 pub async fn account_password(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
@@ -1586,11 +2389,17 @@ pub async fn account_password(State(state): State<Arc<AppState>>, headers: Heade
     if !main_dev.is_empty() && sess.device != main_dev {
         return fail_resp(403, "Only your main device can change your password. Reset it by email if you lost that device.");
     }
-    if !valid_password(new_pw) || new_pw == current {
+    if !valid_password(new_pw) {
         return fail_resp(400, "Choose a new password of 8 to 72 characters");
+    }
+    if new_pw == current {
+        return fail_resp(422, "Choose a new password different from the current one");
     }
     if !password_is(&state, &user_doc, current).await {
         return fail_resp(422, "Your current password is not right");
+    }
+    if password_taken(&state, &user_doc, &gstr(&user_doc, "tid"), new_pw).await {
+        return fail_resp(409, "Another company on your account already uses this password. Each company needs its own.");
     }
     if code.trim().is_empty() {
         return match send_otp_code(&state, "password", &actor.email).await {
@@ -1599,14 +2408,19 @@ pub async fn account_password(State(state): State<Arc<AppState>>, headers: Heade
         };
     }
     if let Err(r) = check_otp_code(&state, "password", &actor.email, code).await { return r; }
-    let Ok(hash) = bcrypt::hash(new_pw, 12) else { return fail_resp(500, "Unable to secure password") };
-    let _ = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
+    let Some(hash) = bcrypt_hash_async(new_pw.to_string()).await else {
+        return fail_resp(500, "Unable to secure password");
+    };
+    if let Err(e) = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
         let mut n = old.clone(); n.insert("pwd_h", &hash); Ok(Some((n, ())))
-    }).await;
-    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
+    }).await {
+        return AppErr::Internal(e).into_response("account_password");
+    }
+    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id).await;
     end_sessions(&state, &actor.user_id, &sess_key).await;
     drop_pins(&state, &actor.user_id, &sess.device).await;
     state.redis.publish_changed(&actor.tenant_id, "devices", "", false);
+    spawn_audit(&state.db, &actor, "changed password", "users", &actor.user_id, &actor.name, "POST", "/api/account/password", None::<&Value>, None::<&Value>);
     ok_val(StatusCode::OK, "Password changed. Your other devices are signed out.", Value::Null)
 }
 
@@ -1630,22 +2444,47 @@ pub async fn account_delete(State(state): State<Arc<AppState>>, headers: HeaderM
     if let Err(r) = check_otp_code(&state, "delete", &actor.email, code).await { return r; }
     let del_at = Utc::now() + chrono::Duration::seconds(DELETE_LOCK_IN_SECS);
     let del_bson = BsonDateTime::from_millis(del_at.timestamp_millis());
-    let _ = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
+    let (before_u, after_u) = match state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
         let mut n = old.clone(); n.insert("del_at", del_bson); Ok(Some((n, ())))
-    }).await;
+    }).await {
+        Ok(Some((b, a, _))) => (b, a),
+        Ok(None) => return fail_resp(404, "Account not found"),
+        Err(e) => return AppErr::Internal(e).into_response("account_delete"),
+    };
     let fids = firm_ids(&user_doc);
     if actor.role == "owner" {
         for fid in &fids {
-            let _ = state.db.update_doc_with(&state.db.main_ks, "companies", fid, |old| {
+            if let Err(e) = state.db.update_doc_with(&state.db.main_ks, "companies", fid, |old| {
                 let mut n = old.clone(); n.insert("del_at", del_bson); Ok(Some((n, ())))
-            }).await;
+            }).await {
+                return AppErr::Internal(e).into_response("account_delete_firm");
+            }
             state.auth.hot_companies.remove(fid);
+            if let Ok(members) = state.db.find_docs_by_tid(&state.db.main_ks, "users", fid).await {
+                for (m, _) in members {
+                    let mid = gstr(&m, "_id");
+                    if mid != actor.user_id {
+                        end_sessions(&state, &mid, "").await;
+                        drop_pins(&state, &mid, "").await;
+                        forget_user_cache(&state.auth, &state.redis, &state.db, &mid).await;
+                    }
+                }
+            }
         }
     }
-    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
+    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id).await;
     end_sessions(&state, &actor.user_id, "").await;
     drop_pins(&state, &actor.user_id, "").await;
+    spawn_audit(&state.db, &actor, "requested account deletion", "users", &actor.user_id, &actor.name, "POST", "/api/account/delete", Some(&user_doc_to_json(&before_u)), Some(&user_doc_to_json(&after_u)));
     let when = day_label(del_at);
+    let st = state.clone();
+    let email = actor.email.clone();
+    let name = actor.name.clone();
+    let when_c = when.clone();
+    tokio::spawn(async move {
+        let body_txt = format!("Hello {name},\r\n\r\nYour AnnexOne account is locked and will be permanently deleted on {when_c}.\r\nTo cancel and keep your account, sign in before then and tick Keep my account.\r\n");
+        let _ = send_mail(&st.cfg, &email, &format!("Your AnnexOne account will be deleted on {when_c}"), &body_txt).await;
+    });
     ok_val(StatusCode::OK, &format!("Your account is locked and will be deleted on {when}. To keep it, sign in before then and tick Keep my account."), json!({ "deleteAt": del_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true) }))
 }
 
@@ -1703,7 +2542,7 @@ pub async fn switch_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
         let (valid, msg) = if id == main_tid {
             (password_is(&state, &user_doc, pw).await, "That is not your account's password".to_string())
         } else if !fpw.is_empty() {
-            (pw.len() <= 72 && bcrypt::verify(pw, &fpw).unwrap_or(false), format!("That is not the password of {co_name}"))
+            (bcrypt_verify_async(pw.to_string(), fpw).await, format!("That is not the password of {co_name}"))
         } else {
             let ok = password_is(&state, &user_doc, pw).await;
             proved = ok;
@@ -1729,7 +2568,7 @@ pub async fn switch_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
     let _ = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
         let mut n = old.clone(); n.insert("last_tid", &id); Ok(Some((n, ())))
     }).await;
-    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
+    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id).await;
     let firms = firm_list_json(&state, &user_doc, &sess).await;
     let access = access_for(&state.db, &state.redis, &state.auth, &id).await.ok();
     (
@@ -1784,18 +2623,23 @@ pub async fn firm_password(State(state): State<Arc<AppState>>, headers: HeaderMa
         return fail_resp(404, "Company not found");
     };
     let old_h = gstr(&co, "fpw_h");
-    if !old_h.is_empty() && bcrypt::verify(new_pw, &old_h).unwrap_or(false) {
+    if !old_h.is_empty() && bcrypt_verify_async(new_pw.to_string(), old_h).await {
         return fail_resp(409, &format!("Choose a new password different from the current password of {}", gstr(&co, "name")));
     }
     if password_taken(&state, &user_doc, &id, new_pw).await {
         return fail_resp(409, "Your account or another of its companies has this password. Each company needs its own.");
     }
-    let Ok(hash) = bcrypt::hash(new_pw, bcrypt::DEFAULT_COST) else { return fail_resp(500, "Could not set the password") };
-    let _ = state.db.update_doc_with(&state.db.main_ks, "companies", &id, |old| {
+    let Some(hash) = bcrypt_hash_async(new_pw.to_string()).await else {
+        return fail_resp(500, "Could not set the password");
+    };
+    let res = state.db.update_doc_with(&state.db.main_ks, "companies", &id, |old| {
         let mut n = old.clone(); n.insert("fpw_h", &hash); Ok(Some((n, ())))
     }).await;
+    if let Err(e) = res { return AppErr::Internal(e).into_response("firm_password"); }
     end_sessions_in_firm(&state, &actor.user_id, &id, &sess_key).await;
-    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
+    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id).await;
+    state.auth.hot_companies.remove(&id);
+    spawn_audit(&state.db, &actor, "changed company password", "companies", &id, &gstr(&co, "name"), "POST", &format!("/api/firms/{id}/password"), None::<&Value>, None::<&Value>);
     let firms = firm_list_json(&state, &user_doc, &sess).await;
     ok_val(StatusCode::OK, &format!("{} opens with its own password now", gstr(&co, "name")), json!({ "firms": firms }))
 }
@@ -1840,6 +2684,9 @@ pub async fn firm_privacy_post(State(state): State<Arc<AppState>>, headers: Head
         let pds: Vec<Document> = co.get_array("priv_dev").ok().map(|a| a.iter().filter_map(Bson::as_document).cloned().collect()).unwrap_or_default();
         let mut out = Vec::new();
         if let Some(sel) = body.get("selected").and_then(Value::as_array) {
+            if sel.len() > MAX_PRIV_DEVICES {
+                return fail_resp(400, &format!("Pick at most {MAX_PRIV_DEVICES} devices"));
+            }
             for r in sel.iter().filter_map(Value::as_str) {
                 let Some(pd) = pds.iter().find(|x| dev_ref(&gstr(x, "id")) == r) else {
                     return fail_resp(404, &format!("A device you picked has not signed in to {} lately", gstr(&co, "name")));
@@ -1867,7 +2714,7 @@ pub async fn firm_privacy_post(State(state): State<Arc<AppState>>, headers: Head
         }
         Ok(Some((n, ())))
     }).await;
-    let Some((_, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("firm_privacy") }) else {
+    let Some((before, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("firm_privacy") }) else {
         return fail_resp(404, "Company not found");
     };
     if priv_on {
@@ -1877,8 +2724,9 @@ pub async fn firm_privacy_post(State(state): State<Arc<AppState>>, headers: Head
         if sess.tenant_id == id && keep.is_empty() { state.redis.del(&sess_key).await; }
     }
     state.auth.hot_companies.remove(&id);
-    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
+    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id).await;
     state.redis.publish_changed(&id, "devices", "", false);
+    spawn_audit(&state.db, &actor, "updated privacy", "companies", &id, &gstr(&after, "name"), "POST", &format!("/api/firms/{id}/privacy"), Some(&privacy_of_json(&before, main, &sess.device)), Some(&privacy_of_json(&after, main, &sess.device)));
     let firms = firm_list_json(&state, &user_doc, &sess).await;
     let words = if priv_on { format!("{} is private: it opens only with its password", gstr(&after, "name")) } else { format!("{} is open to the company switch and M-Pins", gstr(&after, "name")) };
     ok_val(StatusCode::OK, &words, json!({ "privacy": privacy_of_json(&after, main, &sess.device), "firms": firms }))
@@ -1897,17 +2745,28 @@ pub async fn firm_unblock_device(State(state): State<Arc<AppState>>, headers: He
     let r_ref = body.get("ref").and_then(Value::as_str).unwrap_or("").trim();
     if r_ref.is_empty() { return fail_resp(400, "Send your account password and device reference"); }
     if !password_is(&state, &user_doc, account).await { return fail_resp(422, "Your password is not right"); }
+    let mut found = false;
     let res = state.db.update_doc_with(&state.db.main_ks, "companies", &id, |old| {
         let mut n = old.clone();
+        let orig = n.get_array("block_dev").ok().map(|a| a.len()).unwrap_or(0);
         let nb: Vec<Bson> = n.get_array("block_dev").ok().map(|a| a.iter().filter(|x| x.as_str().is_none_or(|s| dev_ref(s) != r_ref)).cloned().collect()).unwrap_or_default();
+        if nb.len() == orig {
+            found = false;
+            return Ok(None);
+        }
+        found = true;
         n.insert("block_dev", nb);
         Ok(Some((n, ())))
     }).await;
-    let Some((_, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("firm_unblock") }) else {
-        return fail_resp(404, "Company not found");
+    let after = match res {
+        Ok(Some((_, a, _))) => a,
+        Ok(None) if !found => return fail_resp(404, "This device is not blocked"),
+        Ok(None) => return fail_resp(404, "Company not found"),
+        Err(e) => return AppErr::Internal(e).into_response("firm_unblock"),
     };
     state.auth.hot_companies.remove(&id);
     state.redis.publish_changed(&id, "devices", "", false);
+    spawn_audit(&state.db, &actor, "unblocked device", "companies", &id, r_ref, "POST", &format!("/api/firms/{id}/unblock"), None::<&Value>, None::<&Value>);
     ok_val(StatusCode::OK, "Device unblocked", json!({ "privacy": privacy_of_json(&after, id == main_tid, &sess.device) }))
 }
 
@@ -1920,10 +2779,14 @@ pub async fn list_privacy_requests(State(state): State<Arc<AppState>>, headers: 
     let mut out = Vec::new();
     for cid in firm_ids(&user_doc) {
         let set_k = format!("priv:reqs:{cid}");
-        for id in state.redis.smembers_str(&set_k).await {
-            let rk = format!("priv:req:{id}");
-            let Some(raw) = state.redis.get_bytes(&rk).await.ok().flatten() else {
-                state.redis.srem_str(&set_k, &id).await;
+        let ids = state.redis.smembers_str(&set_k).await;
+        if ids.is_empty() { continue; }
+        let keys: Vec<String> = ids.iter().map(|id| format!("priv:req:{id}")).collect();
+        let vals = state.redis.mget_bytes(&keys).await;
+        let mut stale = Vec::new();
+        for (id, raw_opt) in ids.into_iter().zip(vals.into_iter()) {
+            let Some(raw) = raw_opt else {
+                stale.push(id);
                 continue;
             };
             if let Ok(mut v) = serde_json::from_slice::<Value>(&raw) {
@@ -1933,7 +2796,13 @@ pub async fn list_privacy_requests(State(state): State<Arc<AppState>>, headers: 
                 }
             }
         }
+        state.redis.srem_many(&set_k, &stale).await;
     }
+    out.sort_by(|a, b| {
+        let at_a = a.get("at").and_then(Value::as_str).unwrap_or("");
+        let at_b = b.get("at").and_then(Value::as_str).unwrap_or("");
+        at_b.cmp(at_a)
+    });
     ok_val(StatusCode::OK, &format!("{} login requests", out.len()), out)
 }
 
@@ -1958,7 +2827,7 @@ pub async fn decide_privacy_request(State(state): State<Arc<AppState>>, headers:
     if !firm_ids(&user_doc).contains(&cid) { return fail_resp(403, "Not allowed for this company"); }
     if req.get("status").and_then(Value::as_str) != Some("pending") { return ok_val(StatusCode::OK, "Already handled", Value::Null); }
     let now = bson_now_ms();
-    let _ = state.db.update_doc_with(&state.db.main_ks, "companies", &cid, |old| {
+    match state.db.update_doc_with(&state.db.main_ks, "companies", &cid, |old| {
         let mut n = old.clone();
         let mut pds: Vec<Document> = n.get_array("priv_dev").ok().map(|a| a.iter().filter_map(Bson::as_document).filter(|d| gstr(d, "id") != dev_id).cloned().collect()).unwrap_or_default();
         pds.insert(0, doc! { "id": &dev_id, "name": &dev_nm, "at": now });
@@ -1970,13 +2839,20 @@ pub async fn decide_privacy_request(State(state): State<Arc<AppState>>, headers:
         n.insert("allow_dev", allow);
         n.insert("block_dev", block);
         Ok(Some((n, ())))
-    }).await;
-    req.as_object_mut().unwrap().insert("status".into(), json!(if dec == "accept" { "accepted" } else { "blocked" }));
+    }).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return fail_resp(404, "Company not found"),
+        Err(e) => return AppErr::Internal(e).into_response("decide_privacy_request"),
+    }
+    if let Some(o) = req.as_object_mut() {
+        o.insert("status".into(), json!(if dec == "accept" { "accepted" } else { "blocked" }));
+    }
     if let Ok(b) = serde_json::to_vec(&req) { let _ = state.redis.set_bytes_ex(&rk, &b, 300).await; }
     state.redis.srem_str(&format!("priv:reqs:{cid}"), &id).await;
     state.auth.hot_companies.remove(&cid);
     state.redis.publish_changed(&cid, "devices", "", false);
     state.redis.publish_changed(&cid, "priv-requests", "", false);
+    spawn_audit(&state.db, &actor, &format!("{dec}ed device"), "companies", &cid, &dev_nm, "POST", &format!("/api/privacy/requests/{id}"), None::<&Value>, None::<&Value>);
     ok_val(StatusCode::OK, &format!("{dev_nm} {}ed", dec), Value::Null)
 }
 
@@ -1993,29 +2869,30 @@ pub async fn create_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
     if !(sess.home || sess.tenant_id == main_tid) {
         return fail_resp(403, "Switch to the company you registered (its M-Pin or your account's password) to register another company");
     }
+    let cd = match clean_company_details_input(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let uname = body.get("username").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+    let pw = body.get("password").and_then(Value::as_str).unwrap_or("");
+    let code = body.get("code").and_then(Value::as_str).unwrap_or("");
+    if !valid_username(&uname) { return fail_resp(400, "Username must be 3–30 lowercase letters, digits, ., _ or -"); }
+    if !valid_password(pw) { return fail_resp(400, "Give the company a password of 8 to 72 characters"); }
+    let setup = match crate::auth_api::build_company_setup(&body, &cd.gstin) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
     let fids = firm_ids(&user_doc);
     if fids.len() >= MAX_FIRMS { return fail_resp(409, &format!("An account can run up to {MAX_FIRMS} companies")); }
     if let Err(r) = room_for_firm(&state, &actor.tenant_id, fids.len()).await { return r; }
-    let name = title_words(body.get("name").and_then(Value::as_str).unwrap_or(""));
-    let uname = body.get("username").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
-    let email = body.get("email").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
-    let gstin = body.get("gstin").and_then(Value::as_str).unwrap_or("").trim().to_ascii_uppercase();
-    let pw = body.get("password").and_then(Value::as_str).unwrap_or("");
-    let code = body.get("code").and_then(Value::as_str).unwrap_or("");
-    if name.chars().count() < 2 || !valid_username(&uname) || !valid_password(pw) {
-        return fail_resp(400, "Enter a company name, valid username, and password of 8 to 72 characters");
-    }
-    if !email.is_empty() {
-        if !valid_email(&email) { return fail_resp(400, "Enter a valid business email address"); }
-        if let Err(r) = email_free(&state, &email, &user_doc).await { return r; }
-    }
-    if password_taken(&state, &user_doc, "", pw).await {
-        return fail_resp(409, "Your account or another of its companies has this password. Each company needs its own.");
-    }
-    match taken_check(&state, &uname, "", &gstin).await {
+    match taken_check(&state, &uname, "", &cd.gstin).await {
         Ok(m) if !m.is_empty() => return fail_resp(409, &m),
         Err(e) => return e.into_response("create_firm"),
         _ => {}
+    }
+    if let Err(r) = email_free(&state, &cd.email, &user_doc).await { return r; }
+    if password_taken(&state, &user_doc, "", pw).await {
+        return fail_resp(409, "Your account or another of its companies has this password. Each company needs its own.");
     }
     if code.trim().is_empty() {
         return match send_otp_code(&state, "firm-new", &actor.email).await {
@@ -2024,31 +2901,67 @@ pub async fn create_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
         };
     }
     if let Err(r) = check_otp_code(&state, "firm-new", &actor.email, code).await { return r; }
-    let Ok(hash) = bcrypt::hash(pw, bcrypt::DEFAULT_COST) else { return fail_resp(500, "Could not set the password") };
+    let Some(hash) = bcrypt_hash_async(pw.to_string()).await else {
+        return fail_resp(500, "Could not set the password");
+    };
     let cid = new_uuid();
-    let slug_base: String = name.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>().trim_matches('-').chars().take(40).collect();
+    let slug_base: String = cd.name.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>().trim_matches('-').chars().take(40).collect();
     let slug = format!("{}-{}", if slug_base.len() < 3 { "firm" } else { &slug_base }, &cid[..6]);
     let now = bson_now_ms();
+    let cats: Vec<Bson> = setup.categories.iter().map(|s| Bson::String((*s).to_string())).collect();
     let mut co = doc! {
-        "_id": &cid, "slug": &slug, "name": &name, "uname": &uname, "cur": "INR",
-        "email": &email, "own": &actor.user_id, "fpw_h": &hash, "c_at": now,
+        "_id": &cid, "slug": &slug, "name": &cd.name, "uname": &uname, "cur": "INR",
+        "b_type": &cd.b_type, "works_in": &setup.works_in, "ind": setup.ind_key,
+        "email": &cd.email, "phone": &cd.phone, "addr": &cd.addr, "city": &cd.city, "state": &cd.state, "pin": &cd.pin,
+        "own": &actor.user_id, "fpw_h": &hash, "set": setup.set_doc, "cats": cats, "cats_set": true, "c_at": now,
     };
-    for (jk, bk) in [("businessType", "b_type"), ("phone", "phone"), ("address", "addr"), ("city", "city"), ("state", "state"), ("pincode", "pin"), ("gstin", "gstin"), ("pan", "pan"), ("worksIn", "works_in"), ("industry", "ind")] {
-        set_s(&mut co, bk, body.get(jk).and_then(Value::as_str).unwrap_or("").trim());
-    }
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "companies", &cid, &co).await {
-        return AppErr::from(e).into_response("create_firm");
-    }
-    let _ = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
+    set_s(&mut co, "gstin", &cd.gstin);
+    set_s(&mut co, "pan", &cd.pan);
+    set_s(&mut co, "upi", &cd.upi);
+    if let Some(ref bk) = cd.bank { co.insert("bank", bk.clone()); }
+
+    let mut limit_hit = false;
+    match state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
         let mut n = old.clone();
         let mut fs: Vec<Bson> = n.get_array("firms").cloned().unwrap_or_default();
-        if fs.len() >= MAX_FIRMS - 1 { return Ok(None); }
+        if fs.len() >= MAX_FIRMS - 1 {
+            limit_hit = true;
+            return Ok(None);
+        }
         fs.push(Bson::String(cid.clone()));
         n.insert("firms", fs);
         Ok(Some((n, ())))
-    }).await;
-    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
-    ok_val(StatusCode::CREATED, &format!("{name} registered. Switch to it with its own password."), company_doc_to_json(&co))
+    }).await {
+        Ok(Some(_)) => {}
+        Ok(None) if limit_hit => return fail_resp(409, &format!("An account can run up to {MAX_FIRMS} companies")),
+        Ok(None) => return fail_resp(404, "Account not found"),
+        Err(e) => return AppErr::Internal(e).into_response("create_firm_user"),
+    }
+    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "companies", &cid, &co).await {
+        let _ = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
+            let mut n = old.clone();
+            let nf: Vec<Bson> = n.get_array("firms").ok().map(|a| a.iter().filter(|x| x.as_str() != Some(cid.as_str())).cloned().collect()).unwrap_or_default();
+            n.insert("firms", nf);
+            Ok(Some((n, ())))
+        }).await;
+        return AppErr::from(e).into_response("create_firm");
+    }
+    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id).await;
+    state.auth.hot_companies.remove(&cid);
+    ensure_self_employee(&state, &cid).await;
+    let mut logged = co.clone();
+    logged.remove("fpw_h");
+    spawn_audit(&state.db, &actor, "created firm", "companies", &cid, &format!("{} added to {}'s account, with its own password", cd.name, actor.name), "POST", "/api/firms", None::<&Value>, Some(&company_doc_to_json(&logged)));
+    let st = state.clone();
+    let uemail = actor.email.clone();
+    let co_name = cd.name.clone();
+    let uname_c = uname.clone();
+    tokio::spawn(async move {
+        let subj = format!("{co_name} is on your AnnexOne account");
+        let txt = format!("{co_name} (username {uname_c}) was registered on your AnnexOne account today. It opens with its username {uname_c} or your email and its own password.\r\n\r\nIf you did not do this, sign in and change your password at once.\r\n");
+        let _ = send_mail(&st.cfg, &uemail, &subj, &txt).await;
+    });
+    ok_val(StatusCode::CREATED, &format!("{} registered. Switch to it with its own password, add it to this device with an M-Pin under Settings → Devices, or sign in directly with {uname} or your email.", cd.name), company_doc_to_json(&co))
 }
 
 pub async fn delete_firm(State(state): State<Arc<AppState>>, headers: HeaderMap, AxPath(id): AxPath<String>, Json(body): Json<Value>) -> Response {
@@ -2079,19 +2992,45 @@ pub async fn delete_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
         return fail_resp(404, "Company not found");
     };
     let now = bson_now_ms();
-    let _ = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
+    if let Err(e) = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
         let mut n = old.clone();
         let nf: Vec<Bson> = n.get_array("firms").ok().map(|a| a.iter().filter(|x| x.as_str() != Some(id.as_str())).cloned().collect()).unwrap_or_default();
         n.insert("firms", nf);
         if gstr(&n, "last_tid") == id { n.remove("last_tid"); }
         Ok(Some((n, ())))
-    }).await;
-    let _ = state.db.update_doc_with(&state.db.main_ks, "companies", &id, |old| {
+    }).await {
+        return AppErr::Internal(e).into_response("delete_firm_user");
+    }
+    if let Err(e) = state.db.update_doc_with(&state.db.main_ks, "companies", &id, |old| {
         let mut n = old.clone(); n.insert("del_at", now); Ok(Some((n, ())))
-    }).await;
-    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
+    }).await {
+        return AppErr::Internal(e).into_response("delete_firm");
+    }
+    end_sessions_in_firm(&state, &actor.user_id, &id, "").await;
+    drop_pins_in_firm(&state, &id).await;
+    if let Ok(members) = state.db.find_docs_by_tid(&state.db.main_ks, "users", &id).await {
+        for (m, _) in members {
+            let mid = gstr(&m, "_id");
+            if mid != actor.user_id {
+                end_sessions(&state, &mid, "").await;
+                drop_pins(&state, &mid, "").await;
+                forget_user_cache(&state.auth, &state.redis, &state.db, &mid).await;
+            }
+        }
+    }
+    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id).await;
     state.auth.hot_companies.remove(&id);
-    ok_val(StatusCode::OK, &format!("{} is deleted with all its data", gstr(&co, "name")), Value::Null)
+    let co_name = gstr(&co, "name");
+    spawn_audit(&state.db, &actor, "deleted firm", "companies", &id, &co_name, "POST", &format!("/api/firms/{id}/delete"), Some(&company_doc_to_json(&co)), None::<&Value>);
+    let st = state.clone();
+    let uemail = actor.email.clone();
+    let co_nm = co_name.clone();
+    tokio::spawn(async move {
+        let subj = format!("{co_nm} was deleted from your AnnexOne account");
+        let txt = format!("{co_nm} and its data were removed from your AnnexOne account.\r\n");
+        let _ = send_mail(&st.cfg, &uemail, &subj, &txt).await;
+    });
+    ok_val(StatusCode::OK, &format!("{co_name} is deleted with all its data"), Value::Null)
 }
 
 // =========================================================================
@@ -2104,7 +3043,10 @@ pub async fn list_devices(State(state): State<Arc<AppState>>, headers: HeaderMap
     let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
-    let sessions = sessions_of(&state, &actor.user_id).await.unwrap_or_default();
+    let sessions = match sessions_of(&state, &actor.user_id).await {
+        Ok(s) => s,
+        Err(_) => return fail_resp(503, "Could not load signed-in devices; try again"),
+    };
     let companies = firm_companies(&state, &user_doc).await;
     let mut co_names = BTreeMap::new();
     for c in &companies { co_names.insert(gstr(c, "_id"), gstr(c, "name")); }
@@ -2181,13 +3123,23 @@ pub async fn remove_device(State(state): State<Arc<AppState>>, headers: HeaderMa
         return fail_resp(404, "Account not found");
     };
     let key = format!("annexprime:session:{id}");
-    let sessions = sessions_of(&state, &actor.user_id).await.unwrap_or_default();
+    let sessions = match sessions_of(&state, &actor.user_id).await {
+        Ok(s) => s,
+        Err(_) => return fail_resp(503, "Could not sign out device; try again"),
+    };
     let Some(target) = sessions.get(&key) else { return fail_resp(404, "This device is already signed out") };
     let main_dev = gstr(&user_doc, "main_dev");
     if key != mine && !main_dev.is_empty() && sess.device != main_dev {
         return fail_resp(403, "Only your main device can sign out your other devices");
     }
-    state.redis.del(&key).await;
+    if let Some(mut conn) = state.redis.conn() {
+        let r: Result<i64, _> = redis::cmd("DEL").arg(&key).query_async(&mut conn).await;
+        if r.is_err() {
+            return fail_resp(503, "Could not sign out device; try again");
+        }
+    } else if state.redis.enabled {
+        return fail_resp(503, "Could not sign out device; try again");
+    }
     state.auth.hot_sessions.remove(&key);
     state.redis.srem_str(&user_sessions_key(&actor.user_id), &key).await;
     if !target.device.is_empty() && target.device != sess.device {
@@ -2196,8 +3148,11 @@ pub async fn remove_device(State(state): State<Arc<AppState>>, headers: HeaderMa
             if gstr(&p, "uid") == actor.user_id { let _ = state.db.delete_doc(&state.db.main_ks, "mpins", &gstr(&p, "_id")).await; }
         }
     }
-    let mut resp = ok_val(StatusCode::OK, &format!("{} signed out", device_name(&target.agent)), Value::Null);
-    if key == mine { clear_session_cookie(&mut resp); }
+    let dev_nm = device_name(&target.agent);
+    for fid in firm_ids(&user_doc) { state.redis.publish_changed(&fid, "devices", "", false); }
+    spawn_audit(&state.db, &actor, "signed out device", "users", &actor.user_id, &dev_nm, "DELETE", &format!("/api/devices/{id}"), None::<&Value>, None::<&Value>);
+    let mut resp = ok_val(StatusCode::OK, &format!("{dev_nm} signed out"), Value::Null);
+    if key == mine { clear_session_cookie(&mut resp, secure_cookies(&state.cfg)); }
     resp
 }
 
@@ -2213,19 +3168,34 @@ pub async fn sign_out_all(State(state): State<Arc<AppState>>, headers: HeaderMap
         return fail_resp(403, "Only your main device can sign out your other devices");
     }
     let keep_this = body.and_then(|Json(v)| v.get("keepThis").and_then(Value::as_bool)).unwrap_or(false);
-    let sessions = sessions_of(&state, &actor.user_id).await.unwrap_or_default();
+    let sessions = match sessions_of(&state, &actor.user_id).await {
+        Ok(s) => s,
+        Err(_) => return fail_resp(503, "Could not sign out devices; try again"),
+    };
     let keep = if keep_this { mine.as_str() } else { "" };
     if keep_this { end_printers_for_user(&state, &actor.user_id).await; }
     end_sessions(&state, &actor.user_id, keep).await;
     drop_pins(&state, &actor.user_id, if keep_this { &sess.device } else { "" }).await;
     let others = if keep_this && sessions.contains_key(&mine) { sessions.len().saturating_sub(1) } else { sessions.len() };
     for fid in firm_ids(&user_doc) { state.redis.publish_changed(&fid, "devices", "", false); }
+    spawn_audit(&state.db, &actor, "signed out devices", "users", &actor.user_id, &format!("{others} device(s)"), "POST", "/api/devices/sign-out-all", None::<&Value>, Some(&json!({ "keepThis": keep_this, "count": others })));
+    let st = state.clone();
+    let email = actor.email.clone();
+    let name = actor.name.clone();
+    tokio::spawn(async move {
+        let txt = if keep_this {
+            format!("Hello {name},\r\n\r\nYou signed out of {others} other device(s) on your AnnexOne account.\r\n")
+        } else {
+            format!("Hello {name},\r\n\r\nYou signed out of every device on your AnnexOne account.\r\n")
+        };
+        let _ = send_mail(&st.cfg, &email, "Devices signed out on AnnexOne", &txt).await;
+    });
     let mut resp = if keep_this {
         ok_val(StatusCode::OK, &format!("Signed out of {others} other device(s)"), json!({ "signedOut": others, "keptThis": true }))
     } else {
         ok_val(StatusCode::OK, "Signed out of every device", json!({ "signedOut": others, "keptThis": false }))
     };
-    if !keep_this { clear_session_cookie(&mut resp); }
+    if !keep_this { clear_session_cookie(&mut resp, secure_cookies(&state.cfg)); }
     resp
 }
 
@@ -2242,11 +3212,15 @@ pub async fn set_main_device(State(state): State<Arc<AppState>>, headers: Header
     }
     if sess.device.is_empty() { return fail_resp(409, "Sign out and in again on this device first"); }
     if let Err(r) = check_otp_code(&state, "main", &actor.email, code).await { return r; }
-    let _ = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
+    if let Err(e) = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
         let mut n = old.clone(); n.insert("main_dev", &sess.device); Ok(Some((n, ())))
-    }).await;
-    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
-    ok_val(StatusCode::OK, &format!("{} is now your main device", device_name(&sess.agent)), Value::Null)
+    }).await {
+        return AppErr::Internal(e).into_response("set_main_device");
+    }
+    forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id).await;
+    let dev_nm = device_name(&sess.agent);
+    spawn_audit(&state.db, &actor, "set main device", "users", &actor.user_id, &dev_nm, "POST", "/api/devices/main", None::<&Value>, None::<&Value>);
+    ok_val(StatusCode::OK, &format!("{dev_nm} is now your main device"), Value::Null)
 }
 
 pub async fn set_pin(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
@@ -2270,6 +3244,9 @@ pub async fn set_pin(State(state): State<Arc<AppState>>, headers: HeaderMap, Jso
     if parse_device_key(key_b64).is_none() {
         return fail_resp(400, "This browser's device key is not valid. Reload the page and try again.");
     }
+    let fk = fail_key(&client_ip(&headers), &format!("pin:{}", actor.user_id));
+    let cur_fails = state.redis.get_bytes(&fk).await.ok().flatten().and_then(|b| String::from_utf8_lossy(&b).trim().parse::<i64>().ok()).unwrap_or(0);
+    if cur_fails >= 5 { return fail_resp(429, "Too many wrong passwords. Try again in 15 minutes."); }
     let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
@@ -2281,21 +3258,56 @@ pub async fn set_pin(State(state): State<Arc<AppState>>, headers: HeaderMap, Jso
         if *cid != sess.tenant_id { return fail_resp(409, &format!("Switch to {} first: a company is added to this device from inside it", gstr(c, "name"))); }
         if !picked.iter().any(|x: &Document| gstr(x, "_id") == *cid) { picked.push(c.clone()); }
     }
-    if !password_is(&state, &user_doc, pw).await { return fail_resp(422, "Your account's password is not right"); }
+    if !password_is(&state, &user_doc, pw).await {
+        let _ = state.redis.incr_rate_limit(&fk, 15 * 60).await;
+        return fail_resp(422, "Your account's password is not right");
+    }
+    state.redis.del(&fk).await;
     if !pin_proof(&state, &sess.device, key_b64, "save", &comps.join(","), nonce, sig).await {
+        strike(&state, &headers, 25, "invalid device key proof saving M-Pin").await;
         return fail_resp(403, "This browser could not prove it holds its device key. Reload the page and try again.");
     }
     let Ok((secret, kid)) = load_pin_secret(&state) else { return fail_resp(500, "Unable to secure the M-Pin") };
-    let existing = device_pins_map(&state, &actor.user_id, &sess.device).await;
+    // Prune stale expired/rotated pins or pins bound to another user or browser key on this device.
+    let dev_rows = state.db.query_idx_docs(&state.db.main_ks, "mpins", "dev_1", encode_str_key(&sess.device), None, None, false, false, None).await.unwrap_or_default();
+    let mut existing_live = Vec::new();
+    for (p, _) in dev_rows {
+        if gstr(&p, "uid") != actor.user_id || gstr(&p, "key") != key_b64 || !pin_live(&p, &kid) {
+            let _ = state.db.delete_doc(&state.db.main_ks, "mpins", &gstr(&p, "_id")).await;
+            continue;
+        }
+        existing_live.push(p);
+    }
     for p_co in &picked {
         let cid = gstr(p_co, "_id");
-        for (ocid, op) in &existing {
-            if *ocid == cid { continue; }
-            let salt = op.get_binary_generic("salt").map(|b| b.as_slice()).unwrap_or(&[]);
-            let hash = op.get_binary_generic("hash").map(|b| b.as_slice()).unwrap_or(&[]);
-            if const_eq(&pin_hash(&secret, &sess.device, ocid, pin, salt), hash) {
-                return fail_resp(409, "Another company on this device already uses this M-Pin. Each company needs its own.");
+        let co_nm = gstr(p_co, "name");
+        let mut same_firm = false;
+        let futs: Vec<_> = existing_live.iter()
+            .map(|op| {
+                let is_this = gstr(op, "tid") == cid;
+                let sec = secret.clone();
+                let dev = sess.device.clone();
+                let ocid = gstr(op, "tid");
+                let pin_s = pin.to_string();
+                let salt = op.get_binary_generic("salt").map(|b| b.to_vec()).unwrap_or_default();
+                let hash = op.get_binary_generic("hash").map(|b| b.to_vec()).unwrap_or_default();
+                async move {
+                    let h = pin_hash_async(sec, dev, ocid, pin_s, salt).await;
+                    (is_this, const_eq(&h, &hash))
+                }
+            })
+            .collect();
+        for (is_this, matched) in futures::future::join_all(futs).await {
+            if matched {
+                if is_this {
+                    same_firm = true;
+                } else {
+                    return fail_resp(409, "Another company on this device already uses this M-Pin. Each company needs its own.");
+                }
             }
+        }
+        if same_firm {
+            return fail_resp(400, &format!("Choose a new M-Pin: that is the M-Pin {co_nm} has now on this device"));
         }
     }
     let now = bson_now_ms();
@@ -2306,7 +3318,7 @@ pub async fn set_pin(State(state): State<Arc<AppState>>, headers: HeaderMap, Jso
         let pk = format!("{}:{cid}", sess.device);
         let mut salt = [0u8; 16];
         OsRng.fill_bytes(&mut salt);
-        let h = pin_hash(&secret, &sess.device, &cid, pin, &salt);
+        let h = pin_hash_async(secret.clone(), sess.device.clone(), cid.clone(), pin.to_string(), salt.to_vec()).await;
         let pdoc = doc! {
             "_id": &pk, "dev": &sess.device, "ref": new_uuid(), "uid": &actor.user_id, "tid": &cid,
             "key": key_b64, "hash": bson::Binary { subtype: bson::spec::BinarySubtype::Generic, bytes: h },
@@ -2320,14 +3332,23 @@ pub async fn set_pin(State(state): State<Arc<AppState>>, headers: HeaderMap, Jso
         names.push(gstr(p_co, "name"));
     }
     state.redis.publish_changed(&actor.tenant_id, "devices", "", false);
-    ok_val(StatusCode::OK, &format!("M-Pin saved on this device for {}", names.join(", ")), Value::Null)
+    let dev_nm = device_name(&sess.agent);
+    let joined = names.join(", ");
+    spawn_audit(&state.db, &actor, "saved M-Pin", "users", &actor.user_id, &format!("{dev_nm}: {joined}"), "POST", "/api/devices/mpin", None::<&Value>, None::<&Value>);
+    let st = state.clone();
+    let email = actor.email.clone();
+    let joined_c = joined.clone();
+    tokio::spawn(async move {
+        let txt = format!("An M-Pin was saved on {dev_nm} for {joined_c}.\r\n\r\nIf this was not you, remove it under Settings → Devices right away.\r\n");
+        let _ = send_mail(&st.cfg, &email, "New M-Pin saved on AnnexOne", &txt).await;
+    });
+    ok_val(StatusCode::OK, &format!("M-Pin saved on this device for {joined}"), Value::Null)
 }
 
 pub async fn remove_pin(State(state): State<Arc<AppState>>, headers: HeaderMap, AxPath(p_ref): AxPath<String>) -> Response {
     let (actor, sess, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_csrf(&Method::DELETE, &headers, &actor) { return r; }
-    let mut c_lo = encode_str_key(&p_ref);
-    c_lo.extend_from_slice(&encode_str_key(&actor.user_id));
+    if let Err(r) = enforce_rate_limit_named(&actor, "pin-remove", 20, 60, &state.redis).await { return r; }
     let rows = state.db.query_idx_docs(&state.db.main_ks, "mpins", "ref_1_uid_1", encode_str_key(&p_ref), Some(encode_str_key(&actor.user_id)), successor(&encode_str_key(&actor.user_id)), false, false, Some(1)).await.unwrap_or_default();
     let Some((p, _)) = rows.into_iter().next() else { return fail_resp(404, "This M-Pin is already removed") };
     let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
@@ -2337,9 +3358,13 @@ pub async fn remove_pin(State(state): State<Arc<AppState>>, headers: HeaderMap, 
     if gstr(&p, "dev") != sess.device && !main_dev.is_empty() && sess.device != main_dev {
         return fail_resp(403, "Only your main device can remove the M-Pin of another device");
     }
-    let _ = state.db.delete_doc(&state.db.main_ks, "mpins", &gstr(&p, "_id")).await;
+    if let Err(e) = state.db.delete_doc(&state.db.main_ks, "mpins", &gstr(&p, "_id")).await {
+        return AppErr::Internal(e).into_response("remove_pin");
+    }
+    let dev_nm = device_name(&gstr(&p, "agent"));
     state.redis.publish_changed(&actor.tenant_id, "devices", "", false);
-    ok_val(StatusCode::OK, &format!("Removed from {}", device_name(&gstr(&p, "agent"))), Value::Null)
+    spawn_audit(&state.db, &actor, "removed M-Pin", "users", &actor.user_id, &dev_nm, "DELETE", &format!("/api/devices/mpin/{p_ref}"), None::<&Value>, None::<&Value>);
+    ok_val(StatusCode::OK, &format!("Removed from {dev_nm}"), Value::Null)
 }
 
 // =========================================================================
@@ -2374,6 +3399,7 @@ pub async fn list_team(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
 pub async fn create_team_user(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let (actor, _, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_csrf(&Method::POST, &headers, &actor) { return r; }
+    if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
     if let Err(r) = enforce_plan(&actor, "team", &state.db, &state.redis, &state.auth).await { return r; }
     if let Err(r) = require_write(&actor, "team") { return r; }
     let name = title_words(body.get("name").and_then(Value::as_str).unwrap_or(""));
@@ -2381,7 +3407,7 @@ pub async fn create_team_user(State(state): State<Arc<AppState>>, headers: Heade
     let uname = body.get("username").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
     let pw = body.get("password").and_then(Value::as_str).unwrap_or("");
     let role = body.get("role").and_then(Value::as_str).unwrap_or("");
-    if !(2..=100).contains(&name.len()) || !valid_email(&email) || !valid_password(pw) || !matches!(role, "admin" | "manager" | "accountant" | "staff" | "viewer") {
+    if !(2..=100).contains(&name.chars().count()) || !valid_email(&email) || !valid_password(pw) || !matches!(role, "admin" | "manager" | "accountant" | "staff" | "viewer") {
         return fail_resp(400, "Provide name, email, username, role, and a 8–72 character initial password");
     }
     if !valid_username(&uname) { return fail_resp(400, "Username must be 3–30 lowercase letters, digits, ., _ or -"); }
@@ -2392,7 +3418,9 @@ pub async fn create_team_user(State(state): State<Arc<AppState>>, headers: Heade
         Err(e) => return e.into_response("create_user"),
         _ => {}
     }
-    let Ok(hash) = bcrypt::hash(pw, 12) else { return fail_resp(500, "Cannot secure password") };
+    let Some(hash) = bcrypt_hash_async(pw.to_string()).await else {
+        return fail_resp(500, "Cannot secure password");
+    };
     let id = new_uuid();
     let udoc = doc! {
         "_id": &id, "tid": &actor.tenant_id, "name": &name, "email": &email,
@@ -2401,6 +3429,7 @@ pub async fn create_team_user(State(state): State<Arc<AppState>>, headers: Heade
     if let Err(e) = state.db.insert_doc(&state.db.main_ks, "users", &id, &udoc).await {
         return AppErr::from(e).into_response("create_user");
     }
+    state.redis.publish_changed(&actor.tenant_id, "team", "", false);
     spawn_audit(&state.db, &actor, "created team member", "users", &id, &format!("{name} · {role}"), "POST", "/api/team", None::<&Value>, Some(&user_doc_to_json(&udoc)));
     ok_val(StatusCode::CREATED, &format!("{name} can now sign in as {role}"), user_doc_to_json(&udoc))
 }
@@ -2408,6 +3437,7 @@ pub async fn create_team_user(State(state): State<Arc<AppState>>, headers: Heade
 pub async fn update_team_user(State(state): State<Arc<AppState>>, headers: HeaderMap, AxPath(id): AxPath<String>, Json(body): Json<Value>) -> Response {
     let (actor, _, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_csrf(&Method::PATCH, &headers, &actor) { return r; }
+    if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
     if let Err(r) = enforce_plan(&actor, "", &state.db, &state.redis, &state.auth).await { return r; }
     if let Err(r) = require_write(&actor, "team") { return r; }
     let role = body.get("role").and_then(Value::as_str).unwrap_or("");
@@ -2420,16 +3450,16 @@ pub async fn update_team_user(State(state): State<Arc<AppState>>, headers: Heade
             if let Err(r) = room_for_member(&state, &actor.tenant_id).await { return r; }
         }
     }
-    let mut err_msg: Option<&'static str> = None;
+    let mut err_out: Option<(u16, &'static str)> = None;
     let res = state.db.update_doc_with(&state.db.main_ks, "users", &id, |old| {
-        if gstr(old, "tid") != actor.tenant_id { err_msg = Some("Record not found"); return Ok(None); }
+        if gstr(old, "tid") != actor.tenant_id { err_out = Some((404, "Record not found")); return Ok(None); }
         let old_role = gstr(old, "role");
         if old_role == "owner" || id == actor.user_id {
-            err_msg = Some("The owner and your own account cannot be changed here");
+            err_out = Some((422, "The owner and your own account cannot be changed here"));
             return Ok(None);
         }
         if actor.role == "admin" && (old_role == "admin" || role == "admin") {
-            err_msg = Some("Only the owner can manage administrators");
+            err_out = Some((422, "Only the owner can manage administrators"));
             return Ok(None);
         }
         let mut n = old.clone();
@@ -2437,12 +3467,17 @@ pub async fn update_team_user(State(state): State<Arc<AppState>>, headers: Heade
         n.insert("active", active);
         Ok(Some((n, ())))
     }).await;
-    if let Some(m) = err_msg { return fail_resp(422, m); }
+    if let Some((code, m)) = err_out { return fail_resp(code, m); }
     let Some((before, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("update_team_user") }) else {
         return fail_resp(404, "Record not found");
     };
-    forget_user_cache(&state.auth, &state.redis, &state.db, &id);
-    if !active { end_sessions(&state, &id, "").await; }
+    forget_user_cache(&state.auth, &state.redis, &state.db, &id).await;
+    if !active {
+        end_sessions(&state, &id, "").await;
+        drop_pins(&state, &id, "").await;
+        state.redis.publish_changed(&actor.tenant_id, "devices", "", false);
+    }
+    state.redis.publish_changed(&actor.tenant_id, "team", "", false);
     spawn_audit(&state.db, &actor, "updated team access", "users", &id, &format!("{} · {role}", gstr(&after, "name")), "PATCH", &format!("/api/team/{id}"), Some(&user_doc_to_json(&before)), Some(&user_doc_to_json(&after)));
     ok_val(StatusCode::OK, "Team access updated", Value::Null)
 }
@@ -2526,25 +3561,60 @@ pub async fn list_audit(State(state): State<Arc<AppState>>, headers: HeaderMap, 
     if let Some(ref f) = q.from { if !valid_day(f) { return fail_resp(400, "Audit dates must use YYYY-MM-DD"); } }
     if let Some(ref t) = q.to { if !valid_day(t) { return fail_resp(400, "Audit dates must use YYYY-MM-DD"); } }
     let tid = &actor.tenant_id;
-    let rows = match state.db.query_idx_docs(&state.db.main_ks, "audit", "tid_1_at_-1__id_-1", encode_str_key(tid), None, None, false, false, Some(2000)).await {
+    let from_ms = q.from.as_deref().and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()).and_then(|d| d.and_hms_opt(0, 0, 0)).map(|dt| (dt.and_utc() - chrono::Duration::seconds(19800)).timestamp_millis());
+    let to_ms = q.to.as_deref().and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()).map(|d| d + chrono::Duration::days(1)).and_then(|d| d.and_hms_opt(0, 0, 0)).map(|dt| (dt.and_utc() - chrono::Duration::seconds(19800)).timestamp_millis());
+
+    let rec_f = q.record_id.as_deref().filter(|s| !s.is_empty());
+    let ent_f = q.entity.as_deref().filter(|s| !s.is_empty());
+    let act_f = q.actor_id.as_deref().filter(|s| !s.is_empty());
+    let action_f = q.action.as_deref().filter(|s| !s.is_empty());
+
+    let (idx_name, c_lo, c_hi, raw_total_override) = if let Some(v) = rec_f {
+        let k = encode_str_key(v);
+        let h = successor(&k);
+        ("tid_1_rec_id_1_at_-1__id_-1", Some(k), h, None)
+    } else if let Some(v) = ent_f {
+        let k = encode_str_key(v);
+        let h = successor(&k);
+        ("tid_1_entity_1_at_-1__id_-1", Some(k), h, None)
+    } else if let Some(v) = act_f {
+        let k = encode_str_key(v);
+        let h = successor(&k);
+        ("tid_1_act_id_1_at_-1__id_-1", Some(k), h, None)
+    } else if let Some(v) = action_f {
+        let k = encode_str_key(v);
+        let h = successor(&k);
+        ("tid_1_action_1_at_-1__id_-1", Some(k), h, None)
+    } else if from_ms.is_some() || to_ms.is_some() {
+        let lo = to_ms.map(|t| crate::docdb::invert_bytes(&encode_datetime_key(BsonDateTime::from_millis(t))));
+        let hi = from_ms.and_then(|f| successor(&crate::docdb::invert_bytes(&encode_datetime_key(BsonDateTime::from_millis(f)))));
+        ("tid_1_at_-1__id_-1", lo, hi, None)
+    } else {
+        let cnt = state.db.count_idx(&state.db.main_ks, "audit", "tid_1_at_-1__id_-1", encode_str_key(tid), None, None).await.ok().map(|c| c as i64);
+        ("tid_1_at_-1__id_-1", None, None, cnt)
+    };
+
+    let skip = ((page - 1) * limit) as usize;
+    let fetch_lim = if raw_total_override.is_some() { Some((skip + limit as usize + 64) as i32) } else { None };
+    let rows = match state.db.query_idx_docs(&state.db.main_ks, "audit", idx_name, encode_str_key(tid), c_lo, c_hi, false, false, fetch_lim).await {
         Ok(r) => r,
         Err(e) => return AppErr::Internal(e).into_response("list_audit"),
     };
-    let from_ms = q.from.as_deref().and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()).and_then(|d| d.and_hms_opt(0, 0, 0)).map(|dt| (dt.and_utc() - chrono::Duration::seconds(19800)).timestamp_millis());
-    let to_ms = q.to.as_deref().and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()).map(|d| d + chrono::Duration::days(1)).and_then(|d| d.and_hms_opt(0, 0, 0)).map(|dt| (dt.and_utc() - chrono::Duration::seconds(19800)).timestamp_millis());
+    let mut master_skipped = 0i64;
     let filtered: Vec<Document> = rows.into_iter().map(|(d, _)| d).filter(|d| {
-        if is_master_audit(d) { return false; }
-        if q.actor_id.as_deref().is_some_and(|v| !v.is_empty() && gstr(d, "act_id") != v) { return false; }
-        if q.entity.as_deref().is_some_and(|v| !v.is_empty() && gstr(d, "entity") != v) { return false; }
-        if q.record_id.as_deref().is_some_and(|v| !v.is_empty() && gstr(d, "rec_id") != v) { return false; }
-        if q.action.as_deref().is_some_and(|v| !v.is_empty() && gstr(d, "action") != v) { return false; }
+        if is_master_audit(d) { master_skipped += 1; return false; }
+        if act_f.is_some_and(|v| gstr(d, "act_id") != v) { return false; }
+        if ent_f.is_some_and(|v| gstr(d, "entity") != v) { return false; }
+        if rec_f.is_some_and(|v| gstr(d, "rec_id") != v) { return false; }
+        if action_f.is_some_and(|v| gstr(d, "action") != v) { return false; }
         let at_ms = gdt_ms(d, "at");
         if from_ms.is_some_and(|f| at_ms < f) { return false; }
         if to_ms.is_some_and(|t| at_ms >= t) { return false; }
         true
     }).collect();
-    let total = filtered.len() as i64;
-    let skip = ((page - 1) * limit) as usize;
+    let total = raw_total_override
+        .map(|c| (c - master_skipped).max(filtered.len() as i64))
+        .unwrap_or(filtered.len() as i64);
     let slice = if skip >= filtered.len() { &[] } else { &filtered[skip..filtered.len().min(skip + limit as usize)] };
     let data: Vec<Value> = slice.iter().map(|d| audit_to_json(d, false)).collect();
     (StatusCode::OK, Json(json!({ "data": data, "total": total, "page": page, "limit": limit }))).into_response()
@@ -2565,16 +3635,19 @@ async fn password_taken(state: &AppState, user_doc: &Document, firm: &str, passw
     if firm != gstr(user_doc, "tid") && password_is(state, user_doc, password).await {
         return true;
     }
-    for fid in firm_ids(user_doc) {
-        if fid == firm { continue; }
-        if let Some((co, _)) = state.db.get_doc(&state.db.main_ks, "companies", &fid).await.ok().flatten() {
-            let h = gstr(&co, "fpw_h");
-            if !h.is_empty() && bcrypt::verify(password, &h).unwrap_or(false) {
-                return true;
-            }
-        }
-    }
-    false
+    let keys: Vec<Vec<u8>> = firm_ids(user_doc)
+        .into_iter()
+        .filter(|fid| fid != firm)
+        .map(|fid| encode_str_key(&fid))
+        .collect();
+    if keys.is_empty() { return false; }
+    let Ok(rows) = state.db.batch_get_docs(&state.db.main_ks, "companies", &keys).await else { return false };
+    let futs: Vec<_> = rows.into_iter().filter_map(|(_, raw, _)| {
+        let co = bson::from_slice::<Document>(&raw).ok()?;
+        let h = gstr(&co, "fpw_h");
+        if h.is_empty() { None } else { Some(bcrypt_verify_async(password.to_string(), h)) }
+    }).collect();
+    futures::future::join_all(futs).await.into_iter().any(|m| m)
 }
 
 async fn email_free(state: &AppState, email: &str, owner: &Document) -> Result<(), Response> {
@@ -2605,8 +3678,8 @@ async fn room_for_firm(state: &AppState, tid: &str, have: usize) -> Result<(), R
 async fn room_for_member(state: &AppState, tid: &str) -> Result<(), Response> {
     let x = access_for(&state.db, &state.redis, &state.auth, tid).await.map_err(|e| AppErr::Internal(e).into_response("room_for_member"))?;
     if x.full || x.max_users <= 0 { return Ok(()); }
-    let co = state.db.get_doc(&state.db.main_ks, "companies", tid).await.ok().flatten().map(|(d, _)| d);
-    let own_id = co.as_ref().map(|d| gstr(d, "own")).unwrap_or_default();
+    let co = load_company(&state.db, &state.auth, tid).await.ok();
+    let own_id = co.as_ref().map(|c| c.owner.clone()).unwrap_or_default();
     let owner_doc = if !own_id.is_empty() {
         state.db.get_doc(&state.db.main_ks, "users", &own_id).await.ok().flatten().map(|(d, _)| d)
     } else {
@@ -2614,11 +3687,19 @@ async fn room_for_member(state: &AppState, tid: &str) -> Result<(), Response> {
             .into_iter().find(|(d, _)| gstr(d, "role") == "owner").map(|(d, _)| d)
     };
     let Some(owner) = owner_doc else { return Ok(()); };
-    let mut active_members = 0i32;
-    for fid in firm_ids(&owner) {
-        let rows = state.db.find_docs_by_tid(&state.db.main_ks, "users", &fid).await.unwrap_or_default();
-        active_members += rows.iter().filter(|(d, _)| gstr(d, "role") != "owner" && gbool(d, "active")).count() as i32;
-    }
+    let fids = firm_ids(&owner);
+    let futs: Vec<_> = fids.iter().map(|fid| {
+        let db = &state.db;
+        async move {
+            let rows = db.query_idx_docs(&db.main_ks, "users", "tid_1_active_1", encode_str_key(fid), Some(vec![1]), Some(vec![2]), false, false, None).await;
+            let list = match rows {
+                Ok(r) if !r.is_empty() => r,
+                _ => db.find_docs_by_tid(&db.main_ks, "users", fid).await.unwrap_or_default(),
+            };
+            list.iter().filter(|(d, _)| gstr(d, "role") != "owner" && gbool(d, "active")).count() as i32
+        }
+    }).collect();
+    let active_members: i32 = futures::future::join_all(futs).await.into_iter().sum();
     if active_members >= x.max_users {
         let s = if x.max_users == 1 { "" } else { "s" };
         return Err(fail_resp(402, &format!("Your plan ({}) has room for {} team member{s} besides the owner. Ask AnnexOne to change your plan, or turn off someone who left.", x.plan, x.max_users)));
@@ -2627,7 +3708,7 @@ async fn room_for_member(state: &AppState, tid: &str) -> Result<(), Response> {
 }
 
 async fn metal_uses(state: &AppState, tid: &str, metal: &str) -> usize {
-    let mb = metal_to_bson(metal);
+    let mb = metal_to_bson(metal).to_string();
     let fine_field = |pfx: &str, m: &str| match m {
         "Gold" => format!("{pfx}fine"),
         "Silver" => format!("{pfx}sfine"),
@@ -2635,6 +3716,8 @@ async fn metal_uses(state: &AppState, tid: &str, metal: &str) -> usize {
     };
     let cl_k = fine_field("cl_", metal);
     let op_k = fine_field("op_", metal);
+    let cl_ax_k = format!("cl_ax.{metal}");
+    let op_ax_k = format!("op_ax.{metal}");
     let nz = |d: &Document, path: &str| -> bool {
         let mut cur = d;
         let parts: Vec<&str> = path.split('.').collect();
@@ -2649,23 +3732,38 @@ async fn metal_uses(state: &AppState, tid: &str, metal: &str) -> usize {
             _ => false,
         })
     };
-    let mut n = 0usize;
-    for col in ["customers", "products", "racks", "invoices", "retail", "estimates", "orders", "payments", "expenses", "commodities", "employees", "works", "wages"] {
-        let rows = state.db.find_docs_by_tid(&state.db.main_ks, col, tid).await.unwrap_or_default();
-        n += rows.iter().filter(|(d, _)| {
-            gstr(d, "c") == mb
-                || d.get_array("cs").is_ok_and(|a| a.iter().any(|x| x.as_str() == Some(mb)))
-                || nz(d, &cl_k)
-                || nz(d, &op_k)
-                || nz(d, &format!("cl_ax.{metal}"))
-                || nz(d, &format!("op_ax.{metal}"))
-        }).count();
-        if n > 0 { return n; }
-    }
-    for col in ["links", "web_orders"] {
-        let rows = state.db.find_docs_by_tid(&state.db.main_ks, col, tid).await.unwrap_or_default();
-        n += rows.iter().filter(|(d, _)| gstr(d, "c") == mb).count();
-        if n > 0 { return n; }
-    }
-    n
+    let record_cols = ["customers", "products", "racks", "invoices", "retail", "estimates", "orders", "payments", "expenses", "commodities", "employees", "works", "wages"];
+    let rec_futs: Vec<_> = record_cols.iter().map(|&col| {
+        let db = &state.db;
+        let mb_ref = &mb;
+        let cl_k_ref = &cl_k;
+        let op_k_ref = &op_k;
+        let cl_ax_ref = &cl_ax_k;
+        let op_ax_ref = &op_ax_k;
+        async move {
+            let rows = db.find_docs_by_tid(&db.main_ks, col, tid).await.unwrap_or_default();
+            rows.iter().filter(|(d, _)| {
+                gstr(d, "c") == *mb_ref
+                    || d.get_array("cs").is_ok_and(|a| a.iter().any(|x| x.as_str() == Some(mb_ref.as_str())))
+                    || nz(d, cl_k_ref)
+                    || nz(d, op_k_ref)
+                    || nz(d, cl_ax_ref)
+                    || nz(d, op_ax_ref)
+            }).count()
+        }
+    }).collect();
+    let link_cols = ["links", "web_orders"];
+    let link_futs: Vec<_> = link_cols.iter().map(|&col| {
+        let db = &state.db;
+        let mb_ref = &mb;
+        async move {
+            let rows = db.find_docs_by_tid(&db.main_ks, col, tid).await.unwrap_or_default();
+            rows.iter().filter(|(d, _)| gstr(d, "c") == *mb_ref).count()
+        }
+    }).collect();
+    let (r_counts, l_counts) = tokio::join!(
+        futures::future::join_all(rec_futs),
+        futures::future::join_all(link_futs),
+    );
+    r_counts.into_iter().sum::<usize>() + l_counts.into_iter().sum::<usize>()
 }

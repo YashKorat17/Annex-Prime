@@ -313,7 +313,7 @@ async fn batch_emp_names(state: &AppState, tid: &str, docs: &[Document]) -> FxHa
     out
 }
 
-async fn ensure_self_employee(state: &AppState, tid: &str) {
+pub(crate) async fn ensure_self_employee(state: &AppState, tid: &str) {
     if tid.is_empty() || SELF_EMP_SEEN.contains(tid) { return; }
     let c_lo = encode_str_key("self");
     let c_hi = successor(&c_lo);

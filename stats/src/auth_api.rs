@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::auth::{
-    access_for, authenticate_actor_ex, client_ip, device_of, enforce_csrf,
+    access_for, authenticate_actor_logout, client_ip, device_of, enforce_csrf,
     enforce_public_rate_limit, enforce_rate_limit_named, fail_resp, forget_user_cache,
     session_key, user_sessions_key, AuthedActor,
 };
@@ -67,8 +68,8 @@ const PROOF_TTL_SECS: u64 = 120;
 const KNOWN_TTL_SECS: u64 = 90 * 24 * 3600;
 
 const STRIKE_WINDOW_SECS: i64 = 3600;
-const DEVICE_STRIKES: i64 = 10;
-const CLIENT_STRIKES: i64 = 20;
+pub(crate) const DEVICE_STRIKES: i64 = 10;
+pub(crate) const CLIENT_STRIKES: i64 = 20;
 const DEVICE_BLOCK_SECS: i64 = 24 * 3600;
 const CLIENT_BLOCK_SECS: i64 = 3600;
 
@@ -84,7 +85,7 @@ const HOT_BLOCKS_CAP: usize = 65_536;
 const USERNAME_RULE: &str =
     "A username is 3–30 letters, numbers, dots, hyphens or underscores, starting with a letter or number";
 
-const BUSINESS_TYPES: &[&str] = &[
+pub(crate) const BUSINESS_TYPES: &[&str] = &[
     "Retailer",
     "Wholesaler",
     "Manufacturer",
@@ -306,15 +307,15 @@ static CHECK_OTP_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
 });
 
 static HOT_BLOCKS: LazyLock<DashMap<String, Instant>> = LazyLock::new(DashMap::new);
-static BLOCKS_LOADED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+static BLOCKS_LOADED: AtomicBool = AtomicBool::new(false);
+static BLOCKS_LOAD_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 // =========================================================================
 // Cookies, keys, validation & shared helpers
 // =========================================================================
 
-fn secure_cookies(cfg: &Config) -> bool {
-    cfg.origins.iter().any(|o| o.starts_with("https://"))
-        || std::env::var("APP_ENV").is_ok_and(|v| v == "production")
+pub fn secure_cookies(cfg: &Config) -> bool {
+    cfg.secure_cookies
 }
 
 pub fn session_cookie_header(token: &str, secure: bool, max_age_secs: i64) -> HeaderValue {
@@ -371,12 +372,12 @@ fn ensure_device(headers: &HeaderMap) -> (String, Option<String>) {
     (id, Some(raw))
 }
 
-fn root_unlock_key(cfg: &Config, sess_key: &str) -> String {
+pub fn root_unlock_key(cfg: &Config, sess_key: &str) -> String {
     let suffix = sess_key.strip_prefix("annexprime:session:").unwrap_or(sess_key);
     format!("annexprime:{}:root-ok:{suffix}", cfg.database)
 }
 
-fn fail_key(ip: &str, login: &str) -> String {
+pub fn fail_key(ip: &str, login: &str) -> String {
     let sum = Sha256::digest(format!("{ip}\0{login}").as_bytes());
     format!("annexprime:login-fails:{}", hex::encode(sum))
 }
@@ -525,12 +526,36 @@ fn valid_slug(slug: &str) -> bool {
     true
 }
 
-fn valid_pincode(s: &str) -> bool {
+pub(crate) fn valid_pincode(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 6 && (b'1'..=b'9').contains(&b[0]) && b[1..].iter().all(u8::is_ascii_digit)
 }
 
-fn valid_gstin(s: &str) -> bool {
+pub(crate) fn valid_upi(s: &str) -> bool {
+    let Some((user, bank)) = s.split_once('@') else {
+        return false;
+    };
+    !user.is_empty()
+        && user.len() >= 2
+        && user.len() <= 256
+        && user.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        && (2..=64).contains(&bank.len())
+        && bank.bytes().all(|b| b.is_ascii_alphabetic())
+}
+
+pub(crate) fn valid_ifsc(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 11
+        && b[0..4].iter().all(u8::is_ascii_uppercase)
+        && b[4] == b'0'
+        && b[5..11].iter().all(u8::is_ascii_alphanumeric)
+}
+
+pub(crate) fn valid_bank_account(s: &str) -> bool {
+    (6..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub(crate) fn valid_gstin(s: &str) -> bool {
     if s.is_empty() {
         return true;
     }
@@ -542,14 +567,12 @@ fn valid_gstin(s: &str) -> bool {
         && b[2..7].iter().all(u8::is_ascii_uppercase)
         && b[7..11].iter().all(u8::is_ascii_digit)
         && b[11].is_ascii_uppercase()
-        && (b'1'..=b'9').contains(&b[12]) || (b[12].is_ascii_uppercase() && b[0..2].iter().all(u8::is_ascii_digit) && b[2..7].iter().all(u8::is_ascii_uppercase) && b[7..11].iter().all(u8::is_ascii_digit) && b[11].is_ascii_uppercase())
-            && b[13] == b'Z'
-            && b[14].is_ascii_alphanumeric()
+        && ((b'1'..=b'9').contains(&b[12]) || b[12].is_ascii_uppercase())
         && b[13] == b'Z'
         && b[14].is_ascii_alphanumeric()
 }
 
-fn valid_pan(s: &str) -> bool {
+pub(crate) fn valid_pan(s: &str) -> bool {
     if s.is_empty() {
         return true;
     }
@@ -560,13 +583,123 @@ fn valid_pan(s: &str) -> bool {
         && b[9].is_ascii_uppercase()
 }
 
-fn valid_hsn(s: &str) -> bool {
+pub(crate) fn valid_hsn(s: &str) -> bool {
     (4..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn state_of(raw: &str) -> Option<&'static str> {
+pub(crate) fn state_of(raw: &str) -> Option<&'static str> {
     let norm = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     INDIAN_STATES.iter().copied().find(|st| st.eq_ignore_ascii_case(&norm))
+}
+
+pub(crate) struct CompanySetup {
+    pub ind_key: &'static str,
+    pub works_in: String,
+    pub set_doc: Document,
+    pub categories: &'static [&'static str],
+}
+
+pub(crate) fn build_company_setup(v: &Value, gstin: &str) -> Result<CompanySetup, Response> {
+    let industry_in = v.get("industry").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+    let works_in_raw = v.get("worksIn").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+    let count_by = v.get("countBy").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+    let ind_key = if industry_in.is_empty() {
+        match works_in_raw.as_str() {
+            "gold" | "silver" => "jewellery",
+            "general" | "" => "other",
+            _ => "",
+        }
+    } else {
+        industry_in.as_str()
+    };
+    let Some(ind) = INDUSTRIES.iter().find(|i| i.key == ind_key) else {
+        return Err(fail_resp(400, "Choose what kind of business it is: jewellery, clothing, catering…"));
+    };
+    let (works_in, count) = if ind.gold {
+        if works_in_raw != "gold" && works_in_raw != "silver" {
+            return Err(fail_resp(400, "A jewellery business works in gold or silver: choose one"));
+        }
+        (works_in_raw.as_str(), "")
+    } else {
+        let c = if count_by.is_empty() { ind.count } else { count_by.as_str() };
+        ("general", c)
+    };
+    let (metal_name, metal_type, metal_bson, unit, qty) = match works_in {
+        "gold" => ("Gold", "precious", "G", "g", ""),
+        "silver" => ("Silver", "precious", "S", "g", ""),
+        "general" => (
+            "General",
+            "imitation",
+            "General",
+            if count == "kg" { "kg" } else { "g" },
+            if count == "pcs" { "pcs" } else { "" },
+        ),
+        _ => return Err(fail_resp(400, "Choose what the business works in: gold, silver or general")),
+    };
+    let gst_doc = if let Some(gv) = v.get("gst").and_then(Value::as_object) {
+        let scheme = gv.get("scheme").and_then(Value::as_str).unwrap_or("");
+        let tax_bps = gv.get("taxBps").and_then(Value::as_i64).unwrap_or(0);
+        let hsn = gv.get("hsn").and_then(Value::as_str).unwrap_or("").trim();
+        if !matches!(scheme, "" | "composition" | "none") {
+            return Err(fail_resp(400, "GST registration is regular, composition or not registered"));
+        }
+        if !(0..=10_000).contains(&tax_bps) || (!hsn.is_empty() && !valid_hsn(hsn)) {
+            return Err(fail_resp(400, "The usual GST slab is 0–100%, and the HSN or SAC code 4–8 digits"));
+        }
+        let mut gd = doc! { "scheme": scheme, "tax": tax_bps, "hsn": hsn };
+        if gv.get("itc").and_then(Value::as_bool).unwrap_or(false) {
+            gd.insert("itc", true);
+        }
+        if let Some(sl) = gv.get("priceSlab").and_then(Value::as_object) {
+            let lim = sl.get("limitPaise").and_then(Value::as_i64).unwrap_or(0);
+            let low = sl.get("lowBps").and_then(Value::as_i64).unwrap_or(0);
+            let high = sl.get("highBps").and_then(Value::as_i64).unwrap_or(0);
+            if !(100..=crate::ops::MAX_MONEY).contains(&lim) || !(0..=10_000).contains(&low) || !(0..=10_000).contains(&high) {
+                return Err(fail_resp(400, "The slab by price needs a value a piece above ₹1 and two slabs of 0–100%"));
+            }
+            gd.insert("slab", doc! { "lim": lim, "low": low, "high": high });
+        }
+        gd
+    } else {
+        let mut gd = doc! { "scheme": "", "tax": ind.tax_bps, "hsn": ind.hsn };
+        if ind.apparel_slab {
+            gd.insert("slab", doc! { "lim": 250_000i64, "low": 500i64, "high": 1800i64 });
+        }
+        gd
+    };
+    let scheme = gstr(&gst_doc, "scheme");
+    if gstin.is_empty() && scheme != "none" {
+        return Err(fail_resp(400, "Enter the GSTIN, or set GST registration to Not registered"));
+    }
+    if !gstin.is_empty() && scheme == "none" {
+        return Err(fail_resp(400, "A business with a GSTIN is registered for GST: choose regular or composition"));
+    }
+    let mut metal_doc = doc! {
+        "name": metal_name,
+        "type": metal_type,
+        "unit": unit,
+        "w_dec": 3i32,
+    };
+    set_s(&mut metal_doc, "qty", qty);
+    let set_doc = doc! {
+        "c": metal_bson,
+        "one_c": true,
+        "w_dec": 3i32,
+        "low_ml": true,
+        "ml_to": Vec::<String>::new(),
+        "metals": vec![Bson::Document(metal_doc)],
+        "gst": gst_doc,
+    };
+    Ok(CompanySetup {
+        ind_key: ind.key,
+        works_in: works_in.to_string(),
+        set_doc,
+        categories: ind.categories,
+    })
+}
+
+pub(crate) fn industry_is_gold(key: &str) -> Option<bool> {
+    INDUSTRIES.iter().find(|i| i.key == key).map(|i| i.gold)
 }
 
 fn firm_ids(user_doc: &Document) -> Vec<String> {
@@ -622,6 +755,7 @@ fn dummy_actor(headers: &HeaderMap, user_doc: &Document, tenant_id: &str) -> Aut
         role: gstr(user_doc, "role"),
         root: gbool(user_doc, "root"),
         ai_full: gbool(user_doc, "ai_full"),
+        live_rate: gbool(user_doc, "live_rate"),
         csrf: String::new(),
         bearer: false,
         ip: client_ip(headers),
@@ -629,7 +763,7 @@ fn dummy_actor(headers: &HeaderMap, user_doc: &Document, tenant_id: &str) -> Aut
     }
 }
 
-async fn bcrypt_verify_async(password: String, hash: String) -> bool {
+pub(crate) async fn bcrypt_verify_async(password: String, hash: String) -> bool {
     if password.is_empty() || password.len() > 72 || hash.is_empty() {
         return false;
     }
@@ -638,16 +772,15 @@ async fn bcrypt_verify_async(password: String, hash: String) -> bool {
         .unwrap_or(false)
 }
 
-async fn bcrypt_hash_async(password: String) -> Option<String> {
+pub(crate) async fn bcrypt_hash_async(password: String) -> Option<String> {
     tokio::task::spawn_blocking(move || bcrypt::hash(password, 12).ok())
         .await
         .ok()
         .flatten()
 }
 
-async fn redis_conn(state: &AppState) -> Option<redis::aio::MultiplexedConnection> {
-    let client = state.redis.client.as_ref()?;
-    client.get_multiplexed_async_connection().await.ok()
+async fn redis_conn(state: &AppState) -> Option<redis::aio::ConnectionManager> {
+    state.redis.conn()
 }
 
 async fn bump_window(state: &AppState, key: &str, window_secs: i64) -> Option<i64> {
@@ -725,68 +858,83 @@ pub async fn host_gate(
 }
 
 async fn ensure_blocks_loaded(state: &AppState) {
-    BLOCKS_LOADED
-        .get_or_init(|| async {
-            let now_ms = Utc::now().timestamp_millis();
-            let null_k = crate::docdb::encode_null_key();
-            let hi = crate::docdb::successor(&null_k);
-            let rows = state
-                .db
-                .query_idx_docs_bucketed(
-                    &state.db.main_ks,
-                    "blocked_devices",
-                    "lift_at_1_until_1",
-                    Some(null_k),
-                    hi,
-                    Some(500),
-                )
-                .await
-                .unwrap_or_default();
-            let Some(mut conn) = redis_conn(state).await else {
-                return;
-            };
-            let mut loaded = 0usize;
-            for (d, _) in rows {
-                if d.get("lift_at").is_some_and(|v| !matches!(v, Bson::Null)) {
+    if BLOCKS_LOADED.load(Ordering::Acquire) {
+        return;
+    }
+    let _guard = BLOCKS_LOAD_LOCK.lock().await;
+    if BLOCKS_LOADED.load(Ordering::Acquire) {
+        return;
+    }
+    let now_ms = Utc::now().timestamp_millis();
+    let null_k = crate::docdb::encode_null_key();
+    let hi = crate::docdb::successor(&null_k);
+    let Ok(rows) = state
+        .db
+        .query_idx_docs_bucketed(
+            &state.db.main_ks,
+            "blocked_devices",
+            "lift_at_1_until_1",
+            Some(null_k),
+            hi,
+            Some(500),
+        )
+        .await
+    else {
+        return;
+    };
+    if !state.redis.enabled {
+        BLOCKS_LOADED.store(true, Ordering::Release);
+        return;
+    }
+    let Some(mut conn) = state.redis.conn() else {
+        return;
+    };
+    let mut loaded = 0usize;
+    let mut all_ok = true;
+    for (d, _) in rows {
+        if d.get("lift_at").is_some_and(|v| !matches!(v, Bson::Null)) {
+            continue;
+        }
+        let ttl_secs = match d.get_datetime("until") {
+            Ok(dt) => {
+                let rem = (dt.timestamp_millis() - now_ms) / 1000;
+                if rem <= 0 {
                     continue;
                 }
-                let ttl_secs = match d.get_datetime("until") {
-                    Ok(dt) => {
-                        let rem = (dt.timestamp_millis() - now_ms) / 1000;
-                        if rem <= 0 {
-                            continue;
-                        }
-                        Some(rem as u64)
-                    }
-                    Err(_) => None,
-                };
-                let short = if gstr(&d, "kind") == "device" { "dev" } else { "client" };
-                let key = block_key(&state.cfg, short, &gstr(&d, "key"));
-                let id = gstr(&d, "_id");
-                let res: Result<(), _> = if let Some(ttl) = ttl_secs {
-                    redis::cmd("SET")
-                        .arg(&key)
-                        .arg(&id)
-                        .arg("EX")
-                        .arg(ttl)
-                        .query_async(&mut conn)
-                        .await
-                } else {
-                    redis::cmd("SET")
-                        .arg(&key)
-                        .arg(&id)
-                        .query_async(&mut conn)
-                        .await
-                };
-                if res.is_ok() {
-                    loaded += 1;
-                }
+                Some(rem as u64)
             }
-            if loaded > 0 {
-                tracing::info!("blocks: {loaded} running");
-            }
-        })
-        .await;
+            Err(_) => None,
+        };
+        let short = if gstr(&d, "kind") == "device" { "dev" } else { "client" };
+        let key = block_key(&state.cfg, short, &gstr(&d, "key"));
+        let id = gstr(&d, "_id");
+        let res: Result<(), _> = if let Some(ttl) = ttl_secs {
+            redis::cmd("SET")
+                .arg(&key)
+                .arg(&id)
+                .arg("EX")
+                .arg(ttl)
+                .query_async(&mut conn)
+                .await
+        } else {
+            redis::cmd("SET")
+                .arg(&key)
+                .arg(&id)
+                .query_async(&mut conn)
+                .await
+        };
+        if res.is_ok() {
+            loaded += 1;
+        } else {
+            all_ok = false;
+        }
+    }
+    if all_ok {
+        BLOCKS_LOADED.store(true, Ordering::Release);
+    }
+    if loaded > 0 {
+        tracing::info!("blocks: {loaded} running");
+    }
 }
 
 /// Middleware blocking devices/clients that accumulated too many suspicious strikes (except `/api/status`).
@@ -805,10 +953,12 @@ pub async fn blocked_device(
     let client = client_of(req.headers());
     let cache_key = format!("{client}|{dev}");
 
-    if let Some(at) = HOT_BLOCKS.get(&cache_key) {
-        if at.elapsed() < HOT_BLOCKS_TTL {
-            return next.run(req).await;
-        }
+    // Drop DashMap read guard immediately before awaiting next handler (prevents shard deadlock).
+    let is_hot = HOT_BLOCKS
+        .get(&cache_key)
+        .is_some_and(|at| at.elapsed() < HOT_BLOCKS_TTL);
+    if is_hot {
+        return next.run(req).await;
     }
 
     let dev_or_dash = if dev.is_empty() { "-" } else { dev.as_str() };
@@ -817,7 +967,7 @@ pub async fn blocked_device(
         block_key(&state.cfg, "dev", dev_or_dash),
         risk_key("known", dev_or_dash),
     ];
-    let Some(mut conn) = redis_conn(&state).await else {
+    let Some(mut conn) = state.redis.conn() else {
         return next.run(req).await;
     };
     let vals: Result<Vec<Option<String>>, _> =
@@ -843,13 +993,24 @@ pub async fn blocked_device(
     }
 
     if HOT_BLOCKS.len() >= HOT_BLOCKS_CAP {
-        HOT_BLOCKS.clear();
+        HOT_BLOCKS.retain(|_, at| at.elapsed() < HOT_BLOCKS_TTL);
+        if HOT_BLOCKS.len() >= HOT_BLOCKS_CAP {
+            HOT_BLOCKS.clear();
+        }
     }
     HOT_BLOCKS.insert(cache_key, Instant::now());
     next.run(req).await
 }
 
-async fn strike(state: &Arc<AppState>, headers: &HeaderMap, points: i64, why: &str) {
+pub(crate) fn clear_hot_blocks() {
+    HOT_BLOCKS.clear();
+}
+
+pub async fn strike_csrf(state: &Arc<AppState>, headers: &HeaderMap) {
+    strike(state, headers, 2, "a change without the session's security token").await;
+}
+
+pub(crate) async fn strike(state: &Arc<AppState>, headers: &HeaderMap, points: i64, why: &str) {
     let Some(mut conn) = redis_conn(state).await else {
         return;
     };
@@ -969,7 +1130,7 @@ async fn record_block(
     if let Err(e) = state.db.insert_doc(&state.db.main_ks, "blocked_devices", &block_id, &bdoc).await {
         tracing::warn!("suspicious: keeping block of {ip} failed: {e:#}");
     }
-    HOT_BLOCKS.clear();
+    clear_hot_blocks();
     let sk = strike_key(&state.cfg, short, id);
     state.redis.del_many(&[sk, wk]).await;
     tracing::warn!("blocked: {kind} {dev_nm} at {ip} with {points} points: {}", reasons.join("; "));
@@ -1260,7 +1421,7 @@ async fn risk_outcome(state: &Arc<AppState>, ctx: &RiskCtx, status: u16, fallbac
             let _ = bump_window(state, &ctx.keys[2], FAIL_WINDOW_SECS).await;
         }
         log_risk(state, ctx, "wrong", fallback_login);
-    } else if status < 300 {
+    } else if status == 200 || status == 201 {
         state.redis.del(&ctx.keys[0]).await;
         if !ctx.device.is_empty() && ctx.path != "/api/auth/otp" {
             let _ = state.redis.set_str_ex(&ctx.keys[3], "1", KNOWN_TTL_SECS).await;
@@ -1728,13 +1889,15 @@ async fn end_sessions(state: &AppState, user_id: &str, keep_key: &str) {
     let skey = user_sessions_key(user_id);
     let keys = state.redis.smembers_str(&skey).await;
     let mut to_del = Vec::new();
+    let mut srem_keys = Vec::new();
     for k in keys {
         if k != keep_key {
             to_del.push(k.clone());
+            srem_keys.push(k.clone());
             state.auth.hot_sessions.remove(&k);
-            state.redis.srem_str(&skey, &k).await;
         }
     }
+    state.redis.srem_many(&skey, &srem_keys).await;
     if keep_key.is_empty() {
         to_del.push(skey);
     }
@@ -1751,9 +1914,9 @@ async fn end_sessions_in(state: &AppState, user_id: &str, tid: &str, keep_key: &
         if k != keep_key && s.tenant_id == tid {
             to_del.push(k.clone());
             state.auth.hot_sessions.remove(&k);
-            state.redis.srem_str(&skey, &k).await;
         }
     }
+    state.redis.srem_many(&skey, &to_del).await;
     state.redis.del_many(&to_del).await;
 }
 
@@ -2064,7 +2227,7 @@ async fn lock_in(
         Some(&json!({ "deleteAt": at.to_rfc3339() })),
         Some(&json!({ "deleteAt": Value::Null })),
     );
-    forget_user_cache(&state.auth, &state.redis, &state.db, &uid);
+    forget_user_cache(&state.auth, &state.redis, &state.db, &uid).await;
     user_doc.remove("del_at");
     company_doc.remove("del_at");
     Ok(())
@@ -2162,7 +2325,7 @@ pub async fn create_session(
                 Ok(Some((n, ())))
             })
             .await;
-        forget_user_cache(&state.auth, &state.redis, &state.db, &uid);
+        forget_user_cache(&state.auth, &state.redis, &state.db, &uid).await;
     }
 
     let mut message = format!("Welcome, {}", gstr(user_doc, "name"));
@@ -2346,6 +2509,22 @@ async fn pin_check_signin(
     let fails = gi64(&after, "fails");
     if fails > MAX_PIN_TRIES {
         let _ = state.db.delete_doc(&state.db.main_ks, "mpins", &pk).await;
+        let uid_pin = gstr(&doc, "uid");
+        if let Ok(Some((u, _))) = state.db.get_doc(&state.db.main_ks, "users", &uid_pin).await {
+            let actor = dummy_actor(headers, &u, company_id);
+            spawn_audit(
+                &state.db,
+                &actor,
+                "removed M-Pin",
+                "users",
+                &uid_pin,
+                "M-Pin auto-removed after too many wrong tries",
+                "POST",
+                "/api/auth/mpin",
+                Some(&json!({ "mpin": true })),
+                Some(&json!({ "mpin": false, "reason": "max tries exceeded" })),
+            );
+        }
         return Err(fail_resp(410, "This M-Pin was removed after too many wrong tries. Use the password."));
     }
 
@@ -2365,6 +2544,22 @@ async fn pin_check_signin(
         let left = MAX_PIN_TRIES - fails;
         if left <= 0 {
             let _ = state.db.delete_doc(&state.db.main_ks, "mpins", &pk).await;
+            let uid_pin = gstr(&doc, "uid");
+            if let Ok(Some((u, _))) = state.db.get_doc(&state.db.main_ks, "users", &uid_pin).await {
+                let actor = dummy_actor(headers, &u, company_id);
+                spawn_audit(
+                    &state.db,
+                    &actor,
+                    "removed M-Pin",
+                    "users",
+                    &uid_pin,
+                    &format!("M-Pin auto-removed after {MAX_PIN_TRIES} wrong tries"),
+                    "POST",
+                    "/api/auth/mpin",
+                    Some(&json!({ "mpin": true })),
+                    Some(&json!({ "mpin": false, "reason": "wrong mpin tries exhausted" })),
+                );
+            }
             return Err(fail_resp(
                 410,
                 &format!("Wrong M-Pin {MAX_PIN_TRIES} times, so it is removed from this device. Use the password."),
@@ -2497,9 +2692,6 @@ pub async fn register(
         let co_name = title_words(v.get("company").and_then(Value::as_str).unwrap_or(""));
         let slug = v.get("slug").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
         let b_type = v.get("businessType").and_then(Value::as_str).unwrap_or("");
-        let industry_in = v.get("industry").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
-        let works_in_raw = v.get("worksIn").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
-        let count_by = v.get("countBy").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
         let phone = v.get("phone").and_then(Value::as_str).unwrap_or("").trim().to_string();
         let addr = v.get("address").and_then(Value::as_str).unwrap_or("").trim().to_string();
         let city = title_words(v.get("city").and_then(Value::as_str).unwrap_or(""));
@@ -2545,78 +2737,10 @@ pub async fn register(
             break 'resp fail_resp(400, "Enter a valid 10-character PAN, or leave it blank");
         }
 
-        let ind_key = if industry_in.is_empty() {
-            match works_in_raw.as_str() {
-                "gold" | "silver" => "jewellery",
-                "general" => "other",
-                _ => "",
-            }
-        } else {
-            industry_in.as_str()
+        let setup = match build_company_setup(v, &gstin) {
+            Ok(s) => s,
+            Err(r) => break 'resp r,
         };
-        let Some(ind) = INDUSTRIES.iter().find(|i| i.key == ind_key) else {
-            break 'resp fail_resp(400, "Choose what kind of business it is: jewellery, clothing, catering…");
-        };
-        let (works_in, count) = if ind.gold {
-            if works_in_raw != "gold" && works_in_raw != "silver" {
-                break 'resp fail_resp(400, "A jewellery business works in gold or silver: choose one");
-            }
-            (works_in_raw.as_str(), "")
-        } else {
-            let c = if count_by.is_empty() { ind.count } else { count_by.as_str() };
-            ("general", c)
-        };
-        let (metal_name, metal_type, metal_bson, unit, qty) = match works_in {
-            "gold" => ("Gold", "precious", "G", "g", ""),
-            "silver" => ("Silver", "precious", "S", "g", ""),
-            "general" => (
-                "General",
-                "imitation",
-                "General",
-                if count == "kg" { "kg" } else { "g" },
-                if count == "pcs" { "pcs" } else { "" },
-            ),
-            _ => break 'resp fail_resp(400, "Choose what the business works in: gold, silver or general"),
-        };
-
-        let gst_doc = if let Some(gv) = v.get("gst").and_then(Value::as_object) {
-            let scheme = gv.get("scheme").and_then(Value::as_str).unwrap_or("");
-            let tax_bps = gv.get("taxBps").and_then(Value::as_i64).unwrap_or(0);
-            let hsn = gv.get("hsn").and_then(Value::as_str).unwrap_or("").trim();
-            if !matches!(scheme, "" | "composition" | "none") {
-                break 'resp fail_resp(400, "GST registration is regular, composition or not registered");
-            }
-            if !(0..=10_000).contains(&tax_bps) || (!hsn.is_empty() && !valid_hsn(hsn)) {
-                break 'resp fail_resp(400, "The usual GST slab is 0–100%, and the HSN or SAC code 4–8 digits");
-            }
-            let mut gd = doc! { "scheme": scheme, "tax": tax_bps, "hsn": hsn };
-            if gv.get("itc").and_then(Value::as_bool).unwrap_or(false) {
-                gd.insert("itc", true);
-            }
-            if let Some(sl) = gv.get("priceSlab").and_then(Value::as_object) {
-                let lim = sl.get("limitPaise").and_then(Value::as_i64).unwrap_or(0);
-                let low = sl.get("lowBps").and_then(Value::as_i64).unwrap_or(0);
-                let high = sl.get("highBps").and_then(Value::as_i64).unwrap_or(0);
-                if !(100..=crate::ops::MAX_MONEY).contains(&lim) || !(0..=10_000).contains(&low) || !(0..=10_000).contains(&high) {
-                    break 'resp fail_resp(400, "The slab by price needs a value a piece above ₹1 and two slabs of 0–100%");
-                }
-                gd.insert("slab", doc! { "lim": lim, "low": low, "high": high });
-            }
-            gd
-        } else {
-            let mut gd = doc! { "scheme": "", "tax": ind.tax_bps, "hsn": ind.hsn };
-            if ind.apparel_slab {
-                gd.insert("slab", doc! { "lim": 250_000i64, "low": 500i64, "high": 1800i64 });
-            }
-            gd
-        };
-        let scheme = gstr(&gst_doc, "scheme");
-        if gstin.is_empty() && scheme != "none" {
-            break 'resp fail_resp(400, "Enter the GSTIN, or set GST registration to Not registered");
-        }
-        if !gstin.is_empty() && scheme == "none" {
-            break 'resp fail_resp(400, "A business with a GSTIN is registered for GST: choose regular or composition");
-        }
 
         if !valid_slug(&slug) {
             break 'resp fail_resp(400, "Company ID must be 3–50 lowercase letters, numbers and single hyphens");
@@ -2655,30 +2779,14 @@ pub async fn register(
         let cid = new_uuid();
         let uid = new_uuid();
         let now = bson_now_ms();
-        let mut metal_doc = doc! {
-            "name": metal_name,
-            "type": metal_type,
-            "unit": unit,
-            "w_dec": 3i32,
-        };
-        set_s(&mut metal_doc, "qty", qty);
-        let set_doc = doc! {
-            "c": metal_bson,
-            "one_c": true,
-            "w_dec": 3i32,
-            "low_ml": true,
-            "ml_to": Vec::<String>::new(),
-            "metals": vec![Bson::Document(metal_doc)],
-            "gst": gst_doc,
-        };
         let mut co_doc = doc! {
             "_id": &cid,
             "name": &co_name,
             "slug": &slug,
             "uname": &uname,
             "b_type": b_type,
-            "ind": ind.key,
-            "works_in": works_in,
+            "ind": setup.ind_key,
+            "works_in": &setup.works_in,
             "email": &email,
             "phone": &phone,
             "addr": &addr,
@@ -2686,13 +2794,13 @@ pub async fn register(
             "state": state_val,
             "pin": &pincode,
             "cur": "INR",
-            "set": set_doc,
+            "set": setup.set_doc,
             "c_at": now,
         };
         set_s(&mut co_doc, "gstin", &gstin);
         set_s(&mut co_doc, "pan", &pan);
-        if !ind.categories.is_empty() {
-            let cats: Vec<Bson> = ind.categories.iter().map(|c| Bson::String((*c).to_string())).collect();
+        if !setup.categories.is_empty() {
+            let cats: Vec<Bson> = setup.categories.iter().map(|c| Bson::String((*c).to_string())).collect();
             co_doc.insert("cats", cats);
             co_doc.insert("cats_set", true);
         }
@@ -3032,7 +3140,7 @@ pub async fn reset_password(
             );
         }
 
-        forget_user_cache(&state.auth, &state.redis, &state.db, &uid);
+        forget_user_cache(&state.auth, &state.redis, &state.db, &uid).await;
         end_sessions(&state, &uid, "").await;
         drop_pins(&state, &uid).await;
         state.redis.publish_changed(&target_company_id, "devices", "", false);
@@ -3063,7 +3171,7 @@ pub async fn reset_password(
 pub async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let master = on_master(&state, &headers);
     let (actor, sess, sess_key) =
-        match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, master).await {
+        match authenticate_actor_logout(&headers, &state.db, &state.redis, &state.auth, master).await {
             Ok(v) => v,
             Err(r) => return r,
         };

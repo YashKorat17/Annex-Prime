@@ -1,10 +1,11 @@
 use std::convert::Infallible;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::header::{
     ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_SECURITY_POLICY,
     CONTENT_TYPE, ETAG, IF_NONE_MATCH, LOCATION, RANGE, VARY,
@@ -13,24 +14,51 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use bytes::Bytes;
 use dashmap::DashMap;
 use futures::stream::StreamExt;
+use redis::AsyncCommands;
+use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc, Notify};
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::auth::{authenticate_actor_ex, enforce_rate_limit_named, fail_resp};
+use crate::auth::{authenticate_actor_live, enforce_rate_limit_named, fail_resp};
+use crate::cache::RedisCache;
 use crate::handlers::AppState;
 use crate::settings::on_master;
 
 const STATUS_FRESH: Duration = Duration::from_secs(3);
+const STATIC_HTML_FRESH: Duration = Duration::from_secs(15);
+const STATIC_CACHE_CAP: usize = 512;
+const STATIC_CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_STREAMS: usize = 30;
 const LIVE_PING_SECS: u64 = 25;
 const STATIC_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-src 'self' blob:; object-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-static STATUS_CACHE: LazyLock<tokio::sync::Mutex<Option<(Instant, bool)>>> =
-    LazyLock::new(|| tokio::sync::Mutex::new(None));
+static STATUS_STATE: LazyLock<std::sync::Mutex<(Option<(Instant, bool)>, bool)>> =
+    LazyLock::new(|| std::sync::Mutex::new((None, false)));
+static STATUS_NOTIFY: LazyLock<Notify> = LazyLock::new(Notify::new);
 static LIVE_STREAMS: LazyLock<DashMap<String, usize>> = LazyLock::new(DashMap::new);
+static LIVE_HUB: LazyLock<DashMap<String, broadcast::Sender<String>>> = LazyLock::new(DashMap::new);
+static HUB_STARTED: AtomicBool = AtomicBool::new(false);
+
+struct CachedStatic {
+    ctype: &'static str,
+    etag: String,
+    immutable: bool,
+    raw: Bytes,
+    gz: Option<Bytes>,
+    cached_at: Instant,
+}
+
+static STATIC_CACHE: LazyLock<DashMap<String, Arc<CachedStatic>>> = LazyLock::new(DashMap::new);
+
+#[derive(Deserialize, Default)]
+pub struct LiveQuery {
+    #[serde(default)]
+    pub token: Option<String>,
+}
 
 struct StreamGuard {
     who: String,
@@ -91,34 +119,56 @@ fn escape_xml(s: &str) -> String {
     out
 }
 
-/// `GET /api/status` — 3s cached ScyllaDB + Redis health check (no rate limit).
+/// `GET /api/status` — 3s cached ScyllaDB + Redis health check (singleflight, non-blocking).
 pub async fn status(State(state): State<Arc<AppState>>) -> Response {
-    let ok = {
-        let mut cache = STATUS_CACHE.lock().await;
-        if let Some((at, last_ok)) = *cache {
+    let mut is_leader = false;
+    let cached_ok = {
+        let mut g = STATUS_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, last_ok)) = g.0 {
             if at.elapsed() < STATUS_FRESH {
-                last_ok
+                Some(last_ok)
+            } else if !g.1 {
+                g.1 = true;
+                is_leader = true;
+                None
             } else {
-                let res = tokio::time::timeout(Duration::from_secs(2), async {
-                    let (db_res, redis_res) = tokio::join!(state.db.ping(), state.redis.ping());
-                    db_res.is_ok() && redis_res.is_ok()
-                })
-                .await
-                .unwrap_or(false);
-                *cache = Some((Instant::now(), res));
-                res
+                None
             }
+        } else if !g.1 {
+            g.1 = true;
+            is_leader = true;
+            None
         } else {
-            let res = tokio::time::timeout(Duration::from_secs(2), async {
-                let (db_res, redis_res) = tokio::join!(state.db.ping(), state.redis.ping());
-                db_res.is_ok() && redis_res.is_ok()
-            })
-            .await
-            .unwrap_or(false);
-            *cache = Some((Instant::now(), res));
-            res
+            None
         }
     };
+
+    let ok = if let Some(v) = cached_ok {
+        v
+    } else if is_leader {
+        let res = tokio::time::timeout(Duration::from_secs(2), async {
+            let (db_res, redis_res) = tokio::join!(state.db.ping(), state.redis.ping());
+            db_res.is_ok() && redis_res.is_ok()
+        })
+        .await
+        .unwrap_or(false);
+        {
+            let mut g = STATUS_STATE.lock().unwrap_or_else(|e| e.into_inner());
+            g.0 = Some((Instant::now(), res));
+            g.1 = false;
+        }
+        STATUS_NOTIFY.notify_waiters();
+        res
+    } else {
+        let _ = tokio::time::timeout(Duration::from_secs(2), STATUS_NOTIFY.notified()).await;
+        STATUS_STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .map(|(_, ok)| ok)
+            .unwrap_or(false)
+    };
+
     if ok {
         (StatusCode::OK, Json(json!({ "app": "AnnexOne", "status": "ok" }))).into_response()
     } else {
@@ -164,43 +214,95 @@ pub async fn sitemap(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
 }
 
 async fn session_still_exists(state: &AppState, sess_key: &str) -> bool {
-    let Some(client) = state.redis.client.as_ref() else {
+    if !state.redis.enabled {
         return true;
-    };
-    let Ok(mut conn) = client.get_multiplexed_async_connection().await else {
-        return true;
-    };
-    match redis::cmd("EXISTS").arg(sess_key).query_async::<i64>(&mut conn).await {
-        Ok(n) => n > 0,
-        Err(_) => true,
     }
+    let Some(mut conn) = state.redis.conn() else {
+        return true;
+    };
+    conn.exists::<_, i64>(sess_key).await.map(|n| n > 0).unwrap_or(true)
 }
 
-/// `GET /api/live` — SSE stream for `annexprime:{db}:live:{tid}`, checking session liveness on `devices` events and 25s pings.
-pub async fn live_events(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+fn ensure_hub_started(redis: &RedisCache, db: &str) {
+    if !redis.enabled
+        || HUB_STARTED
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+    {
+        return;
+    }
+    let redis = redis.clone();
+    let prefix = format!("annexprime:{db}:live:");
+    let pattern = format!("{prefix}*");
+    tokio::spawn(async move {
+        loop {
+            let Ok(mut pubsub) = redis.pubsub().await else {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            };
+            if pubsub.psubscribe(&pattern).await.is_err() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            let mut msgs = pubsub.into_on_message();
+            while let Some(msg) = msgs.next().await {
+                let chan = msg.get_channel_name();
+                let Some(tid) = chan.strip_prefix(&prefix) else { continue };
+                let Ok(payload) = msg.get_payload::<String>() else { continue };
+                let sender = LIVE_HUB.get(tid).map(|s| s.clone());
+                if let Some(tx) = sender {
+                    if tx.send(payload).is_err() {
+                        LIVE_HUB.remove(tid);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+}
+
+/// `GET /api/live` — multiplexed SSE stream backed by a single shared Redis PubSub subscriber.
+pub async fn live_events(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<LiveQuery>,
+) -> Response {
     let master = on_master(&state, &headers);
-    let (actor, sess, sess_key) =
-        match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, true).await {
-            Ok(v) => v,
-            Err(r) => return r,
-        };
+    let (actor, sess, sess_key) = match authenticate_actor_live(
+        &headers,
+        q.token.as_deref(),
+        &state.db,
+        &state.redis,
+        &state.auth,
+        true,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     if sess.master != master {
         return fail_resp(401, "Please sign in");
     }
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await {
         return r;
     }
+    if !state.redis.enabled {
+        return fail_resp(503, "Live updates are unavailable");
+    }
     let Some(guard) = StreamGuard::acquire(actor.user_id.clone()) else {
         return fail_resp(429, "Too many open pages; close some tabs and try again");
     };
-    let channel = format!("annexprime:{}:live:{}", state.cfg.database, actor.tenant_id);
-    let mut pubsub = match state.redis.pubsub().await {
-        Ok(ps) => ps,
-        Err(_) => return fail_resp(503, "Live updates are unavailable"),
+    ensure_hub_started(&state.redis, &state.cfg.database);
+
+    let tid = actor.tenant_id.clone();
+    let mut hub_rx = {
+        let sender = LIVE_HUB
+            .entry(tid.clone())
+            .or_insert_with(|| broadcast::channel(128).0)
+            .clone();
+        sender.subscribe()
     };
-    if pubsub.subscribe(&channel).await.is_err() {
-        return fail_resp(503, "Live updates are unavailable");
-    }
 
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(64);
     let st = Arc::clone(&state);
@@ -209,7 +311,6 @@ pub async fn live_events(State(state): State<Arc<AppState>>, headers: HeaderMap)
         if tx.send(Ok(Event::default().comment("connected"))).await.is_err() {
             return;
         }
-        let mut msgs = pubsub.into_on_message();
         let mut ping = tokio::time::interval_at(
             tokio::time::Instant::now() + Duration::from_secs(LIVE_PING_SECS),
             Duration::from_secs(LIVE_PING_SECS),
@@ -219,14 +320,23 @@ pub async fn live_events(State(state): State<Arc<AppState>>, headers: HeaderMap)
         loop {
             let check_session = tokio::select! {
                 _ = tx.closed() => break,
-                maybe = msgs.next() => {
-                    let Some(msg) = maybe else { break };
-                    let Ok(payload) = msg.get_payload::<String>() else { continue };
-                    let should_check = payload.contains("\"area\":\"devices\"");
-                    if tx.send(Ok(Event::default().data(payload))).await.is_err() {
-                        break;
+                res = hub_rx.recv() => {
+                    match res {
+                        Ok(payload) => {
+                            let should_check = payload.contains("\"area\":\"devices\"");
+                            if tx.send(Ok(Event::default().data(payload))).await.is_err() {
+                                break;
+                            }
+                            should_check
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            if tx.send(Ok(Event::default().data(r#"{"area":"all"}"#))).await.is_err() {
+                                break;
+                            }
+                            false
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
                     }
-                    should_check
                 }
                 _ = ping.tick() => {
                     if tx.send(Ok(Event::default().comment("ping"))).await.is_err() {
@@ -238,6 +348,11 @@ pub async fn live_events(State(state): State<Arc<AppState>>, headers: HeaderMap)
             if check_session && !session_still_exists(&st, &sess_key).await {
                 let _ = tx.send(Ok(Event::default().data(r#"{"area":"signed-out"}"#))).await;
                 break;
+            }
+        }
+        if let Some(sender) = LIVE_HUB.get(&tid).map(|s| s.clone()) {
+            if sender.receiver_count() == 0 {
+                LIVE_HUB.remove(&tid);
             }
         }
     });
@@ -353,65 +468,131 @@ pub async fn serve_static(State(state): State<Arc<AppState>>, req: Request) -> R
         return resp;
     }
 
-    let root = match tokio::fs::canonicalize(&state.cfg.static_dir).await {
-        Ok(r) => r,
-        Err(_) => return fail_resp(404, "Not found"),
-    };
-    let page = if master { "master.html" } else { "index.html" };
-    let rel_opt = clean_static_rel(p);
-    let mut is_asset = false;
-    let mut resolved = None;
+    let cache_key = format!("{}|{master}|{p}", state.cfg.static_dir);
+    let mut entry_opt = STATIC_CACHE
+        .get(&cache_key)
+        .filter(|e| e.immutable || e.cached_at.elapsed() < STATIC_HTML_FRESH)
+        .map(|e| e.clone());
 
-    if let Some(rel) = rel_opt {
-        let rel_str = rel.to_string_lossy();
-        let blocked_master = !master && rel_str == "master.html";
-        let blocked_index = master && rel_str == "index.html";
-        if !rel.as_os_str().is_empty() && !blocked_master && !blocked_index {
-            is_asset = rel.starts_with("assets");
-            let candidate = root.join(&rel);
-            if let Ok(canon) = tokio::fs::canonicalize(&candidate).await {
-                if canon.starts_with(&root) {
-                    if let Ok(meta) = tokio::fs::metadata(&canon).await {
-                        if meta.is_file() {
-                            resolved = Some((canon, meta, is_asset));
+    if entry_opt.is_none() {
+        let root = match tokio::fs::canonicalize(&state.cfg.static_dir).await {
+            Ok(r) => r,
+            Err(_) => return fail_resp(404, "Not found"),
+        };
+        let page = if master { "master.html" } else { "index.html" };
+        let rel_opt = clean_static_rel(p);
+        let mut is_asset = false;
+        let mut resolved = None;
+
+        if let Some(rel) = rel_opt {
+            let rel_str = rel.to_string_lossy();
+            let blocked_master = !master && rel_str == "master.html";
+            let blocked_index = master && rel_str == "index.html";
+            if !rel.as_os_str().is_empty() && !blocked_master && !blocked_index {
+                is_asset = rel.starts_with("assets");
+                let candidate = root.join(&rel);
+                if let Ok(canon) = tokio::fs::canonicalize(&candidate).await {
+                    if canon.starts_with(&root) {
+                        if let Ok(meta) = tokio::fs::metadata(&canon).await {
+                            if meta.is_file() {
+                                resolved = Some((canon, meta, is_asset));
+                            }
                         }
                     }
                 }
             }
         }
+
+        let (file_path, meta, immutable) = match resolved {
+            Some(found) => found,
+            None => {
+                if is_asset {
+                    return fail_resp(404, "Not found");
+                }
+                let fallback = root.join(page);
+                let Ok(canon) = tokio::fs::canonicalize(&fallback).await else {
+                    return fail_resp(404, "Not found");
+                };
+                if !canon.starts_with(&root) {
+                    return fail_resp(404, "Not found");
+                }
+                let Ok(meta) = tokio::fs::metadata(&canon).await else {
+                    return fail_resp(404, "Not found");
+                };
+                (canon, meta, false)
+            }
+        };
+
+        let ctype = static_content_type(&file_path);
+        let etag = etag_for(&meta);
+        if meta.len() <= STATIC_CACHE_MAX_BYTES {
+            if let Ok(raw) = tokio::fs::read(&file_path).await {
+                let mut gz = None;
+                let mut gz_os = file_path.as_os_str().to_os_string();
+                gz_os.push(".gz");
+                let gz_candidate = PathBuf::from(gz_os);
+                if let Ok(gz_canon) = tokio::fs::canonicalize(&gz_candidate).await {
+                    if gz_canon.starts_with(&root) {
+                        if let Ok(gz_bytes) = tokio::fs::read(&gz_canon).await {
+                            gz = Some(Bytes::from(gz_bytes));
+                        }
+                    }
+                }
+                let item = Arc::new(CachedStatic {
+                    ctype,
+                    etag: etag.clone(),
+                    immutable,
+                    raw: Bytes::from(raw),
+                    gz,
+                    cached_at: Instant::now(),
+                });
+                if STATIC_CACHE.len() >= STATIC_CACHE_CAP {
+                    STATIC_CACHE.retain(|_, v| v.immutable);
+                    if STATIC_CACHE.len() >= STATIC_CACHE_CAP {
+                        STATIC_CACHE.clear();
+                    }
+                }
+                STATIC_CACHE.insert(cache_key, item.clone());
+                entry_opt = Some(item);
+            }
+        }
+        if entry_opt.is_none() {
+            let if_none_match = req.headers().get(IF_NONE_MATCH).and_then(|v| v.to_str().ok()).unwrap_or("");
+            if !if_none_match.is_empty() && if_none_match == etag {
+                let mut resp = StatusCode::NOT_MODIFIED.into_response();
+                add_static_security_headers(resp.headers_mut(), master, immutable);
+                if let Ok(hv) = HeaderValue::from_str(&etag) { resp.headers_mut().insert(ETAG, hv); }
+                return resp;
+            }
+            let body = if method == Method::HEAD {
+                Body::empty()
+            } else {
+                match tokio::fs::read(&file_path).await {
+                    Ok(bytes) => Body::from(bytes),
+                    Err(_) => return fail_resp(404, "Not found"),
+                }
+            };
+            let mut resp = Response::new(body);
+            *resp.status_mut() = StatusCode::OK;
+            let h = resp.headers_mut();
+            add_static_security_headers(h, master, immutable);
+            h.insert(CONTENT_TYPE, HeaderValue::from_static(ctype));
+            if let Ok(hv) = HeaderValue::from_str(&etag) { h.insert(ETAG, hv); }
+            if let Ok(hv) = HeaderValue::from_str(&meta.len().to_string()) { h.insert(CONTENT_LENGTH, hv); }
+            return resp;
+        }
     }
 
-    let (file_path, meta, immutable) = match resolved {
-        Some(found) => found,
-        None => {
-            if is_asset {
-                return fail_resp(404, "Not found");
-            }
-            let fallback = root.join(page);
-            let Ok(canon) = tokio::fs::canonicalize(&fallback).await else {
-                return fail_resp(404, "Not found");
-            };
-            if !canon.starts_with(&root) {
-                return fail_resp(404, "Not found");
-            }
-            let Ok(meta) = tokio::fs::metadata(&canon).await else {
-                return fail_resp(404, "Not found");
-            };
-            (canon, meta, false)
-        }
-    };
-
-    let ctype = static_content_type(&file_path);
-    let etag = etag_for(&meta);
+    let item = entry_opt.unwrap();
     let if_none_match = req
         .headers()
         .get(IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    if !if_none_match.is_empty() && if_none_match == etag {
+    if !if_none_match.is_empty() && if_none_match == item.etag {
         let mut resp = StatusCode::NOT_MODIFIED.into_response();
-        add_static_security_headers(resp.headers_mut(), master, immutable);
-        if let Ok(hv) = HeaderValue::from_str(&etag) {
+        add_static_security_headers(resp.headers_mut(), master, item.immutable);
+        if let Ok(hv) = HeaderValue::from_str(&item.etag) {
             resp.headers_mut().insert(ETAG, hv);
         }
         return resp;
@@ -423,46 +604,27 @@ pub async fn serve_static(State(state): State<Arc<AppState>>, req: Request) -> R
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("gzip"));
     let has_range = req.headers().contains_key(RANGE);
-
-    let mut serve_path = file_path.clone();
-    let mut serve_meta = meta;
-    let mut gzipped = false;
-
-    if accepts_gzip && !has_range {
-        let mut gz_os = file_path.as_os_str().to_os_string();
-        gz_os.push(".gz");
-        let gz_candidate = PathBuf::from(gz_os);
-        if let Ok(gz_canon) = tokio::fs::canonicalize(&gz_candidate).await {
-            if gz_canon.starts_with(&root) {
-                if let Ok(gz_meta) = tokio::fs::metadata(&gz_canon).await {
-                    if gz_meta.is_file() {
-                        serve_path = gz_canon;
-                        serve_meta = gz_meta;
-                        gzipped = true;
-                    }
-                }
-            }
+    let (bytes, gzipped) = if accepts_gzip && !has_range {
+        if let Some(ref g) = item.gz {
+            (g.clone(), true)
+        } else {
+            (item.raw.clone(), false)
         }
-    }
-
-    let body = if method == Method::HEAD {
-        Body::empty()
     } else {
-        match tokio::fs::read(&serve_path).await {
-            Ok(bytes) => Body::from(bytes),
-            Err(_) => return fail_resp(404, "Not found"),
-        }
+        (item.raw.clone(), false)
     };
 
+    let len = bytes.len();
+    let body = if method == Method::HEAD { Body::empty() } else { Body::from(bytes) };
     let mut resp = Response::new(body);
     *resp.status_mut() = StatusCode::OK;
     let h = resp.headers_mut();
-    add_static_security_headers(h, master, immutable);
-    h.insert(CONTENT_TYPE, HeaderValue::from_static(ctype));
-    if let Ok(hv) = HeaderValue::from_str(&etag) {
+    add_static_security_headers(h, master, item.immutable);
+    h.insert(CONTENT_TYPE, HeaderValue::from_static(item.ctype));
+    if let Ok(hv) = HeaderValue::from_str(&item.etag) {
         h.insert(ETAG, hv);
     }
-    if let Ok(hv) = HeaderValue::from_str(&serve_meta.len().to_string()) {
+    if let Ok(hv) = HeaderValue::from_str(&len.to_string()) {
         h.insert(CONTENT_LENGTH, hv);
     }
     if gzipped {

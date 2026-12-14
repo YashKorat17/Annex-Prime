@@ -1,4 +1,5 @@
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::http::{HeaderValue, StatusCode};
@@ -8,9 +9,12 @@ use bson::{doc, Bson, DateTime as BsonDateTime, Document};
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::auth::AuthedActor;
+use crate::cache::RedisCache;
 use crate::config::Config;
 use crate::docdb::DocDb;
 
@@ -121,7 +125,12 @@ pub fn ok_json_bytes(status: StatusCode, bytes: Vec<u8>) -> Response {
 }
 
 pub fn valid_day(s: &str) -> bool {
-    s.len() == 10 && NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[0..4].iter().chain(&b[5..7]).chain(&b[8..10]).all(u8::is_ascii_digit)
+        && NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
 }
 
 pub fn title_words(s: &str) -> String {
@@ -374,7 +383,61 @@ fn to_sanitized_map<T: Serialize>(val: Option<&T>) -> serde_json::Map<String, se
     }
 }
 
-/// Persists an audit log entry asynchronously so mutations return with lowest possible latency.
+static RUNTIME_LOG_DIR: OnceLock<String> = OnceLock::new();
+static RUNTIME_REDIS: OnceLock<RedisCache> = OnceLock::new();
+
+pub fn init_runtime(cfg: &Config, redis: &RedisCache) {
+    let _ = RUNTIME_LOG_DIR.set(cfg.log_dir.clone());
+    let _ = RUNTIME_REDIS.set(redis.clone());
+}
+
+struct AuditJob {
+    db: DocDb,
+    id: String,
+    ev: Document,
+    jsonl_line: String,
+}
+
+fn audit_tx() -> &'static mpsc::Sender<AuditJob> {
+    static TX: OnceLock<mpsc::Sender<AuditJob>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, mut rx) = mpsc::channel::<AuditJob>(4096);
+        tokio::spawn(async move {
+            let mut batch: Vec<AuditJob> = Vec::with_capacity(32);
+            while let Some(first) = rx.recv().await {
+                batch.push(first);
+                while batch.len() < 32 {
+                    match rx.try_recv() {
+                        Ok(j) => batch.push(j),
+                        Err(_) => break,
+                    }
+                }
+                let mut log_buf = String::new();
+                for j in batch.drain(..) {
+                    if let Err(e) = j.db.insert_doc_append(&j.db.main_ks, "audit", &j.id, &j.ev).await {
+                        tracing::warn!("audit write failed: {e:#}");
+                    }
+                    log_buf.push_str(&j.jsonl_line);
+                    log_buf.push('\n');
+                }
+                if let Some(dir) = RUNTIME_LOG_DIR.get() {
+                    if !dir.is_empty() && !log_buf.is_empty() {
+                        let day = ist_today();
+                        let dir_p = Path::new(dir);
+                        let _ = tokio::fs::create_dir_all(dir_p).await;
+                        let fp = dir_p.join(format!("{day}.jsonl"));
+                        if let Ok(mut f) = tokio::fs::OpenOptions::new().create(true).append(true).open(&fp).await {
+                            let _ = f.write_all(log_buf.as_bytes()).await;
+                        }
+                    }
+                }
+            }
+        });
+        tx
+    })
+}
+
+/// Persists an audit log entry via a bounded async queue (DB + daily JSONL log).
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_audit<B: Serialize, A: Serialize>(
     db: &DocDb,
@@ -409,6 +472,7 @@ pub fn spawn_audit<B: Serialize, A: Serialize>(
         }
     }
     let id = new_uuid();
+    let now_dt = Utc::now();
     let mut ev = doc! {
         "_id": &id,
         "tid": &actor.tenant_id,
@@ -420,24 +484,51 @@ pub fn spawn_audit<B: Serialize, A: Serialize>(
         "entity": entity,
         "rec_id": rec_id,
         "detail": detail,
-        "at": bson_now_ms(),
+        "at": BsonDateTime::from_millis(now_dt.timestamp_millis()),
         "ip": &actor.ip,
         "ua": &actor.ua,
         "method": method,
         "path": path,
     };
+    if !b_map.is_empty() {
+        ev.insert("before", json_to_bson(&serde_json::Value::Object(b_map)));
+    }
+    if !a_map.is_empty() {
+        ev.insert("after", json_to_bson(&serde_json::Value::Object(a_map)));
+    }
     if !changes.is_empty() {
         ev.insert("changes", changes);
     }
-    let db = db.clone_arc_fields();
-    tokio::spawn(async move {
-        if let Err(e) = db.insert_doc(&db.main_ks, "audit", &id, &ev).await {
-            tracing::warn!("audit write failed: {e:#}");
-        }
-    });
+    let jsonl_line = serde_json::json!({
+        "id": &id,
+        "at": now_dt.to_rfc3339(),
+        "tid": &actor.tenant_id,
+        "actor": &actor.name,
+        "actorId": &actor.user_id,
+        "action": action,
+        "entity": entity,
+        "recordId": rec_id,
+        "detail": detail,
+        "ip": &actor.ip,
+        "method": method,
+        "path": path,
+    })
+    .to_string();
+    let job = AuditJob {
+        db: db.clone_arc_fields(),
+        id,
+        ev,
+        jsonl_line,
+    };
+    if let Err(mpsc::error::TrySendError::Full(job)) = audit_tx().try_send(job) {
+        tracing::warn!("audit queue full; flushing {}/{} directly", job.ev.get_str("entity").unwrap_or(""), job.id);
+        tokio::spawn(async move {
+            let _ = job.db.insert_doc_append(&job.db.main_ks, "audit", &job.id, &job.ev).await;
+        });
+    }
 }
 
-/// Inserts a topbar notification into `notices` matching Go's `a.notice`.
+/// Inserts a topbar notification into `notices` matching Go's `a.notice` and publishes live update.
 pub async fn create_notice(
     db: &DocDb,
     tid: &str,
@@ -458,12 +549,14 @@ pub async fn create_notice(
     };
     set_opt_str(&mut d, "from", from);
     set_opt_str(&mut d, "ref", ref_code);
-    if let Err(e) = db.insert_doc(&db.main_ks, "notices", &id, &d).await {
+    if let Err(e) = db.insert_doc_append(&db.main_ks, "notices", &id, &d).await {
         tracing::warn!("notice insert failed for {tid}: {e:#}");
+    } else if let Some(r) = RUNTIME_REDIS.get() {
+        r.publish_changed(tid, "notices", "", false);
     }
 }
 
-/// Sends a plain-text email over SMTP (STARTTLS or implicit TLS on port 465).
+/// Sends a plain-text email over pooled SMTP (STARTTLS or implicit TLS on port 465).
 pub async fn send_mail(cfg: &Config, to: &str, subject: &str, body: &str) -> Result<(), anyhow::Error> {
     if cfg.smtp_host.is_empty() {
         tracing::info!("SMTP not configured; email to {to}: {subject}");
@@ -473,7 +566,15 @@ pub async fn send_mail(cfg: &Config, to: &str, subject: &str, body: &str) -> Res
     use lettre::transport::smtp::authentication::Credentials;
     use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 
-    let from_addr = format!("AnnexOne <{}>", cfg.smtp_from);
+    let raw_from = cfg.smtp_from.trim();
+    if raw_from.is_empty() {
+        anyhow::bail!("SMTP_FROM is empty");
+    }
+    let from_addr = if raw_from.contains('<') {
+        raw_from.to_string()
+    } else {
+        format!("AnnexOne <{raw_from}>")
+    };
     let email = Message::builder()
         .from(from_addr.parse()?)
         .to(to.parse()?)
@@ -481,16 +582,31 @@ pub async fn send_mail(cfg: &Config, to: &str, subject: &str, body: &str) -> Res
         .header(ContentType::TEXT_PLAIN)
         .body(body.to_string())?;
 
-    let mut builder = if cfg.smtp_port == 465 {
-        AsyncSmtpTransport::<Tokio1Executor>::relay(&cfg.smtp_host)?.port(cfg.smtp_port)
-    } else {
-        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.smtp_host)?.port(cfg.smtp_port)
+    static MAILER_CACHE: OnceLock<Mutex<Option<(String, AsyncSmtpTransport<Tokio1Executor>)>>> = OnceLock::new();
+    let cache_key = format!("{}:{}:{}", cfg.smtp_host, cfg.smtp_port, cfg.smtp_user);
+    let cache = MAILER_CACHE.get_or_init(|| Mutex::new(None));
+    let mailer = {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().filter(|(k, _)| k == &cache_key).map(|(_, t)| t.clone())
     };
-    builder = builder.timeout(Some(Duration::from_secs(15)));
-    if !cfg.smtp_user.is_empty() {
-        builder = builder.credentials(Credentials::new(cfg.smtp_user.clone(), cfg.smtp_password.clone()));
-    }
-    let mailer = builder.build();
+    let mailer = match mailer {
+        Some(m) => m,
+        None => {
+            let mut builder = if cfg.smtp_port == 465 {
+                AsyncSmtpTransport::<Tokio1Executor>::relay(&cfg.smtp_host)?.port(cfg.smtp_port)
+            } else {
+                AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.smtp_host)?.port(cfg.smtp_port)
+            };
+            builder = builder.timeout(Some(Duration::from_secs(15)));
+            if !cfg.smtp_user.is_empty() {
+                builder = builder.credentials(Credentials::new(cfg.smtp_user.clone(), cfg.smtp_password.clone()));
+            }
+            let built = builder.build();
+            let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = Some((cache_key, built.clone()));
+            built
+        }
+    };
     mailer.send(email).await?;
     Ok(())
 }

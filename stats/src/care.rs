@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
@@ -6,8 +7,15 @@ use axum::response::Response;
 use axum::Json;
 use bson::{doc, Bson, DateTime as BsonDateTime, Document};
 use chrono::{DateTime, Utc};
+use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+static SAFETY_CACHE: LazyLock<DashMap<String, ((i64, i64), Instant)>> = LazyLock::new(DashMap::new);
+
+fn invalidate_safety_cache(tid: &str) {
+    SAFETY_CACHE.remove(tid);
+}
 
 use crate::auth::{
     authenticate_actor, enforce_csrf, enforce_plan, enforce_public_rate_limit,
@@ -86,7 +94,7 @@ fn ticket_to_json(d: &Document) -> Value {
     })
 }
 
-fn problem_to_json(d: &Document) -> Value {
+pub(crate) fn problem_to_json(d: &Document) -> Value {
     json!({
         "id": d.get_str("_id").unwrap_or_default(),
         "code": d.get_str("code").unwrap_or_default(),
@@ -154,11 +162,153 @@ async fn find_root_tid(db: &DocDb) -> Option<String> {
 #[derive(Deserialize)]
 pub struct OpenTicketBody {
     #[serde(default)] pub company: String,
+    #[serde(default)] pub link: String,
     #[serde(default)] pub topic: String,
     #[serde(default)] pub name: String,
     #[serde(default)] pub phone: String,
     #[serde(default)] pub email: String,
     #[serde(default)] pub text: String,
+}
+
+#[derive(Deserialize)]
+pub struct CheckLinkBody {
+    #[serde(default)] pub link: String,
+}
+
+fn extract_link_token_and_host(raw: &str) -> (Option<String>, String) {
+    let s = raw.trim();
+    if s.is_empty() {
+        return (None, String::new());
+    }
+    if let Some(after_scheme) = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://")) {
+        let (host_port, path_q) = after_scheme.split_once('/').unwrap_or((after_scheme, ""));
+        let host = host_port.split(':').next().unwrap_or(host_port).trim().to_ascii_lowercase();
+        return (Some(host), format!("/{path_q}"));
+    }
+    (None, s.to_string())
+}
+
+fn host_is_ours(host: &str, cfg: &crate::config::Config, req_host: &str) -> bool {
+    if host.is_empty() {
+        return true;
+    }
+    let req_h = req_host.split(':').next().unwrap_or(req_host).trim().to_ascii_lowercase();
+    if !req_h.is_empty() && host == req_h {
+        return true;
+    }
+    if !cfg.domain.is_empty() && (host == cfg.domain || host.ends_with(&format!(".{}", cfg.domain))) {
+        return true;
+    }
+    cfg.origins.iter().any(|o| {
+        let h = o
+            .strip_prefix("https://")
+            .or_else(|| o.strip_prefix("http://"))
+            .unwrap_or(o)
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        !h.is_empty() && host == h
+    })
+}
+
+fn token_from_path(path: &str) -> (&'static str, &str) {
+    let p = path.split(['?', '#']).next().unwrap_or(path).trim();
+    for (kind, pfx) in [
+        ("pay", "/pay/"),
+        ("share", "/share/"),
+        ("any", "/s/"),
+        ("any", "/c/"),
+    ] {
+        if let Some(rest) = p.strip_prefix(pfx) {
+            let tok = rest.split('/').next().unwrap_or("").trim();
+            if !tok.is_empty() {
+                return (kind, tok);
+            }
+        }
+    }
+    ("any", p.trim_matches('/'))
+}
+
+async fn seller_summary(db: &DocDb, tid: &str) -> Option<Value> {
+    let (co, _) = db.get_doc(&db.main_ks, "companies", tid).await.ok().flatten()?;
+    Some(json!({
+        "name": co.get_str("name").unwrap_or_default(),
+        "city": co.get_str("city").unwrap_or_default(),
+        "state": co.get_str("state").unwrap_or_default(),
+        "gstin": co.get_str("gstin").unwrap_or_default(),
+    }))
+}
+
+/// POST /api/public/care/check
+pub async fn check_link(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<CheckLinkBody>,
+) -> Response {
+    if let Err(r) = enforce_public_rate_limit(&headers, "public", 600, 60, &state.redis).await {
+        return r;
+    }
+    let raw = body.link.trim();
+    if raw.is_empty() || raw.chars().count() > 500 {
+        return fail_resp(400, "Paste a link to check");
+    }
+    let (opt_host, path) = extract_link_token_and_host(raw);
+    let req_host = headers.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if let Some(host) = opt_host {
+        if !host_is_ours(&host, &state.cfg, req_host) {
+            return ok_val(StatusCode::OK, "Checked", json!({ "state": "other-site", "host": host }));
+        }
+    }
+    let (hint, tok) = token_from_path(&path);
+    if tok.is_empty() || tok.len() > 128 {
+        return ok_val(StatusCode::OK, "Checked", json!({ "state": "unknown" }));
+    }
+    let now_ms = Utc::now().timestamp_millis();
+
+    if hint != "share" {
+        if let Ok(Some((doc, _))) = state.db.find_one_unique(&state.db.main_ks, "pay_links", "tok_1", &encode_str_key(tok)).await {
+            let st = doc.get_str("st").unwrap_or("open");
+            let exp = doc.get_datetime("exp").ok().map(|d| d.timestamp_millis());
+            let link_state = if st == "cancelled" {
+                "paused"
+            } else if exp.is_some_and(|e| e <= now_ms) && st != "paid" {
+                "expired"
+            } else {
+                "active"
+            };
+            let tid = doc.get_str("tid").unwrap_or_default();
+            let seller = seller_summary(&state.db, tid).await;
+            let mut out = json!({ "state": link_state, "type": "payment" });
+            if let Some(m) = out.as_object_mut() {
+                let exp_iso = dt_rfc3339(&doc, "exp");
+                if !exp_iso.is_empty() { m.insert("expiresAt".into(), json!(exp_iso)); }
+                if let Some(s) = seller { m.insert("seller".into(), s); }
+            }
+            return ok_val(StatusCode::OK, "Checked", out);
+        }
+    }
+
+    if hint != "pay" {
+        if let Ok(Some((doc, _))) = state.db.find_one_unique(&state.db.files_ks, "storage_items", "share_tok_1", &encode_str_key(tok)).await {
+            let exp = doc.get_datetime("share_exp").ok().map(|d| d.timestamp_millis());
+            let link_state = if exp.is_some_and(|e| e <= now_ms) { "expired" } else { "active" };
+            let tid = doc.get_str("tid").unwrap_or_default();
+            let seller = seller_summary(&state.db, tid).await;
+            let mut out = json!({ "state": link_state, "type": "share" });
+            if let Some(m) = out.as_object_mut() {
+                let exp_iso = dt_rfc3339(&doc, "share_exp");
+                if !exp_iso.is_empty() { m.insert("expiresAt".into(), json!(exp_iso)); }
+                if let Some(s) = seller { m.insert("seller".into(), s); }
+            }
+            return ok_val(StatusCode::OK, "Checked", out);
+        }
+    }
+
+    ok_val(StatusCode::OK, "Checked", json!({ "state": "unknown" }))
 }
 
 #[derive(Deserialize)]
@@ -202,15 +352,34 @@ pub async fn open_ticket(
         return fail_resp(400, "Tell us what happened in 10–2,000 characters");
     }
     let slug = body.company.trim().to_ascii_lowercase();
-    let co_doc = if slug.is_empty() {
-        None
+    let link_tok = token_from_path(body.link.trim()).1.to_string();
+    let mut co_doc = if !link_tok.is_empty() {
+        let mut resolved = None;
+        if let Ok(Some((pl, _))) = state.db.find_one_unique(&state.db.main_ks, "pay_links", "tok_1", &encode_str_key(&link_tok)).await {
+            let tid = pl.get_str("tid").unwrap_or_default();
+            if !tid.is_empty() {
+                resolved = state.db.get_doc(&state.db.main_ks, "companies", tid).await.ok().flatten().map(|(d, _)| d);
+            }
+        }
+        if resolved.is_none() {
+            if let Ok(Some((si, _))) = state.db.find_one_unique(&state.db.files_ks, "storage_items", "share_tok_1", &encode_str_key(&link_tok)).await {
+                let tid = si.get_str("tid").unwrap_or_default();
+                if !tid.is_empty() {
+                    resolved = state.db.get_doc(&state.db.main_ks, "companies", tid).await.ok().flatten().map(|(d, _)| d);
+                }
+            }
+        }
+        resolved
     } else {
-        match state.db.find_one_unique(&state.db.main_ks, "companies", "slug_1", &encode_str_key(&slug)).await {
+        None
+    };
+    if co_doc.is_none() && !slug.is_empty() {
+        co_doc = match state.db.find_one_unique(&state.db.main_ks, "companies", "slug_1", &encode_str_key(&slug)).await {
             Ok(Some((d, _))) => Some(d),
             Ok(None) => None,
             Err(e) => return AppErr::Internal(e).into_response("open_ticket_company"),
-        }
-    };
+        };
+    }
     let Some(co_doc) = co_doc else {
         return fail_resp(404, "We could not find this business. Check its company ID.");
     };
@@ -232,6 +401,7 @@ pub async fn open_ticket(
     if let Err(e) = state.db.insert_doc(&state.db.main_ks, "tickets", &id, &doc).await {
         return AppErr::from(e).into_response("open_ticket");
     }
+    invalidate_safety_cache(&tid);
 
     let st = state.clone();
     let topic = body.topic;
@@ -356,6 +526,12 @@ pub async fn list_tickets(
 /// GET /api/care/safety
 pub async fn safety_report(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let actor = match auth_care(&state, &Method::GET, &headers, true).await { Ok(a) => a, Err(r) => return r };
+    if let Some(entry) = SAFETY_CACHE.get(&actor.tenant_id) {
+        if Instant::now() < entry.1 {
+            let (waiting, safety) = entry.0;
+            return ok_val(StatusCode::OK, "Safety report", json!({ "waiting": waiting, "safety": safety }));
+        }
+    }
     let docs = match state.db.find_docs_by_tid(&state.db.main_ks, "tickets", &actor.tenant_id).await {
         Ok(d) => d,
         Err(e) => return AppErr::Internal(e).into_response("safety_report"),
@@ -370,6 +546,13 @@ pub async fn safety_report(State(state): State<Arc<AppState>>, headers: HeaderMa
             }
         }
     }
+    if SAFETY_CACHE.len() > 8192 {
+        SAFETY_CACHE.clear();
+    }
+    SAFETY_CACHE.insert(
+        actor.tenant_id.clone(),
+        ((waiting, safety), Instant::now() + Duration::from_secs(15)),
+    );
     ok_val(StatusCode::OK, "Safety report", json!({ "waiting": waiting, "safety": safety }))
 }
 
@@ -418,6 +601,7 @@ pub async fn patch_ticket(
         let email = updated.get_str("email").unwrap_or_default().to_string();
         let track = updated.get_str("trk").unwrap_or_default().to_string();
         spawn_audit(&state.db, &actor, "replied to report", "tickets", &id, &code, "PATCH", &format!("/api/care/{id}"), None::<&Value>, Some(&json!({ "text": text })));
+        invalidate_safety_cache(tid);
         if !email.is_empty() {
             let st = state.clone();
             let pub_u = public_url(&state).to_string();
@@ -443,6 +627,7 @@ pub async fn patch_ticket(
     }).await;
     match res {
         Ok(Some((_, next, ()))) => {
+            invalidate_safety_cache(tid);
             let code = next.get_str("code").unwrap_or_default().to_string();
             ok_val(StatusCode::OK, &format!("{code} updated"), ticket_to_json(&next))
         }
@@ -483,8 +668,7 @@ pub async fn report_problem(
         Ok(c) => c,
         Err(e) => return AppErr::Internal(e).into_response("report_problem_company"),
     };
-    let co_doc = state.db.get_doc(&state.db.main_ks, "companies", &actor.tenant_id).await.ok().flatten().map(|(d, _)| d);
-    let slug = co_doc.as_ref().and_then(|d| d.get_str("slug").ok()).unwrap_or("").to_string();
+    let slug = co.slug.clone();
     let id = new_uuid();
     let code = code_of("PRB", &id);
     let now = bson_now_ms();

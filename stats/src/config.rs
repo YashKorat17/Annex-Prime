@@ -31,13 +31,16 @@ pub struct Config {
     pub backup_dir: String,
     pub mpin_key: String,
     pub version: String,
+    pub secure_cookies: bool,
+    pub trusted_proxies: Vec<String>,
 }
 
 impl Config {
     pub fn load() -> Self {
         load_dotenv_if_present();
         let prod = env_str("APP_ENV", "") == "production";
-        let use_redis = (prod && env_yes("USE_REDIS")) || !env_str("REDIS_ADDR", "").is_empty();
+        // Respect USE_REDIS=no even when REDIS_ADDR is configured; allow DEV_USE_REDIS=yes in non-prod tests.
+        let use_redis = (prod && env_yes("USE_REDIS")) || (!prod && env_yes("DEV_USE_REDIS"));
         let (database, files_database, stats_database) = if prod {
             (
                 env_str("SCYLLA_KEYSPACE", "annexprime"),
@@ -70,13 +73,47 @@ impl Config {
             let f = env_str("SMTP_FROM", "");
             if f.is_empty() { smtp_user.clone() } else { f }
         };
+        let raw_origins = env_str("APP_ORIGIN", "http://localhost:5173");
+        let mut origins: Vec<String> = Vec::new();
+        for o in raw_origins.split(',').map(|s| s.trim().trim_end_matches('/')).filter(|s| !s.is_empty()) {
+            let os = o.to_string();
+            if !origins.contains(&os) {
+                origins.push(os.clone());
+            }
+            if let Some(rest) = o.strip_prefix("http://localhost") {
+                if rest.is_empty() || rest.starts_with(':') {
+                    let alt = format!("http://127.0.0.1{rest}");
+                    if !origins.contains(&alt) {
+                        origins.push(alt);
+                    }
+                }
+            } else if let Some(rest) = o.strip_prefix("https://localhost") {
+                if rest.is_empty() || rest.starts_with(':') {
+                    let alt = format!("https://127.0.0.1{rest}");
+                    if !origins.contains(&alt) {
+                        origins.push(alt);
+                    }
+                }
+            }
+        }
+        let secure_cookies = match env::var("COOKIE_SECURE").ok().as_deref().map(str::trim) {
+            Some("true") | Some("yes") | Some("1") => true,
+            Some("false") | Some("no") | Some("0") => false,
+            _ => prod || origins.iter().any(|o| o.starts_with("https://")),
+        };
+        let trusted_proxies = env_str("TRUSTED_PROXIES", "")
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
         Self {
             addr: env_str("STATS_ADDR", "0.0.0.0:8081"),
             database,
             files_database,
             stats_database,
             upload_dir: env_str("UPLOAD_DIR", "../uploads"),
-            download_dir: env_str("DOWNLOAD_DIR", "data/downloads"),
+            download_dir: env_str("DOWNLOAD_DIR", "../downloads"),
             static_dir: env_str("STATIC_DIR", "../frontend/dist"),
             log_dir: env_str("LOG_DIR", "data/logs"),
             annex_mart: env_yes("ANNEXMART_ENABLED"),
@@ -94,16 +131,14 @@ impl Config {
             smtp_user,
             smtp_password,
             smtp_from,
-            origins: env_str("APP_ORIGIN", "http://localhost:5173")
-                .split(',')
-                .map(|s| s.trim().trim_end_matches('/').to_string())
-                .filter(|s| !s.is_empty())
-                .collect(),
+            origins,
             care_email: env_str("CARE_EMAIL", ""),
-            domain: env_str("DOMAIN", "").to_ascii_lowercase(),
+            domain: env_str("DOMAIN", "").trim().trim_matches('.').to_ascii_lowercase(),
             backup_dir: env_str("BACKUP_DIR", "data/backups"),
             mpin_key: env_str("MPIN_KEY", ""),
             version: read_version(),
+            secure_cookies,
+            trusted_proxies,
         }
     }
 }

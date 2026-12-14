@@ -30,7 +30,7 @@ fn lwt_applied(rows: QueryRowsResult) -> bool {
 
 use crate::auth::AuthState;
 use crate::config::Config;
-use crate::docidx::{build_doc_indexes, index_meta_doc, MELTING_IDX, UEntry};
+use crate::docidx::{build_doc_indexes, encode_bson_val, index_meta_doc, MELTING_IDX, UEntry};
 use crate::models::{metal_from_bson, metal_to_bson, AiPredictionDoc, FcPredDoc, McxDayBar, McxExpiryDoc, McxTickPoint};
 
 pub type DocRow = (Vec<u8>, Vec<u8>, i64);
@@ -168,10 +168,13 @@ impl DocDb {
             if let Ok(doc) = bson::from_slice::<Document>(&raw) {
                 let (xs, us) = build_doc_indexes("melting", &doc, &id_key);
                 if !xs.is_empty() {
-                    self.mutate_x_entries(ks, "melting", &id_key, &xs, false).await?;
+                    self.mutate_x_entries(ks, "melting", &id_key, &xs, false, None).await?;
                 }
                 for (idx_name, uk) in &us {
-                    let _ = self.acquire_unique(ks, "melting", idx_name, uk, &id_key).await;
+                    let ok = self.acquire_unique(ks, "melting", idx_name, uk, &id_key, None).await?;
+                    if !ok {
+                        tracing::warn!("melting repair unique conflict on {idx_name}");
+                    }
                 }
                 repaired += 1;
             }
@@ -228,7 +231,7 @@ impl DocDb {
             return Ok(Vec::new());
         }
         let stmt = self.prep(&format!("SELECT k, doc, v FROM {ks}.d_{col} WHERE k IN ?")).await?;
-        if id_keys.len() <= 80 {
+        if id_keys.len() <= 40 {
             let rows = self.session.execute_unpaged(&stmt, (id_keys,)).await?.into_rows_result()?;
             let mut map: FxHashMap<Vec<u8>, (Vec<u8>, i64)> = FxHashMap::with_capacity_and_hasher(rows.rows_num(), FxBuildHasher);
             for row in rows.rows::<DocRow>()? {
@@ -243,7 +246,7 @@ impl DocDb {
                 .collect());
         }
 
-        let chunks: Vec<Vec<Vec<u8>>> = id_keys.chunks(80).map(|c| c.to_vec()).collect();
+        let chunks: Vec<Vec<Vec<u8>>> = id_keys.chunks(40).map(|c| c.to_vec()).collect();
         let results: Vec<Result<Vec<DocRow>>> = stream::iter(chunks)
             .map(|chunk| {
                 let session = Arc::clone(&self.session);
@@ -260,7 +263,7 @@ impl DocDb {
                     Ok(out)
                 }
             })
-            .buffer_unordered(32)
+            .buffer_unordered(16)
             .collect()
             .await;
 
@@ -311,29 +314,47 @@ impl DocDb {
         lo_strict: bool,
         limit: Option<i32>,
     ) -> Result<Vec<Vec<u8>>> {
-        let rows = match (c_lo, c_hi, limit) {
-            (Some(lo), Some(hi), Some(lim)) => {
-                let op = if lo_strict { ">" } else { ">=" };
-                let stmt = self.prep(&format!("SELECT id FROM {ks}.x_{col} WHERE i = ? AND p = ? AND c {op} ? AND c < ? LIMIT ?")).await?;
-                self.session.execute_unpaged(&stmt, (idx_name, p, lo, hi, lim)).await?.into_rows_result()?
+        let mut cql = format!("SELECT id FROM {ks}.x_{col} WHERE i = ? AND p = ?");
+        if c_lo.is_some() {
+            cql.push_str(if lo_strict { " AND c > ?" } else { " AND c >= ?" });
+        }
+        if c_hi.is_some() {
+            cql.push_str(" AND c < ?");
+        }
+        if limit.is_some() {
+            cql.push_str(" LIMIT ?");
+        }
+        let stmt = self.prep(&cql).await?;
+        let mut ids = Vec::new();
+        let mut seen = FxHashSet::default();
+        if let Some(lim) = limit {
+            let rows = match (c_lo, c_hi) {
+                (Some(lo), Some(hi)) => self.session.execute_unpaged(&stmt, (idx_name, p, lo, hi, lim)).await?.into_rows_result()?,
+                (Some(lo), None) => self.session.execute_unpaged(&stmt, (idx_name, p, lo, lim)).await?.into_rows_result()?,
+                (None, Some(hi)) => self.session.execute_unpaged(&stmt, (idx_name, p, hi, lim)).await?.into_rows_result()?,
+                (None, None) => self.session.execute_unpaged(&stmt, (idx_name, p, lim)).await?.into_rows_result()?,
+            };
+            ids.reserve(rows.rows_num());
+            seen.reserve(rows.rows_num());
+            for row in rows.rows::<(Vec<u8>,)>()? {
+                let (id,) = row?;
+                if seen.insert(id.clone()) {
+                    ids.push(id);
+                }
             }
-            (Some(lo), Some(hi), None) => {
-                let op = if lo_strict { ">" } else { ">=" };
-                let stmt = self.prep(&format!("SELECT id FROM {ks}.x_{col} WHERE i = ? AND p = ? AND c {op} ? AND c < ?")).await?;
-                self.session.execute_unpaged(&stmt, (idx_name, p, lo, hi)).await?.into_rows_result()?
-            }
-            (None, Some(hi), None) => {
-                let stmt = self.prep(&format!("SELECT id FROM {ks}.x_{col} WHERE i = ? AND p = ? AND c <= ?")).await?;
-                self.session.execute_unpaged(&stmt, (idx_name, p, hi)).await?.into_rows_result()?
-            }
-            _ => unreachable!(),
-        };
-        let mut ids = Vec::with_capacity(rows.rows_num());
-        let mut seen = FxHashSet::with_capacity_and_hasher(rows.rows_num(), FxBuildHasher);
-        for row in rows.rows::<(Vec<u8>,)>()? {
-            let (id,) = row?;
-            if seen.insert(id.clone()) {
-                ids.push(id);
+        } else {
+            let pager = match (c_lo, c_hi) {
+                (Some(lo), Some(hi)) => self.session.execute_iter(stmt, (idx_name, p, lo, hi)).await?,
+                (Some(lo), None) => self.session.execute_iter(stmt, (idx_name, p, lo)).await?,
+                (None, Some(hi)) => self.session.execute_iter(stmt, (idx_name, p, hi)).await?,
+                (None, None) => self.session.execute_iter(stmt, (idx_name, p)).await?,
+            };
+            let mut stream = pager.rows_stream::<(Vec<u8>,)>()?;
+            while let Some(row) = stream.next().await {
+                let (id,) = row?;
+                if seen.insert(id.clone()) {
+                    ids.push(id);
+                }
             }
         }
         Ok(ids)
@@ -399,6 +420,10 @@ impl DocDb {
         Ok(doc_out)
     }
 
+    pub fn invalidate_mcx_exp_cache(&self) {
+        self.mcx_exp_cache.clear();
+    }
+
     pub async fn find_mcx_days(&self, sym: &str, from_day: &str) -> Result<Vec<McxDayBar>> {
         let ks = &self.main_ks;
         let ids = self
@@ -455,10 +480,14 @@ impl DocDb {
     }
 
     pub async fn count_mcx_docs(&self, col: &str, idx_name: &str, sym: &str) -> i64 {
-        self.stream_index_ids(&self.main_ks, col, idx_name, encode_str_key(sym))
-            .await
-            .map(|ids| ids.len() as i64)
-            .unwrap_or(0)
+        let Ok(stmt) = self.prep(&format!("SELECT COUNT(*) FROM {}.x_{col} WHERE i = ? AND p = ?", self.main_ks)).await else {
+            return 0;
+        };
+        let Ok(res) = self.session.execute_unpaged(&stmt, (idx_name, encode_str_key(sym))).await else {
+            return 0;
+        };
+        let Ok(rows) = res.into_rows_result() else { return 0; };
+        rows.maybe_first_row::<(i64,)>().ok().flatten().map(|(c,)| c).unwrap_or(0)
     }
 
     pub async fn find_aes_company(&self, username: &str, gstin: &str) -> Result<Option<(Vec<u8>, bool)>> {
@@ -515,7 +544,7 @@ impl DocDb {
         c_hi.extend_from_slice(&encode_str_key(today_str));
 
         let ids = self
-            .range_index_ids(ks, "ai_predictions", "tid_1_c_1_status_1_target_day_1", encode_str_key(tid), Some(c_lo), Some(c_hi), false, Some(limit * 2))
+            .range_index_ids(ks, "ai_predictions", "tid_1_c_1_status_1_target_day_1", encode_str_key(tid), Some(c_lo), Some(c_hi), false, Some(limit.saturating_mul(2)))
             .await?;
         let docs = self.batch_get_docs(ks, "ai_predictions", &ids).await?;
         let mut out = Vec::new();
@@ -603,23 +632,23 @@ impl DocDb {
                                     return Ok(());
                                 }
                                 let new_x = prediction_index_entries(&doc);
-                                if self.cas_update_doc(&self.stats_ks, "ai_predictions", &id_key, ver, &new_raw, &old_x, &new_x).await? {
+                                if self.cas_update_doc(&self.stats_ks, "ai_predictions", &id_key, ver, &new_raw, &old_x, &new_x, None, Some(prediction_index_entries)).await? {
                                     return Ok(());
                                 }
                             }
                             None => {
                                 let new_raw = bson::to_vec(&u.insert_doc)?;
                                 let new_x = prediction_index_entries(&u.insert_doc);
-                                if self.cas_insert_doc(&self.stats_ks, "ai_predictions", &id_key, &new_raw, &new_x).await? {
+                                if self.cas_insert_doc(&self.stats_ks, "ai_predictions", &id_key, &new_raw, &new_x, None, Some(prediction_index_entries)).await? {
                                     return Ok(());
                                 }
                             }
                         }
                     }
-                    Ok::<(), anyhow::Error>(())
+                    anyhow::bail!("conflict updating ai_predictions/{}", u.id)
                 }
             })
-            .buffer_unordered(24)
+            .buffer_unordered(8)
             .collect::<Vec<_>>()
             .await;
         for r in futs {
@@ -638,10 +667,13 @@ impl DocDb {
                 let old_x = prediction_index_entries(&old_doc);
                 let new_x = prediction_index_entries(&new_doc);
                 let new_raw = bson::to_vec(&new_doc)?;
-                let _ = self.cas_update_doc(&self.stats_ks, "ai_predictions", &id_key, ver, &new_raw, &old_x, &new_x).await?;
+                let applied = self.cas_update_doc(&self.stats_ks, "ai_predictions", &id_key, ver, &new_raw, &old_x, &new_x, None, Some(prediction_index_entries)).await?;
+                if !applied {
+                    anyhow::bail!("conflict evaluating prediction");
+                }
                 Ok::<(), anyhow::Error>(())
             })
-            .buffer_unordered(24)
+            .buffer_unordered(8)
             .collect::<Vec<_>>()
             .await;
         for r in futs {
@@ -680,7 +712,7 @@ impl DocDb {
                                     return Ok(());
                                 }
                                 let new_x = pattern_doc_index_entries(&doc);
-                                if self.cas_update_doc(&self.stats_ks, "ai_patterns", &id_key, ver, &new_raw, &old_x, &new_x).await? {
+                                if self.cas_update_doc(&self.stats_ks, "ai_patterns", &id_key, ver, &new_raw, &old_x, &new_x, None, Some(pattern_doc_index_entries)).await? {
                                     return Ok(());
                                 }
                             }
@@ -689,16 +721,16 @@ impl DocDb {
                                 set_doc.insert("first", first_day.clone());
                                 let new_raw = bson::to_vec(&set_doc)?;
                                 let new_x = pattern_doc_index_entries(&set_doc);
-                                if self.cas_insert_doc(&self.stats_ks, "ai_patterns", &id_key, &new_raw, &new_x).await? {
+                                if self.cas_insert_doc(&self.stats_ks, "ai_patterns", &id_key, &new_raw, &new_x, None, Some(pattern_doc_index_entries)).await? {
                                     return Ok(());
                                 }
                             }
                         }
                     }
-                    Ok::<(), anyhow::Error>(())
+                    anyhow::bail!("conflict updating ai_patterns/{id}")
                 }
             })
-            .buffer_unordered(16)
+            .buffer_unordered(8)
             .collect::<Vec<_>>()
             .await;
         for r in futs {
@@ -723,7 +755,7 @@ impl DocDb {
                     self.upsert_doc_cas(&self.stats_ks, "ai_pattern_checks", &id_key, &new_raw, &new_x, initial, pattern_check_index_entries).await
                 }
             })
-            .buffer_unordered(16)
+            .buffer_unordered(8)
             .collect::<Vec<_>>()
             .await;
         for r in futs {
@@ -846,9 +878,11 @@ impl DocDb {
     pub async fn count_fc_by_status_hit(&self, tid: &str, metal_bson: &str, status: &str, hit_only: Option<bool>) -> Result<i64> {
         let ks = &self.stats_ks;
         let mut c_lo = encode_str_key(metal_bson);
-        c_lo.extend_from_slice(&encode_str_key(status));
-        if let Some(hit) = hit_only {
-            c_lo.extend_from_slice(&[9u8, u8::from(hit)]);
+        if !status.is_empty() {
+            c_lo.extend_from_slice(&encode_str_key(status));
+            if let Some(hit) = hit_only {
+                c_lo.extend_from_slice(&[9u8, u8::from(hit)]);
+            }
         }
         let c_hi = successor(&c_lo).unwrap_or_else(|| vec![0xFF; 4]);
         let stmt = self.prep(&format!("SELECT COUNT(*) FROM {ks}.x_fc_predictions WHERE i = ? AND p = ? AND c >= ? AND c < ?")).await?;
@@ -870,10 +904,13 @@ impl DocDb {
                 let old_x = fc_pred_index_entries(&old_doc);
                 let new_x = fc_pred_index_entries(&new_doc);
                 let new_raw = bson::to_vec(&new_doc)?;
-                let _ = self.cas_update_doc(&self.stats_ks, "fc_predictions", &id_key, ver, &new_raw, &old_x, &new_x).await?;
+                let applied = self.cas_update_doc(&self.stats_ks, "fc_predictions", &id_key, ver, &new_raw, &old_x, &new_x, None, Some(fc_pred_index_entries)).await?;
+                if !applied {
+                    anyhow::bail!("conflict evaluating forecast prediction");
+                }
                 Ok::<(), anyhow::Error>(())
             })
-            .buffer_unordered(16)
+            .buffer_unordered(8)
             .collect::<Vec<_>>()
             .await;
         for r in futs {
@@ -889,10 +926,10 @@ impl DocDb {
         let keys: Vec<Vec<u8>> = items.iter().map(|(id, _)| encode_str_key(id)).collect();
         let prefetched = Arc::new(self.prefetch_docs(&self.stats_ks, "fc_predictions", &keys).await?);
         let futs = stream::iter(items.into_iter().zip(keys))
-            .map(|((_id, insert_doc), id_key)| {
+            .map(|((id, insert_doc), id_key)| {
                 let prefetched = Arc::clone(&prefetched);
                 async move {
-                    for attempt in 0..4 {
+                    for attempt in 0..8 {
                         let existing = if attempt == 0 {
                             prefetched.get(&id_key).map(|(r, v)| (r.clone(), *v))
                         } else {
@@ -915,23 +952,24 @@ impl DocDb {
                                     return Ok(());
                                 }
                                 let new_x = fc_pred_index_entries(&doc);
-                                if self.cas_update_doc(&self.stats_ks, "fc_predictions", &id_key, ver, &new_raw, &old_x, &new_x).await? {
+                                if self.cas_update_doc(&self.stats_ks, "fc_predictions", &id_key, ver, &new_raw, &old_x, &new_x, None, Some(fc_pred_index_entries)).await? {
                                     return Ok(());
                                 }
                             }
                             None => {
                                 let new_raw = bson::to_vec(&insert_doc)?;
                                 let new_x = fc_pred_index_entries(&insert_doc);
-                                if self.cas_insert_doc(&self.stats_ks, "fc_predictions", &id_key, &new_raw, &new_x).await? {
+                                if self.cas_insert_doc(&self.stats_ks, "fc_predictions", &id_key, &new_raw, &new_x, None, Some(fc_pred_index_entries)).await? {
                                     return Ok(());
                                 }
                             }
                         }
+                        tokio::time::sleep(Duration::from_millis(((attempt + 1) * 5) as u64)).await;
                     }
-                    Ok::<(), anyhow::Error>(())
+                    anyhow::bail!("conflict updating fc_predictions/{id}")
                 }
             })
-            .buffer_unordered(16)
+            .buffer_unordered(8)
             .collect::<Vec<_>>()
             .await;
         for r in futs {
@@ -942,7 +980,46 @@ impl DocDb {
 
     // ---------- Internal CAS primitives ----------
 
-    async fn upsert_doc_cas<F>(
+    fn col_ttl_secs(col: &str, doc: Option<&Document>) -> Option<i32> {
+        let base_ttl = match col {
+            "printing_jobs" => 90 * 24 * 3600i64,
+            "printing_files" => 2 * 24 * 3600i64,
+            "signins" => 30 * 24 * 3600i64,
+            _ => return None,
+        };
+        let Some(d) = doc else {
+            return Some(base_ttl as i32);
+        };
+        let field = if col == "signins" { "at" } else { "c_at" };
+        let ts_ms = d.get_datetime(field).ok().map(|dt| dt.timestamp_millis()).unwrap_or_else(|| Utc::now().timestamp_millis());
+        let elapsed_s = (Utc::now().timestamp_millis() - ts_ms) / 1000;
+        let rem = (base_ttl - elapsed_s).clamp(60, i32::MAX as i64);
+        Some(rem as i32)
+    }
+
+    fn diff_index_entries(a: &[IndexEntry], b: &[IndexEntry]) -> Vec<IndexEntry> {
+        if b.is_empty() {
+            return a.to_vec();
+        }
+        let b_set: FxHashSet<(&str, &[u8], &[u8])> = b.iter().map(|(i, p, c)| (i.as_str(), p.as_slice(), c.as_slice())).collect();
+        a.iter()
+            .filter(|(i, p, c)| !b_set.contains(&(i.as_str(), p.as_slice(), c.as_slice())))
+            .cloned()
+            .collect()
+    }
+
+    fn diff_unique_entries(a: &[UEntry], b: &[UEntry]) -> Vec<UEntry> {
+        if b.is_empty() {
+            return a.to_vec();
+        }
+        let b_set: FxHashSet<(&str, &[u8])> = b.iter().map(|(i, u)| (i.as_str(), u.as_slice())).collect();
+        a.iter()
+            .filter(|(i, u)| !b_set.contains(&(i.as_str(), u.as_slice())))
+            .cloned()
+            .collect()
+    }
+
+    async fn upsert_doc_cas(
         &self,
         ks: &str,
         col: &str,
@@ -950,12 +1027,15 @@ impl DocDb {
         new_raw: &[u8],
         new_x: &[IndexEntry],
         initial: Option<(Vec<u8>, i64)>,
-        index_fn: F,
-    ) -> Result<()>
-    where
-        F: Fn(&Document) -> Vec<IndexEntry>,
-    {
-        for attempt in 0..4 {
+        index_fn: fn(&Document) -> Vec<IndexEntry>,
+    ) -> Result<()> {
+        let ttl = if let Some(d) = bson::from_slice::<Document>(new_raw).ok() {
+            Self::col_ttl_secs(col, Some(&d))
+        } else {
+            Self::col_ttl_secs(col, None)
+        };
+        let new_doc_opt = bson::from_slice::<Document>(new_raw).ok();
+        for attempt in 0..8 {
             let existing = if attempt == 0 && initial.is_some() {
                 initial.clone()
             } else {
@@ -963,34 +1043,81 @@ impl DocDb {
             };
             match existing {
                 Some((old_raw, ver)) => {
-                    if old_raw == new_raw {
+                    let same = old_raw == new_raw
+                        || new_doc_opt.as_ref().is_some_and(|nd| {
+                            bson::from_slice::<Document>(&old_raw).ok().is_some_and(|od| od == *nd)
+                        });
+                    if same {
                         return Ok(());
                     }
                     let old_doc: Document = bson::from_slice(&old_raw)?;
                     let old_x = index_fn(&old_doc);
-                    if self.cas_update_doc(ks, col, id_key, ver, new_raw, &old_x, new_x).await? {
+                    if self.cas_update_doc(ks, col, id_key, ver, new_raw, &old_x, new_x, ttl, Some(index_fn)).await? {
                         return Ok(());
                     }
                 }
                 None => {
-                    if self.cas_insert_doc(ks, col, id_key, new_raw, new_x).await? {
+                    if self.cas_insert_doc(ks, col, id_key, new_raw, new_x, ttl, Some(index_fn)).await? {
                         return Ok(());
                     }
                 }
             }
+            tokio::time::sleep(Duration::from_millis(((attempt + 1) * 5) as u64)).await;
         }
-        Ok(())
+        anyhow::bail!("conflict updating {col}")
     }
 
-    async fn cas_insert_doc(&self, ks: &str, col: &str, id_key: &[u8], new_raw: &[u8], new_x: &[IndexEntry]) -> Result<bool> {
-        self.mutate_x_entries(ks, col, id_key, new_x, false).await?;
-        let stmt = self.prep(&format!("INSERT INTO {ks}.d_{col} (k, doc, v, lk) VALUES (?, ?, ?, ?) IF NOT EXISTS")).await?;
-        let res = self.session.execute_unpaged(&stmt, (id_key, new_raw, 1i64, "")).await?.into_rows_result()?;
-        let applied = lwt_applied(res);
+    #[allow(clippy::too_many_arguments)]
+    async fn cas_insert_doc(
+        &self,
+        ks: &str,
+        col: &str,
+        id_key: &[u8],
+        new_raw: &[u8],
+        new_x: &[IndexEntry],
+        ttl_secs: Option<i32>,
+        alt_idx_fn: Option<fn(&Document) -> Vec<IndexEntry>>,
+    ) -> Result<bool> {
+        self.mutate_x_entries(ks, col, id_key, new_x, false, ttl_secs).await?;
+        let applied = match ttl_secs.filter(|&t| t > 0) {
+            Some(ttl) => {
+                let stmt = self.prep(&format!("INSERT INTO {ks}.d_{col} (k, doc, v, lk) VALUES (?, ?, ?, ?) IF NOT EXISTS USING TTL ?")).await?;
+                lwt_applied(self.session.execute_unpaged(&stmt, (id_key, new_raw, 1i64, "", ttl)).await?.into_rows_result()?)
+            }
+            None => {
+                let stmt = self.prep(&format!("INSERT INTO {ks}.d_{col} (k, doc, v, lk) VALUES (?, ?, ?, ?) IF NOT EXISTS")).await?;
+                lwt_applied(self.session.execute_unpaged(&stmt, (id_key, new_raw, 1i64, "")).await?.into_rows_result()?)
+            }
+        };
         if !applied {
-            self.mutate_x_entries(ks, col, id_key, new_x, true).await?;
+            let safe_del = self.filter_unneeded_x(ks, col, id_key, new_x, alt_idx_fn).await;
+            let _ = self.mutate_x_entries(ks, col, id_key, &safe_del, true, None).await;
         }
         Ok(applied)
+    }
+
+    async fn filter_unneeded_x(
+        &self,
+        ks: &str,
+        col: &str,
+        id_key: &[u8],
+        candidates: &[IndexEntry],
+        alt_idx_fn: Option<fn(&Document) -> Vec<IndexEntry>>,
+    ) -> Vec<IndexEntry> {
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let Ok(Some((win_raw, _, _))) = self.get_doc_raw(ks, col, id_key).await else {
+            return candidates.to_vec();
+        };
+        let Ok(win_doc) = bson::from_slice::<Document>(&win_raw) else {
+            return candidates.to_vec();
+        };
+        let win_x = match alt_idx_fn {
+            Some(f) => f(&win_doc),
+            None => build_doc_indexes(col, &win_doc, id_key).0,
+        };
+        Self::diff_index_entries(candidates, &win_x)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1003,48 +1130,124 @@ impl DocDb {
         new_raw: &[u8],
         old_x: &[IndexEntry],
         new_x: &[IndexEntry],
+        ttl_secs: Option<i32>,
+        alt_idx_fn: Option<fn(&Document) -> Vec<IndexEntry>>,
     ) -> Result<bool> {
-        let to_add: Vec<IndexEntry> = new_x.iter().filter(|e| !old_x.contains(e)).cloned().collect();
-        let to_del: Vec<IndexEntry> = old_x.iter().filter(|e| !new_x.contains(e)).cloned().collect();
+        let to_add = Self::diff_index_entries(new_x, old_x);
+        let to_del = Self::diff_index_entries(old_x, new_x);
         if !to_add.is_empty() {
-            self.mutate_x_entries(ks, col, id_key, &to_add, false).await?;
+            self.mutate_x_entries(ks, col, id_key, &to_add, false, ttl_secs).await?;
         }
-        let stmt = self.prep(&format!("UPDATE {ks}.d_{col} SET doc = ?, v = ?, lk = '' WHERE k = ? IF v = ? AND lk = ''")).await?;
-        let res = self.session.execute_unpaged(&stmt, (new_raw, expect_ver + 1, id_key, expect_ver)).await?.into_rows_result()?;
+        let res = match ttl_secs.filter(|&t| t > 0) {
+            Some(ttl) => {
+                let stmt = self.prep(&format!("UPDATE {ks}.d_{col} USING TTL ? SET doc = ?, v = ?, lk = '' WHERE k = ? IF v = ? AND lk = ''")).await?;
+                self.session.execute_unpaged(&stmt, (ttl, new_raw, expect_ver + 1, id_key, expect_ver)).await
+            }
+            None => {
+                let stmt = self.prep(&format!("UPDATE {ks}.d_{col} SET doc = ?, v = ?, lk = '' WHERE k = ? IF v = ? AND lk = ''")).await?;
+                self.session.execute_unpaged(&stmt, (new_raw, expect_ver + 1, id_key, expect_ver)).await
+            }
+        };
+        let res = match res {
+            Ok(r) => r.into_rows_result()?,
+            Err(e) => {
+                if !to_add.is_empty() {
+                    let safe_del = self.filter_unneeded_x(ks, col, id_key, &to_add, alt_idx_fn).await;
+                    let _ = self.mutate_x_entries(ks, col, id_key, &safe_del, true, None).await;
+                }
+                return Err(e.into());
+            }
+        };
         let applied = lwt_applied(res);
         if applied {
             if !to_del.is_empty() {
-                let _ = self.mutate_x_entries(ks, col, id_key, &to_del, true).await;
+                let _ = self.mutate_x_entries(ks, col, id_key, &to_del, true, None).await;
             }
         } else if !to_add.is_empty() {
-            let _ = self.mutate_x_entries(ks, col, id_key, &to_add, true).await;
+            let safe_del = self.filter_unneeded_x(ks, col, id_key, &to_add, alt_idx_fn).await;
+            let _ = self.mutate_x_entries(ks, col, id_key, &safe_del, true, None).await;
         }
         Ok(applied)
     }
 
-    async fn mutate_x_entries(&self, ks: &str, col: &str, id_key: &[u8], entries: &[IndexEntry], delete: bool) -> Result<()> {
+    async fn mutate_x_entries(
+        &self,
+        ks: &str,
+        col: &str,
+        id_key: &[u8],
+        entries: &[IndexEntry],
+        delete: bool,
+        ttl_secs: Option<i32>,
+    ) -> Result<()> {
         if entries.is_empty() {
             return Ok(());
         }
+        let ttl = ttl_secs.filter(|&t| t > 0 && !delete);
         let cql = if delete {
             format!("DELETE FROM {ks}.x_{col} WHERE i = ? AND p = ? AND c = ? AND id = ?")
+        } else if ttl.is_some() {
+            format!("INSERT INTO {ks}.x_{col} (i, p, c, id) VALUES (?, ?, ?, ?) USING TTL ?")
         } else {
             format!("INSERT INTO {ks}.x_{col} (i, p, c, id) VALUES (?, ?, ?, ?)")
         };
         let stmt = self.prep(&cql).await?;
-        if entries.len() == 1 {
-            let (i, p, c) = &entries[0];
-            self.session.execute_unpaged(&stmt, (i.as_str(), p.as_slice(), c.as_slice(), id_key)).await?;
-            return Ok(());
+        let exec_chunk = |chunk: Vec<IndexEntry>| {
+            let session = Arc::clone(&self.session);
+            let stmt = stmt.clone();
+            let id_key = id_key.to_vec();
+            async move {
+                if chunk.len() == 1 {
+                    let (i, p, c) = &chunk[0];
+                    if let Some(t) = ttl {
+                        session.execute_unpaged(&stmt, (i.as_str(), p.as_slice(), c.as_slice(), id_key.as_slice(), t)).await?;
+                    } else {
+                        session.execute_unpaged(&stmt, (i.as_str(), p.as_slice(), c.as_slice(), id_key.as_slice())).await?;
+                    }
+                    return Ok::<(), anyhow::Error>(());
+                }
+                let mut batch = Batch::new(BatchType::Unlogged);
+                batch.set_consistency(Consistency::LocalQuorum);
+                if let Some(t) = ttl {
+                    let mut values = Vec::with_capacity(chunk.len());
+                    for (i, p, c) in &chunk {
+                        batch.append_statement(stmt.clone());
+                        values.push((i.as_str(), p.as_slice(), c.as_slice(), id_key.as_slice(), t));
+                    }
+                    session.batch(&batch, values).await?;
+                } else {
+                    let mut values = Vec::with_capacity(chunk.len());
+                    for (i, p, c) in &chunk {
+                        batch.append_statement(stmt.clone());
+                        values.push((i.as_str(), p.as_slice(), c.as_slice(), id_key.as_slice()));
+                    }
+                    session.batch(&batch, values).await?;
+                }
+                Ok::<(), anyhow::Error>(())
+            }
+        };
+
+        if entries.len() <= 32 {
+            return exec_chunk(entries.to_vec()).await;
         }
-        let mut batch = Batch::new(BatchType::Unlogged);
-        batch.set_consistency(Consistency::LocalQuorum);
-        let mut values = Vec::with_capacity(entries.len());
-        for (i, p, c) in entries {
-            batch.append_statement(stmt.clone());
-            values.push((i.as_str(), p.as_slice(), c.as_slice(), id_key));
+        // Group by (i, p) and chunk <= 32 rows per partition to stay well below Scylla batch limits.
+        let mut by_part: FxHashMap<(&str, &[u8]), Vec<IndexEntry>> = FxHashMap::default();
+        for e in entries {
+            by_part.entry((e.0.as_str(), e.1.as_slice())).or_default().push(e.clone());
         }
-        self.session.batch(&batch, values).await?;
+        let mut chunks: Vec<Vec<IndexEntry>> = Vec::new();
+        for (_, grp) in by_part {
+            for c in grp.chunks(32) {
+                chunks.push(c.to_vec());
+            }
+        }
+        let results: Vec<Result<()>> = stream::iter(chunks)
+            .map(exec_chunk)
+            .buffer_unordered(8)
+            .collect()
+            .await;
+        for r in results {
+            r?;
+        }
         Ok(())
     }
 
@@ -1061,9 +1264,10 @@ impl DocDb {
         let id_key = encode_str_key(id);
         let raw = bson::to_vec(doc)?;
         let (xs, us) = build_doc_indexes(col, doc, &id_key);
+        let ttl = Self::col_ttl_secs(col, Some(doc));
         let mut locked_u: Vec<UEntry> = Vec::with_capacity(us.len());
         for (idx_name, uk) in &us {
-            match self.acquire_unique(ks, col, idx_name, uk, &id_key).await {
+            match self.acquire_unique(ks, col, idx_name, uk, &id_key, ttl).await {
                 Ok(true) => locked_u.push((idx_name.clone(), uk.clone())),
                 Ok(false) => {
                     self.release_uniques(ks, col, &locked_u, &id_key).await;
@@ -1075,14 +1279,54 @@ impl DocDb {
                 }
             }
         }
-        self.mutate_x_entries(ks, col, &id_key, &xs, false).await?;
-        let stmt = self.prep(&format!("INSERT INTO {ks}.d_{col} (k, doc, v, lk) VALUES (?, ?, ?, ?) IF NOT EXISTS")).await?;
-        let res = self.session.execute_unpaged(&stmt, (id_key.as_slice(), raw.as_slice(), 1i64, "")).await?.into_rows_result()?;
-        let applied = lwt_applied(res);
+        if let Err(e) = self.mutate_x_entries(ks, col, &id_key, &xs, false, ttl).await {
+            self.release_uniques(ks, col, &locked_u, &id_key).await;
+            return Err(e);
+        }
+        let ins_res = match ttl.filter(|&t| t > 0) {
+            Some(t) => {
+                let stmt = self.prep(&format!("INSERT INTO {ks}.d_{col} (k, doc, v, lk) VALUES (?, ?, ?, ?) IF NOT EXISTS USING TTL ?")).await?;
+                self.session.execute_unpaged(&stmt, (id_key.as_slice(), raw.as_slice(), 1i64, "", t)).await
+            }
+            None => {
+                let stmt = self.prep(&format!("INSERT INTO {ks}.d_{col} (k, doc, v, lk) VALUES (?, ?, ?, ?) IF NOT EXISTS")).await?;
+                self.session.execute_unpaged(&stmt, (id_key.as_slice(), raw.as_slice(), 1i64, "")).await
+            }
+        };
+        let applied = match ins_res {
+            Ok(r) => lwt_applied(r.into_rows_result()?),
+            Err(e) => {
+                let safe_del = self.filter_unneeded_x(ks, col, &id_key, &xs, None).await;
+                let _ = self.mutate_x_entries(ks, col, &id_key, &safe_del, true, None).await;
+                self.release_uniques(ks, col, &locked_u, &id_key).await;
+                return Err(e.into());
+            }
+        };
         if !applied {
-            let _ = self.mutate_x_entries(ks, col, &id_key, &xs, true).await;
+            let safe_del = self.filter_unneeded_x(ks, col, &id_key, &xs, None).await;
+            let _ = self.mutate_x_entries(ks, col, &id_key, &safe_del, true, None).await;
             self.release_uniques(ks, col, &locked_u, &id_key).await;
             anyhow::bail!("duplicate key error on {col}._id");
+        }
+        Ok(())
+    }
+
+    /// Direct non-LWT insert for append-only fresh-UUID documents (e.g. `audit`, `notices`).
+    pub async fn insert_doc_append(&self, ks: &str, col: &str, id: &str, doc: &Document) -> Result<()> {
+        let id_key = encode_str_key(id);
+        let raw = bson::to_vec(doc)?;
+        let (xs, _) = build_doc_indexes(col, doc, &id_key);
+        let ttl = Self::col_ttl_secs(col, Some(doc));
+        self.mutate_x_entries(ks, col, &id_key, &xs, false, ttl).await?;
+        match ttl.filter(|&t| t > 0) {
+            Some(t) => {
+                let stmt = self.prep(&format!("INSERT INTO {ks}.d_{col} (k, doc, v, lk) VALUES (?, ?, ?, ?) USING TTL ?")).await?;
+                self.session.execute_unpaged(&stmt, (id_key.as_slice(), raw.as_slice(), 1i64, "", t)).await?;
+            }
+            None => {
+                let stmt = self.prep(&format!("INSERT INTO {ks}.d_{col} (k, doc, v, lk) VALUES (?, ?, ?, ?)")).await?;
+                self.session.execute_unpaged(&stmt, (id_key.as_slice(), raw.as_slice(), 1i64, "")).await?;
+            }
         }
         Ok(())
     }
@@ -1091,11 +1335,12 @@ impl DocDb {
         let id_key = encode_str_key(id);
         let (old_x, old_u) = build_doc_indexes(col, old_doc, &id_key);
         let (new_x, new_u) = build_doc_indexes(col, new_doc, &id_key);
-        let add_u: Vec<UEntry> = new_u.iter().filter(|e| !old_u.contains(e)).cloned().collect();
-        let del_u: Vec<UEntry> = old_u.iter().filter(|e| !new_u.contains(e)).cloned().collect();
+        let add_u = Self::diff_unique_entries(&new_u, &old_u);
+        let del_u = Self::diff_unique_entries(&old_u, &new_u);
+        let ttl = Self::col_ttl_secs(col, Some(new_doc));
         let mut locked_u: Vec<UEntry> = Vec::with_capacity(add_u.len());
         for (idx_name, uk) in &add_u {
-            match self.acquire_unique(ks, col, idx_name, uk, &id_key).await {
+            match self.acquire_unique(ks, col, idx_name, uk, &id_key, ttl).await {
                 Ok(true) => locked_u.push((idx_name.clone(), uk.clone())),
                 Ok(false) => {
                     self.release_uniques(ks, col, &locked_u, &id_key).await;
@@ -1107,8 +1352,20 @@ impl DocDb {
                 }
             }
         }
-        let new_raw = bson::to_vec(new_doc)?;
-        let applied = self.cas_update_doc(ks, col, &id_key, expect_ver, &new_raw, &old_x, &new_x).await?;
+        let new_raw = match bson::to_vec(new_doc) {
+            Ok(r) => r,
+            Err(e) => {
+                self.release_uniques(ks, col, &locked_u, &id_key).await;
+                return Err(e.into());
+            }
+        };
+        let applied = match self.cas_update_doc(ks, col, &id_key, expect_ver, &new_raw, &old_x, &new_x, ttl, None).await {
+            Ok(a) => a,
+            Err(e) => {
+                self.release_uniques(ks, col, &locked_u, &id_key).await;
+                return Err(e);
+            }
+        };
         if applied {
             if !del_u.is_empty() {
                 self.release_uniques(ks, col, &del_u, &id_key).await;
@@ -1137,42 +1394,121 @@ impl DocDb {
         anyhow::bail!("conflict updating {col}/{id}; try again")
     }
 
-    pub async fn delete_doc(&self, ks: &str, col: &str, id: &str) -> Result<Option<Document>> {
-        let id_key = encode_str_key(id);
-        let Some((raw, _, _)) = self.get_doc_raw(ks, col, &id_key).await? else {
-            return Ok(None);
-        };
-        let doc: Document = bson::from_slice(&raw)?;
-        let (xs, us) = build_doc_indexes(col, &doc, &id_key);
-        let stmt = self.prep(&format!("DELETE FROM {ks}.d_{col} WHERE k = ?")).await?;
-        self.session.execute_unpaged(&stmt, (id_key.as_slice(),)).await?;
-        if !xs.is_empty() {
-            let _ = self.mutate_x_entries(ks, col, &id_key, &xs, true).await;
+    pub async fn upsert_doc_with<F, R>(&self, ks: &str, col: &str, id: &str, mut f: F) -> Result<Option<(Document, R)>>
+    where
+        F: FnMut(Option<&Document>) -> Result<Option<(Document, R)>>,
+    {
+        for _ in 0..10 {
+            match self.get_doc(ks, col, id).await? {
+                Some((old_doc, ver)) => {
+                    let Some((new_doc, out)) = f(Some(&old_doc))? else {
+                        return Ok(None);
+                    };
+                    if self.replace_doc_cas(ks, col, id, ver, &old_doc, &new_doc).await? {
+                        return Ok(Some((new_doc, out)));
+                    }
+                }
+                None => {
+                    let Some((new_doc, out)) = f(None)? else {
+                        return Ok(None);
+                    };
+                    match self.insert_doc(ks, col, id, &new_doc).await {
+                        Ok(()) => return Ok(Some((new_doc, out))),
+                        Err(e) if e.to_string().contains("duplicate key error") => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
         }
-        if !us.is_empty() {
-            self.release_uniques(ks, col, &us, &id_key).await;
-        }
-        Ok(Some(doc))
+        anyhow::bail!("conflict upserting {col}/{id}; try again")
     }
 
-    async fn acquire_unique(&self, ks: &str, col: &str, idx_name: &str, uk: &[u8], id_key: &[u8]) -> Result<bool> {
-        let ins = self.prep(&format!("INSERT INTO {ks}.u_{col} (i, k, id) VALUES (?, ?, ?) IF NOT EXISTS")).await?;
-        let res = self.session.execute_unpaged(&ins, (idx_name, uk, id_key)).await?.into_rows_result()?;
-        if lwt_applied(res) {
+    pub async fn delete_doc(&self, ks: &str, col: &str, id: &str) -> Result<Option<Document>> {
+        let id_key = encode_str_key(id);
+        let stmt = self.prep(&format!("DELETE FROM {ks}.d_{col} WHERE k = ? IF v = ? AND lk = ''")).await?;
+        for attempt in 0..10 {
+            let Some((raw, ver, lk)) = self.get_doc_raw(ks, col, &id_key).await? else {
+                return Ok(None);
+            };
+            if !lk.is_empty() {
+                tokio::time::sleep(Duration::from_millis(((attempt + 1) * 10) as u64)).await;
+                continue;
+            }
+            let doc: Document = bson::from_slice(&raw)?;
+            let res = self.session.execute_unpaged(&stmt, (id_key.as_slice(), ver)).await?.into_rows_result()?;
+            if lwt_applied(res) {
+                let (xs, us) = build_doc_indexes(col, &doc, &id_key);
+                if !xs.is_empty() {
+                    let _ = self.mutate_x_entries(ks, col, &id_key, &xs, true, None).await;
+                }
+                if !us.is_empty() {
+                    self.release_uniques(ks, col, &us, &id_key).await;
+                }
+                return Ok(Some(doc));
+            }
+            tokio::time::sleep(Duration::from_millis(((attempt + 1) * 5) as u64)).await;
+        }
+        anyhow::bail!("conflict deleting {col}/{id}; try again")
+    }
+
+    async fn acquire_unique(
+        &self,
+        ks: &str,
+        col: &str,
+        idx_name: &str,
+        uk: &[u8],
+        id_key: &[u8],
+        ttl_secs: Option<i32>,
+    ) -> Result<bool> {
+        let rows = match ttl_secs.filter(|&t| t > 0) {
+            Some(ttl) => {
+                let ins = self.prep(&format!("INSERT INTO {ks}.u_{col} (i, k, id) VALUES (?, ?, ?) IF NOT EXISTS USING TTL ?")).await?;
+                self.session.execute_unpaged(&ins, (idx_name, uk, id_key, ttl)).await?.into_rows_result()?
+            }
+            None => {
+                let ins = self.prep(&format!("INSERT INTO {ks}.u_{col} (i, k, id) VALUES (?, ?, ?) IF NOT EXISTS")).await?;
+                self.session.execute_unpaged(&ins, (idx_name, uk, id_key)).await?.into_rows_result()?
+            }
+        };
+        if lwt_applied(rows) {
             return Ok(true);
         }
-        let sel = self.prep(&format!("SELECT id FROM {ks}.u_{col} WHERE i = ? AND k = ?")).await?;
+        let sel_cql = format!("SELECT id FROM {ks}.u_{col} WHERE i = ? AND k = ?");
+        let mut sel = if let Some(s) = self.stmts.get(&format!("serial:{sel_cql}")) {
+            s.clone()
+        } else {
+            let mut s = self.session.prepare(sel_cql.as_str()).await?;
+            s.set_consistency(Consistency::LocalQuorum);
+            s.set_serial_consistency(Some(SerialConsistency::LocalSerial));
+            self.stmts.insert(format!("serial:{sel_cql}"), s.clone());
+            s
+        };
+        let _ = &mut sel;
         let r = self.session.execute_unpaged(&sel, (idx_name, uk)).await?.into_rows_result()?;
         Ok(r.maybe_first_row::<(Vec<u8>,)>()?.is_some_and(|(cur_id,)| cur_id == id_key))
     }
 
     async fn release_uniques(&self, ks: &str, col: &str, entries: &[UEntry], id_key: &[u8]) {
+        if entries.is_empty() {
+            return;
+        }
         let Ok(stmt) = self.prep(&format!("DELETE FROM {ks}.u_{col} WHERE i = ? AND k = ? IF id = ?")).await else {
             return;
         };
-        for (idx_name, uk) in entries {
+        if entries.len() == 1 {
+            let (idx_name, uk) = &entries[0];
             let _ = self.session.execute_unpaged(&stmt, (idx_name.as_str(), uk.as_slice(), id_key)).await;
+            return;
         }
+        stream::iter(entries.iter())
+            .for_each_concurrent(8, |(idx_name, uk)| {
+                let session = Arc::clone(&self.session);
+                let stmt = stmt.clone();
+                async move {
+                    let _ = session.execute_unpaged(&stmt, (idx_name.as_str(), uk.as_slice(), id_key)).await;
+                }
+            })
+            .await;
     }
 
     pub async fn find_one_unique(&self, ks: &str, col: &str, idx_name: &str, uk: &[u8]) -> Result<Option<(Document, i64)>> {
@@ -1218,25 +1554,137 @@ impl DocDb {
             cql.push_str(" LIMIT ?");
         }
         let stmt = self.prep(&cql).await?;
-        let rows = match (has_lo, has_hi, limit) {
-            (false, false, None) => self.session.execute_unpaged(&stmt, (idx_name, p)).await?.into_rows_result()?,
-            (false, false, Some(lim)) => self.session.execute_unpaged(&stmt, (idx_name, p, lim)).await?.into_rows_result()?,
-            (true, false, None) => self.session.execute_unpaged(&stmt, (idx_name, p, c_lo.unwrap())).await?.into_rows_result()?,
-            (true, false, Some(lim)) => self.session.execute_unpaged(&stmt, (idx_name, p, c_lo.unwrap(), lim)).await?.into_rows_result()?,
-            (false, true, None) => self.session.execute_unpaged(&stmt, (idx_name, p, c_hi.unwrap())).await?.into_rows_result()?,
-            (false, true, Some(lim)) => self.session.execute_unpaged(&stmt, (idx_name, p, c_hi.unwrap(), lim)).await?.into_rows_result()?,
-            (true, true, None) => self.session.execute_unpaged(&stmt, (idx_name, p, c_lo.unwrap(), c_hi.unwrap())).await?.into_rows_result()?,
-            (true, true, Some(lim)) => self.session.execute_unpaged(&stmt, (idx_name, p, c_lo.unwrap(), c_hi.unwrap(), lim)).await?.into_rows_result()?,
-        };
-        let mut ids = Vec::with_capacity(rows.rows_num());
-        let mut seen = FxHashSet::with_capacity_and_hasher(rows.rows_num(), FxBuildHasher);
-        for row in rows.rows::<(Vec<u8>,)>()? {
-            let (id,) = row?;
-            if seen.insert(id.clone()) {
-                ids.push(id);
+        let mut ids = Vec::new();
+        let mut seen = FxHashSet::default();
+        if let Some(lim) = limit {
+            let rows = match (has_lo, has_hi) {
+                (false, false) => self.session.execute_unpaged(&stmt, (idx_name, p, lim)).await?.into_rows_result()?,
+                (true, false) => self.session.execute_unpaged(&stmt, (idx_name, p, c_lo.unwrap(), lim)).await?.into_rows_result()?,
+                (false, true) => self.session.execute_unpaged(&stmt, (idx_name, p, c_hi.unwrap(), lim)).await?.into_rows_result()?,
+                (true, true) => self.session.execute_unpaged(&stmt, (idx_name, p, c_lo.unwrap(), c_hi.unwrap(), lim)).await?.into_rows_result()?,
+            };
+            ids.reserve(rows.rows_num());
+            seen.reserve(rows.rows_num());
+            for row in rows.rows::<(Vec<u8>,)>()? {
+                let (id,) = row?;
+                if seen.insert(id.clone()) {
+                    ids.push(id);
+                }
+            }
+        } else {
+            let pager = match (has_lo, has_hi) {
+                (false, false) => self.session.execute_iter(stmt, (idx_name, p)).await?,
+                (true, false) => self.session.execute_iter(stmt, (idx_name, p, c_lo.unwrap())).await?,
+                (false, true) => self.session.execute_iter(stmt, (idx_name, p, c_hi.unwrap())).await?,
+                (true, true) => self.session.execute_iter(stmt, (idx_name, p, c_lo.unwrap(), c_hi.unwrap())).await?,
+            };
+            let mut stream = pager.rows_stream::<(Vec<u8>,)>()?;
+            while let Some(row) = stream.next().await {
+                let (id,) = row?;
+                if seen.insert(id.clone()) {
+                    ids.push(id);
+                }
             }
         }
         Ok(ids)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn query_idx_c_ids(
+        &self,
+        ks: &str,
+        col: &str,
+        idx_name: &str,
+        p: Vec<u8>,
+        c_lo: Option<Vec<u8>>,
+        c_hi: Option<Vec<u8>>,
+        reverse: bool,
+        limit: Option<i32>,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let mut cql = format!("SELECT c, id FROM {ks}.x_{col} WHERE i = ? AND p = ?");
+        let has_lo = c_lo.is_some();
+        let has_hi = c_hi.is_some();
+        if has_lo { cql.push_str(" AND c >= ?"); }
+        if has_hi { cql.push_str(" AND c < ?"); }
+        if reverse { cql.push_str(" ORDER BY c DESC, id DESC"); }
+        if limit.is_some() { cql.push_str(" LIMIT ?"); }
+        let stmt = self.prep(&cql).await?;
+        let mut pairs = Vec::new();
+        if let Some(lim) = limit {
+            let rows = match (has_lo, has_hi) {
+                (false, false) => self.session.execute_unpaged(&stmt, (idx_name, p, lim)).await?.into_rows_result()?,
+                (true, false) => self.session.execute_unpaged(&stmt, (idx_name, p, c_lo.unwrap(), lim)).await?.into_rows_result()?,
+                (false, true) => self.session.execute_unpaged(&stmt, (idx_name, p, c_hi.unwrap(), lim)).await?.into_rows_result()?,
+                (true, true) => self.session.execute_unpaged(&stmt, (idx_name, p, c_lo.unwrap(), c_hi.unwrap(), lim)).await?.into_rows_result()?,
+            };
+            pairs.reserve(rows.rows_num());
+            for row in rows.rows::<(Vec<u8>, Vec<u8>)>()? {
+                pairs.push(row?);
+            }
+        } else {
+            let pager = match (has_lo, has_hi) {
+                (false, false) => self.session.execute_iter(stmt, (idx_name, p)).await?,
+                (true, false) => self.session.execute_iter(stmt, (idx_name, p, c_lo.unwrap())).await?,
+                (false, true) => self.session.execute_iter(stmt, (idx_name, p, c_hi.unwrap())).await?,
+                (true, true) => self.session.execute_iter(stmt, (idx_name, p, c_lo.unwrap(), c_hi.unwrap())).await?,
+            };
+            let mut stream = pager.rows_stream::<(Vec<u8>, Vec<u8>)>()?;
+            while let Some(row) = stream.next().await {
+                pairs.push(row?);
+            }
+        }
+        Ok(pairs)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn query_idx_docs_bucketed_ex(
+        &self,
+        ks: &str,
+        col: &str,
+        idx_name: &str,
+        c_lo: Option<Vec<u8>>,
+        c_hi: Option<Vec<u8>>,
+        reverse: bool,
+        total_limit: Option<usize>,
+    ) -> Result<Vec<(Document, i64)>> {
+        let per_bucket = total_limit.map(|l| l.min(i32::MAX as usize) as i32);
+        let futs = (0u8..8u8).map(|b| {
+            let c_lo = c_lo.clone();
+            let c_hi = c_hi.clone();
+            async move {
+                self.query_idx_c_ids(ks, col, idx_name, vec![b], c_lo, c_hi, reverse, per_bucket).await
+            }
+        });
+        let lists = futures::future::join_all(futs).await;
+        let mut all_pairs: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        for res in lists {
+            all_pairs.extend(res?);
+        }
+        if reverse {
+            all_pairs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        } else {
+            all_pairs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        }
+        let mut ids = Vec::new();
+        let mut seen = FxHashSet::default();
+        for (_, id) in all_pairs {
+            if seen.insert(id.clone()) {
+                ids.push(id);
+                if let Some(lim) = total_limit {
+                    if ids.len() >= lim {
+                        break;
+                    }
+                }
+            }
+        }
+        let rows = self.batch_get_docs(ks, col, &ids).await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (_, raw, ver) in rows {
+            if let Ok(doc) = bson::from_slice::<Document>(&raw) {
+                out.push((doc, ver));
+            }
+        }
+        Ok(out)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1326,21 +1774,52 @@ impl DocDb {
         Ok(out)
     }
 
-    /// Streams every live document in a collection table (`d_<col>`), used by backups, root reports, and search sync.
-    pub async fn scan_col_docs(&self, ks: &str, col: &str) -> Result<Vec<(Document, i64)>> {
+    /// Streams every live document in a collection table (`d_<col>`) in chunks without accumulating an unbounded Vec.
+    pub async fn stream_col_docs_with<F>(&self, ks: &str, col: &str, mut f: F) -> Result<()>
+    where
+        F: FnMut(Document, i64) -> Result<()>,
+    {
         let stmt = self.prep(&format!("SELECT doc, v FROM {ks}.d_{col}")).await?;
         let pager = self.session.execute_iter(stmt, &[]).await?;
         let mut stream = pager.rows_stream::<(Vec<u8>, i64)>()?;
-        let mut out = Vec::new();
         while let Some(row) = stream.next().await {
             let (raw, ver) = row?;
             if raw.is_empty() {
                 continue;
             }
             if let Ok(doc) = bson::from_slice::<Document>(&raw) {
-                out.push((doc, ver));
+                f(doc, ver)?;
             }
         }
+        Ok(())
+    }
+
+    /// Async-callback variant of `stream_col_docs_with` for streaming directly into bounded channels.
+    pub async fn stream_col_docs_async<F, Fut>(&self, ks: &str, col: &str, mut f: F) -> Result<()>
+    where
+        F: FnMut(Document, i64) -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
+        let stmt = self.prep(&format!("SELECT doc, v FROM {ks}.d_{col}")).await?;
+        let pager = self.session.execute_iter(stmt, &[]).await?;
+        let mut stream = pager.rows_stream::<(Vec<u8>, i64)>()?;
+        while let Some(row) = stream.next().await {
+            let (raw, ver) = row?;
+            if raw.is_empty() {
+                continue;
+            }
+            if let Ok(doc) = bson::from_slice::<Document>(&raw) {
+                f(doc, ver).await?;
+            }
+        }
+        Ok(())
+    }
+    pub async fn scan_col_docs(&self, ks: &str, col: &str) -> Result<Vec<(Document, i64)>> {
+        let mut out = Vec::new();
+        self.stream_col_docs_with(ks, col, |doc, ver| {
+            out.push((doc, ver));
+            Ok(())
+        }).await?;
         Ok(out)
     }
 
@@ -1353,18 +1832,35 @@ impl DocDb {
         Ok(())
     }
 
-    /// Writes a document and its index/unique entries directly without version checking (used by backup restore).
+    /// Writes a document and its index/unique entries directly without version checking (used exclusively by backup restore after truncate).
     pub async fn upsert_doc_unchecked(&self, ks: &str, col: &str, id: &str, doc: &Document) -> Result<()> {
         let id_key = encode_str_key(id);
         let raw = bson::to_vec(doc)?;
         let (xs, us) = build_doc_indexes(col, doc, &id_key);
-        self.mutate_x_entries(ks, col, &id_key, &xs, false).await?;
+        let ttl = Self::col_ttl_secs(col, Some(doc));
+        self.mutate_x_entries(ks, col, &id_key, &xs, false, ttl).await?;
         for (idx_name, uk) in &us {
-            let stmt = self.prep(&format!("INSERT INTO {ks}.u_{col} (i, k, id) VALUES (?, ?, ?)")).await?;
-            self.session.execute_unpaged(&stmt, (idx_name.as_str(), uk.as_slice(), id_key.as_slice())).await?;
+            match ttl.filter(|&t| t > 0) {
+                Some(t) => {
+                    let stmt = self.prep(&format!("INSERT INTO {ks}.u_{col} (i, k, id) VALUES (?, ?, ?) USING TTL ?")).await?;
+                    self.session.execute_unpaged(&stmt, (idx_name.as_str(), uk.as_slice(), id_key.as_slice(), t)).await?;
+                }
+                None => {
+                    let stmt = self.prep(&format!("INSERT INTO {ks}.u_{col} (i, k, id) VALUES (?, ?, ?)")).await?;
+                    self.session.execute_unpaged(&stmt, (idx_name.as_str(), uk.as_slice(), id_key.as_slice())).await?;
+                }
+            }
         }
-        let stmt = self.prep(&format!("INSERT INTO {ks}.d_{col} (k, doc, v, lk) VALUES (?, ?, ?, ?)")).await?;
-        self.session.execute_unpaged(&stmt, (id_key.as_slice(), raw.as_slice(), 1i64, "")).await?;
+        match ttl.filter(|&t| t > 0) {
+            Some(t) => {
+                let stmt = self.prep(&format!("INSERT INTO {ks}.d_{col} (k, doc, v, lk) VALUES (?, ?, ?, ?) USING TTL ?")).await?;
+                self.session.execute_unpaged(&stmt, (id_key.as_slice(), raw.as_slice(), 1i64, "", t)).await?;
+            }
+            None => {
+                let stmt = self.prep(&format!("INSERT INTO {ks}.d_{col} (k, doc, v, lk) VALUES (?, ?, ?, ?)")).await?;
+                self.session.execute_unpaged(&stmt, (id_key.as_slice(), raw.as_slice(), 1i64, "")).await?;
+            }
+        }
         Ok(())
     }
 
@@ -1377,7 +1873,39 @@ impl DocDb {
         ] {
             self.session.query_unpaged(cql, &[]).await?;
         }
+        let meta = self.prep(&format!("INSERT INTO {ks}.z_meta (k, v) VALUES (?, ?)")).await?;
+        self.session.execute_unpaged(&meta, (format!("col:{col}"), vec![1u8])).await?;
         Ok(())
+    }
+
+    /// Lists all document collection names present in `ks` (combining Scylla schema `d_*` tables and `z_meta` `col:*`).
+    pub async fn list_collections(&self, ks: &str) -> Result<Vec<String>> {
+        let mut cols = std::collections::BTreeSet::new();
+        let schema_stmt = self.prep("SELECT table_name FROM system_schema.tables WHERE keyspace_name = ?").await?;
+        let rows = self.session.execute_unpaged(&schema_stmt, (ks,)).await?.into_rows_result()?;
+        for row in rows.rows::<(String,)>()? {
+            let (tbl,) = row?;
+            if let Some(col) = tbl.strip_prefix("d_") {
+                if !col.is_empty() && col.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                    cols.insert(col.to_string());
+                }
+            }
+        }
+        let meta_stmt = self.prep(&format!("SELECT k FROM {ks}.z_meta")).await?;
+        if let Ok(res) = self.session.execute_unpaged(&meta_stmt, &[]).await {
+            if let Ok(rrows) = res.into_rows_result() {
+                if let Ok(iter) = rrows.rows::<(String,)>() {
+                    for row in iter.flatten() {
+                        if let Some(col) = row.0.strip_prefix("col:") {
+                            if !col.is_empty() && col.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                                cols.insert(col.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(cols.into_iter().collect())
     }
 
     /// Atomically adjusts a company's fine metal stock (`fg`, `fs`, or `fx.<metal>`) with CAS protection.
@@ -1400,7 +1928,9 @@ impl DocDb {
                     .and_then(|fx| fx.get_i64(other).or_else(|_| fx.get_i32(other).map(i64::from)).ok())
                     .unwrap_or(0),
             };
-            let nv = cur + delta_mg;
+            let Some(nv) = cur.checked_add(delta_mg) else {
+                anyhow::bail!("Metal stock overflow");
+            };
             if delta_mg < 0 && nv < 0 {
                 return Ok(None);
             }
@@ -1493,12 +2023,7 @@ pub fn encode_datetime_key(dt: BsonDateTime) -> Vec<u8> {
 }
 
 pub fn encode_bson_key(val: Option<&Bson>) -> Vec<u8> {
-    match val {
-        Some(Bson::String(s)) => encode_str_key(s),
-        Some(Bson::DateTime(dt)) => encode_datetime_key(*dt),
-        Some(Bson::Boolean(v)) => vec![9, u8::from(*v)],
-        _ => encode_null_key(),
-    }
+    encode_bson_val(val, false)
 }
 
 pub fn invert_bytes(b: &[u8]) -> Vec<u8> { b.iter().map(|&x| !x).collect() }

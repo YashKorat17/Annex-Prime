@@ -38,8 +38,8 @@ fn is_zero(v: &i64) -> bool { *v == 0 }
 #[inline]
 fn valid_label_tag(tag: &str) -> bool {
     let b = tag.as_bytes();
-    (1..=32).contains(&b.len())
-        && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+    (4..=12).contains(&b.len())
+        && b.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
 fn scan_channel_key(tid: &str, channel: &str) -> Result<String, Response> {
