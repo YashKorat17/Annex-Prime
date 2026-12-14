@@ -10,7 +10,7 @@
  import * as Table from '$lib/components/ui/table';
  import { toast } from 'svelte-sonner';
  import { Flame, Plus, Sparkles, Trash2, ArrowLeft, Layers, Coins, CheckCircle2, AlertTriangle, Search, FolderPlus, Scale, Wand2, RefreshCw } from '@lucide/svelte';
- import { grams, signedGrams, percent, dateLabel, today, isImitation, metalStock, uid, metalSetting, settingsOf } from '$lib/types';
+ import { grams, signedGrams, percent, dateLabel, today, isImitation, metalStock, uid, metalSetting, settingsOf, metalsOfRecord, type ERPRecord } from '$lib/types';
 
  interface MeltInput { id: string; label: string; kind: 'metal'|'fine'|'alloy'; weightMg: number; touchBps: number; fineMg: number; deductStock: boolean; commodityId?: string }
  interface MeltGroup { id: string; name: string; notes?: string; totalWeightMg: number; totalPieces: number; itemCount: number }
@@ -82,14 +82,83 @@
  let suggestOpen = $state(false);
  let suggestFilter = $state('');
  let deleteTarget = $state<MeltBatch | null>(null);
+ let apiProducts = $state<ERPRecord[]>([]);
+ let productsLoading = $state(false);
+ let productsErr = $state('');
+ let openPickerId = $state('');
+ let lastChangedRowId = $state('');
+ let lastChangedNote = $state('');
+
+ // Merge products fetched directly from /api/records/products with the live store and suggestion history.
+ let productChoices = $derived.by(() => {
+  const m = store.metal.toLowerCase();
+  const seen = new Set<string>();
+  const out: { id: string; name: string; code: string; purity: string; stockMg: number }[] = [];
+  const add = (p: { id: string; name: string; code: string; purity: string; stockMg: number }) => {
+   if (!p.name.trim()) return;
+   const key = p.id || p.name.trim().toLowerCase();
+   if (seen.has(key)) return;
+   seen.add(key);
+   out.push(p);
+  };
+  for (const r of apiProducts) {
+   if (r.kind !== 'products') continue;
+   const ms = metalsOfRecord(r).map(x => x.toLowerCase());
+   if (ms.length && !ms.includes(m)) continue;
+   const stk = (r.stocks ?? []).reduce((s, x) => s + (x.weightMg || 0), 0) || r.weightMg || 0;
+   add({ id: r.id, name: r.name, code: r.code || '', purity: r.purity || '', stockMg: stk });
+  }
+  for (const r of store.records) {
+   if (r.kind !== 'products') continue;
+   const ms = metalsOfRecord(r).map(x => x.toLowerCase());
+   if (ms.length && !ms.includes(m)) continue;
+   const stk = (r.stocks ?? []).reduce((s, x) => s + (x.weightMg || 0), 0) || r.weightMg || 0;
+   add({ id: r.id, name: r.name, code: r.code || '', purity: r.purity || '', stockMg: stk });
+  }
+  for (const p of sug?.products ?? []) {
+   add({ id: p.id, name: p.name, code: p.code || '', purity: '', stockMg: 0 });
+  }
+  out.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+  return out;
+ });
+
+ function matchingProducts(query: string) {
+  const q = query.trim().toLowerCase();
+  if (!q) return productChoices.slice(0, 40);
+  return productChoices.filter(p => p.name.toLowerCase().includes(q) || p.code.toLowerCase().includes(q) || p.purity.toLowerCase().includes(q)).slice(0, 40);
+ }
+
+ // Load products straight from the /api/records/products API (following cursor pages up to 2000 products).
+ async function loadProductsFromApi() {
+  if (imitation) { apiProducts = []; productsErr = ''; return; }
+  productsLoading = true; productsErr = '';
+  try {
+   const all: ERPRecord[] = [];
+   let after = '';
+   for (let page = 0; page < 4; page++) {
+    const qs = new URLSearchParams({ limit: '500' });
+    if (after) qs.set('after', after);
+    const res = await api<Reply<ERPRecord[]> & { next?: string }>(`/records/products?${qs}`);
+    const rows = res.data ?? [];
+    all.push(...rows);
+    after = res.next || '';
+    if (!after || rows.length < 500) break;
+   }
+   apiProducts = all;
+  } catch (e) {
+   productsErr = (e as Error).message;
+  } finally {
+   productsLoading = false;
+  }
+ }
 
  // Stock from live store company (auto updates after save/add-fine)
  let liveStockMg = $derived(metalStock(store.company, store.metal));
 
- // Quick local calculation mirroring Rust's compute_calc for zero-latency keystroke feedback
- let liveCalc = $derived.by<MeltCalc>(() => {
-  const b = draft;
-  if (!b) return { totalInputMg: 0, totalInputFineMg: 0, totalStockDeductedMg: 0, mixTouchBps: 0, planTotalMg: 0, planTotalPieces: 0, weightDiffMg: 0, lossPctBps: 0, targetWeightDiffMg: 0, availableStockMg: liveStockMg, suggestion: { mode: 'balanced', fineTouchBps: 10000, targetWeightMg: 0, targetFineMg: 0, fineNeededMg: 0, alloyNeededMg: 0, minFineForTouchMg: 0, alloyForTouchMg: 0, resultingWeightMg: 0, excessAlloyMg: 0, excessFineMg: 0, stockShortMg: 0 } };
+ // Exact local calculation mirroring Rust's compute_calc for zero-latency keystroke feedback.
+ function calcForBatch(b: MeltBatch | null, stockMg: number): MeltCalc {
+  const emptySug: FineSuggestion = { mode: 'balanced', fineTouchBps: 10000, targetWeightMg: 0, targetFineMg: 0, fineNeededMg: 0, alloyNeededMg: 0, minFineForTouchMg: 0, alloyForTouchMg: 0, resultingWeightMg: 0, excessAlloyMg: 0, excessFineMg: 0, stockShortMg: 0 };
+  if (!b) return { totalInputMg: 0, totalInputFineMg: 0, totalStockDeductedMg: 0, mixTouchBps: 0, planTotalMg: 0, planTotalPieces: 0, weightDiffMg: 0, lossPctBps: 0, targetWeightDiffMg: 0, availableStockMg: stockMg, suggestion: emptySug };
   let totalIn = 0, totalFine = 0, stockDed = 0;
   for (const x of b.inputs) {
    const fm = x.kind === 'alloy' ? 0 : halfAway(x.weightMg * x.touchBps, 10000);
@@ -105,59 +174,76 @@
   const t = Math.max(0, Math.min(10000, b.targetTouchBps));
   const tf = b.fineTouchBps > t && b.fineTouchBps <= 10000 ? b.fineTouchBps : 10000;
   const effW = b.targetWeightMg > 0 ? b.targetWeightMg : planTotal;
-  const s: FineSuggestion = { mode: 'balanced', fineTouchBps: tf, targetWeightMg: effW, targetFineMg: 0, fineNeededMg: 0, alloyNeededMg: 0, minFineForTouchMg: 0, alloyForTouchMg: 0, resultingWeightMg: totalIn, excessAlloyMg: 0, excessFineMg: 0, stockShortMg: 0 };
+  const s: FineSuggestion = { ...emptySug, fineTouchBps: tf, targetWeightMg: effW, resultingWeightMg: totalIn };
   if (t > 0) {
    const numFine = totalIn * t - totalFine * 10000;
    const denFine = tf - t;
    const minFine = numFine > 0 && denFine > 0 ? Math.floor((numFine + denFine / 2) / denFine) : 0;
-   const alloyForTouch = numFine < 0 ? Math.floor((-numFine + Math.floor(t / 2)) / t) : 0;
+   const alloyForTouch = numFine < 0 ? Math.max(0, halfAway(totalFine * 10000, t) - totalIn) : 0;
    s.minFineForTouchMg = minFine;
    s.alloyForTouchMg = alloyForTouch;
    if (effW > 0) {
     const targetFine = halfAway(effW * t, 10000);
     s.targetFineMg = targetFine;
-    const targetAlloy = effW - targetFine;
-    const curAlloy = totalIn - totalFine;
-    const remFine = targetFine - totalFine;
-    const remWeight = effW - totalIn;
-    if (remFine >= 0 && remWeight >= 0) {
-     const fineAdd = tf < 10000 && denFine > 0
-      ? Math.max(0, Math.floor((remFine * 10000 + tf - 1) / tf))
-      : remFine;
-     const alloyAdd = remWeight - fineAdd;
-     if (alloyAdd >= 0) {
-      s.fineNeededMg = fineAdd;
-      s.alloyNeededMg = alloyAdd;
-      s.resultingWeightMg = totalIn + fineAdd + alloyAdd;
-      s.mode = fineAdd === 0 && alloyAdd === 0 ? 'balanced' : 'exact_possible';
+    const df = targetFine - totalFine;
+    const dw = effW - totalIn;
+    if (df === 0 && dw === 0) {
+     s.mode = 'balanced';
+     s.resultingWeightMg = totalIn;
+    } else if (df >= 0) {
+     const fineWtNeeded = tf === 10000 ? df : halfAway(df * 10000, tf);
+     const alloyNeeded = dw - fineWtNeeded;
+     if (alloyNeeded >= 0) {
+      s.mode = 'exact_possible';
+      s.fineNeededMg = fineWtNeeded;
+      s.alloyNeededMg = alloyNeeded;
+      s.resultingWeightMg = effW;
      } else {
-      s.excessAlloyMg = Math.max(0, curAlloy - targetAlloy);
       s.mode = 'alloy_over';
+      s.fineNeededMg = minFine;
+      s.excessAlloyMg = -alloyNeeded;
       s.resultingWeightMg = totalIn + minFine;
      }
-    } else if (remFine < 0) {
-     s.excessFineMg = -remFine;
-     s.mode = 'fine_over';
-     s.resultingWeightMg = totalIn + alloyForTouch;
     } else {
-     s.excessAlloyMg = Math.max(0, curAlloy - targetAlloy);
-     s.mode = 'alloy_over';
-     s.resultingWeightMg = totalIn + minFine;
+     s.mode = 'fine_over';
+     s.excessFineMg = -df;
+     s.resultingWeightMg = totalIn + alloyForTouch;
     }
    } else if (minFine > 0) {
-    s.fineNeededMg = minFine;
     s.mode = 'need_fine_only';
+    s.fineNeededMg = minFine;
     s.resultingWeightMg = totalIn + minFine;
    } else if (alloyForTouch > 0) {
-    s.alloyNeededMg = alloyForTouch;
     s.mode = 'need_alloy_only';
+    s.alloyNeededMg = alloyForTouch;
     s.resultingWeightMg = totalIn + alloyForTouch;
    }
-   const askFine = s.fineNeededMg || s.minFineForTouchMg;
-   if (askFine > liveStockMg) s.stockShortMg = askFine - liveStockMg;
+   const checkFine = s.fineNeededMg > 0 ? s.fineNeededMg : 0;
+   const checkPure = tf === 10000 ? checkFine : halfAway(checkFine * tf, 10000);
+   if (checkPure > stockMg) s.stockShortMg = checkPure - stockMg;
   }
-  return { totalInputMg: totalIn, totalInputFineMg: totalFine, totalStockDeductedMg: stockDed, mixTouchBps: mixTouch, planTotalMg: planTotal, planTotalPieces: planPcs, weightDiffMg: diff, lossPctBps: lossPct, targetWeightDiffMg: totalIn - effW, availableStockMg: liveStockMg, suggestion: s };
- });
+  return { totalInputMg: totalIn, totalInputFineMg: totalFine, totalStockDeductedMg: stockDed, mixTouchBps: mixTouch, planTotalMg: planTotal, planTotalPieces: planPcs, weightDiffMg: diff, lossPctBps: lossPct, targetWeightDiffMg: effW > 0 ? totalIn - effW : 0, availableStockMg: stockMg, suggestion: s };
+ }
+
+ let liveCalc = $derived.by<MeltCalc>(() => calcForBatch(draft, liveStockMg));
+
+ function describeNextNeed(c: MeltCalc, targetTouchBps: number): string {
+  const s = c.suggestion;
+  if (targetTouchBps <= 0) return 'Set target touch % to calculate fine / alloy requirements';
+  if (s.mode === 'balanced') return c.totalInputMg > 0 ? `Balanced at ${percent(targetTouchBps)}${s.targetWeightMg ? ` (${grams(s.targetWeightMg)})` : ''}` : 'Enter metal weight to calculate requirements';
+  const f = s.fineNeededMg || s.minFineForTouchMg;
+  const a = s.alloyNeededMg || s.alloyForTouchMg;
+  if (s.mode === 'exact_possible') {
+   const parts: string[] = [];
+   if (f > 0) parts.push(`${grams(f)} fine`);
+   if (a > 0) parts.push(`${grams(a)} alloy`);
+   return parts.length ? `Next required: ${parts.join(' + ')} → ${grams(s.targetWeightMg)} @ ${percent(targetTouchBps)}` : `Balanced at ${percent(targetTouchBps)}`;
+  }
+  if (s.mode === 'need_fine_only') return `Next required: ${grams(f)} fine → ${grams(s.resultingWeightMg)} @ ${percent(targetTouchBps)}`;
+  if (s.mode === 'need_alloy_only') return `Next required: ${grams(a)} alloy → ${grams(s.resultingWeightMg)} @ ${percent(targetTouchBps)}`;
+  if (s.mode === 'alloy_over') return `Alloy over by ${grams(s.excessAlloyMg)} · Next required: ${grams(s.minFineForTouchMg)} fine → ${grams(s.resultingWeightMg)} @ ${percent(targetTouchBps)}`;
+  return `Fine over by ${grams(s.excessFineMg)} · Next required: ${grams(s.alloyForTouchMg)} alloy → ${grams(s.resultingWeightMg)} @ ${percent(targetTouchBps)}`;
+ }
 
  let groupTotals = $derived.by(() => {
   const map = new Map<string, { wt: number; pcs: number; count: number }>();
@@ -213,7 +299,7 @@
  }
 
  async function loadAll() {
-  if (imitation) { batches = []; sug = null; return; }
+  if (imitation) { batches = []; sug = null; apiProducts = []; return; }
   loading = true; loadErr = '';
   try {
    const qs = new URLSearchParams({ metal: store.metal, limit: '200' });
@@ -222,6 +308,7 @@
    const [bRes, sRes] = await Promise.all([
     api<Reply<MeltBatch[]>>(`/melting?${qs}`),
     api<Reply<MeltSuggestions>>(`/melting/suggestions?metal=${encodeURIComponent(store.metal)}`),
+    loadProductsFromApi(),
    ]);
    batches = bRes.data ?? [];
    sug = sRes.data ?? null;
@@ -256,25 +343,45 @@
    inputs: [{ id: uid(), label: 'Scrap / Metal', kind: 'metal', weightMg: 0, touchBps: 9160, fineMg: 0, deductStock: false }],
    groups: [], planItems: [], createdAt: now, updatedAt: now, calc: liveCalc,
   };
-  isNew = true; dirty = true; activePart = 'both';
+  isNew = true; dirty = true; activePart = 'both'; lastChangedRowId = ''; lastChangedNote = '';
  }
 
  async function openBatch(b: MeltBatch) {
   try {
    const r = await api<Reply<MeltBatch>>(`/melting/${b.id}`);
    draft = structuredClone(r.data);
-   isNew = false; dirty = false; activePart = 'both';
+   isNew = false; dirty = false; activePart = 'both'; lastChangedRowId = ''; lastChangedNote = '';
   } catch (e) {
    toast.error((e as Error).message);
   }
  }
 
+ function updateRowHint(row: MeltInput) {
+  if (!draft) return;
+  const c = calcForBatch(draft, liveStockMg);
+  lastChangedRowId = row.id;
+  lastChangedNote = row.weightMg > 0 ? describeNextNeed(c, draft.targetTouchBps) : '';
+ }
+
  function addInputRow(kind: MeltInput['kind'], weightMg = 0, touchBps = 0, deductStock = false, label = '') {
   if (!draft) return;
+  const cur = calcForBatch(draft, liveStockMg);
+  const autoWt = weightMg > 0 ? weightMg
+   : kind === 'fine' ? (cur.suggestion.fineNeededMg || cur.suggestion.minFineForTouchMg)
+   : kind === 'alloy' ? (cur.suggestion.alloyNeededMg || cur.suggestion.alloyForTouchMg)
+   : 0;
   const tb = touchBps || (kind === 'alloy' ? 0 : kind === 'fine' ? (draft.fineTouchBps || 10000) : draft.targetTouchBps);
   const lbl = label || (kind === 'fine' ? 'Fine' : kind === 'alloy' ? 'Alloy' : 'Scrap / Metal');
-  draft.inputs = [...draft.inputs, { id: uid(), label: lbl, kind, weightMg, touchBps: tb, fineMg: 0, deductStock }];
+  const row: MeltInput = { id: uid(), label: lbl, kind, weightMg: autoWt > 0 ? autoWt : 0, touchBps: tb, fineMg: 0, deductStock };
+  draft.inputs = [...draft.inputs, row];
   dirty = true;
+  if (kind === 'fine' || kind === 'alloy') {
+   const next = calcForBatch(draft, liveStockMg);
+   const msg = describeNextNeed(next, draft.targetTouchBps);
+   lastChangedRowId = row.id;
+   lastChangedNote = msg;
+   if (autoWt > 0 && weightMg === 0) toast.info(`Suggested ${grams(autoWt)} ${kind} added · ${msg}`);
+  }
  }
 
  function removeInputRow(id: string) {
@@ -318,8 +425,21 @@
 
  function onProductChange(it: MeltPlanItem, val: string) {
   it.productName = val;
-  const found = sug?.products.find(p => p.name.toLowerCase() === val.trim().toLowerCase());
+  const found = productChoices.find(p => p.name.toLowerCase() === val.trim().toLowerCase());
   it.productId = found?.id ?? '';
+  dirty = true;
+ }
+
+ function pickProduct(it: MeltPlanItem, p: { id: string; name: string; code: string }) {
+  it.productId = p.id;
+  it.productName = p.name;
+  const td = topDiesFor(p.name);
+  if (td.length && !it.dieName) {
+   it.dieName = td[0].dieName;
+   if (!it.weightMg && td[0].avgWeightMg) it.weightMg = td[0].avgWeightMg;
+   if (!it.pieces && td[0].avgPieces) it.pieces = td[0].avgPieces;
+  }
+  openPickerId = '';
   dirty = true;
  }
 
@@ -573,21 +693,34 @@
         <span>Existing fine exceeds target by {grams(sugCalc.excessFineMg)}. Add <b>{grams(sugCalc.alloyForTouchMg)}</b> alloy to reach {percent(draft.targetTouchBps)} ({grams(sugCalc.resultingWeightMg)} total).</span>
        {/if}
       </div>
-      {#if sugCalc.stockShortMg > 0}
-       <p class="text-xs text-red-700">Stock short by {grams(sugCalc.stockShortMg)} (available: {grams(liveStockMg)}).</p>
-      {/if}
-      {#if writable && ((sugCalc.fineNeededMg || sugCalc.minFineForTouchMg) > 0 || (sugCalc.alloyNeededMg || sugCalc.alloyForTouchMg) > 0)}
-       <div class="flex flex-wrap gap-2 pt-1">
-        {#if (sugCalc.fineNeededMg || sugCalc.minFineForTouchMg) > 0}
-         <Button size="sm" disabled={saving} onclick={addSuggestedFineAndDeduct}>
-          <Coins data-icon="inline-start"/>Add {grams(sugCalc.fineNeededMg || sugCalc.minFineForTouchMg)} Fine &amp; Deduct Stock
-         </Button>
-        {/if}
-        {#if (sugCalc.alloyNeededMg || sugCalc.alloyForTouchMg) > 0}
-         <Button size="sm" variant="outline" onclick={applySuggestedAlloy}>+ Add {grams(sugCalc.alloyNeededMg || sugCalc.alloyForTouchMg)} Alloy</Button>
-        {/if}
-       </div>
-      {/if}
+       {#if sugCalc.stockShortMg > 0}
+        <p class="text-xs text-red-700">Stock short by {grams(sugCalc.stockShortMg)} (available: {grams(liveStockMg)}).</p>
+       {/if}
+       {#if draft.targetTouchBps > 0 && liveCalc.totalInputMg > 0}
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-black/10 pt-2 text-xs text-zinc-700">
+         <span>Current: <b>{grams(liveCalc.totalInputMg)}</b> @ <b>{percent(liveCalc.mixTouchBps)}</b></span>
+         <span>→</span>
+         <span>After suggestion: <b>{grams(sugCalc.resultingWeightMg)}</b> @ <b>{percent(draft.targetTouchBps)}</b></span>
+         {#if sugCalc.targetWeightMg > 0}
+          <span class="ml-auto">Gap to target: <b>{signedGrams(liveCalc.totalInputMg - sugCalc.targetWeightMg)}</b></span>
+         {/if}
+        </div>
+       {/if}
+       {#if lastChangedNote}
+        <p class="rounded bg-white/80 px-2 py-1 text-xs font-medium text-zinc-800 border border-black/10">Auto-suggest: {lastChangedNote}</p>
+       {/if}
+       {#if writable && ((sugCalc.fineNeededMg || sugCalc.minFineForTouchMg) > 0 || (sugCalc.alloyNeededMg || sugCalc.alloyForTouchMg) > 0)}
+        <div class="flex flex-wrap gap-2 pt-1">
+         {#if (sugCalc.fineNeededMg || sugCalc.minFineForTouchMg) > 0}
+          <Button size="sm" disabled={saving} onclick={addSuggestedFineAndDeduct}>
+           <Coins data-icon="inline-start"/>Add {grams(sugCalc.fineNeededMg || sugCalc.minFineForTouchMg)} Fine &amp; Deduct Stock
+          </Button>
+         {/if}
+         {#if (sugCalc.alloyNeededMg || sugCalc.alloyForTouchMg) > 0}
+          <Button size="sm" variant="outline" onclick={applySuggestedAlloy}>+ Add {grams(sugCalc.alloyNeededMg || sugCalc.alloyForTouchMg)} Alloy</Button>
+         {/if}
+        </div>
+       {/if}
      </div>
 
      <!-- Input Rows -->
@@ -608,28 +741,36 @@
         {#each draft.inputs as row (row.id)}
          {@const rowFine = row.kind === 'alloy' ? 0 : halfAway(row.weightMg * row.touchBps, 10000)}
          <Table.Row>
-          <Table.Cell class="w-24 p-1.5">
-           <NativeSelect size="sm" value={row.kind} onchange={e => {
-            const k = e.currentTarget.value as MeltInput['kind'];
-            row.kind = k;
-            if (k === 'alloy') { row.touchBps = 0; row.deductStock = false; }
-            else if (k === 'fine' && row.touchBps === 0) { row.touchBps = draft?.fineTouchBps || 10000; row.deductStock = true; }
-            dirty = true;
-           }} disabled={!writable}>
-            <option value="metal">Metal</option>
-            <option value="fine">Fine</option>
-            <option value="alloy">Alloy</option>
-           </NativeSelect>
-          </Table.Cell>
-          <Table.Cell class="min-w-28 p-1.5">
-           <Input class="h-8 text-xs" placeholder="Scrap / bar" bind:value={row.label} oninput={() => dirty = true} disabled={!writable}/>
-          </Table.Cell>
-          <Table.Cell class="w-24 p-1.5">
-           <Input class="h-8 text-right text-xs tabular-nums" type="number" step="any" min="0" value={mgToStr(row.weightMg)} oninput={e => { row.weightMg = strToMg(e.currentTarget.value); dirty = true; }} disabled={!writable}/>
-          </Table.Cell>
-          <Table.Cell class="w-20 p-1.5">
-           <Input class="h-8 text-right text-xs tabular-nums" type="number" step="0.01" min="0" max="100" value={row.kind === 'alloy' ? '0' : bpsToStr(row.touchBps)} oninput={e => { row.touchBps = strToBps(e.currentTarget.value); dirty = true; }} disabled={!writable || row.kind === 'alloy'}/>
-          </Table.Cell>
+           <Table.Cell class="w-24 p-1.5">
+            <NativeSelect size="sm" value={row.kind} onchange={e => {
+             const k = e.currentTarget.value as MeltInput['kind'];
+             row.kind = k;
+             if (k === 'alloy') { row.touchBps = 0; row.deductStock = false; }
+             else if (k === 'fine' && row.touchBps === 0) { row.touchBps = draft?.fineTouchBps || 10000; row.deductStock = true; }
+             dirty = true;
+             updateRowHint(row);
+            }} disabled={!writable}>
+             <option value="metal">Metal</option>
+             <option value="fine">Fine</option>
+             <option value="alloy">Alloy</option>
+            </NativeSelect>
+           </Table.Cell>
+           <Table.Cell class="min-w-28 p-1.5">
+            <Input class="h-8 text-xs" placeholder="Scrap / bar" bind:value={row.label} oninput={() => dirty = true} disabled={!writable}/>
+            {#if lastChangedRowId === row.id && (row.kind === 'fine' || row.kind === 'alloy') && lastChangedNote}
+             <p class="mt-0.5 text-[10px] leading-tight text-amber-800">{lastChangedNote}</p>
+            {/if}
+            {#if writable && row.weightMg === 0 && ((row.kind === 'fine' && (sugCalc.fineNeededMg || sugCalc.minFineForTouchMg) > 0) || (row.kind === 'alloy' && (sugCalc.alloyNeededMg || sugCalc.alloyForTouchMg) > 0))}
+             {@const fillMg = row.kind === 'fine' ? (sugCalc.fineNeededMg || sugCalc.minFineForTouchMg) : (sugCalc.alloyNeededMg || sugCalc.alloyForTouchMg)}
+             <button type="button" class="mt-0.5 rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-700 hover:bg-zinc-200" onclick={() => { row.weightMg = fillMg; dirty = true; updateRowHint(row); }}>Use suggested {grams(fillMg)}</button>
+            {/if}
+           </Table.Cell>
+           <Table.Cell class="w-24 p-1.5">
+            <Input class="h-8 text-right text-xs tabular-nums" type="number" step="any" min="0" value={mgToStr(row.weightMg)} oninput={e => { row.weightMg = strToMg(e.currentTarget.value); dirty = true; updateRowHint(row); }} disabled={!writable}/>
+           </Table.Cell>
+           <Table.Cell class="w-20 p-1.5">
+            <Input class="h-8 text-right text-xs tabular-nums" type="number" step="0.01" min="0" max="100" value={row.kind === 'alloy' ? '0' : bpsToStr(row.touchBps)} oninput={e => { row.touchBps = strToBps(e.currentTarget.value); dirty = true; updateRowHint(row); }} disabled={!writable || row.kind === 'alloy'}/>
+           </Table.Cell>
           <Table.Cell class="text-right text-xs font-medium tabular-nums whitespace-nowrap">{grams(rowFine)}</Table.Cell>
           <Table.Cell class="text-center">
            {#if row.kind !== 'alloy'}
@@ -678,10 +819,12 @@
      <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2"><Layers class="size-4 text-zinc-700"/><h3 class="font-semibold">Part 2 · Planning State (Dias, Products & Groups)</h3></div>
       <div class="flex items-center gap-1.5">
+       <span class="hidden text-[11px] text-muted-foreground sm:inline">{productsLoading ? 'Loading products…' : `${productChoices.length} products`}</span>
        <Button size="sm" variant="outline" onclick={() => suggestOpen = true}><Sparkles data-icon="inline-start"/>Suggest</Button>
        {#if writable}<Button size="sm" variant="outline" onclick={() => addPlanItem(draft?.groups[0]?.id ?? '')}><Plus data-icon="inline-start"/>Item</Button>{/if}
       </div>
      </div>
+     {#if productsErr}<p class="rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800">Could not refresh products API: {productsErr}</p>{/if}
 
      <!-- Create Group Bar -->
      {#if writable}
@@ -711,8 +854,21 @@
          <div class="divide-y">
           {#each draft.planItems.filter(it => it.groupId === g.id) as it (it.id)}
            {@const td = topDiesFor(it.productName)}
+           {@const pHits = matchingProducts(it.productName)}
            <div class="grid gap-2 p-2.5 sm:grid-cols-[1fr_1fr_5.5rem_4.5rem_auto] sm:items-center">
-            <Input list="melt-products" class="h-8 text-xs" placeholder="Product name" value={it.productName} oninput={e => onProductChange(it, e.currentTarget.value)} disabled={!writable}/>
+            <div class="relative grid gap-0.5">
+             <Input class="h-8 text-xs" placeholder="Search or type product…" value={it.productName} onfocus={() => { if (writable) openPickerId = it.id; }} onblur={() => { setTimeout(() => { if (openPickerId === it.id) openPickerId = ''; }, 150); }} oninput={e => { onProductChange(it, e.currentTarget.value); openPickerId = it.id; }} disabled={!writable}/>
+             {#if writable && openPickerId === it.id && pHits.length}
+              <div class="absolute top-8.5 left-0 z-30 max-h-48 w-full min-w-56 overflow-y-auto rounded-md border bg-white p-1 shadow-lg">
+               {#each pHits as p (`${p.id}:${p.name}`)}
+                <button type="button" class="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-muted" onmousedown={e => { e.preventDefault(); pickProduct(it, p); }}>
+                 <span class="min-w-0 truncate font-medium">{p.name}{#if p.code} <span class="font-normal text-muted-foreground">· {p.code}</span>{/if}</span>
+                 <span class="shrink-0 text-[10px] text-muted-foreground tabular-nums">{p.purity ? `${p.purity} ` : ''}{p.stockMg ? grams(p.stockMg) : ''}</span>
+                </button>
+               {/each}
+              </div>
+             {/if}
+            </div>
             <div class="grid gap-1">
              <Input list="melt-dies" class="h-8 text-xs" placeholder="Die / size" bind:value={it.dieName} oninput={() => dirty = true} disabled={!writable}/>
              {#if td.length && writable}
@@ -747,9 +903,20 @@
        <div class="divide-y">
         {#each ungrouped as it (it.id)}
          {@const td = topDiesFor(it.productName)}
+         {@const pHits = matchingProducts(it.productName)}
          <div class="grid gap-2 p-2.5 sm:grid-cols-[1fr_1fr_5.5rem_4.5rem_auto] sm:items-center">
-          <div class="grid gap-1">
-           <Input list="melt-products" class="h-8 text-xs" placeholder="Product name" value={it.productName} oninput={e => onProductChange(it, e.currentTarget.value)} disabled={!writable}/>
+          <div class="relative grid gap-1">
+           <Input class="h-8 text-xs" placeholder="Search or type product…" value={it.productName} onfocus={() => { if (writable) openPickerId = it.id; }} onblur={() => { setTimeout(() => { if (openPickerId === it.id) openPickerId = ''; }, 150); }} oninput={e => { onProductChange(it, e.currentTarget.value); openPickerId = it.id; }} disabled={!writable}/>
+           {#if writable && openPickerId === it.id && pHits.length}
+            <div class="absolute top-8.5 left-0 z-30 max-h-48 w-full min-w-56 overflow-y-auto rounded-md border bg-white p-1 shadow-lg">
+             {#each pHits as p (`${p.id}:${p.name}`)}
+              <button type="button" class="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-muted" onmousedown={e => { e.preventDefault(); pickProduct(it, p); }}>
+               <span class="min-w-0 truncate font-medium">{p.name}{#if p.code} <span class="font-normal text-muted-foreground">· {p.code}</span>{/if}</span>
+               <span class="shrink-0 text-[10px] text-muted-foreground tabular-nums">{p.purity ? `${p.purity} ` : ''}{p.stockMg ? grams(p.stockMg) : ''}</span>
+              </button>
+             {/each}
+            </div>
+           {/if}
            {#if draft.groups.length && writable}
             <NativeSelect size="sm" class="h-7 text-[11px]" value={it.groupId || ''} onchange={e => { it.groupId = e.currentTarget.value; dirty = true; }}>
              <option value="">No group</option>
@@ -792,7 +959,7 @@
   </div>
 
   <datalist id="melt-products">
-   {#each sug?.products ?? [] as p (p.id)}<option value={p.name}></option>{/each}
+   {#each productChoices as p (`${p.id}:${p.name}`)}<option value={p.name}></option>{/each}
   </datalist>
   <datalist id="melt-dies">
    {#each sug?.dies ?? [] as d (d)}<option value={d}></option>{/each}

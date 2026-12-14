@@ -10,7 +10,7 @@
  import Status from './Status.svelte';
  import PriorityBadge from './PriorityBadge.svelte';
  import TableMenu from './TableMenu.svelte';
- import StoryBar from './posts/StoryBar.svelte';
+
  import { recordMenu } from '$lib/rowmenu';
  import { money, grams, dateLabel, stockTotal, lowList, fineOf, metalStock, amountOf, isImitation, piecesOf, qtyLabel, settingsOf, reminderDue, reminderState, reminderWhen, type ERPRecord, type Company, type Metal, type Reminder } from '$lib/types';
  // records are those of the metal the app works in, plus customers (whose amount and fine shown are that metal's). reminders: Annex Reminder's,
@@ -50,8 +50,7 @@
    {label:`Fine ${metal.toLowerCase()} customers owe`,value:grams(fineDue),sub:'Closing fine receivable from customers',href:'/customers'}]),
  ]);
 </script>
-<!-- Stories of the company and its customers and suppliers on AnnexOne (posts.svelte.ts). -->
-<StoryBar canPost={canWrite('posts')}/>
+
 {#snippet more(key:string,total:number)}{#if total>few}<Button variant="ghost" class="label h-auto w-full rounded-none border-t px-4 py-2 font-normal hover:text-black" onclick={()=>all[key]=!all[key]}>{all[key]?'Show fewer':`Show all ${total}`}</Button>{/if}{/snippet}
 <!-- Four tiles a row only from 1280px: beside the sidebar at 1024 a lakh or crore amount did not fit a quarter of the page. A
      figure wider than its tile still breaks onto a second line rather than running over the next tile. -->

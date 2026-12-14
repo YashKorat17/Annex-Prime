@@ -5,6 +5,15 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.64', date: '2026-12-14',
+  changes: [
+   'Fixed Melting Process save error ("record value already exists") and all Rust ScyllaDB writes by decoding the full LWT [applied] result row accurately, and repaired existing melting batch indexes automatically.',
+   'Upgraded Melting Process Part 1 to auto-suggest next required fine or alloy immediately after adding or editing any fine/alloy row, and Part 2 to load searchable products directly from the Products API.',
+   'Hidden and disabled AnnexMart (Profile, Reels, Messages, Stories) while upgrading the platform; existing data stays safe.',
+   'Replaced Qdrant with Redis 8.10 built-in RediSearch (BM25 + prefix + typo-tolerant fuzzy search) in a single Redis container with lower memory overhead.',
+  ],
+ },
+ {
   version: '1.63', date: '2026-12-14',
   changes: [
    'Added Melting Process completely in Rust with two parts: melting weight & differences (auto fine/alloy suggestion and automatic metal stock deduction) and die/product planning with groups and historical Suggest mode.',

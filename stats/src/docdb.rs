@@ -11,9 +11,22 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use scylla::client::execution_profile::ExecutionProfile;
 use scylla::client::session::Session as ScyllaSession;
 use scylla::client::session_builder::SessionBuilder;
+use scylla::response::query_result::QueryRowsResult;
 use scylla::statement::batch::{Batch, BatchType};
 use scylla::statement::prepared::PreparedStatement;
 use scylla::statement::{Consistency, SerialConsistency};
+use scylla::value::{CqlValue, Row};
+
+/// Extracts the leading `[applied]` boolean from any ScyllaDB LWT result row.
+/// Scylla returns `[applied]` followed by the remaining table columns, so fixed
+/// `(bool,)` tuple decoding fails even when the conditional write succeeded.
+#[inline]
+fn lwt_applied(rows: QueryRowsResult) -> bool {
+    let Ok(Some(row)) = rows.maybe_first_row::<Row>() else {
+        return false;
+    };
+    matches!(row.columns.first().and_then(|c| c.as_ref()), Some(CqlValue::Boolean(true)))
+}
 
 use crate::auth::AuthState;
 use crate::config::Config;
@@ -129,6 +142,46 @@ impl DocDb {
         self.session
             .query_unpaged(format!("INSERT INTO {ks}.z_meta (k, v) VALUES (?, ?)"), ("idx:melting", idx_raw))
             .await?;
+        self.repair_melting_indexes().await?;
+        Ok(())
+    }
+
+    /// One-time repair for `d_melting` rows whose `x_melting` / `u_melting` entries were dropped
+    /// by the old `(bool,)` LWT decoding bug before v1.64.
+    async fn repair_melting_indexes(&self) -> Result<()> {
+        let ks = &self.main_ks;
+        let mark = "repair:melting-idx-v1";
+        let check = self.prep(&format!("SELECT v FROM {ks}.z_meta WHERE k = ?")).await?;
+        let exists = self.session.execute_unpaged(&check, (mark,)).await?.into_rows_result()?;
+        if exists.rows_num() > 0 {
+            return Ok(());
+        }
+        let scan_stmt = self.prep(&format!("SELECT k, doc FROM {ks}.d_melting")).await?;
+        let pager = self.session.execute_iter(scan_stmt, &[]).await?;
+        let mut stream = pager.rows_stream::<(Vec<u8>, Vec<u8>)>()?;
+        let mut repaired = 0usize;
+        while let Some(row) = stream.next().await {
+            let (id_key, raw) = row?;
+            if raw.is_empty() {
+                continue;
+            }
+            if let Ok(doc) = bson::from_slice::<Document>(&raw) {
+                let (xs, us) = build_doc_indexes("melting", &doc, &id_key);
+                if !xs.is_empty() {
+                    self.mutate_x_entries(ks, "melting", &id_key, &xs, false).await?;
+                }
+                for (idx_name, uk) in &us {
+                    let _ = self.acquire_unique(ks, "melting", idx_name, uk, &id_key).await;
+                }
+                repaired += 1;
+            }
+        }
+        self.session
+            .query_unpaged(format!("INSERT INTO {ks}.z_meta (k, v) VALUES (?, ?)"), (mark, vec![1u8]))
+            .await?;
+        if repaired > 0 {
+            tracing::info!("repaired indexes for {repaired} existing melting rows");
+        }
         Ok(())
     }
 
@@ -933,7 +986,7 @@ impl DocDb {
         self.mutate_x_entries(ks, col, id_key, new_x, false).await?;
         let stmt = self.prep(&format!("INSERT INTO {ks}.d_{col} (k, doc, v, lk) VALUES (?, ?, ?, ?) IF NOT EXISTS")).await?;
         let res = self.session.execute_unpaged(&stmt, (id_key, new_raw, 1i64, "")).await?.into_rows_result()?;
-        let applied = res.first_row::<(bool,)>().map(|(a,)| a).unwrap_or(false);
+        let applied = lwt_applied(res);
         if !applied {
             self.mutate_x_entries(ks, col, id_key, new_x, true).await?;
         }
@@ -958,7 +1011,7 @@ impl DocDb {
         }
         let stmt = self.prep(&format!("UPDATE {ks}.d_{col} SET doc = ?, v = ?, lk = '' WHERE k = ? IF v = ? AND lk = ''")).await?;
         let res = self.session.execute_unpaged(&stmt, (new_raw, expect_ver + 1, id_key, expect_ver)).await?.into_rows_result()?;
-        let applied = res.maybe_first_row::<(bool,)>().ok().flatten().map(|(a,)| a).unwrap_or(false);
+        let applied = lwt_applied(res);
         if applied {
             if !to_del.is_empty() {
                 let _ = self.mutate_x_entries(ks, col, id_key, &to_del, true).await;
@@ -1025,7 +1078,7 @@ impl DocDb {
         self.mutate_x_entries(ks, col, &id_key, &xs, false).await?;
         let stmt = self.prep(&format!("INSERT INTO {ks}.d_{col} (k, doc, v, lk) VALUES (?, ?, ?, ?) IF NOT EXISTS")).await?;
         let res = self.session.execute_unpaged(&stmt, (id_key.as_slice(), raw.as_slice(), 1i64, "")).await?.into_rows_result()?;
-        let applied = res.first_row::<(bool,)>().map(|(a,)| a).unwrap_or(false);
+        let applied = lwt_applied(res);
         if !applied {
             let _ = self.mutate_x_entries(ks, col, &id_key, &xs, true).await;
             self.release_uniques(ks, col, &locked_u, &id_key).await;
@@ -1105,7 +1158,7 @@ impl DocDb {
     async fn acquire_unique(&self, ks: &str, col: &str, idx_name: &str, uk: &[u8], id_key: &[u8]) -> Result<bool> {
         let ins = self.prep(&format!("INSERT INTO {ks}.u_{col} (i, k, id) VALUES (?, ?, ?) IF NOT EXISTS")).await?;
         let res = self.session.execute_unpaged(&ins, (idx_name, uk, id_key)).await?.into_rows_result()?;
-        if res.first_row::<(bool,)>().map(|(a,)| a).unwrap_or(false) {
+        if lwt_applied(res) {
             return Ok(true);
         }
         let sel = self.prep(&format!("SELECT id FROM {ks}.u_{col} WHERE i = ? AND k = ?")).await?;

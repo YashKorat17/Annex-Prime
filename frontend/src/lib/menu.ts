@@ -1,4 +1,4 @@
-import { ChartSpline, Calculator, ScrollText, Sparkles, LayoutDashboard, Building, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, CircleUserRound, Clapperboard, Workflow, Flame, BellRing, Crown, CalendarRange, BadgeIndianRupee, MessageCircle, MonitorCog, HardDrive, BadgePlus, TrendingUp } from '@lucide/svelte';
+import { ChartSpline, Calculator, ScrollText, Sparkles, LayoutDashboard, Building, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, Workflow, Flame, BellRing, Crown, CalendarRange, BadgeIndianRupee, MonitorCog, HardDrive, BadgePlus, TrendingUp } from '@lucide/svelte';
 import { canLiveRate, canRead, canWrite, fullAi, hasFeature, pageOpens, type User } from './types';
 import { masterUrl } from './site';
 import { desktop } from './desktop';
@@ -21,8 +21,6 @@ const allowed = (user: User, sections: MenuSection[]) => sections.map(s => ({ ..
 export const moreApps: MenuItem = { href: '/apps', label: 'More apps', icon: BadgePlus };
 export const menu = (user: User): MenuSection[] => allowed(user, [
  { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, moreApps] },
- // AnnexMart (AM): the business's public profile, reels and messages between businesses.
- { title: 'AnnexMart', items: [{ href: '/profile', label: 'Profile', icon: CircleUserRound }, { href: '/reels', label: 'Reels', icon: Clapperboard }, { href: '/chat', label: 'Messages', icon: MessageCircle }] },
  { title: 'Sales', items: [{ href: '/customers', label: 'Customers', icon: Users },{ href: '/invoices', label: 'Invoices', icon: ReceiptText }, { href: '/retail', label: 'Retail invoices', icon: Store }, { href: '/estimates', label: 'Estimates', icon: FileText }, { href: '/payments', label: 'Payments', icon: Wallet }] },
  { title: 'Inventory', items: [{ href: '/products', label: 'Products', icon: productIcon() }, { href: '/processes', label: 'Processes', icon: Workflow }, { href: '/melting', label: 'Melting Process', icon: Flame }, { href: '/metal-stock', label: 'Metal stock', icon: Coins }] },
  { title: 'Finance', items: [{ href: '/expenses', label: 'Expenses & Incomes', icon: ArrowDownLeft }] },
@@ -54,9 +52,8 @@ export const tabBar = (user: User): MenuItem[] => [
  { href: '/invoices', label: 'Invoices', icon: ReceiptText },
  { href: '/customers', label: 'Customers', icon: Users },
  { href: '/products', label: 'Products', icon: productIcon() },
- // Messages are every business's, whatever its role: always a tap away.
- { href: '/chat', label: 'Chat', icon: MessageCircle },
-].filter(i => i.href === '/' || i.href === '/chat' || canRead(user.role, i.href.slice(1)));
+ { href: '/payments', label: 'Payments', icon: Wallet },
+].filter(i => i.href === '/' || canRead(user.role, i.href.slice(1)));
 // Pages global search finds that neither the sidebar nor More apps lists.
 export const searchPages: (MenuItem & { section: string })[] = [{ href: '/marginer', label: 'Cost marginer', icon: Calculator, section: 'Inventory' }];
 // Settings tabs: /settings?tab=<value>. Companies (register another, switch) is the owner's alone; settingsTabsFor leaves it out for the rest.

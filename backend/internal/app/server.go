@@ -197,7 +197,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		redis:         r,
 		memory:        memory,
 		live:          newLiveHub(r),
-		index:         newSearchIndex(cfg),
+		index:         newSearchIndex(cfg, r),
 		indexQ:        make(chan []Record, 256),
 		eventQ:        make(chan Event, 16384),
 		auditQ:        make(chan []Audit, 16384),
@@ -274,7 +274,9 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	// autoMailReminders and autoDueReminders moved to the Rust stats service (stats/src/reminders.rs).
 	go a.autoWorkDue()
 	go a.autoCustomerDues()
-	go a.autoExpireStories()
+	if a.cfg.AnnexMart {
+		go a.autoExpireStories()
+	}
 	go safely("mcx prices", a.autoMCX)
 	go safely("phone keys", a.fillPhoneKeys)
 	return a, nil

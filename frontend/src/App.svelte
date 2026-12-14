@@ -28,8 +28,6 @@
  import { imageView } from '$lib/imageview.svelte';
  import { appVersion } from '$lib/api';
  import { masterUrl } from '$lib/site';
- import { chatUnread, loadUnread } from '$lib/chat.svelte';
- import { loadStories, stories, viewer } from '$lib/posts.svelte';
  // Route and modal components load dynamically on first use so the initial landing/shell chunk stays minimal.
  const SidebarView = lazy(() => import('$lib/components/Sidebar.svelte'));
  const FirmUnlockView = lazy(() => import('$lib/components/FirmUnlock.svelte'));
@@ -72,11 +70,6 @@
  const SiteDownloadsView = lazy(() => import('$lib/components/site/Downloads.svelte'));
  const SiteLegalView = lazy(() => import('$lib/components/site/Legal.svelte'));
  const LiveRatesView = lazy(() => import('$lib/components/site/LiveRates.svelte'));
- const ProfilePageView = lazy(() => import('$lib/components/posts/ProfilePage.svelte'));
- const ReelsPageView = lazy(() => import('$lib/components/posts/ReelsPage.svelte'));
- const ChatPageView = lazy(() => import('$lib/components/chat/ChatPage.svelte'));
- const TagPageView = lazy(() => import('$lib/components/posts/TagPage.svelte'));
- const StoryViewerView = lazy(() => import('$lib/components/posts/StoryViewer.svelte'));
  const store=new WorkspaceStore();
  let ready=$state(!hasSessionHint()&&!isWorkspacePath(route.path));let busy=$state(false);
  let startError=$state('');
@@ -179,10 +172,6 @@
  });
  // A form lists customers, products and racks: it opens on fresh ones, never on any deleted elsewhere.
  $effect(()=>{if(view.page==='form')untrack(()=>store.sync())});
- // A post published or deleted in the company's network (live area "posts") reloads the story row, once it was loaded.
- $effect(()=>{if((store.changes.posts??0)+(store.changes.follows??0)>0&&untrack(()=>stories.loaded))void loadStories(true)});
- // Conversations waiting unread, for the menu's badge: on signing in or switching company, and on every message heard (live area "chat").
- $effect(()=>{void store.changes.chat;if(user&&store.company.id)void loadUnread()});
  // Settings has a menu of its own, so the app's sidebar narrows to icons there (unless opened by hand on that page); the choice
  // made elsewhere is kept as it was.
  let wideOnSettings=$state(false);
@@ -296,10 +285,7 @@
     <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if ProductLabelsView.current}{@const C=ProductLabelsView.current}{#key record.id}<C product={record} {store} touchAt={Number(route.query.get('touch'))||0}/>{/key}{/if}</section></div>
    {:else if !store.recordsLoaded}<p class="label py-12 text-center">Loading…</p>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This product was not found. It may have been deleted.</p><Button variant="outline" href="/products">Back to products</Button></div>{/if}
-  {:else if view.page==='profile'}{#if ProfilePageView.current}{@const C=ProfilePageView.current}{#key view.tid}<C {store} tid={view.tid} changes={(store.changes.posts??0)+(store.changes.follows??0)}/>{/key}{/if}
-  {:else if view.page==='tag'}{#if TagPageView.current}{@const C=TagPageView.current}{#key view.tag}<C tag={view.tag} changes={store.changes.posts??0}/>{/key}{/if}
-  {:else if view.page==='reels'}{#if ReelsPageView.current}{@const C=ReelsPageView.current}<C canFollow={canWrite(user.role,'posts')}/>{/if}
-  {:else if view.page==='chat'}{#if ChatPageView.current}{@const C=ChatPageView.current}{#key store.company.id}<C with={view.with} changes={store.changes.chat??0} me={store.company.id}/>{/key}{/if}
+  {:else if view.page==='profile'||view.page==='tag'||view.page==='reels'||view.page==='chat'}<div class="mx-auto grid max-w-md justify-items-center gap-3 rounded-xl border bg-white px-6 py-14 text-center"><p class="text-lg font-semibold">AnnexMart is currently unavailable</p><p class="label text-sm">This feature is temporarily disabled while we upgrade the platform. Your data is safe.</p><Button variant="outline" href="/">Go to overview</Button></div>
   {:else if view.page==='aes'}{#if AesView.current}{@const C=AesView.current}<C {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>{/if}
   {:else if view.page==='care'}{#if CareDeskView.current}{@const C=CareDeskView.current}<C {store}/>{/if}
   {:else if view.page==='storage'}{#if StoragePageView.current}{@const C=StoragePageView.current}<C/>{/if}
@@ -332,7 +318,7 @@
 </div>
 {#if view.page!=='form'}
  <nav class="tab-bar no-print" aria-label="Quick links">
-  {#each tabBar(user) as t (t.href)}<a href={t.href} class="relative" aria-current={(t.href==='/'?route.path==='/':route.path===t.href||route.path.startsWith(t.href+'/'))?'page':undefined}>{#if t.href==='/chat'&&chatUnread.chats}<span class="absolute top-0.5 left-1/2 ml-1.5 grid min-w-4 place-items-center rounded-full bg-red-600 px-1 text-[10px] leading-4 font-semibold text-white" aria-label={`${chatUnread.chats} unread`}>{chatUnread.chats}</span>{/if}<t.icon class="size-5"/><span class="max-w-full truncate px-1">{t.label}</span></a>{/each}
+  {#each tabBar(user) as t (t.href)}<a href={t.href} class="relative" aria-current={(t.href==='/'?route.path==='/':route.path===t.href||route.path.startsWith(t.href+'/'))?'page':undefined}><t.icon class="size-5"/><span class="max-w-full truncate px-1">{t.label}</span></a>{/each}
   <button type="button" aria-expanded={menu} aria-label="Open menu" onclick={()=>menu=true}><Menu class="size-5"/><span>Menu</span></button>
  </nav>
  {#if newKind}<a class="fab no-print" href={`/${kindPath(newKind)}/new`} aria-label={`New ${kindLabels[newKind].one.toLowerCase()}`} title={`New ${kindLabels[newKind].one.toLowerCase()}`}><Plus class="size-6"/></a>{/if}
@@ -344,7 +330,7 @@
  {#each shortcuts as [group,rows]}<section class="grid gap-1"><h3 class="label font-medium tracking-wide uppercase">{group}</h3><dl class="grid gap-1">{#each rows as [keys,what]}<div class="flex items-center justify-between gap-3 border-b py-1 last:border-0"><dt>{what}</dt><dd class="flex shrink-0 gap-1">{#each keys.split(' ') as k}<kbd class="rounded border bg-muted px-1.5 py-0.5 text-xs font-medium">{k.replaceAll('_',' ')}</kbd>{/each}</dd></div>{/each}</dl></section>{/each}
 </Dialog.Content></Dialog.Root>
 <!-- Stories play full screen over any page: the overview's row, the customer list's rings and profiles open them. -->
-{#if viewer.ring>=0&&StoryViewerView.current}{@const C=StoryViewerView.current}<C/>{/if}
+
 {#if searchEver&&GlobalSearchView.current}{@const C=GlobalSearchView.current}<C {store} {user} bind:open={searchOpen}/>{/if}
 {#if ratesEver&&canLiveRate(user)&&McxRatesView.current}{@const C=McxRatesView.current}<C bind:open={ratesOpen}/>{/if}
 {#if store.unlocking&&FirmUnlockView.current}{@const C=FirmUnlockView.current}<C {store}/>{/if}

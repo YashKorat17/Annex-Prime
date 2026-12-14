@@ -449,11 +449,20 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	root.PUT("/mcx/default", a.rootMCXDefault)
 }
 
+// martDisabled keeps AnnexMart routes offline while ANNEXMART_ENABLED is off (data stays intact).
+func (a *App) martDisabled(c *gin.Context) {
+	if !a.cfg.AnnexMart {
+		fail(c, 404, "AnnexMart is currently disabled")
+		return
+	}
+	c.Next()
+}
+
 // postRoutes: business profiles (posts.go): photo posts, reels and stories with captions and hashtags. A post is read by
 // its company and the businesses of its network, which the handlers check themselves (canSee), as AES does; only the
 // company's own are changed.
 func (a *App) postRoutes(api *gin.RouterGroup) {
-	posts := api.Group("/posts")
+	posts := api.Group("/posts", a.martDisabled)
 	posts.GET("/stories", a.storyRings)
 	posts.GET("/profile/:tid", a.postProfile)
 	posts.GET("/tags/:tag", a.tagPosts)
@@ -491,7 +500,7 @@ func (a *App) postRoutes(api *gin.RouterGroup) {
 // chatRoutes: messages between businesses (chat.go). A conversation is the signed-in company's with the business in
 // the path; the handlers check a message belongs to one of the company's conversations.
 func (a *App) chatRoutes(api *gin.RouterGroup) {
-	chat := api.Group("/chat")
+	chat := api.Group("/chat", a.martDisabled)
 	chat.GET("", a.listChats)
 	chat.GET("/unread", a.unreadChats)
 	with := chat.Group("/with/:tid")

@@ -1195,9 +1195,8 @@
    </section>
    <section class="form-card">{@render head(StickyNote,'Product details')}<Textarea name="notes" aria-label="Product details" maxlength={2000} rows={3} value={start.notes}/></section>
    <section class="form-card md:col-span-2">{@render head(Store,'Catalog','Where buyers see this product. Many at once: Products → Change catalog.')}
-    <div class="grid gap-2 sm:grid-cols-2">
+    <div class="grid gap-2">
      <label class="flex items-start gap-2.5 rounded-lg border p-3"><Checkbox class="mt-1" bind:checked={sellLinks}/><span><span class="font-medium">Public product</span><span class="label block">Shopping links' sites list it, with its photos, and price it by the site's own rules. Untick to keep it off every site.</span></span></label>
-     <label class="flex items-start gap-2.5 rounded-lg border p-3"><Checkbox class="mt-1" bind:checked={onProfile}/><span><span class="font-medium">Show on my AnnexMart profile</span><span class="label block">It shows under Products on your profile with its photos, name and category, to businesses on AnnexOne.</span></span></label>
     </div>
    </section>
   </div>

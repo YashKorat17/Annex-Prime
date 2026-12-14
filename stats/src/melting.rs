@@ -292,6 +292,7 @@ pub fn compute_calc(batch: &mut MeltBatch, stock_mg: i64) {
             sug.resulting_weight_mg = total_in + min_fine_touch;
         } else if alloy_for_touch > 0 {
             sug.mode = "need_alloy_only".into();
+            sug.alloy_needed_mg = alloy_for_touch;
             sug.resulting_weight_mg = total_in + alloy_for_touch;
         } else {
             sug.mode = "balanced".into();
@@ -560,10 +561,13 @@ fn clean_batch_fields(b: &mut MeltBatch, before: Option<&MeltBatch>) -> Result<(
         })
         .unwrap_or_default();
 
+    // Deduplicate client-supplied row IDs so stock links never collide.
+    let mut seen_in_ids: FxHashMap<String, ()> = FxHashMap::default();
     for inp in &mut b.inputs {
-        if inp.id.trim().is_empty() {
+        if inp.id.trim().is_empty() || seen_in_ids.contains_key(&inp.id) {
             inp.id = new_uuid();
         }
+        seen_in_ids.insert(inp.id.clone(), ());
         inp.label = inp.label.split_whitespace().collect::<Vec<_>>().join(" ");
         if inp.label.chars().count() > 100 {
             return Err(AppErr::Biz("Weight row label can be up to 100 characters".into()));
@@ -600,7 +604,7 @@ fn clean_batch_fields(b: &mut MeltBatch, before: Option<&MeltBatch>) -> Result<(
 
     let mut group_ids: FxHashMap<String, ()> = FxHashMap::default();
     for g in &mut b.groups {
-        if g.id.trim().is_empty() {
+        if g.id.trim().is_empty() || group_ids.contains_key(&g.id) {
             g.id = new_uuid();
         }
         g.name = title_words(&g.name);
@@ -613,10 +617,12 @@ fn clean_batch_fields(b: &mut MeltBatch, before: Option<&MeltBatch>) -> Result<(
         group_ids.insert(g.id.clone(), ());
     }
 
+    let mut seen_item_ids: FxHashMap<String, ()> = FxHashMap::default();
     for it in &mut b.plan_items {
-        if it.id.trim().is_empty() {
+        if it.id.trim().is_empty() || seen_item_ids.contains_key(&it.id) {
             it.id = new_uuid();
         }
+        seen_item_ids.insert(it.id.clone(), ());
         it.product_name = title_words(&it.product_name);
         it.die_name = it.die_name.split_whitespace().collect::<Vec<_>>().join(" ");
         it.notes = it.notes.trim().to_string();
@@ -917,7 +923,15 @@ async fn load_suggestions_cached(state: &AppState, tid: &str, metal: &str) -> Re
     let m_bson = metal_to_bson(metal);
     let mut products: Vec<ProductChoice> = prod_docs
         .into_iter()
-        .filter(|(d, _)| !d.get_bool("is_delete").unwrap_or(false) && d.get_str("c").ok() == Some(m_bson))
+        .filter(|(d, _)| {
+            if d.get_bool("is_delete").unwrap_or(false) || d.get_bool("is_settle").unwrap_or(false) {
+                return false;
+            }
+            match d.get_str("c") {
+                Ok(c) => c == m_bson || metal_from_bson(c).eq_ignore_ascii_case(metal),
+                Err(_) => false,
+            }
+        })
         .map(|(d, _)| ProductChoice {
             id: d.get_str("_id").unwrap_or_default().into(),
             name: d.get_str("name").unwrap_or_default().into(),
@@ -1541,6 +1555,7 @@ async fn add_melting_fine_inner(state: &AppState, actor: &AuthedActor, id: &str,
         }
         return Err(AppErr::Conflict("This melting batch changed meanwhile; reload and try again".into()));
     }
+    invalidate_sug(state, tid, &next.metal).await;
     let co_after = load_company_fresh(&state.db, &state.auth, tid).await?;
     let stk = co_after.stock_mg(&next.metal);
     compute_calc(&mut next, stk);

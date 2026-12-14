@@ -3,16 +3,14 @@ package app
 import (
 	"bufio"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 )
 
 type Config struct {
-	Addr, Database, StatsDatabase, StatsAPIURL, RedisAddr, RedisPassword, QdrantURL, QdrantKey string
+	Addr, Database, StatsDatabase, StatsAPIURL, RedisAddr, RedisPassword string
 	// ScyllaHosts, ScyllaPort, ScyllaUser, ScyllaPassword, ScyllaRF configure the ScyllaDB cluster.
 	ScyllaHosts                []string
 	ScyllaPort, ScyllaRF       int
@@ -21,7 +19,7 @@ type Config struct {
 	MartDatabase, FilesDatabase string
 	SMTPHost, SMTPPort, SMTPUser, SMTPPassword, SMTPFrom                     string
 	// UploadDir holds every upload (images and files).
-	UploadDir, BackupDir, QdrantCollection string
+	UploadDir, BackupDir string
 	// LogDir keeps a copy of every activity-log entry of every company, one JSON line each, a file per day
 	// (usage.go). Deleting a company or restoring a backup never touches it.
 	LogDir string
@@ -31,9 +29,11 @@ type Config struct {
 	StaticDir, TLSCert, TLSKey string
 	Origins, TrustedProxies    []string
 	SecureCookies, Production  bool
-	// Redis and Qdrant run only in production with USE_REDIS / USE_QDRANT=yes; otherwise the API keeps
-	// sessions in its own memory and searches ScyllaDB directly.
-	Redis, Qdrant bool
+	// Redis runs in production with USE_REDIS=yes (including Redis 8.10 RediSearch replacing Qdrant);
+	// otherwise the API keeps sessions in memory and searches ScyllaDB directly.
+	Redis bool
+	// AnnexMart (posts, reels, follows, chat) is hidden and disabled unless ANNEXMART_ENABLED=yes.
+	AnnexMart bool
 	// CareEmail gets a copy of reports of fraud or misused data, since the business may be what they are about.
 	CareEmail string
 	// RootEmail (ROOT_EMAIL, yashkorat17@gmail.com unless set) picks the root account of the whole server: the first
@@ -48,8 +48,6 @@ type Config struct {
 	// Version is the app's version (the VERSION file at the project's root, which the web app is built with too).
 	Version string
 }
-
-var collectionName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 func env(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
@@ -96,9 +94,9 @@ func LoadConfig() (Config, error) {
 	}
 	c := Config{Addr: env("API_ADDR", "127.0.0.1:8080"), Database: env("SCYLLA_KEYSPACE", "annexprime"), StatsDatabase: env("SCYLLA_STATS_KEYSPACE", "statistics"), StatsAPIURL: strings.TrimRight(env("STATS_API_URL", "http://127.0.0.1:8081"), "/"), MartDatabase: env("SCYLLA_MART_KEYSPACE", "annexmart"), FilesDatabase: env("SCYLLA_FILES_KEYSPACE", "annexfiles"),
 		ScyllaHosts: cleanList(strings.Split(env("SCYLLA_HOSTS", "127.0.0.1"), ",")), ScyllaPort: envInt("SCYLLA_PORT", 9042), ScyllaUser: os.Getenv("SCYLLA_USER"), ScyllaPassword: os.Getenv("SCYLLA_PASSWORD"), ScyllaRF: envInt("SCYLLA_RF", 1),
-		RedisAddr: env("REDIS_ADDR", "127.0.0.1:6379"), RedisPassword: os.Getenv("REDIS_PASSWORD"), QdrantURL: strings.TrimRight(env("QDRANT_URL", "http://127.0.0.1:6333"), "/"), QdrantKey: os.Getenv("QDRANT_API_KEY"), SecureCookies: os.Getenv("COOKIE_SECURE") == "true",
+		RedisAddr: env("REDIS_ADDR", "127.0.0.1:6379"), RedisPassword: os.Getenv("REDIS_PASSWORD"), SecureCookies: os.Getenv("COOKIE_SECURE") == "true",
 		SMTPHost: os.Getenv("SMTP_HOST"), SMTPPort: env("SMTP_PORT", "587"), SMTPUser: os.Getenv("SMTP_USER"), SMTPPassword: env("SMTP_PASSWORD", os.Getenv("SMTP_PASS")), SMTPFrom: env("SMTP_FROM", os.Getenv("SMTP_USER")),
-		UploadDir: env("UPLOAD_DIR", "../uploads"), DownloadDir: env("DOWNLOAD_DIR", "../downloads"), QdrantCollection: env("QDRANT_COLLECTION", "annexprime_records"), BackupDir: env("BACKUP_DIR", "data/backups"), LogDir: env("LOG_DIR", "data/logs"), StaticDir: os.Getenv("STATIC_DIR"), TLSCert: os.Getenv("TLS_CERT"), TLSKey: os.Getenv("TLS_KEY"), TrustedProxies: cleanList(strings.Split(os.Getenv("TRUSTED_PROXIES"), ",")), CareEmail: strings.TrimSpace(os.Getenv("CARE_EMAIL")), RootEmail: strings.ToLower(strings.TrimSpace(env("ROOT_EMAIL", "yashkorat17@gmail.com"))), Domain: strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("DOMAIN")), ".")), PinSecret: os.Getenv("MPIN_KEY")}
+		UploadDir: env("UPLOAD_DIR", "../uploads"), DownloadDir: env("DOWNLOAD_DIR", "../downloads"), BackupDir: env("BACKUP_DIR", "data/backups"), LogDir: env("LOG_DIR", "data/logs"), StaticDir: os.Getenv("STATIC_DIR"), TLSCert: os.Getenv("TLS_CERT"), TLSKey: os.Getenv("TLS_KEY"), TrustedProxies: cleanList(strings.Split(os.Getenv("TRUSTED_PROXIES"), ",")), CareEmail: strings.TrimSpace(os.Getenv("CARE_EMAIL")), RootEmail: strings.ToLower(strings.TrimSpace(env("ROOT_EMAIL", "yashkorat17@gmail.com"))), Domain: strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("DOMAIN")), ".")), PinSecret: os.Getenv("MPIN_KEY")}
 	c.Version = readVersion()
 	// Gmail signs in with the whole address, not only the part before the @.
 	if c.SMTPHost == "smtp.gmail.com" && c.SMTPUser != "" && !strings.Contains(c.SMTPUser, "@") {
@@ -110,11 +108,10 @@ func LoadConfig() (Config, error) {
 	production := os.Getenv("APP_ENV") == "production"
 	c.Production = production
 	c.Redis = production && envYes("USE_REDIS")
-	c.Qdrant = production && envYes("USE_QDRANT")
-	// Development works on its own copy of the data (scripts/Start.ps1 copies MONGODB_DATABASE into it
-	// once), with its own search collection and backups, so trying things never touches the business's records.
+	c.AnnexMart = envYes("ANNEXMART_ENABLED")
+	// Development works on its own copy of the data and backups, so trying things never touches the business's records.
 	if !production {
-		c.Database, c.StatsDatabase, c.QdrantCollection, c.BackupDir = env("DEV_SCYLLA_KEYSPACE", "annexprime_dev"), env("DEV_SCYLLA_STATS_KEYSPACE", "statistics_dev"), env("DEV_QDRANT_COLLECTION", "annexprime_dev_records"), env("DEV_BACKUP_DIR", "data/backups-dev")
+		c.Database, c.StatsDatabase, c.BackupDir = env("DEV_SCYLLA_KEYSPACE", "annexprime_dev"), env("DEV_SCYLLA_STATS_KEYSPACE", "statistics_dev"), env("DEV_BACKUP_DIR", "data/backups-dev")
 		c.LogDir = env("DEV_LOG_DIR", "data/logs-dev")
 		c.MartDatabase, c.FilesDatabase = env("DEV_SCYLLA_MART_KEYSPACE", "annexmart_dev"), env("DEV_SCYLLA_FILES_KEYSPACE", "annexfiles_dev")
 	}
@@ -136,14 +133,6 @@ func LoadConfig() (Config, error) {
 	if production && (!c.SecureCookies || len(c.ScyllaHosts) == 0 || (c.Redis && c.RedisPassword == "")) {
 		return c, fmt.Errorf("production requires HTTPS, secure cookies, SCYLLA_HOSTS and a Redis password")
 	}
-	// The collection's name is part of every Qdrant address the API calls, so it must be a plain name.
-	if c.Qdrant && (!collectionName.MatchString(c.QdrantCollection) || strings.Contains(c.QdrantCollection, "..")) {
-		return c, fmt.Errorf("QDRANT_COLLECTION must be 1–64 letters, numbers, dots, hyphens or underscores")
-	}
-	// Qdrant holds every record's words, so one reachable from elsewhere must ask for a key.
-	if c.Qdrant && c.QdrantKey == "" && !loopbackURI(c.QdrantURL) {
-		return c, fmt.Errorf("production requires QDRANT_API_KEY for a Qdrant that is not on 127.0.0.1")
-	}
 	// Without SMTP, development prints sign-up and reset codes in the API terminal; production must email them.
 	if production && (c.SMTPHost == "" || c.SMTPFrom == "") {
 		return c, fmt.Errorf("production requires SMTP_HOST and SMTP_FROM to email verification codes")
@@ -152,23 +141,6 @@ func LoadConfig() (Config, error) {
 		return c, fmt.Errorf("production requires SMTP_PASSWORD with SMTP_USER; a blank one fails every email")
 	}
 	return c, nil
-}
-
-// loopbackURI reports whether every host of a URI is this machine.
-func loopbackURI(uri string) bool {
-	u, err := url.Parse(uri)
-	if err != nil || u.Host == "" {
-		return false
-	}
-	for _, h := range strings.Split(u.Host, ",") {
-		if host, _, e := net.SplitHostPort(h); e == nil {
-			h = host
-		}
-		if ip := net.ParseIP(strings.Trim(h, "[]")); h != "localhost" && (ip == nil || !ip.IsLoopback()) {
-			return false
-		}
-	}
-	return true
 }
 
 // Local configuration never overrides values supplied by the deployment environment.

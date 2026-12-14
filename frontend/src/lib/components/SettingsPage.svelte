@@ -414,7 +414,7 @@
     <form class="grid gap-4" onsubmit={register}>
      <fieldset class="grid gap-4 sm:grid-cols-2" disabled={firmBusy}>
       <label class="grid gap-1.5"><span class="label">Company name</span><Input name="name" required minlength={2} maxlength={100} oninput={title} placeholder="Shreeji Silver"/></label>
-      <label class="grid gap-1.5"><span class="label">Company username (unique · for login, AnnexMart &amp; AES)</span><Input name="username" required pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="username" placeholder="shreeji.silver" title="3–30 letters, numbers, dots, hyphens or underscores"/></label>
+      <label class="grid gap-1.5"><span class="label">Company username (unique · for login &amp; AES)</span><Input name="username" required pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="username" placeholder="shreeji.silver" title="3–30 letters, numbers, dots, hyphens or underscores"/></label>
       <div class="grid gap-3 sm:col-span-2"><IndustryPicker bind:industry={firmIndustry} bind:worksIn={firmWorksIn} bind:countBy={firmCountBy} label="Company type: what kind of business"/></div>
       <label class="grid gap-1.5"><span class="label">Business type</span><NativeSelect class="w-full" name="businessType">{#each businessTypes as t}<option selected={t===c.businessType}>{t}</option>{/each}</NativeSelect></label>
       <label class="grid gap-1.5"><span class="label">Business email (yours, or one only this company uses)</span><Input name="email" type="email" required maxlength={254} value={store.user?.email??''}/></label>

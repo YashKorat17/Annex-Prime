@@ -1,5 +1,5 @@
-# AnnexOne on a real server (a Linux machine with Docker): the app, ScyllaDB,
-# Redis, Qdrant and Caddy, which serves HTTPS with a free, automatically renewed certificate for DOMAIN.
+# AnnexOne on a real server (a Linux machine with Docker): the app, Rust API/stats, ScyllaDB,
+# Redis 8.10 (with built-in RediSearch/VectorSets/JSON replacing Qdrant) and Caddy (HTTPS for DOMAIN).
 # 1. Point DOMAIN's DNS at the server, and master.DOMAIN too (the root account's master console), and open ports 80 and 443.
 #    DOMAIN_MART is AnnexMart's old address (annexmart.anxme.in), which Caddy only sends on to DOMAIN.
 # 2. Copy the project and its .env to the server (scripts/Start.ps1 fills every setting and makes the secrets once),
@@ -25,13 +25,12 @@ services:
       SCYLLA_FILES_KEYSPACE: annexfiles
       SCYLLA_STATS_KEYSPACE: statistics
       STATS_API_URL: http://stats:8081
-      # This deployment runs its own Redis and Qdrant below.
+      # This deployment runs Redis 8.10 (sessions, limits, pub/sub, and RediSearch replacing Qdrant).
       USE_REDIS: "yes"
-      USE_QDRANT: "yes"
       REDIS_ADDR: redis:6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
-      QDRANT_URL: http://qdrant:6333
-      QDRANT_API_KEY: ${QDRANT_API_KEY:?Set QDRANT_API_KEY in .env}
+      # AnnexMart (posts, reels, follows, chat) is disabled until explicitly re-enabled.
+      ANNEXMART_ENABLED: ${ANNEXMART_ENABLED:-no}
       SMTP_HOST: ${SMTP_HOST:?Production emails verification codes; set SMTP_* in .env}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
@@ -108,14 +107,13 @@ services:
       start_period: 45s
     volumes: [scylla_data:/var/lib/scylla]
     networks: [internal]
-  # Everything the app keeps in Redis ends by itself (sessions, codes, counters, locks), so memory follows use.
-  # maxmemory caps it all the same: past 256 MB Redis drops the least used of those expiring keys (an idle
-  # session signs out) instead of growing until the server runs out of memory. mem_limit caps the container.
+  # Redis 8.10 holds expiring sessions/limits/locks AND durable RediSearch hashes (rs:rec:*), replacing Qdrant.
+  # volatile-lru drops only expiring keys when memory reaches 512 MB so search hashes remain intact.
   redis:
     image: redis:8.10-alpine
     restart: unless-stopped
-    command: [redis-server, --appendonly, "yes", --maxmemory, 256mb, --maxmemory-policy, volatile-lru, --requirepass, "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
-    mem_limit: 512m
+    command: [redis-server, --appendonly, "yes", --maxmemory, 512mb, --maxmemory-policy, volatile-lru, --requirepass, "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
+    mem_limit: 1g
     ulimits:
       nofile: { soft: 524288, hard: 524288 }
     security_opt: [no-new-privileges:true]
@@ -127,18 +125,6 @@ services:
       timeout: 3s
       retries: 10
     volumes: [redis_data:/data]
-    networks: [internal]
-  # The app keeps Qdrant's search index on disk (memory-mapped), so it needs little memory; mem_limit makes sure.
-  # Qdrant would otherwise send usage reports to its makers; this server keeps to itself.
-  qdrant:
-    image: qdrant/qdrant:v1.20.2
-    restart: unless-stopped
-    mem_limit: 1g
-    security_opt: [no-new-privileges:true]
-    environment:
-      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?Set QDRANT_API_KEY in .env}
-      QDRANT__TELEMETRY_DISABLED: "true"
-    volumes: [qdrant_data:/qdrant/storage]
     networks: [internal]
   caddy:
     image: caddy:2.11-alpine
@@ -170,6 +156,5 @@ volumes:
   app_data:
   scylla_data:
   redis_data:
-  qdrant_data:
   caddy_data:
   caddy_config:
