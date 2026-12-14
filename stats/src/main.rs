@@ -2,20 +2,26 @@ mod algorithms;
 mod auth;
 mod book;
 mod cache;
+mod care;
 mod config;
+mod desktop;
 mod docdb;
 mod docidx;
 mod forecast;
 mod handlers;
 mod insights;
 mod intel;
+mod labels;
 mod mcx;
 mod melting;
 mod models;
 mod ops;
 mod patterns;
 mod planner;
+mod records_ext;
 mod reminders;
+mod scanner;
+mod settings;
 mod stats;
 mod storage;
 mod summary;
@@ -30,7 +36,7 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, HeaderName, X_C
 use axum::http::{HeaderValue, Request};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use axum::routing::{get, patch, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
 use tower_http::compression::CompressionLayer;
 use tower_http::CompressionLevel;
@@ -123,6 +129,15 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/storage/uploads/{id}/finish", post(storage::finish_upload))
         .layer(DefaultBodyLimit::disable());
 
+    // Print jobs carry up to 10 MB base64 PDFs; layout saves may carry embedded fonts.
+    let print_large_routes = Router::new()
+        .route("/api/printing/jobs", post(desktop::submit_print_job))
+        .route("/api/desktop/layouts", post(desktop::printer_create_layout))
+        .route("/api/desktop/layouts/{id}", put(desktop::printer_update_layout))
+        .route("/api/printer/layouts", post(desktop::printer_create_layout))
+        .route("/api/printer/layouts/{id}", put(desktop::printer_update_layout))
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024));
+
     let app = Router::new()
         .route("/health", get(health))
         // AI & analytics
@@ -163,6 +178,115 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/records/employees/{id}/costs", put(workforce::save_employee_costs))
         .route("/api/records/works", get(workforce::list_works).post(workforce::create_work))
         .route("/api/records/works/{id}", get(workforce::get_work).patch(workforce::update_work).delete(workforce::delete_work))
+        // Scanner
+        .route("/api/scan/{channel}/events", get(scanner::scan_events))
+        .route("/api/scan/{channel}", post(scanner::send_scan))
+        // Customer Care & Problem reports
+        .route("/api/public/care", post(care::open_ticket))
+        .route("/api/public/care/{track}", get(care::show_ticket).post(care::answer_ticket))
+        .route("/api/care", get(care::list_tickets))
+        .route("/api/care/safety", get(care::safety_report))
+        .route("/api/care/{id}", patch(care::patch_ticket))
+        .route("/api/problems", get(care::list_problems).post(care::report_problem))
+        .route("/api/problems/{id}", post(care::add_problem_message))
+        // Expenses
+        .route("/api/records/expenses", get(records_ext::list_expenses).post(records_ext::create_expense))
+        .route("/api/records/expenses/{id}", get(records_ext::get_expense).patch(records_ext::update_expense).delete(records_ext::delete_expense))
+        // Metal Stocks (commodities)
+        .route("/api/records/commodities", get(records_ext::list_commodities).post(records_ext::create_commodity))
+        .route("/api/records/commodities/{id}", get(records_ext::get_commodity).patch(records_ext::update_commodity).delete(records_ext::delete_commodity))
+        .route("/api/company/fine-decimals", post(records_ext::round_open_fine))
+        // Racks & Barcode Labels
+        .route("/api/records/racks", get(records_ext::list_racks).post(records_ext::create_rack).patch(records_ext::bulk_update_racks))
+        .route("/api/records/racks/{id}", get(records_ext::get_rack).patch(records_ext::update_rack).delete(records_ext::delete_rack))
+        .route("/api/records/racks/{id}/stock", post(records_ext::rack_stock))
+        .route("/api/records/racks/{id}/shift", post(records_ext::shift_rack))
+        .route("/api/records/racks/{id}/history", get(records_ext::rack_history))
+        .route("/api/labels", get(labels::list_product_labels).post(labels::create_product_label))
+        .route("/api/labels/summary", get(labels::get_product_label_summary))
+        .route("/api/labels/bulk", post(labels::create_product_labels_bulk))
+        .route("/api/labels/remove", post(labels::remove_product_labels))
+        .route("/api/labels/weight-range", post(labels::add_product_weight_range))
+        .route("/api/labels/weight-range/{rid}", delete(labels::delete_product_weight_range))
+        .route("/api/labels/batches", get(labels::list_label_batches).post(labels::create_label_batch))
+        .route("/api/labels/batches/{id}", get(labels::get_label_batch).patch(labels::update_label_batch).delete(labels::delete_label_batch))
+        .route("/api/labels/batches/{id}/labels", post(labels::add_labels_to_batch))
+        .route("/api/labels/{id}", patch(labels::update_product_label).delete(labels::delete_product_label))
+        // Orders
+        .route("/api/records/orders", get(records_ext::list_orders).post(records_ext::create_order))
+        .route("/api/records/orders/{id}", get(records_ext::get_order).patch(records_ext::update_order).delete(records_ext::delete_order))
+        .route("/api/records/orders/{id}/convert", post(records_ext::convert_order_to_invoice))
+        // Settings, Account, Firms, Devices, Team, Audit
+        .route("/api/auth/me", get(settings::me))
+        .route("/api/auth/signature", put(settings::save_signature))
+        .route("/api/company", patch(settings::patch_company))
+        .route("/api/categories", get(settings::list_categories).put(settings::save_categories))
+        .route("/api/account", patch(settings::update_account))
+        .route("/api/account/safety", get(settings::sign_in_safety))
+        .route("/api/account/password", post(settings::account_password))
+        .route("/api/account/delete", post(settings::account_delete))
+        .route("/api/firms", get(settings::list_firms).post(settings::create_firm))
+        .route("/api/firms/{id}/switch", post(settings::switch_firm))
+        .route("/api/firms/{id}/privacy", get(settings::firm_privacy_get).post(settings::firm_privacy_post))
+        .route("/api/firms/{id}/password", post(settings::firm_password))
+        .route("/api/firms/{id}/unblock", post(settings::firm_unblock_device))
+        .route("/api/firms/{id}/delete", post(settings::delete_firm))
+        .route("/api/privacy/requests", get(settings::list_privacy_requests))
+        .route("/api/privacy/requests/{id}/decide", post(settings::decide_privacy_request))
+        .route("/api/devices", get(settings::list_devices))
+        .route("/api/devices/{id}", delete(settings::remove_device))
+        .route("/api/devices/sign-out-all", post(settings::sign_out_all))
+        .route("/api/devices/main", post(settings::set_main_device))
+        .route("/api/devices/mpin", post(settings::set_pin))
+        .route("/api/devices/pins/{id}", delete(settings::remove_pin))
+        .route("/api/team", get(settings::list_team).post(settings::create_team_user))
+        .route("/api/team/{id}", patch(settings::update_team_user))
+        .route("/api/audit", get(settings::list_audit))
+        .route("/api/audit/{id}", get(settings::get_audit))
+        // Desktop & Legacy Printer APIs
+        .route("/api/desktop/login", post(desktop::printer_login))
+        .route("/api/desktop/me", get(desktop::printer_me))
+        .route("/api/desktop/switch-company", post(desktop::printer_switch_company))
+        .route("/api/desktop/heartbeat", post(desktop::printer_heartbeat))
+        .route("/api/desktop/logout", post(desktop::printer_logout))
+        .route("/api/desktop/events", get(desktop::printer_events))
+        .route("/api/desktop/jobs/{id}/file", get(desktop::printer_job_file))
+        .route("/api/desktop/jobs/{id}/status", post(desktop::printer_job_status))
+        .route("/api/desktop/layout-types", get(desktop::printer_layout_types))
+        .route("/api/desktop/layouts", get(desktop::printer_list_layouts))
+        .route("/api/desktop/layouts/{id}", delete(desktop::printer_delete_layout))
+        .route("/api/desktop/data", get(desktop::desktop_sources))
+        .route("/api/desktop/data/{kind}", get(desktop::desktop_records))
+        .route("/api/desktop/data/{kind}/{id}", get(desktop::desktop_record_data))
+        .route("/api/desktop/input", post(desktop::printer_device_input))
+        .route("/api/desktop/ports", post(desktop::printer_update_ports))
+        .route("/api/desktop/notices", get(desktop::printer_notices))
+        .route("/api/printer/login", post(desktop::printer_login))
+        .route("/api/printer/me", get(desktop::printer_me))
+        .route("/api/printer/switch-company", post(desktop::printer_switch_company))
+        .route("/api/printer/heartbeat", post(desktop::printer_heartbeat))
+        .route("/api/printer/logout", post(desktop::printer_logout))
+        .route("/api/printer/events", get(desktop::printer_events))
+        .route("/api/printer/jobs/{id}/file", get(desktop::printer_job_file))
+        .route("/api/printer/jobs/{id}/status", post(desktop::printer_job_status))
+        .route("/api/printer/layout-types", get(desktop::printer_layout_types))
+        .route("/api/printer/layouts", get(desktop::printer_list_layouts))
+        .route("/api/printer/layouts/{id}", delete(desktop::printer_delete_layout))
+        .route("/api/printer/data", get(desktop::desktop_sources))
+        .route("/api/printer/data/{kind}", get(desktop::desktop_records))
+        .route("/api/printer/data/{kind}/{id}", get(desktop::desktop_record_data))
+        .route("/api/printer/input", post(desktop::printer_device_input))
+        .route("/api/printer/ports", post(desktop::printer_update_ports))
+        .route("/api/printer/notices", get(desktop::printer_notices))
+        .route("/api/printer/print-settings", get(desktop::legacy_get_print_settings).put(desktop::legacy_save_print_settings))
+        // Web Printing APIs
+        .route("/api/printing/devices", get(desktop::list_printing_devices))
+        .route("/api/printing/devices/{id}", delete(desktop::delete_printing_device))
+        .route("/api/printing/devices/{id}/default", post(desktop::set_default_printing_device))
+        .route("/api/printing/devices/{id}/port", post(desktop::control_device_port))
+        .route("/api/printing/input/stream", get(desktop::device_input_stream))
+        .route("/api/printing/input", post(desktop::send_device_input))
+        .route("/api/printing/layouts", get(desktop::list_web_layouts))
         // Internal Go <-> Rust hooks
         .route("/internal/works/due", get(internal_works_due))
         .route("/internal/stats/evaluate", post(internal_evaluate))
@@ -170,6 +294,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/internal/stats/persist-reorder", post(internal_persist_reorder))
         .route("/internal/stats/count", get(internal_count))
         .merge(upload_routes)
+        .merge(print_large_routes)
         .layer(CompressionLayer::new().gzip(true).quality(CompressionLevel::Fastest))
         .layer(middleware::from_fn_with_state(state.clone(), security_headers))
         .with_state(state);

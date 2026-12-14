@@ -20,6 +20,11 @@ pub struct Config {
     pub smtp_user: String,
     pub smtp_password: String,
     pub smtp_from: String,
+    pub origins: Vec<String>,
+    pub care_email: String,
+    pub domain: String,
+    pub backup_dir: String,
+    pub mpin_key: String,
     pub version: String,
 }
 
@@ -79,6 +84,15 @@ impl Config {
             smtp_user,
             smtp_password,
             smtp_from,
+            origins: env_str("APP_ORIGIN", "http://localhost:5173")
+                .split(',')
+                .map(|s| s.trim().trim_end_matches('/').to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            care_email: env_str("CARE_EMAIL", ""),
+            domain: env_str("DOMAIN", "").to_ascii_lowercase(),
+            backup_dir: env_str("BACKUP_DIR", "data/backups"),
+            mpin_key: env_str("MPIN_KEY", ""),
             version: read_version(),
         }
     }

@@ -24,9 +24,16 @@ static RATE_LIMIT_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
     )
 });
 
+static RELEASE_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(
+        "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0",
+    )
+});
+
 #[derive(Clone)]
 pub struct RedisCache {
     pub enabled: bool,
+    pub client: Option<redis::Client>,
     pool: Arc<Vec<ConnectionManager>>,
     rr: Arc<AtomicUsize>,
     pub database: String,
@@ -51,6 +58,7 @@ impl RedisCache {
         if !cfg.use_redis {
             return Ok(Self {
                 enabled: false,
+                client: None,
                 pool: Arc::new(Vec::new()),
                 rr: Arc::new(AtomicUsize::new(0)),
                 database: cfg.database.clone(),
@@ -72,6 +80,7 @@ impl RedisCache {
         }
         Ok(Self {
             enabled: true,
+            client: Some(client),
             pool: Arc::new(conns),
             rr: Arc::new(AtomicUsize::new(0)),
             database: cfg.database.clone(),
@@ -123,9 +132,154 @@ impl RedisCache {
         }
     }
 
+    pub async fn del_many(&self, keys: &[String]) {
+        if keys.is_empty() {
+            return;
+        }
+        if let Some(mut conn) = self.pick() {
+            let _: std::result::Result<(), _> = conn.del(keys).await;
+        }
+    }
+
+    pub async fn set_str_ex(&self, key: &str, val: &str, ttl_secs: u64) -> Result<()> {
+        let Some(mut conn) = self.pick() else { return Ok(()) };
+        let _: () = conn.set_ex(key, val, ttl_secs).await?;
+        Ok(())
+    }
+
+    pub async fn set_get_ex(&self, key: &str, val: &str, ttl_secs: u64) -> Result<Option<String>> {
+        let Some(mut conn) = self.pick() else { return Ok(None) };
+        let prev: Option<String> = redis::cmd("SET")
+            .arg(key)
+            .arg(val)
+            .arg("EX")
+            .arg(ttl_secs)
+            .arg("GET")
+            .query_async(&mut conn)
+            .await?;
+        Ok(prev)
+    }
+
+    pub async fn release_if_eq(&self, key: &str, expected: &str) {
+        if let Some(mut conn) = self.pick() {
+            let _: std::result::Result<i64, _> =
+                RELEASE_SCRIPT.key(key).arg(expected).invoke_async(&mut conn).await;
+        }
+    }
+
+    pub async fn exists(&self, key: &str) -> bool {
+        let Some(mut conn) = self.pick() else { return false };
+        conn.exists::<_, i64>(key).await.unwrap_or(0) > 0
+    }
+
+    pub async fn exists_many(&self, keys: &[String]) -> Vec<bool> {
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let Some(mut conn) = self.pick() else { return vec![false; keys.len()] };
+        let mut pipe = redis::pipe();
+        for k in keys {
+            pipe.cmd("EXISTS").arg(k);
+        }
+        let vals: Vec<i64> = pipe.query_async(&mut conn).await.unwrap_or_else(|_| vec![0; keys.len()]);
+        vals.into_iter().map(|v| v > 0).collect()
+    }
+
+    pub async fn publish_raw(&self, channel: &str, payload: &str) -> Result<i64> {
+        let Some(mut conn) = self.pick() else {
+            anyhow::bail!("redis unavailable");
+        };
+        Ok(conn.publish(channel, payload).await?)
+    }
+
     pub async fn incr_rate_limit(&self, key: &str, window_secs: i64) -> Result<i64> {
         let Some(mut conn) = self.pick() else { return Ok(1) };
         Ok(RATE_LIMIT_SCRIPT.key(key).arg(window_secs).invoke_async(&mut conn).await?)
+    }
+
+    pub async fn mget_bytes(&self, keys: &[String]) -> Vec<Option<Vec<u8>>> {
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let Some(mut conn) = self.pick() else { return vec![None; keys.len()] };
+        conn.mget(keys).await.unwrap_or_else(|_| vec![None; keys.len()])
+    }
+
+    /// Syncs a live record into Redis 8.10 RediSearch (`rs:rec:<db>:<id>`), or deletes it when removed/settled.
+    pub fn index_record_search(&self, tid: &str, kind: &str, id: &str, doc: &bson::Document) {
+        if !self.enabled || id.len() != 36 {
+            return;
+        }
+        let Some(mut conn) = self.pick() else { return };
+        let key = format!("rs:rec:{}:{id}", self.database);
+        let dead = doc.get_bool("is_delete").unwrap_or(false) || doc.get_bool("is_settle").unwrap_or(false);
+        if dead {
+            tokio::spawn(async move {
+                let _: std::result::Result<(), _> = conn.del(&key).await;
+            });
+            return;
+        }
+        let name = doc
+            .get_str("name")
+            .or_else(|_| doc.get_str("bus_n"))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let code = doc.get_str("code").unwrap_or("").trim().to_ascii_lowercase();
+        let qr = doc.get_str("qr").unwrap_or("").trim().to_ascii_lowercase();
+        let mut parts = Vec::with_capacity(16);
+        for f in ["name", "name", "bus_n", "code", "cat", "grp", "purity", "hsn", "email", "gstin", "uname", "method", "addr", "city", "type", "status", "date", "notes"] {
+            if let Ok(s) = doc.get_str(f) {
+                if !s.is_empty() { parts.push(s.to_string()); }
+            }
+        }
+        if !qr.is_empty() && qr != code { parts.push(qr.clone()); }
+        if let Ok(phones) = doc.get_array("phones") {
+            for p in phones.iter().filter_map(bson::Bson::as_str) {
+                parts.push(p.to_string());
+                let digits: String = p.chars().filter(char::is_ascii_digit).collect();
+                if !digits.is_empty() { parts.push(digits); }
+            }
+        }
+        let txt = parts.join(" ").to_lowercase();
+        if txt.is_empty() {
+            tokio::spawn(async move {
+                let _: std::result::Result<(), _> = conn.del(&key).await;
+            });
+            return;
+        }
+        let tid = tid.to_string();
+        let kind = kind.to_string();
+        let stamp = Utc::now().timestamp_millis();
+        tokio::spawn(async move {
+            let _: std::result::Result<(), _> = redis::cmd("HSET")
+                .arg(&key)
+                .arg("tid").arg(&tid)
+                .arg("kind").arg(&kind)
+                .arg("code").arg(&code)
+                .arg("qr").arg(&qr)
+                .arg("name").arg(&name)
+                .arg("txt").arg(&txt)
+                .arg("sync").arg(stamp)
+                .query_async(&mut conn)
+                .await;
+        });
+    }
+
+    pub async fn pubsub(&self) -> Result<redis::aio::PubSub> {
+        let client = self.client.as_ref().ok_or_else(|| anyhow::anyhow!("redis unavailable"))?;
+        Ok(client.get_async_pubsub().await?)
+    }
+
+    pub async fn srem_str(&self, key: &str, member: &str) {
+        if let Some(mut conn) = self.pick() {
+            let _: std::result::Result<(), _> = conn.srem(key, member).await;
+        }
+    }
+
+    pub async fn smembers_str(&self, key: &str) -> Vec<String> {
+        let Some(mut conn) = self.pick() else { return Vec::new() };
+        conn.smembers(key).await.unwrap_or_default()
     }
 
     /// Announces a tenant mutation to Redis so Go's SSE live streams, list caches, and hot company caches stay in sync.

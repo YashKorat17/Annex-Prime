@@ -68,6 +68,12 @@ services:
     restart: unless-stopped
     environment:
       APP_ENV: production
+      APP_ORIGIN: https://${DOMAIN:?Set DOMAIN in .env}
+      DOMAIN: ${DOMAIN}
+      ROOT_EMAIL: ${ROOT_EMAIL:-yashkorat17@gmail.com}
+      CARE_EMAIL: ${CARE_EMAIL:-}
+      BACKUP_DIR: /data/backups
+      MPIN_KEY: ${MPIN_KEY:-}
       STATS_ADDR: 0.0.0.0:8081
       SCYLLA_HOSTS: scylla
       SCYLLA_PORT: "9042"

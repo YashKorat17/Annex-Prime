@@ -84,7 +84,7 @@ pub fn busy_resp(msg: &str) -> Response {
     resp
 }
 
-fn session_key(token: &str) -> String {
+pub fn session_key(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
     let mut s = String::with_capacity(19 + 64);
     s.push_str("annexprime:session:");
@@ -94,7 +94,32 @@ fn session_key(token: &str) -> String {
     s
 }
 
-fn extract_token(headers: &HeaderMap) -> Option<(&str, bool)> {
+pub fn device_of(headers: &HeaderMap) -> String {
+    if let Some(cookie_hdr) = headers.get("cookie").and_then(|h| h.to_str().ok()) {
+        for part in cookie_hdr.split(';') {
+            if let Some(val) = part.trim().strip_prefix("annexprime_device=") {
+                if val.len() == 64 {
+                    return hex::encode(Sha256::digest(val.as_bytes()));
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+pub fn desktop_plan(x: &Access) -> serde_json::Value {
+    serde_json::json!({
+        "name": x.plan,
+        "full": x.full,
+        "desktop": x.has("printing"),
+        "instant": x.has("instant"),
+        "layouts": x.has("layouts"),
+        "scale": x.has("scale"),
+        "barcode": x.has("barcode"),
+    })
+}
+
+pub fn extract_token(headers: &HeaderMap) -> Option<(&str, bool)> {
     if let Some(cookie_hdr) = headers.get("cookie").and_then(|h| h.to_str().ok()) {
         for part in cookie_hdr.split(';') {
             if let Some(val) = part.trim().strip_prefix("annexprime_session=") {
@@ -204,6 +229,18 @@ pub async fn authenticate_actor(
     redis: &RedisCache,
     auth: &AuthState,
 ) -> Result<AuthedActor, Response> {
+    authenticate_actor_ex(headers, db, redis, auth, false)
+        .await
+        .map(|(actor, _, _)| actor)
+}
+
+pub async fn authenticate_actor_ex(
+    headers: &HeaderMap,
+    db: &DocDb,
+    redis: &RedisCache,
+    auth: &AuthState,
+    allow_master: bool,
+) -> Result<(AuthedActor, Session, String), Response> {
     let (token, bearer) = extract_token(headers).ok_or_else(|| fail_resp(401, "Please sign in"))?;
     let key = session_key(token);
 
@@ -218,7 +255,7 @@ pub async fn authenticate_actor(
         load_session_redis(&key, redis, auth).await?
     };
 
-    if sess.master {
+    if sess.master && !allow_master {
         return Err(fail_resp(401, "Please sign in"));
     }
     let user = active_user(db, redis, auth, &sess.user_id, &sess.tenant_id).await?;
@@ -232,19 +269,43 @@ pub async fn authenticate_actor(
     }
     let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("");
     let ua = if ua.len() > 512 { &ua[..512] } else { ua }.to_string();
-    Ok(AuthedActor {
-        tenant_id: sess.tenant_id,
+    let actor = AuthedActor {
+        tenant_id: sess.tenant_id.clone(),
         user_id: user.id,
         name: user.name,
         email: user.email,
         role: user.role,
         root: user.root,
         ai_full: user.ai_full,
-        csrf: sess.csrf,
+        csrf: sess.csrf.clone(),
         bearer,
         ip: client_ip(headers),
         ua,
-    })
+    };
+    Ok((actor, sess, key))
+}
+
+pub fn user_sessions_key(user_id: &str) -> String {
+    format!("annexprime:user-sessions:{user_id}")
+}
+
+pub async fn active_user_public(
+    db: &DocDb,
+    redis: &RedisCache,
+    auth: &AuthState,
+    id: &str,
+    tid: &str,
+) -> Result<User, Response> {
+    active_user(db, redis, auth, id, tid).await
+}
+
+pub fn forget_user_cache(auth: &AuthState, redis: &RedisCache, db: &DocDb, id: &str) {
+    let rkey = format!("annexprime:{}:user:{id}", db.main_ks);
+    auth.hot_users.remove(&rkey);
+    let r = redis.clone();
+    tokio::spawn(async move {
+        r.del(&rkey).await;
+    });
 }
 
 pub async fn enforce_rate_limit(actor: &AuthedActor, redis: &RedisCache) -> Result<(), Response> {
@@ -324,8 +385,28 @@ pub async fn enforce_plan(
             "work" => "Works, employees and wages",
             "ai" => "AI Insights and Predictions",
             "reminders" => "Annex Reminder",
+            "care" => "Customer care",
+            "orders" => "Orders",
+            "racks" => "Racks",
+            "expenses" => "Expenses & Incomes",
+            "scanner" => "Phone scanner",
+            "printing" => "AnnexOne Desktop",
+            "instant" => "Instant Print",
+            "layouts" => "Print layouts",
+            "scale" => "Weighing scale",
+            "barcode" => "Barcode scanner",
+            "team" => "Team members",
+            "firms" => "More companies",
             other => other,
         };
+        if (feature == "printing" || matches!(feature, "instant" | "layouts" | "scale" | "barcode"))
+            && (x.free || x.plan.eq_ignore_ascii_case("free"))
+        {
+            return Err(fail_resp(
+                402,
+                "Free plan accounts cannot use AnnexOne Desktop. Please upgrade to a paid plan.",
+            ));
+        }
         return Err(fail_resp(
             402,
             &format!("Your plan ({}) does not include {lbl}. Ask AnnexOne to change your plan.", x.plan),

@@ -11,6 +11,19 @@
 	}
 }
 
+(to_stats) {
+	reverse_proxy stats:8081 {
+		header_up X-Forwarded-For {client_ip}
+		flush_interval -1
+		transport http {
+			versions 1.1
+			keepalive 90s
+			keepalive_idle_conns 2048
+			keepalive_idle_conns_per_host 2048
+		}
+	}
+}
+
 (app) {
 	encode zstd gzip
 	header -Server
@@ -34,57 +47,25 @@
 		path /api/ai /api/ai/*
 	}
 	@rust_modules {
-		path /api/melting /api/melting/* /api/storage /api/storage/* /api/public/storage/* /api/planner /api/planner/* /api/reminders /api/reminders/* /api/records/works /api/records/employees
+		path /api/melting /api/melting/* /api/storage /api/storage/* /api/public/storage/* /api/planner /api/planner/* /api/reminders /api/reminders/* /api/scan/* /api/public/care /api/public/care/* /api/care /api/care/* /api/problems /api/problems/* /api/labels /api/labels/* /api/auth/me /api/auth/signature /api/company /api/company/fine-decimals /api/categories /api/account /api/account/* /api/firms /api/firms/* /api/privacy/requests /api/privacy/requests/* /api/devices /api/devices/* /api/team /api/team/* /api/audit /api/audit/* /api/desktop/* /api/printer/* /api/printing/*
 	}
-	@rust_records_item {
-		path_regexp ^/api/records/(works|employees)/[^/]+$
+	@rust_records {
+		path_regexp ^/api/records/(works|employees|orders|racks|expenses|commodities)(/[^/]+)?$
 	}
-	@rust_emp_costs {
-		path_regexp ^/api/records/employees/[^/]+/costs$
+	@rust_records_sub {
+		path_regexp ^/api/records/(employees/[^/]+/costs|racks/[^/]+/(stock|shift|history)|orders/[^/]+/convert)$
 	}
 	handle @stats_ai {
-		reverse_proxy stats:8081 {
-			header_up X-Forwarded-For {client_ip}
-			transport http {
-				versions 1.1
-				keepalive 90s
-				keepalive_idle_conns 2048
-				keepalive_idle_conns_per_host 2048
-			}
-		}
+		import to_stats
 	}
 	handle @rust_modules {
-		reverse_proxy stats:8081 {
-			header_up X-Forwarded-For {client_ip}
-			transport http {
-				versions 1.1
-				keepalive 90s
-				keepalive_idle_conns 2048
-				keepalive_idle_conns_per_host 2048
-			}
-		}
+		import to_stats
 	}
-	handle @rust_records_item {
-		reverse_proxy stats:8081 {
-			header_up X-Forwarded-For {client_ip}
-			transport http {
-				versions 1.1
-				keepalive 90s
-				keepalive_idle_conns 2048
-				keepalive_idle_conns_per_host 2048
-			}
-		}
+	handle @rust_records {
+		import to_stats
 	}
-	handle @rust_emp_costs {
-		reverse_proxy stats:8081 {
-			header_up X-Forwarded-For {client_ip}
-			transport http {
-				versions 1.1
-				keepalive 90s
-				keepalive_idle_conns 2048
-				keepalive_idle_conns_per_host 2048
-			}
-		}
+	handle @rust_records_sub {
+		import to_stats
 	}
 	handle {
 		reverse_proxy app:8080 {

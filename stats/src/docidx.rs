@@ -390,6 +390,133 @@ static USERS_IDX: &[IdxSpec] = &[
     sb("del_at_1", &[("del_at", false)]),
 ];
 
+static RACKS_IDX: &[IdxSpec] = &[
+    su("tid_1_code_1", &[("tid", false), ("code", false)]),
+    s("tid_1_c_at_-1__id_1", &[("tid", false), ("c_at", true), ("_id", false)]),
+    s("tid_1_u_at_1", &[("tid", false), ("u_at", false)]),
+    sp("live_1", &[("tid", false), ("c_at", true), ("_id", false)], Partial::Live),
+    sp("tid_1_cus_id_1", &[("tid", false), ("cus_id", false)], Partial::Filled("cus_id")),
+    s("tid_1_name_1", &[("tid", false), ("name", false)]),
+    sup("tid_1_qr_1", &[("tid", false), ("qr", false)], Partial::FilledNoDelete("qr")),
+    s("tid_1_qr_1_is_delete_1", &[("tid", false), ("qr", false), ("is_delete", false)]),
+    s("tid_1_r_items.pro_id_1", &[("tid", false), ("r_items.pro_id", false)]),
+    s("tid_1_min_wt_1", &[("tid", false), ("min_wt", false)]),
+];
+
+static PRODUCT_LABELS_IDX: &[IdxSpec] = &[
+    su("tid_1_tag_1", &[("tid", false), ("tag", false)]),
+    s("tid_1_pro_id_1_c_at_-1", &[("tid", false), ("pro_id", false), ("c_at", true)]),
+    s("tid_1_pro_id_1_rng_id_1_c_at_-1", &[("tid", false), ("pro_id", false), ("rng_id", false), ("c_at", true)]),
+    s("tid_1_pro_id_1_net_1", &[("tid", false), ("pro_id", false), ("net", false)]),
+    s("tid_1_bat_id_1_c_at_1", &[("tid", false), ("bat_id", false), ("c_at", false)]),
+];
+
+static LABEL_BATCHES_IDX: &[IdxSpec] = &[
+    s("tid_1_pro_id_1_c_at_-1", &[("tid", false), ("pro_id", false), ("c_at", true)]),
+    s("tid_1_pro_id_1_touch_1_c_at_-1", &[("tid", false), ("pro_id", false), ("touch", false), ("c_at", true)]),
+];
+
+static PRODUCT_LABEL_COUNTS_IDX: &[IdxSpec] = &[
+    s("tid_1_pro_id_1", &[("tid", false), ("pro_id", false)]),
+];
+
+static TICKETS_IDX: &[IdxSpec] = &[
+    su("trk_1", &[("trk", false)]),
+    s("tid_1_c_at_-1", &[("tid", false), ("c_at", true)]),
+];
+
+static PROBLEMS_IDX: &[IdxSpec] = &[
+    s("tid_1_c_at_-1", &[("tid", false), ("c_at", true)]),
+    s("tid_1_uid_1_c_at_-1", &[("tid", false), ("uid", false), ("c_at", true)]),
+    sb("status_1_c_at_-1", &[("status", false), ("c_at", true)]),
+    sb("c_at_-1", &[("c_at", true)]),
+];
+
+static PRINTING_DEVICES_IDX: &[IdxSpec] = &[
+    sup("tok_h_1", &[("tok_h", false)], Partial::Filled("tok_h")),
+    sup("tid_1_cid_1", &[("tid", false), ("cid", false)], Partial::Filled("cid")),
+    s("uid_1", &[("uid", false)]),
+    s("tid_1_name_1", &[("tid", false), ("name", false)]),
+    sp("tid_1_is_def_1", &[("tid", false), ("is_def", false)], Partial::BoolTrue("is_def")),
+    s("tid_1_seen_-1", &[("tid", false), ("seen", true)]),
+];
+
+static PRINTING_JOBS_IDX: &[IdxSpec] = &[
+    s("tid_1_dev_1_status_1_c_at_1", &[("tid", false), ("dev", false), ("status", false), ("c_at", false)]),
+    s("tid_1_c_at_-1", &[("tid", false), ("c_at", true)]),
+    sb("c_at_1", &[("c_at", false)]),
+];
+
+static PRINTING_LAYOUTS_IDX: &[IdxSpec] = &[
+    s("tid_1_u_at_-1", &[("tid", false), ("u_at", true)]),
+];
+
+static PRINTING_FILES_IDX: &[IdxSpec] = &[
+    sb("c_at_1", &[("c_at", false)]),
+];
+
+static MPINS_IDX: &[IdxSpec] = &[
+    s("tid_1_uid_1_ref_1", &[("tid", false), ("uid", false), ("ref", false)]),
+    s("dev_1", &[("dev", false)]),
+    s("uid_1_c_at_1", &[("uid", false), ("c_at", false)]),
+    s("ref_1_uid_1", &[("ref", false), ("uid", false)]),
+];
+
+static INVOICES_IDX: &[IdxSpec] = &[
+    su("tid_1_code_1", &[("tid", false), ("code", false)]),
+    s("tid_1_c_at_-1__id_1", &[("tid", false), ("c_at", true), ("_id", false)]),
+    s("tid_1_u_at_1", &[("tid", false), ("u_at", false)]),
+    sp("live_1", &[("tid", false), ("c_at", true), ("_id", false)], Partial::Live),
+    s("tid_1_cus_id_1", &[("tid", false), ("cus_id", false)]),
+    s("tid_1_lines.pro_id_1_date_1", &[("tid", false), ("lines.pro_id", false), ("date", false)]),
+    sp("tid_1_stl_id_1", &[("tid", false), ("stl_id", false)], Partial::Filled("stl_id")),
+    sp("aes_to_1_aes_at_-1__id_1", &[("aes_to", false), ("aes_at", true), ("_id", false)], Partial::Filled("aes_to")),
+    sp("aes_accept.sign_1", &[("aes_accept.sign", false)], Partial::Filled("aes_accept.sign")),
+    s("tid_1_date_1", &[("tid", false), ("date", false)]),
+    sp("tid_1_aff_id_1", &[("tid", false), ("aff_id", false)], Partial::Filled("aff_id")),
+];
+
+static ESTIMATES_IDX: &[IdxSpec] = &[
+    su("tid_1_code_1", &[("tid", false), ("code", false)]),
+    s("tid_1_c_at_-1__id_1", &[("tid", false), ("c_at", true), ("_id", false)]),
+    s("tid_1_u_at_1", &[("tid", false), ("u_at", false)]),
+    sp("live_1", &[("tid", false), ("c_at", true), ("_id", false)], Partial::Live),
+    s("tid_1_cus_id_1", &[("tid", false), ("cus_id", false)]),
+    s("tid_1_lines.pro_id_1", &[("tid", false), ("lines.pro_id", false)]),
+    sp("tid_1_conv_id_1", &[("tid", false), ("conv_id", false)], Partial::Filled("conv_id")),
+];
+
+static PAYMENTS_IDX: &[IdxSpec] = &[
+    su("tid_1_code_1", &[("tid", false), ("code", false)]),
+    s("tid_1_c_at_-1__id_1", &[("tid", false), ("c_at", true), ("_id", false)]),
+    s("tid_1_u_at_1", &[("tid", false), ("u_at", false)]),
+    sp("live_1", &[("tid", false), ("c_at", true), ("_id", false)], Partial::Live),
+    s("tid_1_cus_id_1", &[("tid", false), ("cus_id", false)]),
+    sp("tid_1_stl_id_1", &[("tid", false), ("stl_id", false)], Partial::Filled("stl_id")),
+    sp("aes_to_1_aes_at_-1__id_1", &[("aes_to", false), ("aes_at", true), ("_id", false)], Partial::Filled("aes_to")),
+    sp("aes_accept.sign_1", &[("aes_accept.sign", false)], Partial::Filled("aes_accept.sign")),
+];
+
+static RETAIL_IDX: &[IdxSpec] = &[
+    su("tid_1_code_1", &[("tid", false), ("code", false)]),
+    s("tid_1_c_at_-1__id_1", &[("tid", false), ("c_at", true), ("_id", false)]),
+    s("tid_1_u_at_1", &[("tid", false), ("u_at", false)]),
+    sp("live_1", &[("tid", false), ("c_at", true), ("_id", false)], Partial::Live),
+    sp("tid_1_cus_id_1", &[("tid", false), ("cus_id", false)], Partial::Filled("cus_id")),
+    s("tid_1_lines.pro_id_1_date_1", &[("tid", false), ("lines.pro_id", false), ("date", false)]),
+    s("tid_1_date_1", &[("tid", false), ("date", false)]),
+    sp("tid_1_aff_id_1", &[("tid", false), ("aff_id", false)], Partial::Filled("aff_id")),
+];
+
+static SIGNINS_IDX: &[IdxSpec] = &[
+    s("lk_1_at_-1", &[("lk", false), ("at", true)]),
+    s("at_1", &[("at", false)]),
+];
+
+static IMAGES_IDX: &[IdxSpec] = &[
+    s("tid_1_use_1_c_at_-1", &[("tid", false), ("use", false), ("c_at", true)]),
+];
+
 pub fn specs_for(col: &str) -> &'static [IdxSpec] {
     match col {
         "melting" => MELTING_IDX,
@@ -408,6 +535,23 @@ pub fn specs_for(col: &str) -> &'static [IdxSpec] {
         "companies" => COMPANIES_IDX,
         "orders" => ORDERS_IDX,
         "users" => USERS_IDX,
+        "racks" => RACKS_IDX,
+        "product_labels" => PRODUCT_LABELS_IDX,
+        "label_batches" => LABEL_BATCHES_IDX,
+        "product_label_counts" => PRODUCT_LABEL_COUNTS_IDX,
+        "tickets" => TICKETS_IDX,
+        "problems" => PROBLEMS_IDX,
+        "printing_devices" => PRINTING_DEVICES_IDX,
+        "printing_jobs" => PRINTING_JOBS_IDX,
+        "printing_layouts" => PRINTING_LAYOUTS_IDX,
+        "printing_files" => PRINTING_FILES_IDX,
+        "mpins" => MPINS_IDX,
+        "invoices" => INVOICES_IDX,
+        "estimates" => ESTIMATES_IDX,
+        "payments" => PAYMENTS_IDX,
+        "retail" => RETAIL_IDX,
+        "signins" => SIGNINS_IDX,
+        "images" => IMAGES_IDX,
         _ => &[],
     }
 }

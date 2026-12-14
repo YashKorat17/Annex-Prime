@@ -183,7 +183,19 @@ pub struct Access {
 
 impl Access {
     pub fn has(&self, feature: &str) -> bool {
-        feature.is_empty() || self.full || self.features.iter().any(|f| f == feature)
+        if feature.is_empty() {
+            return true;
+        }
+        let is_desktop_part = matches!(feature, "instant" | "layouts" | "scale" | "barcode");
+        if (feature == "printing" || is_desktop_part)
+            && (self.free || self.plan.eq_ignore_ascii_case("free"))
+        {
+            return false;
+        }
+        if is_desktop_part && !self.has("printing") {
+            return false;
+        }
+        self.full || self.features.iter().any(|f| f == feature)
     }
 }
 

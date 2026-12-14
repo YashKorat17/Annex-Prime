@@ -5,6 +5,13 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.65', date: '2026-12-14',
+  changes: [
+   'Moved Scanner, Orders, Racks & Barcode Labels, Customer Care & Problem Reports, Metal Stocks, Expenses, Settings (account, firms, devices, M-Pins, team, audit, categories), and Desktop & Printing APIs to the Rust Axum service with zero warnings and optimized ScyllaDB queries.',
+   'Added direct Caddy routing with unbuffered SSE streaming for live scanner, desktop job, and scale device input feeds.',
+  ],
+ },
+ {
   version: '1.64', date: '2026-12-14',
   changes: [
    'Fixed Melting Process save error ("record value already exists") and all Rust ScyllaDB writes by decoding the full LWT [applied] result row accurately, and repaired existing melting batch indexes automatically.',
