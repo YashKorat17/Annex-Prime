@@ -45,7 +45,9 @@
   {#if shade}<path d={shade} class="viz-band"/>{/if}
   {#each series as s (s.name)}
    {#if s.bars}{#each s.values as v,i (i)}{#if num(v)&&v!==0}<rect x={xAt(i)-barW/2} y={Math.min(yAt(v),yAt(0))} width={barW} height={Math.max(1,Math.abs(yAt(v)-yAt(0)))} rx="2" class={[tone(s),'viz-fill',at===i?'opacity-100':'opacity-80']}/>{/if}{/each}
-   {:else}<path d={path(s.values)} fill="none" class={tone(s)} stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray={s.dashed?'5 4':undefined}/>{/if}
+   {:else}<path d={path(s.values)} fill="none" class={tone(s)} stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray={s.dashed?'5 4':undefined}/>
+    <!-- A value with no value either side (a first day, a gap) has no line to sit on, so it shows as a dot. -->
+    {#each s.values as v,i (i)}{#if num(v)&&!num(s.values[i-1])&&!num(s.values[i+1])}<circle cx={xAt(i)} cy={yAt(v)} r="3.5" class={[tone(s),'viz-fill']}/>{/if}{/each}{/if}
   {/each}
   {#if at>=0}<line x1={xAt(at)} x2={xAt(at)} y1={pad.t} y2={pad.t+h} class="stroke-foreground/40"/>{#each series as s (s.name)}{#if !s.bars&&num(s.values[at])}<circle cx={xAt(at)} cy={yAt(s.values[at]!)} r="4.5" class={[tone(s),'viz-fill stroke-background']} stroke-width="2"/>{/if}{/each}{/if}
  </svg>

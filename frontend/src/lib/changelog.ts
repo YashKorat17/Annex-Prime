@@ -14,6 +14,7 @@ export const changelog: Release[] = [
    'A rack\'s History tab is now its Activity log, and a rack page shows what it is short of since its last fill.',
    'AI insights rebuilt from scratch on one live book: totals of sales, retail and purchases, invoice profit in fine (invoice touch + wastage less stock touch + purchase wastage) and retail profit in rupees, profit by range group, product, day and customer (with each customer\'s range groups), for this financial year or any dates.',
    'Predictions merged into AI insights: one sales and profit forecast for every tab, with charts of actual against predicted, daily and weekly errors, accuracy and lean.',
+   'Fixed a rack\'s total weight not changing when stock was added, shifted or sold through the racks screens; totals now always match the rack\'s lines.',
    'Market rates: MCX gold and silver, gold and silver futures, Comex gold and silver, USD/INR spot and platinum are read every 5 minutes and kept on the server, charted on the Market rates tab, and their effect on sales feeds the forecast.',
   ],
  },

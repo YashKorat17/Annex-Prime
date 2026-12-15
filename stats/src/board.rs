@@ -594,8 +594,10 @@ async fn predictions(state: &AppState, book: &AiBook, metal: &str, imitation: bo
     let mut price_src = "";
     if !sym.is_empty() {
         if let Ok(bars) = state.db.find_mcx_days(sym, &day_string(start)).await {
-            price = bars.iter().filter_map(|b| day_number(&b.day).map(|d| (d, b.close_paise as f64 / 100.0))).collect();
-            price_src = "MCX day closes, ₹ a kg";
+            // MCX closes are kept in paise a kilogram; gold is quoted a 10 g, as the bullion feeds and the market rates show it.
+            let per = if metal == "Gold" { 10_000.0 } else { 100.0 };
+            price = bars.iter().filter_map(|b| day_number(&b.day).map(|d| (d, b.close_paise as f64 / per))).collect();
+            price_src = if metal == "Gold" { "MCX day closes, ₹ a 10 g" } else { "MCX day closes, ₹ a kg" };
         }
     }
     let rates = metalrates::daily_closes(state, 120).await;

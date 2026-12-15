@@ -398,6 +398,11 @@ pub fn record_to_json(kind: &str, d: &Document, names: &NameMaps) -> Value {
         }).collect();
         if !items.is_empty() { m.insert("rackItems".into(), Value::Array(items)); }
     }
+    // A rack's total is its lines' sum: racks saved before v1.66 by the stats service may hold a stale "wt".
+    if kind == "racks" {
+        let total: i64 = d.get_array("r_items").map(|a| a.iter().filter_map(Bson::as_document).map(|it| gi64(it, "wt")).sum()).unwrap_or(0);
+        if total != 0 { m.insert("weightMg".into(), json!(total)); } else { m.remove("weightMg"); }
+    }
     // Orders: the invoices that took their lines (Convert to invoice, a part at a time or all at once).
     if let Ok(arr) = d.get_array("invs") {
         let ids: Vec<Value> = arr.iter().filter_map(Bson::as_str).map(|x| json!(x)).collect();
@@ -810,6 +815,13 @@ enum Fill {
 
 /// Applies a move to a rack's refill marks. `before` and `after` are the line's (weight, pieces). Temporary racks and
 /// boxes keep no marks.
+/// A rack's total weight is the sum of its lines, as the Go API's fillRack keeps it. Every write of a rack's lines here
+/// totals it again, so lists, low-rack alerts and the Go side never read a total the lines have moved away from.
+fn rack_total(d: &mut Document) {
+    let total: i64 = d.get_array("r_items").map(|a| a.iter().filter_map(Bson::as_document).map(|it| gi64(it, "wt")).sum()).unwrap_or(0);
+    set_i(d, "wt", total);
+}
+
 fn mark_fill(d: &mut Document, product_id: &str, touch_bps: i64, before: (i64, i64), after: (i64, i64), mode: Fill) {
     if gbool(d, "tmp") || gbool(d, "box") {
         d.remove("fill");
@@ -922,6 +934,7 @@ async fn move_rack(
                 return Ok(None);
             }
             if items.is_empty() { d.remove("r_items"); } else { d.insert("r_items", items.into_iter().map(Bson::Document).collect::<Vec<_>>()); }
+            rack_total(&mut d);
             mark_fill(&mut d, product_id, touch_bps, (hw, hp), (hw + delta, hp + pcs), mode);
             d.insert("u_at", now);
             Ok(Some((d, ())))
@@ -1672,6 +1685,7 @@ pub async fn create_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
     set_i(&mut doc, "box_wt", box_wt);
     set_b(&mut doc, "tmp", temp);
     if !items.is_empty() { doc.insert("r_items", items.into_iter().map(Bson::Document).collect::<Vec<_>>()); }
+    rack_total(&mut doc);
     reset_fills(&mut doc);
     if let Err(e) = state.db.insert_doc(&state.db.main_ks, "racks", &id, &doc).await {
         return AppErr::from(e).into_response("create_rack");
@@ -1742,6 +1756,7 @@ pub async fn update_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
         set_b(&mut d, "tmp", temp);
         let edited = next_items != before_items;
         if next_items.is_empty() { d.remove("r_items"); } else { d.insert("r_items", next_items.iter().cloned().map(Bson::Document).collect::<Vec<_>>()); }
+        rack_total(&mut d);
         // Lines edited by hand set the refill marks to what the rack now holds; a rack made temporary drops them.
         if edited || temp { reset_fills(&mut d); }
         d.insert("u_at", now);

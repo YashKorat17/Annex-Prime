@@ -149,7 +149,7 @@
    {#if pred}<div class="grid gap-3 sm:grid-cols-3">
     {#if pred.sales.ready}{@render tile('Sales, next 30 days',fmtMain(pred.sales.next30??0),`${Math.round(pred.sales.errors?.accuracyPct??0)}% accurate on the last ${pred.sales.errors?.days??0} days`)}{/if}
     {#if pred.profit.ready}{@render tile('Profit, next 30 days',fmtMain(pred.profit.next30??0),`${Math.round(pred.profit.errors?.accuracyPct??0)}% accurate on the last ${pred.profit.errors?.days??0} days`)}{/if}
-    {#if pred.price.move}{@render tile(`${pred.price.metal} price`,rupees(pred.price.move.last),`${pct(pred.price.move.change7Pct)} in 7 days · ${pred.price.move.trend||'—'}`)}{/if}
+    {#if pred.price.move}{@const m=pred.price.move}{@render tile(`${pred.price.metal} price`,rupees(m.last),[m.change7Pct!==null&&m.change7Pct!==undefined?`${pct(m.change7Pct)} in 7 days`:'',m.trend,pred.price.source].filter(Boolean).join(' · '))}{/if}
    </div>{/if}
   </Tabs.Content>
 
