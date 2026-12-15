@@ -78,6 +78,8 @@ struct LineProfit {
     retail_fine: i64,
     labour_paise: i64,
     amount_paise: i64,
+    // A retail line: its fine sold counts in the totals, not in the invoices' fine profit.
+    retail: bool,
 }
 
 #[inline]
@@ -124,6 +126,7 @@ fn line_profit(book: &AiBook, retail: bool, l: &Line) -> LineProfit {
             out.retail_fine = mul_div(out.retail_paise, 10_000, 1, f_rate);
         }
         out.sale_fine = if touch > 0 { mul_div(net, touch + l.wastage_bps, 1, 10_000) } else { 0 };
+        out.retail = true;
         return out;
     }
     if l.rate_type == "qty" {
@@ -185,6 +188,9 @@ struct Acc {
     labour_paise: i64,
     amount: i64,
     lines: i64,
+    // Invoice lines only (no retail): the fine sold and weight behind the invoices' fine profit.
+    inv_sale_fine: i64,
+    inv_weight: i64,
 }
 
 impl Acc {
@@ -198,6 +204,10 @@ impl Acc {
         self.labour_paise += s * lp.labour_paise;
         self.amount += s * lp.amount_paise;
         self.lines += 1;
+        if !lp.retail {
+            self.inv_sale_fine += s * lp.sale_fine;
+            self.inv_weight += s * lp.weight;
+        }
     }
     fn json(&self, key: &str) -> Value {
         json!({
@@ -563,7 +573,7 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
             "netSalesFineMg": sales.fine - returns.fine + retail.fine, "netSalesAmountPaise": sales.amount - returns.amount + retail.amount,
         },
         "profit": {
-            "invoice": { "saleFineMg": total.sale_fine, "costFineMg": total.cost_fine, "profitFineMg": total.fine, "labourPaise": total.labour_paise, "weightMg": total.weight },
+            "invoice": { "saleFineMg": total.inv_sale_fine, "costFineMg": total.cost_fine, "profitFineMg": total.fine, "labourPaise": total.labour_paise, "weightMg": total.inv_weight },
             "retail": { "profitPaise": total.retail_paise, "profitFineMg": total.retail_fine },
             "totalFineMg": total.fine + total.retail_fine,
             "totalPaise": total.labour_paise + total.retail_paise,
