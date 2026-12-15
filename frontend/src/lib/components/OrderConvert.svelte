@@ -18,7 +18,7 @@
  import { go } from '$lib/router.svelte';
  import { stockShortages } from '$lib/stockcheck';
  import { patterns } from '$lib/validate';
- import { amountOf, blankRecord, fineOf, fromUnit, grams, inMetal, interState, invoiceSign, invoiceTypes, isImitation, lineTax, money, owed, owedTone, piecesOf, plays, priceLine, qtyLabel, rateFromUnit, rateToUnit, settingsOf, stockTotal, today, toUnit, touchAsked, unitOf, unitStep, unitWeight, type Bag, type ERPRecord, type Line, type LineInput, type WeightUnit } from '$lib/types';
+ import { amountOf, fineOf, fromUnit, grams, inMetal, interState, invoiceSign, invoiceTypes, isImitation, lineTax, money, owed, owedTone, piecesOf, plays, priceLine, qtyLabel, rateFromUnit, rateToUnit, settingsOf, stockTotal, today, toUnit, touchAsked, unitOf, unitStep, unitWeight, type Bag, type ERPRecord, type Line, type LineInput, type WeightUnit } from '$lib/types';
  import { gstOf, taxFree as isTaxFree } from '$lib/industry';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Convert to invoice on an order still open (open, in progress or ready), step by step, as AES's Convert into my books does:
@@ -27,8 +27,8 @@
  //      A line can be left out; Not in my products keeps it by its name and moves no stock;
  //   3. the rest of the bill (due date, without tax, notes) and its final figures, the party's balance after it and any stock
  //      that is short, which can be filled from there.
- // Saving issues it as any invoice does (stock and the party balance post) and completes the order (fromOrder, see the API's
- // invoiceOrder); deleting the invoice opens the order again.
+ // Saving issues it as any invoice does (stock and the party balance post) through the order's convert (stats/src/records_ext.rs,
+ // convert_order_to_invoice): all lines complete the order; some lines take only those off it and the rest stay on the order.
  let {store,order,open=$bindable(false)}:{store:WorkspaceStore;order:ERPRecord;open?:boolean}=$props();
  const types=['sales','purchase'];
  let step=$state(1);let busy=$state(false);let error=$state('');
@@ -114,9 +114,11 @@
   if(shortages.length){error=shortError;return}
   busy=true;try{
    const partial=rows.some(x=>!x.keep);
-   const r:ERPRecord={...blankRecord('invoices'),fromOrder:order.id,...(partial?{fromOrderLines:kept}:{}),type,customerId:partyId,metal,date,dueDate,noTax:taxFree,notes:notes.trim(),lines:$state.snapshot(lines) as Line[]};
-   const saved=(await store.create('invoices',r)).data;
-   toast.success(partial?`${saved.code} saved from ${order.code}: invoiced products were removed from the order and remaining items stay in ${order.code}.`:`${saved.code} saved from ${order.code}: stock and the ${type==='purchase'?'supplier':'customer'} balance are posted, and the order is completed.`);
+   // The order's convert (Rust API) makes the invoice and takes the invoiced lines off the order in one step; the lines
+   // not kept stay on the order, repriced, and the order stays open until its last line is invoiced.
+   const reply=await store.action(order,'convert',{type,customerId:partyId,date,dueDate,noTax:taxFree,notes:notes.trim(),lines:$state.snapshot(lines),orderLines:partial?kept:order.lines.map((_,i)=>i)});
+   const saved=reply.data as ERPRecord;
+   toast.success(reply.message||`${saved.code} saved from ${order.code}.`);
    open=false;if(store.metal!==metal)store.setMetal(metal);go(`/invoices/${saved.id}`)}catch(err){error=(err as Error).message}finally{busy=false}}
  const titles=['Customer and bill type','Products','Details and save'];
 </script>

@@ -307,6 +307,16 @@ impl RedisCache {
         });
     }
 
+    /// The company's list version: a counter the Go app and this service bump on every save (publish_changed).
+    /// AI insights keep a company's book in RAM while it stays the same. None without Redis.
+    pub async fn list_version(&self, tid: &str) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        let raw = self.get_bytes(&format!("annexprime:{}:lver:{tid}", self.database)).await.ok()??;
+        Some(String::from_utf8_lossy(&raw).into_owned())
+    }
+
     pub fn intel_key(&self, kind: &str, tid: &str, metal: &str) -> String {
         format!("annexprime:{}:intel:{kind}:{tid}:{}:{INTEL_CODE}", self.database, urlencoding::encode(metal))
     }

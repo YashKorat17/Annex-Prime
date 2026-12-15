@@ -1,0 +1,252 @@
+<script lang="ts">
+ import { onMount, untrack } from 'svelte';
+ import * as Table from '$lib/components/ui/table';
+ import * as Tabs from '$lib/components/ui/tabs';
+ import { Button } from '$lib/components/ui/button';
+ import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
+ import { BrainCircuit, CalendarClock, Coins, Gauge, LineChart as ChartIcon, RefreshCw, Sparkles, TrendingDown, TrendingUp, Users } from '@lucide/svelte';
+ import SeriesChart from './SeriesChart.svelte';
+ import { api } from '$lib/api';
+ import { route, go } from '$lib/router.svelte';
+ import { dateLabel, fullAi, grams, money, percent, today } from '$lib/types';
+ import type { WorkspaceStore } from '$lib/workspace.svelte';
+ // AnnexOne AI, built again on one live book (stats/src/board.rs): every tab reads the same figures, so a forecast or a
+ // profit is the same wherever it shows. The server keeps the book in RAM and builds it again when any bill changes
+ // (the company's list version), so the page is live whenever it loads. In gold and silver the main figure is fine;
+ // money is shown beside it. Demand, patterns and reordering are the older models, under their own tab.
+ let {store}:{store:WorkspaceStore}=$props();
+ type Tot={count:number;amountPaise:number;fineMg:number;weightMg:number};
+ type Acc={key:string;name:string;extra:string;bills:number;lines:number;weightMg:number;saleFineMg:number;costFineMg:number;profitFineMg:number;retailProfitPaise:number;retailProfitFineMg:number;labourPaise:number;amountPaise:number;totalFineMg:number;minTouchBps?:number;maxTouchBps?:number;id?:string;ranges?:Acc[]};
+ type Day={day:string;salesFineMg:number;salesAmountPaise:number;retailAmountPaise:number;purchaseFineMg:number;purchaseAmountPaise:number;profitFineMg:number;retailProfitPaise:number;retailProfitFineMg:number;labourPaise:number;weightMg:number};
+ type Errors={mae:number;rmse:number;wapePct:number;accuracyPct:number;bias:number;days:number};
+ type Forecast={ready:boolean;method?:string;daysOfHistory:number;needDays?:number;history?:{day:string;actual:number}[];backtest?:{day:string;actual:number;predicted:number;error:number}[];weeks?:{from:string;to:string;actual:number;predicted:number;error:number}[];future?:{day:string;value:number;low:number;high:number}[];next7?:number;next30?:number;errors?:Errors};
+ type Move={last:number;change1Pct:number|null;change7Pct:number|null;change30Pct:number|null;trend:string}|null;
+ type Effect={days:number;corr?:number;slopePct?:number;strong?:boolean};
+ type Predictions={measure:'fine'|'amount';sales:Forecast;profit:Forecast;price:{metal:string;source:string;points:{day:string;close:number}[];move:Move;effect:Effect;nudged:boolean};factors:{key:string;name:string;effect:Effect;move:Move;days:number}[]};
+ type Board={metal:string;imitation:boolean;from:string;to:string;today:string;generatedAt:string;fullAi:boolean;measure:'fine'|'amount';
+  totals:{sales:Tot;salesReturns:Tot;retail:Tot;purchases:Tot;netSalesFineMg:number;netSalesAmountPaise:number};
+  profit:{invoice:{saleFineMg:number;costFineMg:number;profitFineMg:number;labourPaise:number;weightMg:number};retail:{profitPaise:number;profitFineMg:number};totalFineMg:number;totalPaise:number};
+  ranges:Acc[];customers:Acc[];products:Acc[];daily:Day[];predictions?:Predictions};
+ type Rates={latest:Record<string,{at:number;spot?:Record<string,{ltp?:number;high?:number;low?:number}>}>;series:Record<string,[number,number][]>;names:Record<string,string>;days:number};
+
+ let full=$derived(fullAi(store.user));
+ const allTabs=[['overview','Overview',Sparkles],['profit','Profit & ranges',Coins],['customers','Customers',Users],['predictions','Predictions',CalendarClock],['market','Market rates',ChartIcon],['models','Demand & reorder',BrainCircuit]] as const;
+ type Tab=(typeof allTabs)[number][0];
+ // Predictions read every model, so they are for root and the people root lets in, as the Predictions page was.
+ let tabs=$derived(allTabs.filter(t=>full||t[0]!=='predictions'));
+ // Old links (the Predictions page, the old tabs) land on the tab that now has their figures.
+ const moved:Record<string,Tab>={forecast:'predictions',statistics:'profit',demand:'models',patterns:'models',reorder:'models'};
+ let tab=$derived.by<Tab>(()=>{const q=route.query.get('tab')??'';const t=(moved[q]??q) as Tab;return tabs.some(x=>x[0]===t)?t:'overview'});
+ const open=(t:string)=>go(`/ai${t==='overview'?'':`?tab=${t}`}`,true);
+
+ // The period: this financial year (from 1 April) by default, a preset, or any two dates.
+ const fyStart=(d:string)=>{const [y,m]=d.split('-').map(Number);return `${m>=4?y:y-1}-04-01`};
+ const back=(days:number)=>{const d=new Date(`${today()}T00:00:00`);d.setDate(d.getDate()-days+1);return d.toISOString().slice(0,10)};
+ let preset=$state('fy');let from=$state(fyStart(today()));let to=$state(today());
+ function pick(p:string){preset=p;to=today();if(p==='fy')from=fyStart(to);else if(p==='month')from=`${to.slice(0,8)}01`;else if(p!=='custom')from=back(Number(p));if(p!=='custom')void load()}
+
+ let board=$state<Board|null>(null);let loading=$state(false);let failed=$state('');
+ async function load(){loading=true;failed='';try{board=(await api<{data:Board}>(`/ai/board?metal=${encodeURIComponent(store.metal)}&from=${from}&to=${to}`)).data}catch(e){failed=(e as Error).message}finally{loading=false}}
+ onMount(()=>{void load()});
+ // Live: another tab, device or person saved a bill, a payment or a record; the server's book is already new, so the
+ // page loads again a moment later (once for a burst of changes).
+ let seen=untrack(()=>JSON.stringify(store.changes));let timer:ReturnType<typeof setTimeout>|undefined;
+ $effect(()=>{const now=JSON.stringify(store.changes);if(now===seen)return;seen=now;clearTimeout(timer);timer=setTimeout(()=>void load(),1500)});
+
+ let imit=$derived(board?.imitation??false);
+ // Fine in gold and silver, money in an imitation metal: the figure the business keeps its books in.
+ const fine=(mg:number)=>`${grams(Math.round(mg))} fine`;
+ const main=(mg:number,paise:number)=>imit?money(paise):fine(mg);
+ const signed=(v:number,f:(v:number)=>string)=>`${v>0?'+':v<0?'−':''}${f(Math.abs(v))}`;
+ const pct=(v:number|null|undefined,dp=1)=>v===null||v===undefined||!Number.isFinite(v)?'—':`${v>0?'+':''}${v.toFixed(dp)}%`;
+ const rupees=(v:number)=>`₹${Math.round(v).toLocaleString('en-IN')}`;
+ const short=(d:string)=>dateLabel(d).replace(/ \d{4}$/,'');
+ // A range group's touch span, as Settings → Range groups writes it.
+ const span=(a:Acc)=>a.minTouchBps||a.maxTouchBps?`${percent(a.minTouchBps??0)} – ${percent(a.maxTouchBps??0)}`:'';
+
+ // Overview: sales against purchases, day by day, in the main measure.
+ let days=$derived(board?.daily??[]);
+ let salesSeries=$derived(days.map(d=>imit?d.salesAmountPaise+d.retailAmountPaise:d.salesFineMg));
+ let buySeries=$derived(days.map(d=>imit?d.purchaseAmountPaise:d.purchaseFineMg));
+ let profitSeries=$derived(days.map(d=>imit?d.labourPaise+d.retailProfitPaise:d.profitFineMg+d.retailProfitFineMg));
+ const fmtMain=(v:number)=>imit?money(Math.round(v)):grams(Math.round(v));
+
+ // Profit tab: ranges, products or days, biggest profit first.
+ let by=$state<'ranges'|'products'|'days'>('ranges');
+ // Customers tab: search, and one customer's range breakdown open at a time.
+ let who=$state('');let opened=$state('');
+ let people=$derived((board?.customers??[]).filter(c=>!who.trim()||`${c.name} ${c.extra}`.toLowerCase().includes(who.trim().toLowerCase())));
+
+ // Predictions: sales or profit, in the main measure.
+ let series=$state<'sales'|'profit'>('sales');
+ let pred=$derived(board?.predictions);
+ let fc=$derived(pred?.[series]);
+ let fcPoints=$derived.by(()=>{if(!fc?.ready)return null;const h=(fc.history??[]).slice(-60);const f=fc.future??[];const xs=[...h.map(x=>x.day),...f.map(x=>x.day)];
+  const bt=new Map((fc.backtest??[]).map(b=>[b.day,b.predicted]));
+  return {xs,actual:[...h.map(x=>x.actual),...f.map(()=>null)],tested:[...h.map(x=>bt.get(x.day)??null),...f.map(()=>null)],ahead:[...h.map((_,i)=>i===h.length-1?h[i].actual:null),...f.map(x=>x.value)],low:[...h.map(()=>null),...f.map(x=>x.low)],high:[...h.map(()=>null),...f.map(x=>x.high)]}});
+ let bt=$derived(fc?.ready?(fc.backtest??[]):[]);
+
+ // Market: the rates kept every five minutes, a day to a month of them.
+ let rates=$state<Rates|null>(null);let rateDays=$state('1');let rateKey=$state('gold');let ratesFailed=$state('');
+ async function loadRates(){ratesFailed='';try{rates=(await api<{data:Rates}>(`/ai/rates?days=${rateDays}`)).data}catch(e){ratesFailed=(e as Error).message}}
+ $effect(()=>{if(tab==='market'){rateDays;untrack(()=>void loadRates())}});
+ // Every five minutes while the tab is open, as the server reads them.
+ $effect(()=>{if(tab!=='market')return;const t=setInterval(()=>void loadRates(),300_000);return ()=>clearInterval(t)});
+ let rateKeys=$derived(rates?Object.keys(rates.names).filter(k=>(rates!.series[k]??[]).length):[]);
+ let ratePts=$derived(rates?.series[rateKey]??[]);
+ const when=(ms:number)=>new Date(ms).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+ // The latest price of each symbol, from the first source that has it.
+ const latestOf=(k:string)=>{if(!rates)return undefined;const sym=k==='mcxgold'?'gold':k==='mcxsilver'?'silver':k;const srcs=k.startsWith('mcx')?['moneycontrol']:['adinath','pritam'];
+  for(const s of srcs){const v=rates.latest[s]?.spot?.[sym]?.ltp;if(typeof v==='number')return {v,src:s,at:rates.latest[s].at}}return undefined};
+
+ const AiModels=import('./AiInsights.svelte');
+</script>
+
+{#snippet tile(label:string,value:string,note='',tone='')}<div class="min-w-0 rounded-lg border p-4"><div class="label">{label}</div><div class={['mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]',tone]}>{value}</div>{#if note}<p class="label mt-1 text-xs">{note}</p>{/if}</div>{/snippet}
+{#snippet head(Icon:typeof Sparkles,title:string,about:string)}<div class="grid gap-0.5"><h3 class="flex items-center gap-2 font-semibold"><Icon class="size-4"/>{title}</h3><p class="label text-sm">{about}</p></div>{/snippet}
+{#snippet moveCell(m:Move)}{#if m}<span class={['inline-flex items-center gap-1',m.trend==='rising'?'text-emerald-700':m.trend==='falling'?'text-red-700':'']}>{#if m.trend==='rising'}<TrendingUp class="size-3.5"/>{:else if m.trend==='falling'}<TrendingDown class="size-3.5"/>{/if}{m.trend||'—'}</span>{:else}—{/if}{/snippet}
+
+<section class="grid gap-4">
+ <div class="flex flex-wrap items-end justify-between gap-3">
+  <div class="grid gap-0.5"><h2 class="text-xl font-semibold">{full?'AI insights':'Statistics'} · {store.metal}</h2><p class="label text-sm">{board?`${dateLabel(board.from)} – ${dateLabel(board.to)} · live, worked out ${new Date(board.generatedAt).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})}`:'Sales, purchases, profit and what comes next, from your own bills.'}</p></div>
+  <div class="flex flex-wrap items-end gap-2">
+   <label class="field"><span class="label">Period</span><NativeSelect value={preset} onchange={e=>pick((e.currentTarget as HTMLSelectElement).value)}><option value="fy">This financial year</option><option value="month">This month</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 12 months</option><option value="custom">Choose dates</option></NativeSelect></label>
+   {#if preset==='custom'}<label class="field"><span class="label">From</span><Input type="date" bind:value={from} max={to}/></label><label class="field"><span class="label">To</span><Input type="date" bind:value={to} min={from} max={today()}/></label><Button onclick={()=>load()} disabled={loading||!from||!to}>Show</Button>{/if}
+   <Button variant="outline" onclick={()=>load()} disabled={loading} aria-label="Load again"><RefreshCw class={loading?'animate-spin':''}/></Button>
+  </div>
+ </div>
+
+ <Tabs.Root value={tab} onValueChange={v=>open(v)} class="grid gap-4">
+  <Tabs.List class="flex h-auto w-full justify-start gap-1 overflow-x-auto">{#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} class="shrink-0 gap-1.5"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}</Tabs.List>
+
+  {#if failed&&!board&&tab!=='market'&&tab!=='models'}<div class="grid justify-items-center gap-3 rounded-lg border px-4 py-10 text-center"><p class="font-medium">The figures could not be worked out</p><p class="label">{failed}</p><Button onclick={()=>load()}>Try again</Button></div>
+  {:else if !board&&tab!=='market'&&tab!=='models'}<p class="label rounded-lg border px-4 py-10 text-center">Working out your figures…</p>{/if}
+
+  {#if board}
+  <Tabs.Content value="overview" class="grid gap-4">
+   <!-- What came in and went out in the period: net sales (sales and retail less returns) against purchases, and the profit. -->
+   <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+    {@render tile('Net sales',main(board.totals.netSalesFineMg,board.totals.netSalesAmountPaise),imit?`${board.totals.sales.count} bills and ${board.totals.retail.count} retail`:`${money(board.totals.netSalesAmountPaise)} · ${board.totals.sales.count} bills, ${board.totals.retail.count} retail`)}
+    {@render tile('Purchases',main(board.totals.purchases.fineMg,board.totals.purchases.amountPaise),imit?`${board.totals.purchases.count} bills`:`${money(board.totals.purchases.amountPaise)} · ${board.totals.purchases.count} bills`)}
+    {@render tile('Invoice profit',imit?money(board.profit.invoice.labourPaise):fine(board.profit.invoice.profitFineMg),imit?'Bills less what the stock cost':`Sold ${grams(board.profit.invoice.saleFineMg)} less ${grams(board.profit.invoice.costFineMg)} it cost`,board.profit.invoice.profitFineMg<0?'text-red-700':'')}
+    {@render tile('Retail profit',money(board.profit.retail.profitPaise),imit?'Price less what the stock cost':`≈ ${fine(board.profit.retail.profitFineMg)} at the bills' fine rate`,board.profit.retail.profitPaise<0?'text-red-700':'')}
+   </div>
+   <div class="grid gap-3 sm:grid-cols-3">
+    {@render tile('Sales bills',main(board.totals.sales.fineMg,board.totals.sales.amountPaise),`${money(board.totals.sales.amountPaise)} · ${grams(board.totals.sales.weightMg)} gross`)}
+    {@render tile('Sales returns',main(board.totals.salesReturns.fineMg,board.totals.salesReturns.amountPaise),`${board.totals.salesReturns.count} returns`)}
+    {@render tile('Retail bills',money(board.totals.retail.amountPaise),`${board.totals.retail.count} bills · ${grams(board.totals.retail.weightMg)}`)}
+   </div>
+   <div class="grid gap-3 rounded-lg border p-4">
+    {@render head(ChartIcon,'Sales and purchases, day by day',imit?'In money.':'In fine: what each day sold and bought.')}
+    <SeriesChart label="Sales and purchases by day" xs={days.map(d=>d.day)} series={[{name:'Sales',values:salesSeries,slot:1},{name:'Purchases',values:buySeries,slot:2}]} format={fmtMain} dateOf={short}/>
+   </div>
+   <div class="grid gap-3 rounded-lg border p-4">
+    {@render head(Coins,'Profit, day by day',imit?'Invoice and retail profit in money.':'Invoice fine profit and retail profit in fine.')}
+    <SeriesChart label="Profit by day" xs={days.map(d=>d.day)} series={[{name:'Profit',values:profitSeries,slot:3,bars:true}]} format={fmtMain} dateOf={short}/>
+   </div>
+   {#if pred}<div class="grid gap-3 sm:grid-cols-3">
+    {#if pred.sales.ready}{@render tile('Sales, next 30 days',fmtMain(pred.sales.next30??0),`${Math.round(pred.sales.errors?.accuracyPct??0)}% accurate on the last ${pred.sales.errors?.days??0} days`)}{/if}
+    {#if pred.profit.ready}{@render tile('Profit, next 30 days',fmtMain(pred.profit.next30??0),`${Math.round(pred.profit.errors?.accuracyPct??0)}% accurate on the last ${pred.profit.errors?.days??0} days`)}{/if}
+    {#if pred.price.move}{@render tile(`${pred.price.metal} price`,rupees(pred.price.move.last),`${pct(pred.price.move.change7Pct)} in 7 days · ${pred.price.move.trend||'—'}`)}{/if}
+   </div>{/if}
+  </Tabs.Content>
+
+  <Tabs.Content value="profit" class="grid gap-4">
+   <div class="rounded-lg border bg-muted/40 p-4 text-sm"><p><strong>How profit is counted.</strong> {#if imit}An invoice's profit is its amount less what its stock cost; a retail bill's is its price less what its stock cost.{:else}An invoice's fine profit is its net weight × (invoice touch + invoice wastage), less net weight × (the stock's touch + purchase wastage). A retail bill has a price, so its profit is in rupees: price less discount, less net weight × the fine rate × (stock touch + purchase wastage); its fine beside it is that profit at the bill's fine rate.{/if}</p></div>
+   <div class="grid gap-3 sm:grid-cols-3">
+    {@render tile('Total profit',imit?money(board.profit.totalPaise):fine(board.profit.totalFineMg),imit?'':`Invoices ${grams(board.profit.invoice.profitFineMg)} + retail ${grams(board.profit.retail.profitFineMg)}`)}
+    {@render tile('Invoice profit',imit?money(board.profit.invoice.labourPaise):fine(board.profit.invoice.profitFineMg),`On ${grams(board.profit.invoice.weightMg)} net sold`)}
+    {@render tile('Retail profit',money(board.profit.retail.profitPaise),imit?'':`≈ ${fine(board.profit.retail.profitFineMg)}`)}
+   </div>
+   <ToggleGroup.Root type="single" value={by} onValueChange={v=>{if(v)by=v as typeof by}} variant="outline" class="justify-start"><ToggleGroup.Item value="ranges">By range group</ToggleGroup.Item><ToggleGroup.Item value="products">By product</ToggleGroup.Item><ToggleGroup.Item value="days">By day</ToggleGroup.Item></ToggleGroup.Root>
+   {#if by==='days'}
+    <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Day</th><th class="num">Sales</th><th class="num">Purchases</th><th class="num">Invoice profit</th><th class="num">Retail profit</th></tr></thead><tbody>
+     {#each days.slice().reverse() as d (d.day)}<tr><td class="whitespace-nowrap">{dateLabel(d.day)}</td><td class="num tabular-nums">{imit?money(d.salesAmountPaise+d.retailAmountPaise):grams(d.salesFineMg)}</td><td class="num tabular-nums">{imit?money(d.purchaseAmountPaise):grams(d.purchaseFineMg)}</td><td class="num tabular-nums">{imit?money(d.labourPaise):grams(d.profitFineMg)}</td><td class="num tabular-nums">{money(d.retailProfitPaise)}</td></tr>{:else}<tr><td colspan="5" class="label">No bills in this period.</td></tr>{/each}
+    </tbody></Table.Root></div>
+   {:else}
+    {@const rows=by==='ranges'?board.ranges:board.products}
+    <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>{by==='ranges'?'Range group':'Product'}</th><th class="num">Bills</th><th class="num">Weight</th>{#if !imit}<th class="num">Sold fine</th><th class="num">Cost fine</th><th class="num">Invoice profit</th>{/if}<th class="num">Retail profit</th><th class="num">{imit?'Profit':'Total fine'}</th></tr></thead><tbody>
+     {#each rows as a (a.key)}<tr><td><span class="font-medium">{a.name||'No range group'}</span>{#if span(a)||a.extra}<span class="label ml-1 text-xs">{span(a)||a.extra}</span>{/if}</td><td class="num">{a.bills}</td><td class="num tabular-nums">{grams(a.weightMg)}</td>{#if !imit}<td class="num tabular-nums">{grams(a.saleFineMg)}</td><td class="num tabular-nums">{grams(a.costFineMg)}</td><td class={['num tabular-nums',a.profitFineMg<0&&'text-red-700']}>{grams(a.profitFineMg)}</td>{/if}<td class="num tabular-nums">{money(a.retailProfitPaise)}</td><td class="num font-semibold tabular-nums">{imit?money(a.labourPaise+a.retailProfitPaise):grams(a.totalFineMg)}</td></tr>{:else}<tr><td colspan="8" class="label">No sales in this period.</td></tr>{/each}
+    </tbody></Table.Root></div>
+   {/if}
+  </Tabs.Content>
+
+  <Tabs.Content value="customers" class="grid gap-4">
+   <div class="flex flex-wrap items-end justify-between gap-2">{@render head(Users,'Profit by customer','Each customer’s sales and profit in the period, biggest first; open one to see it by range group.')}<Input class="max-w-64" placeholder="Search customers" bind:value={who}/></div>
+   <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Customer</th><th class="num">Bills</th><th class="num">{imit?'Sales':'Sold fine'}</th>{#if !imit}<th class="num">Invoice profit</th>{/if}<th class="num">Retail profit</th><th class="num">{imit?'Profit':'Total fine'}</th><th></th></tr></thead><tbody>
+    {#each people as c (c.key)}
+     <tr><td>{#if c.id}<a class="font-medium hover:underline" href={`/customers/${c.id}`}>{c.name}</a>{:else}<span class="font-medium">{c.name}</span>{/if}{#if c.extra}<span class="label ml-1 text-xs">{c.extra}</span>{/if}</td><td class="num">{c.bills}</td><td class="num tabular-nums">{imit?money(c.amountPaise):grams(c.saleFineMg)}</td>{#if !imit}<td class={['num tabular-nums',c.profitFineMg<0&&'text-red-700']}>{grams(c.profitFineMg)}</td>{/if}<td class="num tabular-nums">{money(c.retailProfitPaise)}</td><td class="num font-semibold tabular-nums">{imit?money(c.labourPaise+c.retailProfitPaise):grams(c.totalFineMg)}</td><td>{#if c.ranges?.length}<Button variant="ghost" size="sm" onclick={()=>opened=opened===c.key?'':c.key}>{opened===c.key?'Hide':'Ranges'}</Button>{/if}</td></tr>
+     {#if opened===c.key}{#each c.ranges??[] as g (g.key)}<tr class="bg-muted/40"><td class="pl-6 text-sm">{g.name||'No range group'}</td><td class="num">{g.bills}</td><td class="num tabular-nums">{imit?money(g.amountPaise):grams(g.saleFineMg)}</td>{#if !imit}<td class="num tabular-nums">{grams(g.profitFineMg)}</td>{/if}<td class="num tabular-nums">{money(g.retailProfitPaise)}</td><td class="num tabular-nums">{imit?money(g.labourPaise+g.retailProfitPaise):grams(g.totalFineMg)}</td><td></td></tr>{/each}{/if}
+    {:else}<tr><td colspan="7" class="label">No customer bought in this period.</td></tr>{/each}
+   </tbody></Table.Root></div>
+  </Tabs.Content>
+
+  {#if full}<Tabs.Content value="predictions" class="grid gap-4">
+   {#if !pred}<p class="label rounded-lg border px-4 py-10 text-center">Predictions are worked out for root and the people root lets use every model.</p>
+   {:else}
+   <div class="flex flex-wrap items-end justify-between gap-2">{@render head(CalendarClock,'Sales and profit forecast',`One model for every tab: ${fc?.method??'Holt-Winters'}. Tested day by day on your last days before it predicts the next 30.`)}
+    <ToggleGroup.Root type="single" value={series} onValueChange={v=>{if(v)series=v as typeof series}} variant="outline"><ToggleGroup.Item value="sales">Sales</ToggleGroup.Item><ToggleGroup.Item value="profit">Profit</ToggleGroup.Item></ToggleGroup.Root></div>
+   {#if fc&&!fc.ready}<p class="label rounded-lg border px-4 py-8 text-center">{fc.daysOfHistory} days of bills so far; the forecast needs {fc.needDays??21}.</p>
+   {:else if fc&&fcPoints}
+    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+     {@render tile('Next 7 days',fmtMain(fc.next7??0),pred.measure==='fine'?'Fine':'Money')}
+     {@render tile('Next 30 days',fmtMain(fc.next30??0),pred.price.nudged&&series==='sales'?'First days moved by the price trend':'')}
+     {@render tile('Accuracy',`${Math.round(fc.errors?.accuracyPct??0)}%`,`100% less the weighted error (WAPE ${(fc.errors?.wapePct??0).toFixed(1)}%) over ${fc.errors?.days??0} days`)}
+     {@render tile('Lean',signed(fc.errors?.bias??0,fmtMain),(fc.errors?.bias??0)>0?'A day sold more than predicted, on average':(fc.errors?.bias??0)<0?'A day sold less than predicted, on average':'No lean')}
+    </div>
+    <div class="grid gap-3 rounded-lg border p-4">
+     {@render head(ChartIcon,'Actual, tested and expected','The last 60 days as they were, what the model said each of them the day before, and the next 30 days with their likely range (8 in 10).')}
+     <SeriesChart label={`${series} forecast`} xs={fcPoints.xs} series={[{name:'Actual',values:fcPoints.actual,slot:1},{name:'Tested a day ahead',values:fcPoints.tested,slot:2},{name:'Expected',values:fcPoints.ahead,slot:1,dashed:true}]} band={{low:fcPoints.low,high:fcPoints.high}} format={fmtMain} dateOf={short}/>
+    </div>
+    <div class="grid gap-4 lg:grid-cols-2">
+     <div class="grid content-start gap-3 rounded-lg border p-4">
+      {@render head(Gauge,'Daily errors','Actual less predicted for each tested day: above zero it sold more than predicted.')}
+      <SeriesChart label="Daily forecast errors" xs={bt.map(b=>b.day)} series={[{name:'Error',values:bt.map(b=>b.error),slot:2,bars:true}]} format={v=>signed(v,fmtMain)} dateOf={short} height={180}/>
+      <dl class="facts"><div><dt>Average error (MAE)</dt><dd>{fmtMain(fc.errors?.mae??0)}</dd></div><div><dt>Root mean square</dt><dd>{fmtMain(fc.errors?.rmse??0)}</dd></div><div><dt>Weighted error</dt><dd>{(fc.errors?.wapePct??0).toFixed(1)}%</dd></div></dl>
+     </div>
+     <div class="grid content-start gap-3 rounded-lg border p-4">
+      {@render head(CalendarClock,'Weekly errors','Each of the last weeks summed: how far off a whole week was.')}
+      <div class="overflow-x-auto"><Table.Root class="data-table w-full"><thead><tr><th>Week</th><th class="num">Actual</th><th class="num">Predicted</th><th class="num">Error</th></tr></thead><tbody>
+       {#each (fc.weeks??[]).slice().reverse() as w (w.from)}<tr><td class="whitespace-nowrap">{short(w.from)} – {short(w.to)}</td><td class="num tabular-nums">{fmtMain(w.actual)}</td><td class="num tabular-nums">{fmtMain(w.predicted)}</td><td class={['num tabular-nums',Math.abs(w.error)>Math.max(w.actual,1)*0.3&&'font-semibold text-amber-700']}>{signed(w.error,fmtMain)}</td></tr>{/each}
+      </tbody></Table.Root></div>
+     </div>
+    </div>
+    <details class="rounded-lg border p-4"><summary class="cursor-pointer font-medium">Every expected day</summary>
+     <div class="mt-3 overflow-x-auto"><Table.Root class="data-table w-full"><thead><tr><th>Day</th><th class="num">Expected</th><th class="num">Likely from</th><th class="num">Likely to</th></tr></thead><tbody>
+      {#each fc.future??[] as f (f.day)}<tr><td>{dateLabel(f.day)}</td><td class="num tabular-nums">{fmtMain(f.value)}</td><td class="num tabular-nums">{fmtMain(f.low)}</td><td class="num tabular-nums">{fmtMain(f.high)}</td></tr>{/each}
+     </tbody></Table.Root></div>
+    </details>
+   {/if}
+   <!-- The metal's price and the market factors: each one's move and how its daily change has shown in the next day's sales. -->
+   <div class="grid gap-3 rounded-lg border p-4">
+    {@render head(TrendingUp,`${pred.price.metal} price and sales`,pred.price.source?`${pred.price.source}. A strong effect (20 or more days, correlation 0.2 or more) moves the first forecast days.`:'No price kept yet: the rates are read every 5 minutes from now on.')}
+    {#if pred.price.points.length}<SeriesChart label={`${pred.price.metal} price`} xs={pred.price.points.map(p=>p.day)} series={[{name:'Close',values:pred.price.points.map(p=>p.close),slot:1}]} format={rupees} dateOf={short} zero={false} height={180}/>{/if}
+    <div class="overflow-x-auto"><Table.Root class="data-table w-full"><thead><tr><th>Factor</th><th class="num">Last</th><th class="num">1 day</th><th class="num">7 days</th><th class="num">30 days</th><th>Trend</th><th class="num">Effect on next day's sales</th></tr></thead><tbody>
+     {#each [{key:'metal',name:`${pred.price.metal} (forecast price)`,move:pred.price.move,effect:pred.price.effect,days:pred.price.points.length},...pred.factors] as f (f.key)}<tr><td class="font-medium">{f.name}</td><td class="num tabular-nums">{f.move?f.move.last.toLocaleString('en-IN',{maximumFractionDigits:2}):'—'}</td><td class="num">{pct(f.move?.change1Pct)}</td><td class="num">{pct(f.move?.change7Pct)}</td><td class="num">{pct(f.move?.change30Pct)}</td><td>{@render moveCell(f.move)}</td><td class="num">{f.effect.days?`${(f.effect.corr??0).toFixed(2)} over ${f.effect.days} days${f.effect.strong?` · ${pct(f.effect.slopePct,2)} sales per 1% move`:' · not clear'}`:'Too few days'}</td></tr>{/each}
+    </tbody></Table.Root></div>
+   </div>
+   {/if}
+  </Tabs.Content>{/if}
+  {/if}
+
+  <Tabs.Content value="market" class="grid gap-4">
+   {@render head(ChartIcon,'Market rates','Read every 5 minutes on the server: MCX gold and silver (Moneycontrol), and gold and silver futures, Comex gold and silver, USD/INR spot and platinum from two bullion feeds (Aadinath, Pritam).')}
+   {#if ratesFailed&&!rates}<p class="label rounded-lg border px-4 py-8 text-center">{ratesFailed}</p>
+   {:else if !rates}<p class="label rounded-lg border px-4 py-8 text-center">Loading rates…</p>
+   {:else}
+    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">{#each Object.keys(rates.names) as k (k)}{@const l=latestOf(k)}<button type="button" class={['min-w-0 rounded-lg border p-3 text-left hover:bg-muted',rateKey===k&&'border-foreground']} onclick={()=>rateKey=k}><div class="label truncate text-xs">{rates.names[k]}</div><div class="mt-1 text-lg font-semibold tabular-nums">{l?l.v.toLocaleString('en-IN',{maximumFractionDigits:2}):'—'}</div>{#if l}<div class="label text-[11px]">{l.src} · {when(l.at)}</div>{/if}</button>{/each}</div>
+    <div class="grid gap-3 rounded-lg border p-4">
+     <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-semibold">{rates.names[rateKey]??rateKey}</h3><ToggleGroup.Root type="single" value={rateDays} onValueChange={v=>{if(v)rateDays=v}} variant="outline"><ToggleGroup.Item value="1">Today</ToggleGroup.Item><ToggleGroup.Item value="7">7 days</ToggleGroup.Item><ToggleGroup.Item value="30">30 days</ToggleGroup.Item></ToggleGroup.Root></div>
+     <SeriesChart label={`${rates.names[rateKey]??rateKey} price`} xs={ratePts.map(p=>String(p[0]))} series={[{name:'Price',values:ratePts.map(p=>p[1]),slot:1}]} format={v=>v.toLocaleString('en-IN',{maximumFractionDigits:2})} dateOf={x=>when(Number(x))} zero={false}/>
+     {#if !rateKeys.length}<p class="label">No rates kept yet: the first are read within 5 minutes of the server starting.</p>{/if}
+    </div>
+   {/if}
+  </Tabs.Content>
+
+  <Tabs.Content value="models">
+   {#if tab==='models'}{#await AiModels then M}<M.default {store} only={['demand','patterns','reorder','customers','models']}/>{/await}{/if}
+  </Tabs.Content>
+ </Tabs.Root>
+</section>

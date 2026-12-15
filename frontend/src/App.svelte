@@ -61,8 +61,8 @@
  const RemindersPageView = lazy(() => import('$lib/components/RemindersPage.svelte'));
  const PlannerPageView = lazy(() => import('$lib/components/PlannerPage.svelte'));
  const RetailPageView = lazy(() => import('$lib/components/RetailPage.svelte'));
- const AiInsightsView = lazy(() => import('$lib/components/AiInsights.svelte'));
- const PredictionsView = lazy(() => import('$lib/components/Predictions.svelte'));
+ // The AI page is one live board (AiBoard); the Predictions page is now its Predictions tab, and old links go there.
+ const AiBoardView = lazy(() => import('$lib/components/AiBoard.svelte'));
  const ChangelogPageView = lazy(() => import('$lib/components/ChangelogPage.svelte'));
  const ReportProblemView = lazy(() => import('$lib/components/ReportProblem.svelte'));
  const SiteView = lazy(() => import('$lib/components/site/Site.svelte'));
@@ -88,6 +88,8 @@
  async function chooseFirm(id:string){if(id===store.company.id)return;try{await store.switchFirm(id)}catch(e){toast.error((e as Error).message)}}
  // Every address and what it shows is in routes.ts: the public site, signing in, and the workspace's pages.
  let view=$derived<View>(viewOf(route.path));
+ // The Predictions page is now the AI page's Predictions tab: old links and bookmarks land there.
+ $effect(()=>{if(view.page==='predictions')go('/ai?tab=predictions',true)});
  // An alias, an old address or a stray slash is put right in the address bar first, so each page has one address.
  $effect(()=>{if(route.path==='/statistics'){go('/ai?tab=statistics',true);return}const to=canonical(route.path);if(to)go(to+location.search+location.hash,true)});
  let record=$derived('id' in view&&view.id?store.records.find(x=>x.id===view.id&&x.kind===view.kind):undefined);
@@ -289,8 +291,8 @@
   {:else if view.page==='aes'}{#if AesView.current}{@const C=AesView.current}<C {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>{/if}
   {:else if view.page==='care'}{#if CareDeskView.current}{@const C=CareDeskView.current}<C {store}/>{/if}
   {:else if view.page==='storage'}{#if StoragePageView.current}{@const C=StoragePageView.current}<C/>{/if}
-  {:else if view.page==='ai'}{#if AiInsightsView.current}{@const C=AiInsightsView.current}{#key `${store.company.id}/${store.metal}`}<C {store}/>{/key}{/if}
-  {:else if view.page==='predictions'}{#if fullAi(user)}{#if PredictionsView.current}{@const C=PredictionsView.current}{#key `${store.company.id}/${store.metal}`}<C {store}/>{/key}{/if}{:else}<p class="label rounded-lg border px-4 py-10 text-center">Predictions are for the root account and the people it lets in.</p>{/if}
+  {:else if view.page==='ai'}{#if AiBoardView.current}{@const C=AiBoardView.current}{#key `${store.company.id}/${store.metal}`}<C {store}/>{/key}{/if}
+  {:else if view.page==='predictions'}<p class="label rounded-lg border px-4 py-10 text-center">Predictions are now on the AI page…</p>
   {:else if view.page==='liverates'}{#if canLiveRate(user)}{#if LiveRatesView.current}{@const C=LiveRatesView.current}<C/>{/if}{:else}<p class="label rounded-lg border px-4 py-10 text-center">Live rates are for the root account and the people it lets in.</p>{/if}
   {:else if view.page==='scanner'}{#if ScannerView.current}{@const C=ScannerView.current}<C records={store.records}/>{/if}
   {:else if view.page==='marginer'}{#if MarginerPageView.current}{@const C=MarginerPageView.current}<C {store} writable={canWrite(user.role,'products')}/>{/if}

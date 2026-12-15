@@ -2798,6 +2798,7 @@ func (a *App) moveRack(ctx context.Context, c *gin.Context, rackID, productID st
 	}
 	before := r
 	r.RackItems = slices.Clone(r.RackItems)
+	r.Fills = slices.Clone(r.Fills)
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	i := slices.IndexFunc(r.RackItems, func(x RackItem) bool { return x.ProductID == productID && x.TouchBps == touchBps })
 	held := RackItem{}
@@ -2819,6 +2820,7 @@ func (a *App) moveRack(ctx context.Context, c *gin.Context, rackID, productID st
 	default:
 		r.RackItems = append(r.RackItems, RackItem{ProductID: productID, TouchBps: touchBps, WeightMg: delta, Pieces: pcs, AddedAt: now, UsedAt: now})
 	}
+	markFill(&r, productID, touchBps, held, delta, pcs)
 	if e = a.fillRack(ctx, tenant(c), &r); e != nil {
 		return r, e
 	}
@@ -2830,6 +2832,27 @@ func (a *App) moveRack(ctx context.Context, c *gin.Context, rackID, productID st
 		return r, e
 	}
 	return r, a.auditChange(ctx, c, "updated racks", "racks", r.ID, detail, before, r)
+}
+
+// markFill keeps a normal rack's refill marks as the stats service does (records_ext.rs, mark_fill): stock coming on
+// raises the line's mark to what the rack now holds; stock leaving on a bill or a trim leaves the mark (set to what
+// the rack held before, if it had none), so mark − now is what a temporary rack can refill. Temporary racks and boxes
+// keep none.
+func markFill(r *Record, productID string, touchBps int64, held RackItem, delta, pcs int64) {
+	if r.Temp || r.Box {
+		r.Fills = nil
+		return
+	}
+	i := slices.IndexFunc(r.Fills, func(x RackItem) bool { return x.ProductID == productID && x.TouchBps == touchBps })
+	nowWt, nowPcs := held.WeightMg+delta, held.Pieces+pcs
+	switch {
+	case (delta > 0 || pcs > 0) && i < 0:
+		r.Fills = append(r.Fills, RackItem{ProductID: productID, TouchBps: touchBps, WeightMg: nowWt, Pieces: nowPcs})
+	case delta > 0 || pcs > 0:
+		r.Fills[i].WeightMg, r.Fills[i].Pieces = max(r.Fills[i].WeightMg, nowWt), max(r.Fills[i].Pieces, nowPcs)
+	case i < 0 && (held.WeightMg > 0 || held.Pieces > 0):
+		r.Fills = append(r.Fills, RackItem{ProductID: productID, TouchBps: touchBps, WeightMg: held.WeightMg, Pieces: held.Pieces})
+	}
 }
 
 // shiftRack moves product weight at one touch from this rack to another; product stock stays as it is.

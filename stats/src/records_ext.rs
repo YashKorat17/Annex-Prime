@@ -398,6 +398,19 @@ pub fn record_to_json(kind: &str, d: &Document, names: &NameMaps) -> Value {
         }).collect();
         if !items.is_empty() { m.insert("rackItems".into(), Value::Array(items)); }
     }
+    // Orders: the invoices that took their lines (Convert to invoice, a part at a time or all at once).
+    if let Ok(arr) = d.get_array("invs") {
+        let ids: Vec<Value> = arr.iter().filter_map(Bson::as_str).map(|x| json!(x)).collect();
+        if !ids.is_empty() { m.insert("invoiceIds".into(), Value::Array(ids)); }
+    }
+    // Racks: a temporary rack (overflow stock that refills the others) and the refill marks of a normal rack.
+    push_b(&mut m, "temp", "tmp");
+    if let Ok(arr) = d.get_array("fill") {
+        let fills: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(|f| json!({
+            "productId": gstr(f, "pro_id"), "touchBps": gi64(f, "touch"), "weightMg": gi64(f, "wt"), "pieces": gi64(f, "pcs"),
+        })).collect();
+        if !fills.is_empty() { m.insert("fills".into(), Value::Array(fills)); }
+    }
 
     if let Ok(arr) = d.get_array("lines") {
         let lines: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(|ln| {
@@ -783,6 +796,72 @@ async fn rack_lines_for(state: &AppState, tid: &str, product_id: &str, touch_bps
     (lines, tw, tp)
 }
 
+/// How a rack move treats the rack's refill mark of that product line ("fill": the most a normal rack held of it).
+/// Sales and trims leave the mark, so mark − now is what the rack is short and a temporary rack can refill it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fill {
+    /// Stock came on (placed, shifted in, a purchase): the mark rises to what the rack now holds, if that is more.
+    Raise,
+    /// Stock left by hand (removed, shifted away): the mark falls to what the rack now holds; it is not short.
+    Lower,
+    /// Stock left on a bill or a trim: the mark stays, and is set to what the rack held before if there was none.
+    Keep,
+}
+
+/// Applies a move to a rack's refill marks. `before` and `after` are the line's (weight, pieces). Temporary racks and
+/// boxes keep no marks.
+fn mark_fill(d: &mut Document, product_id: &str, touch_bps: i64, before: (i64, i64), after: (i64, i64), mode: Fill) {
+    if gbool(d, "tmp") || gbool(d, "box") {
+        d.remove("fill");
+        return;
+    }
+    let mut fills: Vec<Document> = d.get_array("fill").ok().map(|a| a.iter().filter_map(Bson::as_document).cloned().collect()).unwrap_or_default();
+    let pos = fills.iter().position(|f| gstr(f, "pro_id") == product_id && gi64(f, "touch") == touch_bps);
+    let mark = pos.map(|i| (gi64(&fills[i], "wt"), gi64(&fills[i], "pcs")));
+    let next = match (mode, mark) {
+        (Fill::Raise, Some((w, p))) => Some((w.max(after.0), p.max(after.1))),
+        (Fill::Raise, None) => Some(after),
+        (Fill::Lower, Some((w, p))) => Some((w.min(after.0), p.min(after.1))),
+        (Fill::Lower, None) => None,
+        (Fill::Keep, Some(m)) => Some(m),
+        (Fill::Keep, None) => Some(before),
+    };
+    match (pos, next) {
+        (Some(i), Some((w, p))) if w > 0 || p > 0 => { set_i(&mut fills[i], "wt", w); set_i(&mut fills[i], "pcs", p); }
+        (Some(i), _) => { fills.remove(i); }
+        (None, Some((w, p))) if w > 0 || p > 0 => {
+            let mut f = doc! { "pro_id": product_id, "touch": touch_bps };
+            set_i(&mut f, "wt", w);
+            set_i(&mut f, "pcs", p);
+            fills.push(f);
+        }
+        _ => {}
+    }
+    // Marks are capped at 200 lines, as rack lines are.
+    fills.truncate(200);
+    if fills.is_empty() { d.remove("fill"); } else { d.insert("fill", fills.into_iter().map(Bson::Document).collect::<Vec<_>>()); }
+}
+
+/// Sets a rack's refill marks to what it holds now: a rack filled or edited by hand is full as it is.
+fn reset_fills(d: &mut Document) {
+    if gbool(d, "tmp") || gbool(d, "box") {
+        d.remove("fill");
+        return;
+    }
+    let fills: Vec<Bson> = d
+        .get_array("r_items")
+        .ok()
+        .map(|a| a.iter().filter_map(Bson::as_document).map(|it| {
+            let mut f = doc! { "pro_id": gstr(it, "pro_id"), "touch": gi64(it, "touch") };
+            set_i(&mut f, "wt", gi64(it, "wt"));
+            set_i(&mut f, "pcs", gi64(it, "pcs"));
+            Bson::Document(f)
+        }).collect())
+        .unwrap_or_default();
+    if fills.is_empty() { d.remove("fill"); } else { d.insert("fill", fills); }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn move_rack(
     state: &AppState,
     actor: &AuthedActor,
@@ -793,6 +872,7 @@ async fn move_rack(
     pcs: i64,
     detail: &str,
     path: &str,
+    mode: Fill,
 ) -> Result<Document, AppErr> {
     let tid = &actor.tenant_id;
     let now = bson_now_ms();
@@ -842,6 +922,7 @@ async fn move_rack(
                 return Ok(None);
             }
             if items.is_empty() { d.remove("r_items"); } else { d.insert("r_items", items.into_iter().map(Bson::Document).collect::<Vec<_>>()); }
+            mark_fill(&mut d, product_id, touch_bps, (hw, hp), (hw + delta, hp + pcs), mode);
             d.insert("u_at", now);
             Ok(Some((d, ())))
         })
@@ -886,7 +967,7 @@ async fn trim_racks(state: &AppState, actor: &AuthedActor, prod: &Document, touc
         let take = over.max(0).min(lw);
         let take_p = over_pcs.max(0).min(lp);
         if take == 0 && take_p == 0 { continue; }
-        let _ = move_rack(state, actor, &rid, &pid, touch_bps, -take, -take_p, detail, path).await?;
+        let _ = move_rack(state, actor, &rid, &pid, touch_bps, -take, -take_p, detail, path, Fill::Keep).await?;
         over -= take;
         over_pcs -= take_p;
     }
@@ -1556,6 +1637,8 @@ pub async fn create_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
     let is_box = body.get("box").and_then(Value::as_bool).unwrap_or(false);
     let box_wt = body.get("boxWeightMg").and_then(Value::as_i64).unwrap_or(0);
     let keep_stock = body.get("keepStock").and_then(Value::as_bool).unwrap_or(false);
+    // A temporary rack holds overflow stock that refills the others; a box is sold whole, so it cannot be one.
+    let temp = body.get("temp").and_then(Value::as_bool).unwrap_or(false) && !is_box;
     if name.chars().count() < 2 || name.len() > 160 || grp.len() > 240 || notes.len() > 2000 {
         return fail_resp(422, "A name or description of at least 2 characters is required");
     }
@@ -1587,7 +1670,9 @@ pub async fn create_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
     set_s(&mut doc, "r_qty", &r_qty);
     set_b(&mut doc, "box", is_box);
     set_i(&mut doc, "box_wt", box_wt);
+    set_b(&mut doc, "tmp", temp);
     if !items.is_empty() { doc.insert("r_items", items.into_iter().map(Bson::Document).collect::<Vec<_>>()); }
+    reset_fills(&mut doc);
     if let Err(e) = state.db.insert_doc(&state.db.main_ks, "racks", &id, &doc).await {
         return AppErr::from(e).into_response("create_rack");
     }
@@ -1625,6 +1710,7 @@ pub async fn update_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
     let is_box = body.get("box").and_then(Value::as_bool).unwrap_or(false);
     let box_wt = body.get("boxWeightMg").and_then(Value::as_i64).unwrap_or(0);
     let keep_stock = body.get("keepStock").and_then(Value::as_bool).unwrap_or(false);
+    let temp = body.get("temp").and_then(Value::as_bool).unwrap_or(false) && !is_box;
     let qr = body.get("qrCode").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| gstr(&before, "code"));
     if name.chars().count() < 2 || name.len() > 160 || grp.len() > 240 || notes.len() > 2000 {
         return fail_resp(422, "A name or description of at least 2 characters is required");
@@ -1653,7 +1739,11 @@ pub async fn update_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
         set_s(&mut d, "r_qty", &r_qty);
         set_b(&mut d, "box", is_box);
         set_i(&mut d, "box_wt", box_wt);
+        set_b(&mut d, "tmp", temp);
+        let edited = next_items != before_items;
         if next_items.is_empty() { d.remove("r_items"); } else { d.insert("r_items", next_items.iter().cloned().map(Bson::Document).collect::<Vec<_>>()); }
+        // Lines edited by hand set the refill marks to what the rack now holds; a rack made temporary drops them.
+        if edited || temp { reset_fills(&mut d); }
         d.insert("u_at", now);
         Ok(Some((d, ())))
     }).await;
@@ -1795,7 +1885,7 @@ pub async fn rack_stock(State(state): State<Arc<AppState>>, headers: HeaderMap, 
             Err(e) => return e.into_response("rack_stock_move"),
         }
     }
-    let updated = match move_rack(&state, &actor, &id, &pid, touch, sign * wt, sign * pcs, &detail, &path).await {
+    let updated = match move_rack(&state, &actor, &id, &pid, touch, sign * wt, sign * pcs, &detail, &path, if remove { Fill::Lower } else { Fill::Raise }).await {
         Ok(r) => r,
         Err(e) => {
             if !keep_stock && (wt > 0 || stock_pcs > 0) {
@@ -1819,6 +1909,49 @@ pub async fn rack_stock(State(state): State<Arc<AppState>>, headers: HeaderMap, 
     ok_val(StatusCode::OK, &msg, record_to_json("racks", &updated, &names))
 }
 
+/// Moves product weight at one touch from one rack to another; product stock stays as it is. The rack it leaves
+/// lowers its refill mark (moved by hand), the rack it reaches raises it. Returns both racks after the move.
+#[allow(clippy::too_many_arguments)]
+async fn shift_between(
+    state: &AppState,
+    actor: &AuthedActor,
+    from_id: &str,
+    to_id: &str,
+    pid: &str,
+    touch: i64,
+    wt: i64,
+    pcs: i64,
+    path: &str,
+    word: &str,
+) -> Result<(Document, Document), Response> {
+    let tid = &actor.tenant_id;
+    let (Some(from_r), Some(to_r)) = (
+        get_live_doc(state, tid, "racks", from_id).await.ok().flatten(),
+        get_live_doc(state, tid, "racks", to_id).await.ok().flatten(),
+    ) else {
+        return Err(fail_resp(422, "The rack to shift to is unavailable"));
+    };
+    let fm = metal_from_bson(&gstr(&from_r, "c"));
+    let tm = metal_from_bson(&gstr(&to_r, "c"));
+    if fm != tm {
+        return Err(fail_resp(422, &format!("Rack {} holds {tm}, not {fm}", gstr(&to_r, "name"))));
+    }
+    let co = load_company(&state.db, &state.auth, tid).await.map_err(|e| AppErr::Internal(e).into_response("shift_rack_co"))?;
+    let (use_wt, use_pcs) = rack_holds(&to_r, co.is_imitation(&tm));
+    if (wt > 0 && !use_wt) || (pcs > 0 && !use_pcs) {
+        return Err(fail_resp(422, &format!("Rack {} counts {} only", gstr(&to_r, "name"), rack_qty_words(use_wt, use_pcs))));
+    }
+    let detail = format!("{word} {}{} from rack {} to rack {}", qty_label(wt, pcs), touch_at(touch), gstr(&from_r, "name"), gstr(&to_r, "name"));
+    let after_from = move_rack(state, actor, from_id, pid, touch, -wt, -pcs, &detail, path, Fill::Lower).await.map_err(|e| e.into_response("shift_rack_from"))?;
+    match move_rack(state, actor, to_id, pid, touch, wt, pcs, &detail, path, Fill::Raise).await {
+        Ok(after_to) => Ok((after_from, after_to)),
+        Err(e) => {
+            let _ = move_rack(state, actor, from_id, pid, touch, wt, pcs, "shift rollback", path, Fill::Raise).await;
+            Err(e.into_response("shift_rack_to"))
+        }
+    }
+}
+
 /// POST /api/records/racks/{id}/shift
 pub async fn shift_rack(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
     let actor = match auth_kind(&state, &Method::POST, &headers, "racks", true).await { Ok(a) => a, Err(r) => return r };
@@ -1831,38 +1964,126 @@ pub async fn shift_rack(State(state): State<Arc<AppState>>, headers: HeaderMap, 
     if to_id.is_empty() || to_id == id || pid.is_empty() || !(0..=MAX_WEIGHT).contains(&wt) || !(0..=1_000_000).contains(&pcs) || wt + pcs == 0 {
         return fail_resp(400, "Choose a product line, a weight above zero and another rack");
     }
-    let (Some(from_r), Some(to_r)) = (
-        get_live_doc(&state, tid, "racks", &id).await.ok().flatten(),
-        get_live_doc(&state, tid, "racks", &to_id).await.ok().flatten(),
-    ) else {
-        return fail_resp(422, "The rack to shift to is unavailable");
-    };
-    let fm = metal_from_bson(&gstr(&from_r, "c"));
-    let tm = metal_from_bson(&gstr(&to_r, "c"));
-    if fm != tm {
-        return fail_resp(422, &format!("Rack {} holds {tm}, not {fm}", gstr(&to_r, "name")));
-    }
-    let co = match load_company(&state.db, &state.auth, tid).await {
-        Ok(c) => c,
-        Err(e) => return AppErr::Internal(e).into_response("shift_rack_co"),
-    };
-    let (use_wt, use_pcs) = rack_holds(&to_r, co.is_imitation(&tm));
-    if (wt > 0 && !use_wt) || (pcs > 0 && !use_pcs) {
-        return fail_resp(422, &format!("Rack {} counts {} only", gstr(&to_r, "name"), rack_qty_words(use_wt, use_pcs)));
-    }
-    let detail = format!("Shifted {}{} from rack {} to rack {}", qty_label(wt, pcs), touch_at(touch), gstr(&from_r, "name"), gstr(&to_r, "name"));
     let path = format!("/api/records/racks/{id}/shift");
-    let after_from = match move_rack(&state, &actor, &id, &pid, touch, -wt, -pcs, &detail, &path).await {
-        Ok(r) => r,
-        Err(e) => return e.into_response("shift_rack_from"),
+    let (after_from, after_to) = match shift_between(&state, &actor, &id, &to_id, &pid, touch, wt, pcs, &path, "Shifted").await {
+        Ok(v) => v,
+        Err(r) => return r,
     };
-    if let Err(e) = move_rack(&state, &actor, &to_id, &pid, touch, wt, pcs, &detail, &path).await {
-        let _ = move_rack(&state, &actor, &id, &pid, touch, wt, pcs, "shift rollback", &path).await;
-        return e.into_response("shift_rack_to");
-    }
     state.redis.publish_changed(tid, "records", &tab_header(&headers), true);
     let names = load_name_maps(&state, tid, std::slice::from_ref(&after_from)).await;
-    ok_val(StatusCode::OK, &format!("Shifted {} to rack {}", qty_label(wt, pcs), gstr(&to_r, "name")), record_to_json("racks", &after_from, &names))
+    ok_val(StatusCode::OK, &format!("Shifted {} to rack {}", qty_label(wt, pcs), gstr(&after_to, "name")), record_to_json("racks", &after_from, &names))
+}
+
+#[derive(Deserialize)]
+pub struct RefillQuery {
+    pub metal: Option<String>,
+}
+
+/// GET /api/records/racks/refill?metal= — what temporary racks can refill: for each normal rack line that holds less
+/// than its refill mark (sold on a bill or trimmed since it was last full), the temporary rack holding the same
+/// product at the same touch, and how much to move (the shortfall, or what the temporary rack has if less).
+/// Only the same product and touch refill a line, so the rack's stock stays what the product's stock says.
+pub async fn rack_refills(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<RefillQuery>) -> Response {
+    let actor = match auth_kind(&state, &Method::GET, &headers, "racks", false).await { Ok(a) => a, Err(r) => return r };
+    let tid = &actor.tenant_id;
+    let racks: Vec<Document> = match state.db.find_docs_by_tid(&state.db.main_ks, "racks", tid).await {
+        Ok(v) => v.into_iter().map(|x| x.0).filter(is_live).collect(),
+        Err(e) => return AppErr::Internal(e).into_response("rack_refills"),
+    };
+    let want = q.metal.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(metal_to_bson).map(String::from);
+    let racks: Vec<&Document> = racks.iter().filter(|r| want.as_deref().is_none_or(|m| gstr(r, "c") == m)).collect();
+    let held = |r: &Document, pid: &str, touch: i64| -> (i64, i64) {
+        r.get_array("r_items").ok().and_then(|a| a.iter().filter_map(Bson::as_document).find(|it| gstr(it, "pro_id") == pid && gi64(it, "touch") == touch)).map(|it| (gi64(it, "wt"), gi64(it, "pcs"))).unwrap_or((0, 0))
+    };
+    let temps: Vec<&&Document> = racks.iter().filter(|r| gbool(r, "tmp")).collect();
+    let mut out: Vec<Value> = Vec::new();
+    let mut pids: FxHashSet<String> = FxHashSet::default();
+    for r in racks.iter().filter(|r| !gbool(r, "tmp") && !gbool(r, "box")) {
+        for f in r.get_array("fill").ok().into_iter().flatten().filter_map(Bson::as_document) {
+            let (pid, touch) = (gstr(f, "pro_id"), gi64(f, "touch"));
+            let (now_w, now_p) = held(r, &pid, touch);
+            let (short_w, short_p) = ((gi64(f, "wt") - now_w).max(0), (gi64(f, "pcs") - now_p).max(0));
+            if short_w == 0 && short_p == 0 {
+                continue;
+            }
+            // The temporary rack of the same metal with the most of this product at this touch.
+            let Some((t, (tw, tp))) = temps
+                .iter()
+                .filter(|t| gstr(t, "c") == gstr(r, "c"))
+                .map(|t| (t, held(t, &pid, touch)))
+                .filter(|(_, (w, p))| *w > 0 || *p > 0)
+                .max_by_key(|(_, (w, p))| (*w, *p))
+            else { continue };
+            pids.insert(pid.clone());
+            out.push(json!({
+                "rackId": gstr(r, "_id"), "rackName": gstr(r, "name"), "rackCode": gstr(r, "code"),
+                "productId": pid, "touchBps": touch,
+                "markWeightMg": gi64(f, "wt"), "markPieces": gi64(f, "pcs"), "nowWeightMg": now_w, "nowPieces": now_p,
+                "shortWeightMg": short_w, "shortPieces": short_p,
+                "fromRackId": gstr(t, "_id"), "fromRackName": gstr(t, "name"), "fromWeightMg": tw, "fromPieces": tp,
+                "moveWeightMg": short_w.min(tw), "movePieces": short_p.min(tp),
+                "metal": metal_from_bson(&gstr(r, "c")),
+            }));
+        }
+    }
+    let prods = records_by_id_map(&state, tid, "products", &pids.into_iter().collect::<Vec<_>>()).await;
+    for v in &mut out {
+        if let Some(p) = v["productId"].as_str().and_then(|id| prods.get(id)) {
+            v["productName"] = json!(gstr(p, "name"));
+            v["productCode"] = json!(gstr(p, "code"));
+        }
+    }
+    out.sort_by_key(|v| std::cmp::Reverse(v["shortWeightMg"].as_i64().unwrap_or(0)));
+    ok_val(StatusCode::OK, "Rack refills", out)
+}
+
+/// POST /api/records/racks/{id}/refill {fromRackId, productId, touchBps, weightMg, pieces} refills a normal rack from a
+/// temporary one (a shift of the same product and touch; product stock stays). {productId, touchBps, dismiss: true}
+/// instead accepts the rack as it is: its refill mark falls to what it holds, so the suggestion goes.
+pub async fn refill_rack(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
+    let actor = match auth_kind(&state, &Method::POST, &headers, "racks", true).await { Ok(a) => a, Err(r) => return r };
+    let tid = actor.tenant_id.clone();
+    let pid = body.get("productId").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let touch = body.get("touchBps").and_then(Value::as_i64).unwrap_or(0);
+    if pid.is_empty() {
+        return fail_resp(400, "Choose the product line to refill");
+    }
+    let path = format!("/api/records/racks/{id}/refill");
+    if body.get("dismiss").and_then(Value::as_bool) == Some(true) {
+        let res = state.db.update_doc_with(&state.db.main_ks, "racks", &id, |old| {
+            if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) { return Ok(None); }
+            let mut d = old.clone();
+            let now = d.get_array("r_items").ok().and_then(|a| a.iter().filter_map(Bson::as_document).find(|it| gstr(it, "pro_id") == pid && gi64(it, "touch") == touch)).map(|it| (gi64(it, "wt"), gi64(it, "pcs"))).unwrap_or((0, 0));
+            mark_fill(&mut d, &pid, touch, now, now, Fill::Lower);
+            d.insert("u_at", bson_now_ms());
+            Ok(Some((d, ())))
+        }).await;
+        let Some((_, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("refill_dismiss") }) else {
+            return fail_resp(404, "Record not found");
+        };
+        state.redis.publish_changed(&tid, "records", &tab_header(&headers), true);
+        spawn_audit(&state.db, &actor, "updated racks", "racks", &id, &format!("Refill suggestion dismissed on rack {}", gstr(&after, "name")), "POST", &path, None::<&Value>, None::<&Value>);
+        let names = load_name_maps(&state, &tid, std::slice::from_ref(&after)).await;
+        return ok_val(StatusCode::OK, &format!("Rack {} is taken as full", gstr(&after, "name")), record_to_json("racks", &after, &names));
+    }
+    let from_id = body.get("fromRackId").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let wt = body.get("weightMg").and_then(Value::as_i64).unwrap_or(0);
+    let pcs = body.get("pieces").and_then(Value::as_i64).unwrap_or(0);
+    if from_id.is_empty() || from_id == id || !(0..=MAX_WEIGHT).contains(&wt) || !(0..=1_000_000).contains(&pcs) || wt + pcs == 0 {
+        return fail_resp(400, "Choose the temporary rack and a weight above zero");
+    }
+    match get_live_doc(&state, &tid, "racks", &from_id).await {
+        Ok(Some(t)) if gbool(&t, "tmp") => {}
+        Ok(_) => return fail_resp(422, "Refill from a temporary rack"),
+        Err(e) => return e.into_response("refill_from"),
+    }
+    let (_, after_to) = match shift_between(&state, &actor, &from_id, &id, &pid, touch, wt, pcs, &path, "Refilled").await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    state.redis.publish_changed(&tid, "records", &tab_header(&headers), true);
+    let names = load_name_maps(&state, &tid, std::slice::from_ref(&after_to)).await;
+    ok_val(StatusCode::OK, &format!("Refilled rack {} with {}", gstr(&after_to, "name"), qty_label(wt, pcs)), record_to_json("racks", &after_to, &names))
 }
 
 fn bson_rack_items(val: Option<&Bson>) -> Vec<(String, String, i64, i64, i64)> {
@@ -2453,9 +2674,15 @@ pub async fn convert_order_to_invoice(
     Path(id): Path<String>,
     body: Option<Json<Value>>,
 ) -> Response {
+    // POST /api/records/orders/{id}/convert issues an invoice from an order. With no body it invoices every line as
+    // ordered. Convert to invoice (OrderConvert in the app) sends what was chosen on the way: {type, customerId, date,
+    // dueDate, notes, noTax, lines (as the invoice form sends them), orderLines (the order's line numbers taken)}.
+    // The invoiced lines leave the order; the lines not taken stay in it as they were, and the order stays open until
+    // its last line is invoiced, when it completes.
     let actor = match auth_kind(&state, &Method::POST, &headers, "orders", true).await { Ok(a) => a, Err(r) => return r };
     if let Err(r) = require_write(&actor, "invoices") { return r; }
     let tid = &actor.tenant_id;
+    let body = body.map(|Json(v)| v).unwrap_or(Value::Null);
     let Some(order) = (match get_live_doc(&state, tid, "orders", &id).await { Ok(v) => v, Err(e) => return e.into_response("convert_order") }) else {
         return fail_resp(404, "Record not found");
     };
@@ -2467,7 +2694,18 @@ pub async fn convert_order_to_invoice(
     if ord_lines.is_empty() {
         return fail_resp(422, "Add product lines before invoicing");
     }
-    let cus_id = gstr(&order, "cus_id");
+    // The order's lines this invoice takes: those named, else all of them.
+    let mut picked: Vec<usize> = match body.get("orderLines").and_then(Value::as_array) {
+        Some(a) => a.iter().filter_map(Value::as_u64).map(|x| x as usize).collect(),
+        None => (0..ord_lines.len()).collect(),
+    };
+    picked.sort_unstable();
+    picked.dedup();
+    if picked.is_empty() || picked.iter().any(|&i| i >= ord_lines.len()) {
+        return fail_resp(422, "Choose the order's lines to invoice");
+    }
+    let partial = picked.len() < ord_lines.len();
+    let cus_id = body.get("customerId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| gstr(&order, "cus_id"));
     let Some(party) = get_live_doc(&state, tid, "customers", &cus_id).await.ok().flatten() else {
         return fail_resp(422, &format!("The customer of {} is deleted; edit it to choose another first", gstr(&order, "code")));
     };
@@ -2476,33 +2714,51 @@ pub async fn convert_order_to_invoice(
         Err(e) => return AppErr::Internal(e).into_response("convert_order_co"),
     };
     let metal = metal_from_bson(&gstr(&order, "c"));
-    let bill_type = if gstr(&order, "type") == "purchase" { "purchase" } else { "sales" };
-    let no_tax = body.and_then(|Json(v)| v.get("noTax").and_then(Value::as_bool)).unwrap_or(gbool(&order, "no_tax"));
-    let raw_lines: Vec<Value> = ord_lines.iter().map(|ln| {
+    let bill_type = match body.get("type").and_then(Value::as_str) {
+        Some("purchase") => "purchase",
+        Some("sales") => "sales",
+        _ => if gstr(&order, "type") == "purchase" { "purchase" } else { "sales" },
+    };
+    let no_tax = body.get("noTax").and_then(Value::as_bool).unwrap_or(gbool(&order, "no_tax"));
+    let date = body.get("date").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(ist_today);
+    let due = body.get("dueDate").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if !valid_day(&date) || (!due.is_empty() && (!valid_day(&due) || due < date)) {
+        return fail_resp(422, "Dates must use YYYY-MM-DD, and the due date cannot be before the bill date");
+    }
+    let notes = body.get("notes").and_then(Value::as_str).map(String::from).unwrap_or_else(|| gstr(&order, "notes"));
+    // An order line as the invoice form would send it, for lines invoiced as ordered and for the lines left.
+    let raw_of = |ln: &Document| -> Value {
         let bags: Vec<Value> = ln.get_array("bags").ok().map(|bs| {
             bs.iter().filter_map(Bson::as_document).map(|b| json!({ "count": gi64(b, "cnt"), "bagWeightMg": gi64(b, "bag_wt") })).collect()
         }).unwrap_or_default();
         json!({
-            "productId": gstr(ln, "pro_id"),
-            "description": gstr(ln, "desc"),
-            "hsn": gstr(ln, "hsn"),
-            "touchBps": gi64(ln, "touch"),
-            "weightMg": gi64(ln, "wt"),
-            "bags": bags,
-            "wastageBps": gi64(ln, "wst"),
-            "rateType": gstr(ln, "rate_t"),
-            "pieces": gi64(ln, "pcs"),
-            "ratePaise": gi64(ln, "rate"),
-            "rateMilli": gi64(ln, "rate_m"),
-            "taxBps": gi64(ln, "tax"),
-            "rackId": gstr(ln, "rac_id"),
-            "stockTouchBps": gi64(ln, "s_touch"),
-            "tag": gstr(ln, "tag"),
+            "productId": gstr(ln, "pro_id"), "description": gstr(ln, "desc"), "hsn": gstr(ln, "hsn"),
+            "touchBps": gi64(ln, "touch"), "weightMg": gi64(ln, "wt"), "bags": bags, "wastageBps": gi64(ln, "wst"),
+            "rateType": gstr(ln, "rate_t"), "pieces": gi64(ln, "pcs"), "ratePaise": gi64(ln, "rate"), "rateMilli": gi64(ln, "rate_m"),
+            "taxBps": gi64(ln, "tax"), "rackId": gstr(ln, "rac_id"), "stockTouchBps": gi64(ln, "s_touch"), "tag": gstr(ln, "tag"),
+            "label": gstr(ln, "lbl"), "note": gstr(ln, "note"), "touchToBps": gi64(ln, "t_to"),
+            "lowFor": ln.get_array("low").ok().map(|a| a.iter().filter_map(Bson::as_str).map(String::from).collect::<Vec<_>>()).unwrap_or_default(),
         })
-    }).collect();
+    };
+    let raw_lines: Vec<Value> = match body.get("lines").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+        Some(a) => a.clone(),
+        None => picked.iter().map(|&i| raw_of(&ord_lines[i])).collect(),
+    };
     let (lines, total, igst) = match price_order_or_invoice_lines(&state, &co, tid, "invoices", &metal, &party, no_tax, 0, &raw_lines).await {
         Ok(v) => v,
         Err(e) => return e.into_response("convert_order_lines"),
+    };
+    // The lines the order keeps, priced again as the order's own (its party, its tax).
+    let left: Vec<Value> = (0..ord_lines.len()).filter(|i| !picked.contains(i)).map(|i| raw_of(&ord_lines[i])).collect();
+    let kept = if partial {
+        let o_party = if gstr(&order, "cus_id") == cus_id { Some(party.clone()) } else { get_live_doc(&state, tid, "customers", &gstr(&order, "cus_id")).await.ok().flatten() };
+        let Some(o_party) = o_party else { return fail_resp(422, "The order's customer is deleted; edit the order first") };
+        match price_order_or_invoice_lines(&state, &co, tid, "orders", &metal, &o_party, gbool(&order, "no_tax"), 0, &left).await {
+            Ok(v) => Some(v),
+            Err(e) => return e.into_response("convert_order_left"),
+        }
+    } else {
+        None
     };
     let sign = invoice_sign(bill_type);
     let imitation = co.is_imitation(&metal);
@@ -2510,6 +2766,17 @@ pub async fn convert_order_to_invoice(
     let inv_code = code_of("INV", &inv_id);
     let path = format!("/api/records/orders/{id}/convert");
     let mut total_fine = 0i64;
+    // What moved so far, to put back if a later line cannot (stock short): (product, touch, weight, pieces).
+    let mut moved: Vec<(String, i64, i64, i64)> = Vec::new();
+    let undo = |moved: Vec<(String, i64, i64, i64)>| {
+        let state = state.clone();
+        let tid = tid.to_string();
+        async move {
+            for (pid, touch, w, p) in moved {
+                let _ = move_stock(&state, &tid, &pid, touch, -w, -p).await;
+            }
+        }
+    };
     for ln in &lines {
         total_fine += gi64(ln, "fine");
         let pid = gstr(ln, "pro_id");
@@ -2517,27 +2784,35 @@ pub async fn convert_order_to_invoice(
         let net = if gi64(ln, "net") == 0 && !imitation { gi64(ln, "wt") } else { gi64(ln, "net") };
         let pcs = if imitation { gi64(ln, "pcs") } else { 0 };
         let touch = touch_of_line(ln);
-        let Some((_, after_prod)) = (match move_stock(&state, tid, &pid, touch, -sign * net, -sign * pcs).await {
-            Ok(v) => v,
-            Err(e) => return e.into_response("convert_order_stock"),
-        }) else {
-            return fail_resp(422, &format!("Insufficient stock for {}{}", gstr(ln, "desc"), touch_at(touch)));
+        let after_prod = match move_stock(&state, tid, &pid, touch, -sign * net, -sign * pcs).await {
+            Ok(Some((_, ap))) => ap,
+            Ok(None) => {
+                undo(moved).await;
+                return fail_resp(422, &format!("Insufficient stock for {}{}", gstr(ln, "desc"), touch_at(touch)));
+            }
+            Err(e) => {
+                undo(moved).await;
+                return e.into_response("convert_order_stock");
+            }
         };
+        moved.push((pid.clone(), touch, -sign * net, -sign * pcs));
         state.redis.index_record_search(tid, "products", &pid, &after_prod);
         let rid = gstr(ln, "rac_id");
         if !rid.is_empty() {
             if let Some(rack) = get_live_doc(&state, tid, "racks", &rid).await.ok().flatten() {
                 let (use_wt, use_pcs) = rack_holds(&rack, imitation);
-                let mut r_net = if use_wt { -sign * net } else { 0 };
+                let r_net = if use_wt { -sign * net } else { 0 };
                 let mut r_pcs = if use_pcs { -sign * gi64(ln, "pcs") } else { 0 };
-                let (_, hp) = held_on_rack(&rack, &pid, touch);
+                let (hw, hp) = held_on_rack(&rack, &pid, touch);
                 if !imitation && r_pcs < 0 { r_pcs = -(-r_pcs).min(hp); }
+                // A sale takes no more off the rack than it holds; the rest of the stock left the racks already.
+                let r_net = if r_net < 0 { -(-r_net).min(hw) } else { r_net };
                 if r_net != 0 || r_pcs != 0 {
-                    if let Err(e) = move_rack(&state, &actor, &rid, &pid, touch, r_net, r_pcs, &format!("{inv_code} · {}", gstr(&after_prod, "code")), &path).await {
-                        let _ = r_net;
+                    let mode = if r_net > 0 || r_pcs > 0 { Fill::Raise } else { Fill::Keep };
+                    if let Err(e) = move_rack(&state, &actor, &rid, &pid, touch, r_net, r_pcs, &format!("{inv_code} · {}", gstr(&after_prod, "code")), &path, mode).await {
+                        undo(moved).await;
                         return e.into_response("convert_order_rack");
                     }
-                    r_net = 0; let _ = r_net;
                 }
             }
         }
@@ -2548,23 +2823,37 @@ pub async fn convert_order_to_invoice(
     if sign > 0 { consume_product_labels(&state, tid, &lines).await; }
     let bal = match post_balance(&state, &actor, &cus_id, &format!("{inv_code} · {bill_type}"), &metal, sign * total, sign * total_fine, &path).await {
         Ok(b) => b,
-        Err(e) => return e.into_response("convert_order_bal"),
+        Err(e) => {
+            undo(moved).await;
+            return e.into_response("convert_order_bal");
+        }
     };
     let now = bson_now_ms();
     let mut inv_doc = doc! {
         "_id": &inv_id, "tid": tid, "code": &inv_code, "c": metal_to_bson(&metal),
-        "cus_id": &cus_id, "type": bill_type, "status": "issued", "date": ist_today(),
+        "cus_id": &cus_id, "type": bill_type, "status": "issued", "date": &date,
         "amt": total, "igst": igst, "no_tax": no_tax, "bal": bal,
         "lines": lines.into_iter().map(Bson::Document).collect::<Vec<_>>(),
         "c_at": now, "u_at": now,
     };
-    set_s(&mut inv_doc, "notes", &gstr(&order, "notes"));
+    set_s(&mut inv_doc, "notes", notes.trim());
+    set_s(&mut inv_doc, "due", &due);
     if let Err(e) = state.db.insert_doc(&state.db.main_ks, "invoices", &inv_id, &inv_doc).await {
         return AppErr::from(e).into_response("convert_order_inv");
     }
     let mut after_ord = order.clone();
-    after_ord.insert("status", "completed");
-    after_ord.insert("conv_id", &inv_id);
+    // The order remembers every invoice that took its lines, so its page can list them.
+    let mut invs: Vec<Bson> = order.get_array("invs").cloned().unwrap_or_default();
+    invs.push(Bson::String(inv_id.clone()));
+    after_ord.insert("invs", invs);
+    if let Some((left_lines, left_total, left_igst)) = kept {
+        after_ord.insert("lines", left_lines.into_iter().map(Bson::Document).collect::<Vec<_>>());
+        after_ord.insert("amt", left_total);
+        after_ord.insert("igst", left_igst);
+    } else {
+        after_ord.insert("status", "completed");
+        after_ord.insert("conv_id", &inv_id);
+    }
     after_ord.insert("u_at", now);
     let _ = state.db.update_doc_with(&state.db.main_ks, "orders", &id, |_| Ok(Some((after_ord.clone(), ())))).await;
     sync_order_reminder(&state, tid, &after_ord).await;
@@ -2574,11 +2863,12 @@ pub async fn convert_order_to_invoice(
     let names = load_name_maps(&state, tid, std::slice::from_ref(&inv_doc)).await;
     let inv_json = record_to_json("invoices", &inv_doc, &names);
     spawn_audit(&state.db, &actor, "created invoices", "invoices", &inv_id, &format!("{inv_code} · from {}", gstr(&order, "code")), "POST", &path, None::<&Value>, Some(&inv_json));
-    spawn_audit(&state.db, &actor, "converted order", "orders", &id, &inv_code, "POST", &path, Some(&order), Some(&after_ord));
-    let msg = if bill_type == "purchase" {
-        format!("Purchase invoice {inv_code} issued. Stock and the supplier balance are posted.")
+    spawn_audit(&state.db, &actor, if partial { "partially invoiced order" } else { "converted order" }, "orders", &id, &inv_code, "POST", &path, Some(&order), Some(&after_ord));
+    let who = if bill_type == "purchase" { "supplier" } else { "customer" };
+    let msg = if partial {
+        format!("Invoice {inv_code} issued for {} of {} lines; the other {} stay in order {}.", picked.len(), ord_lines.len(), ord_lines.len() - picked.len(), gstr(&order, "code"))
     } else {
-        format!("Invoice {inv_code} issued. Stock and the customer balance are posted.")
+        format!("Invoice {inv_code} issued. Stock and the {who} balance are posted, and order {} is completed.", gstr(&order, "code"))
     };
     ok_val(StatusCode::CREATED, &msg, inv_json)
 }

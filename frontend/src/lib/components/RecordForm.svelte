@@ -76,7 +76,7 @@
  const rangesFor=(touch:number|undefined)=>touch?ownRanges.filter(g=>inGroupRange(company.rangeGroups??[],g,Math.round(touch*100))):[];
  let rackRows=$state<{productId:string;touch?:number;weight?:number;pieces?:number}[]>(start.rackItems.length?start.rackItems.map(x=>({productId:x.productId,touch:x.touchBps/100,weight:toUnit(x.weightMg,wUnit),pieces:x.pieces||undefined})):[{productId:''}]);
  // A rack counts weight, pieces or both; a box is sold whole by scanning it on a bill and goes once sold.
- let rackQty=$state<RackQty>(rackQtyOf(start,imit));let isBox=$state(!!start.box);let boxWeight=$state<number|undefined>(start.boxWeightMg?toUnit(start.boxWeightMg,wUnit):undefined);
+ let rackQty=$state<RackQty>(rackQtyOf(start,imit));let isBox=$state(!!start.box);let isTemp=$state(!!start.temp);let boxWeight=$state<number|undefined>(start.boxWeightMg?toUnit(start.boxWeightMg,wUnit):undefined);
  let counts=$derived({weight:rackQty!=='piece',pieces:rackQty!=='weight'});
  let rackMany=$state(false);let rackPrefix=$state('A-');let rackFrom=$state<number|undefined>(1);let rackTo=$state<number|undefined>(10);let keepStock=$state(false);
  // Metal stock: add, remove, or a stock check, which sets what was weighed against the computer's stock on its date and moves nothing.
@@ -893,7 +893,7 @@
    r.weightRanges=wr;
 }
   if(kind==='racks'){
-   r.rackQty=rackQty;r.box=isBox;r.boxWeightMg=fromUnit(boxWeight,wUnit);
+   r.rackQty=rackQty;r.box=isBox;r.boxWeightMg=fromUnit(boxWeight,wUnit);r.temp=isTemp&&!isBox;
    if(rackMany&&!editing){if(!rackNames.length){formError='Enter numbers from low to high, up to 100 racks at a time.';return}try{await submit(rackNames.map(name=>({...r,name:titleWords(name),qrCode:''})))}catch(err){formError=(err as Error).message}return}
    r.rackItems=rackRows.filter(x=>x.productId||x.weight||x.pieces).map(x=>({productId:x.productId,productName:products.find(p=>p.id===x.productId)?.name||'',touchBps:imit?0:Math.round((x.touch||0)*100),weightMg:counts.weight?fromUnit(x.weight,wUnit):0,...(counts.pieces?{pieces:Math.round(x.pieces||0)}:{})}));
    const need=counts.weight&&counts.pieces?'a weight or pieces':counts.weight?'a weight':'a number of pieces';
@@ -1223,7 +1223,8 @@
      <ToggleGroup.Root type="single" variant="outline" size="sm" value={rackQty} onValueChange={v=>{if(v)rackQty=v as typeof rackQty}} aria-label="This rack counts">{#each Object.entries(rackQtyLabels) as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
      <span class="label">{imit?'Weight and pieces are both stock.':counts.pieces?`Pieces are counted on the rack only: ${recordMetal.toLowerCase()} stock is weight at a touch${counts.weight?'':', so a rack of pieces alone moves no stock'}.`:'Weight at a touch, as product stock is.'}{editing?' A rack that holds weight or pieces cannot stop counting them: take them off first.':''}</span>
     </div>
-    <label class="flex items-start gap-2"><Checkbox class="mt-0.5" bind:checked={isBox}/><span>This is a box<span class="label block">Scan or pick the box on a sales bill and every line in it comes onto the bill with its rate. Once a bill sells everything in it, the box is removed; editing or deleting that bill brings it back.</span></span></label>
+    <label class="flex items-start gap-2"><Checkbox class="mt-0.5" bind:checked={isBox} onCheckedChange={v=>{if(v)isTemp=false}}/><span>This is a box<span class="label block">Scan or pick the box on a sales bill and every line in it comes onto the bill with its rate. Once a bill sells everything in it, the box is removed; editing or deleting that bill brings it back.</span></span></label>
+    <label class="flex items-start gap-2"><Checkbox class="mt-0.5" bind:checked={isTemp} disabled={isBox}/><span>Temporary rack<span class="label block">Holds extra stock that refills your other racks. When a rack sells down a product this rack also holds at the same touch, Racks suggests moving it here to there; product stock stays the same.</span></span></label>
     <fieldset class="grid gap-2"><legend class="label mb-1.5">Products kept on this rack: search by name, code or scan a barcode</legend>
      <!-- An imitation metal has no range groups, so its rack lines list one by one: product, weight and pieces. -->
      <Tabs.Root bind:value={rackView} class="grid gap-3">

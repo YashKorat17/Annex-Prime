@@ -20,16 +20,17 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // AnnexOne AI: the server works it all out from the bills of the metal the app works in (ai.go); this page shows it.
  // It loads when the page opens, and the reorder plan when its tab is opened or an option changes — nothing loads on hover.
- let {store}:{store:WorkspaceStore}=$props();
+ // The AI page (AiBoard) shows this under its Demand & reorder tab with only those models (only), their tab in ?sub=.
+ let {store,only}:{store:WorkspaceStore;only?:string[]}=$props();
  const tabs=[['overview','Overview',Sparkles],['statistics','Statistics & Profit',Coins],['forecast','Sales & Profit Forecast',CalendarClock],['demand','Demand',TrendingUp],['patterns','Patterns',Repeat],['reorder','Reordering',ShoppingCart],['customers','Customers',Users],['models','Models',FlaskConical]] as const;
  type Tab=(typeof tabs)[number][0];
  // Every model for root and the people root lets in (root console); for everyone else the page is Statistics: Statistics &
  // Profit, Demand and Customers, and the server sends no more than those (ai.go statisticsOnly).
  let full=$derived(fullAi(store.user));
- let shownTabs=$derived(full?tabs:tabs.filter(t=>t[0]==='statistics'||t[0]==='demand'||t[0]==='customers'));
- let home=$derived<Tab>(full?'overview':'statistics');
- let tab=$derived<Tab>((shownTabs.find(t=>t[0]===route.query.get('tab'))?.[0])??home);
- const open=(t:Tab)=>go(`/ai${t===home?'':`?tab=${t}`}`,true);
+ let shownTabs=$derived((full?tabs:tabs.filter(t=>t[0]==='statistics'||t[0]==='demand'||t[0]==='customers')).filter(t=>!only||only.includes(t[0])));
+ let home=$derived<Tab>(only?(shownTabs[0]?.[0]??'demand'):full?'overview':'statistics');
+ let tab=$derived<Tab>((shownTabs.find(t=>t[0]===route.query.get(only?'sub':'tab'))?.[0])??home);
+ const open=(t:Tab)=>go(only?`/ai?tab=models${t===home?'':`&sub=${t}`}`:`/ai${t===home?'':`?tab=${t}`}`,true);
  const few=8;
  let all=$state<Record<string,boolean>>({});
  const cap=<T,>(key:string,list:T[])=>all[key]?list:list.slice(0,few);

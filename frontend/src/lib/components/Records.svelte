@@ -31,6 +31,7 @@
  import PaySlips from './PaySlips.svelte';
  import OrderConvert from './OrderConvert.svelte';
  import Owed from './Owed.svelte';
+ import RackRefills from './RackRefills.svelte';
  import { limitBreach, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, isSelfEmployee, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, categoryColor, today, type BulkEdit, type ERPRecord, type Kind, type Company, type Metal } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { payState } from '$lib/algorithms';
@@ -46,13 +47,24 @@
  // Orders come in two: Received, customers' orders (those a shopping link brought carry a Link order tag), and Sent, the
  // company's purchase orders and the orders it placed on other businesses' shops. ?tab=sent opens Sent.
  let orderSide=$state(route.query.get('tab')==='sent'?'sent':'received');
- let all=$derived(records.filter(x=>x.kind===kind&&(kind!=='orders'||(orderSide==='sent')===(x.type==='purchase'))));
+ // Orders also split by progress: Unfinished (open, in progress, ready, or part invoiced) and Completed (done or fully
+ // invoiced); All shows cancelled ones too. ?progress=completed opens Completed.
+ const orderDone=(x:ERPRecord)=>x.status==='completed'||!!x.convertedId;
+ const progressOf=(x:ERPRecord)=>orderDone(x)?'completed':x.status==='cancelled'?'cancelled':'unfinished';
+ let orderProgress=$state(['completed','all'].includes(route.query.get('progress')??'')?route.query.get('progress')!:'unfinished');
+ let sideAll=$derived(records.filter(x=>x.kind===kind&&(kind!=='orders'||(orderSide==='sent')===(x.type==='purchase'))));
+ let progressCounts=$derived(kind==='orders'?sideAll.reduce((n,x)=>{n[progressOf(x)]=(n[progressOf(x)]??0)+1;return n},{} as Record<string,number>):{});
+ let all=$derived(kind==='orders'&&orderProgress!=='all'?sideAll.filter(x=>progressOf(x)===orderProgress):sideAll);
  let sideCounts=$derived(kind==='orders'?records.filter(x=>x.kind==='orders').reduce((n,x)=>{n[x.type==='purchase'?1:0]++;return n},[0,0]):[0,0]);
  // Search goes through the API: exact QR or code, then the vector index, so typos and scanned codes still match.
  // Clearing `found` on each keystroke shows local matches immediately while waiting, and `asked` drops stale replies.
  let asked=0;
  $effect(()=>{const q=query.trim();found=null;searchError='';if(!q)return;const n=++asked;const t=setTimeout(()=>search(q).then(r=>{if(n!==asked)return;const ids=new Set(r.map(x=>x.id));found=all.filter(x=>ids.has(x.id)).sort((a,b)=>r.findIndex(x=>x.id===a.id)-r.findIndex(x=>x.id===b.id));searchError=''}).catch(e=>{if(n!==asked)return;found=null;searchError=(e as Error).message}),250);return()=>{asked++;clearTimeout(t)}});
  const balance=(c:ERPRecord)=>amountOf(c,metal);
+ // In gold and silver the main value is fine, not money: customers filter and sort by their fine balance (money in a
+ // General metal, which has no fine). Receivable: they owe you; payable: you owe them.
+ const mainBal=(c:ERPRecord)=>imit?balance(c):fineOf(c,metal);
+ let custSort=$state<'fine'|'name'>('fine');
  const overLimit=(c:ERPRecord)=>!!limitBreach(c,metal,balance(c),fineOf(c,metal));
  let settings=$derived(settingsOf(company));
  // An imitation metal (Brass) has no touch or fine: stock and racks show weight and pieces.
@@ -100,12 +112,17 @@
  let periodLabel=$derived(period==='all'?'all time':dateRange.from===dateRange.to&&dateRange.from?dateLabel(dateRange.from):`${dateRange.from?dateLabel(dateRange.from):'the start'} – ${dateRange.to?dateLabel(dateRange.to):'today'}`);
  // Until the API answers, the list narrows by plain text so typing feels instant.
  // Low racks come first, lightest on top; a search keeps its closest match first.
- const lowFirst=(list:ERPRecord[])=>kind==='racks'&&!query.trim()?[...list].sort((a,b)=>Number(lowRack(b))-Number(lowRack(a))||(lowRack(a)?a.weightMg-b.weightMg:0)):list;
- let filtered=$derived(lowFirst((found??all.filter(x=>text(x).includes(query.trim().toLowerCase()))).filter(x=>(filter==='all'||statusOf(x)===filter||(kind==='invoices'&&(filter==='tax'?!x.noTax:filter==='notax'&&x.noTax))||(kind==='expenses'&&(filter==='income'?x.direction==='income':filter==='expense'&&x.direction!=='income')))&&(kind!=='products'||listView!=='single'||catTab==='all'||(catTab==='__none__'? !x.category.trim():x.category.trim().toLowerCase()===catTab.toLowerCase()))&&(!hasPeriod||inDateRange(x.date)))));
+ const lowFirst=(list:ERPRecord[])=>kind==='racks'&&!query.trim()?[...list].sort((a,b)=>Number(lowRack(b))-Number(lowRack(a))||(lowRack(a)?a.weightMg-b.weightMg:0))
+  // Customers, top to bottom by fine: the biggest balance first (receivable before payable at the same size), or by name.
+  :kind==='customers'&&!query.trim()?[...list].sort((a,b)=>custSort==='name'?a.name.localeCompare(b.name):filter==='payable'?mainBal(a)-mainBal(b):filter==='receivable'?mainBal(b)-mainBal(a):Math.abs(mainBal(b))-Math.abs(mainBal(a))||mainBal(b)-mainBal(a)):list;
+ let filtered=$derived(lowFirst((found??all.filter(x=>text(x).includes(query.trim().toLowerCase()))).filter(x=>(filter==='all'||statusOf(x)===filter||(kind==='invoices'&&(filter==='tax'?!x.noTax:filter==='notax'&&x.noTax))||(kind==='expenses'&&(filter==='income'?x.direction==='income':filter==='expense'&&x.direction!=='income'))||(kind==='customers'&&(filter==='receivable'?mainBal(x)>0:filter==='payable'&&mainBal(x)<0)))&&(kind!=='products'||listView!=='single'||catTab==='all'||(catTab==='__none__'? !x.category.trim():x.category.trim().toLowerCase()===catTab.toLowerCase()))&&(!hasPeriod||inDateRange(x.date)))));
  // Expenses & Incomes: money in and out of what is listed, and what is left.
  let flowTotals=$derived(kind==='expenses'?filtered.reduce((t,x)=>{if(x.direction==='income')t.in+=x.amountPaise;else t.out+=x.amountPaise;return t},{in:0,out:0}):{in:0,out:0});
  const flowSign=(r:ERPRecord)=>r.direction==='income'?'+':'−';
- let filters=$derived([...new Set(all.map(statusOf)),...(kind==='invoices'?['tax','notax']:[]),...(kind==='expenses'?['expense','income']:[])].filter(Boolean));
+ let filters=$derived([...(kind==='customers'?['receivable','payable']:[]),...new Set(all.map(statusOf)),...(kind==='invoices'?['tax','notax']:[]),...(kind==='expenses'?['expense','income']:[])].filter(Boolean));
+ let custCounts=$derived(kind==='customers'?all.reduce((n,x)=>{const v=mainBal(x);if(v>0)n.receivable++;else if(v<0)n.payable++;return n},{receivable:0,payable:0}):{receivable:0,payable:0});
+ // What a filter's option says: customers' receivable and payable carry their counts.
+ const filterLabel=(f:string)=>f==='receivable'||f==='payable'?`${f==='receivable'?'Receivable':'Payable'}${imit?'':' fine'} (${custCounts[f]})`:statusLabels[f]||({tax:'With tax',notax:'Without tax',expense:'Expenses',income:'Incomes'} as Record<string,string>)[f]||f;
  // A delete or a narrower search can leave the page past the end; show the last page there is.
  let shown=$derived(Math.min(page,Math.max(1,Math.ceil(filtered.length/size))));
  let rows=$derived(filtered.slice((shown-1)*size,shown*size));
@@ -172,10 +189,11 @@
    {#if ticks}<Checkbox class="relative z-10 mt-0.5 shrink-0" aria-label={`Select ${r.name||r.code}`} checked={chosen.includes(r.id)} onCheckedChange={v=>tick([r.id],v)}/>{/if}
    {#if kind==='products'&&r.images[0]}<button type="button" class="relative z-10 shrink-0 cursor-zoom-in rounded-md" aria-label={`See the photos of ${r.name}`} onclick={()=>viewImages(r.images,0,r.name)}><img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-12 rounded-md border object-cover"/></button>{/if}
    <div class="min-w-0 flex-1">
-    <a class="block truncate font-semibold after:absolute after:inset-0 after:rounded-lg" href={view(r)}>{titleOf(r)}{#if kind==='racks'&&r.box}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Box</span>{/if}{#if isAffiliate(r)}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Affiliate</span>{/if}</a>
+    <a class="block truncate font-semibold after:absolute after:inset-0 after:rounded-lg" href={view(r)}>{titleOf(r)}{#if kind==='racks'&&r.box}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Box</span>{/if}{#if kind==='racks'&&r.temp}<span class="ml-1.5 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-300">Temporary</span>{/if}{#if kind==='orders'&&r.invoiceIds?.length&&!r.convertedId}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Part invoiced</span>{/if}{#if isAffiliate(r)}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Affiliate</span>{/if}</a>
     {#if sub(r)}<div class="label truncate">{sub(r)}</div>{/if}
    </div>
-   {#if kind==='customers'||kind==='employees'}<div class="flex shrink-0 gap-3 text-right"><Owed value={balance(r)} format={money}/>{#if !imit&&(kind==='customers'||empWeight)}<Owed value={fineOf(r,metal)} format={grams}/>{/if}</div>
+   {#if kind==='customers'}<div class="flex shrink-0 gap-3 text-right">{#if !imit}<Owed value={fineOf(r,metal)} format={grams} suffix=" fine" amount="text-base"/>{/if}<Owed value={balance(r)} format={money}/></div>
+   {:else if kind==='employees'}<div class="flex shrink-0 gap-3 text-right"><Owed value={balance(r)} format={money}/>{#if !imit&&empWeight}<Owed value={fineOf(r,metal)} format={grams}/>{/if}</div>
    {:else}<div class="shrink-0 text-right"><div class="font-semibold tabular-nums">{figure(r)}</div>{#if figureNote(r)}<div class="label tabular-nums">{figureNote(r)}</div>{/if}</div>{/if}
   </div>
   <div class="flex items-center justify-between gap-2">
@@ -199,14 +217,19 @@
 {#if kind==='orders'}<Tabs.Root value={orderSide} onValueChange={v=>{orderSide=v;page=1;filter='all'}}><Tabs.List variant="line" class="no-print no-scrollbar mb-3 h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Orders">
  {#each [['received',`Received orders (${sideCounts[0]})`],['sent',`Sent orders (${sideCounts[1]})`]] as [value,tab] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{tab}</Tabs.Trigger>{/each}
 </Tabs.List></Tabs.Root>
-<p class="label no-print mb-3">{orderSide==='sent'?'Purchase orders you sent to suppliers, and orders you placed on other businesses’ shops.':'Orders your customers placed with you. Those from your shopping links carry the Link order tag, with the buyer’s address and payment.'}</p>{/if}
+<p class="label no-print mb-3">{orderSide==='sent'?'Purchase orders you sent to suppliers, and orders you placed on other businesses’ shops.':'Orders your customers placed with you. Those from your shopping links carry the Link order tag, with the buyer’s address and payment.'}</p>
+<ToggleGroup.Root type="single" variant="outline" size="sm" class="no-print mb-3" value={orderProgress} onValueChange={v=>{if(v){orderProgress=v;page=1;filter='all'}}} aria-label="Order progress">
+ {#each [['unfinished','Unfinished'],['completed','Completed'],['all','All']] as [value,text] (value)}<ToggleGroup.Item {value} class="px-3">{text}{value!=='all'?` (${progressCounts[value]??0})`:''}</ToggleGroup.Item>{/each}
+</ToggleGroup.Root>{/if}
+{#if kind==='racks'&&!query.trim()}<RackRefills {store} {metal} {writable}/>{/if}
 {#if listView==='settled'}<Settlements {store} type={kind==='employees'?'employees':'customers'} writable={settleable}/>
 {:else}
 <div class="no-print flex flex-wrap items-center gap-2">
  <div class="relative min-w-56 flex-1 max-sm:basis-full"><Search class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" type="search" enterkeyhint="search" aria-label={`Search ${label}`} placeholder={kind==='products'||kind==='racks'?'Search name, code or scan a QR code…':`Search ${label}…`} bind:value={query} oninput={()=>page=1}/></div>
  <!-- Phones: the filter and the buttons make one row that scrolls sideways; wider screens wrap them beside the search. -->
  <div class="no-scrollbar -mx-3 flex w-[calc(100%+1.5rem)] items-center gap-2 overflow-x-auto px-3 sm:contents">
- {#if kind!=='commodities'}<NativeSelect class="w-auto shrink-0" aria-label="Filter" bind:value={filter} onchange={()=>page=1}><option value="all">All {label}</option>{#each filters as f}<option value={f}>{statusLabels[f]||({tax:'With tax',notax:'Without tax',expense:'Expenses',income:'Incomes'} as Record<string,string>)[f]||f}</option>{/each}</NativeSelect>{/if}
+ {#if kind!=='commodities'}<NativeSelect class="w-auto shrink-0" aria-label="Filter" bind:value={filter} onchange={()=>page=1}><option value="all">All {label}</option>{#each filters as f}<option value={f}>{filterLabel(f)}</option>{/each}</NativeSelect>{/if}
+  {#if kind==='customers'}<NativeSelect class="w-auto shrink-0" aria-label="Order customers" bind:value={custSort} onchange={()=>page=1}><option value="fine">{imit?'Balance':'Fine'}: biggest first</option><option value="name">Name A–Z</option></NativeSelect>{/if}
  {#if kind==='racks'&&writable}<Button variant="outline" onclick={()=>openGroup('',chosenRows.map(x=>x.id))}><Layers data-icon="inline-start"/>Rack group{chosenRows.length?` (${chosenRows.length})`:''}</Button>{/if}
  {#if kind==='invoices'&&!imit}<Button variant="outline" href="/retail"><Store data-icon="inline-start"/>Retail invoices</Button>{/if}
  {#if kind==='works'||kind==='employees'}<Button variant="outline" onclick={()=>templatesOpen=true}><Hammer data-icon="inline-start"/>Work templates</Button>{/if}
@@ -253,7 +276,7 @@
  {#if rows.length}
  <TableMenu {rows} menu={rowMenu}><Table.Root class="data-table w-full"><thead><tr>
   {#if ticks}<th class="no-print"><Checkbox aria-label={`Select all ${label} on this page`} checked={rows.length>0&&rows.every(x=>chosen.includes(x.id))} onCheckedChange={v=>tick(rows.map(x=>x.id),!!v)}/></th>{/if}
-  {#if kind==='customers'}<th>Customer</th><th>Phone</th><th>Address</th><th class="num">Balance</th>{#if !imit}<th class="num">Fine {metal.toLowerCase()}</th>{/if}<th title="Average days to pay a bill: green 30 or less, black up to 60, red more">Pays in</th>
+  {#if kind==='customers'}<th>Customer</th><th>Phone</th><th>Address</th>{#if !imit}<th class="num">Fine {metal.toLowerCase()}</th>{/if}<th class="num">Balance</th><th title="Average days to pay a bill: green 30 or less, black up to 60, red more">Pays in</th>
   {:else if kind==='employees'}<th>Employee</th><th>Phone</th><th>Address</th><th class="num">Balance</th>{#if empWeight}<th class="num">Weight ({metal.toLowerCase()})</th>{/if}
   {:else if kind==='products'}<th>Product</th><th>Category · HSN</th><th>{imit?'Stock':'Stock by touch'}</th><th>Racks</th><th class="num">Total</th><th class="num">Sale rate / g</th>
   {:else if kind==='racks'}<th>Rack</th><th>Group</th><th>QR code</th><th>Products</th><th class="num">Weight</th>
@@ -262,8 +285,8 @@
  </tr></thead><tbody>
  {#each rows as r,i (r.id)}<tr data-menu={i}>
   {#if ticks}<td class="no-print"><Checkbox aria-label={`Select ${r.name}`} checked={chosen.includes(r.id)} onCheckedChange={v=>tick([r.id],!!v)}/></td>{/if}
-  <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<button type="button" class="shrink-0 cursor-zoom-in rounded" aria-label={`See the photos of ${r.name}`} title="See the photos" onclick={()=>viewImages(r.images,0,r.name)}><img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-9 rounded border object-cover"/></button>{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{titleOf(r)}</a>{#if kind==='racks'&&r.box}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Box</span>{/if}{#if isAffiliate(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Affiliate</span>{/if}{#if isSelfEmployee(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Company</span>{/if}<div class="label">{sub(r)}</div></div></div></td>
-  {#if kind==='customers'}<td>{#if r.phones.length}{r.phones.join(', ')}{:else}<span class="text-destructive">No phone</span>{/if}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num"><Owed value={balance(r)} format={money}/></td>{#if !imit}<td class="num"><Owed value={fineOf(r,metal)} format={grams}/></td>{/if}<td><CreditScore score={creditScore(r.id,store.records,undefined,metal)} compact/></td>
+  <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<button type="button" class="shrink-0 cursor-zoom-in rounded" aria-label={`See the photos of ${r.name}`} title="See the photos" onclick={()=>viewImages(r.images,0,r.name)}><img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-9 rounded border object-cover"/></button>{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{titleOf(r)}</a>{#if kind==='racks'&&r.box}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Box</span>{/if}{#if kind==='racks'&&r.temp}<span class="ml-1.5 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-300">Temporary</span>{/if}{#if kind==='orders'&&r.invoiceIds?.length&&!r.convertedId}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Part invoiced</span>{/if}{#if isAffiliate(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Affiliate</span>{/if}{#if isSelfEmployee(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Company</span>{/if}<div class="label">{sub(r)}</div></div></div></td>
+  {#if kind==='customers'}<td>{#if r.phones.length}{r.phones.join(', ')}{:else}<span class="text-destructive">No phone</span>{/if}</td><td class="max-w-64 truncate">{r.address||'—'}</td>{#if !imit}<td class="num"><Owed value={fineOf(r,metal)} format={grams} amount="text-base"/></td>{/if}<td class="num"><Owed value={balance(r)} format={money}/></td><td><CreditScore score={creditScore(r.id,store.records,undefined,metal)} compact/></td>
   {:else if kind==='employees'}<td>{r.phones.join(', ')||'—'}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num"><Owed value={balance(r)} format={money}/></td>{#if empWeight}<td class="num"><Owed value={fineOf(r,metal)} format={grams}/></td>{/if}
   {:else if kind==='products'}<td><div class="flex items-center gap-1.5">{#if r.category&&categoryColor(company,r.category)}<span class="size-2.5 shrink-0 rounded-full" style:background={categoryColor(company,r.category)}></span>{/if}<span>{r.category||'—'}</span></div><div class="label">{r.hsn?`HSN ${r.hsn}`:''}</div></td><td class="min-w-48">{#each r.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{imit?qtyLabel(s.weightMg,s.pieces):`${percent(s.touchBps)} · ${grams(s.weightMg)}`}</span>{:else}<span class="label">No stock</span>{/each}</td><td class="min-w-32">{#each racksOf(r) as x (x.rack.id)}<a class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name} · {qtyLabel(x.weightMg,x.pieces)}</a>{:else}<span class="label">None</span>{/each}</td>
    <td class="num">{qtyLabel(stockTotal(r),piecesOf(r.stocks))}</td><td class="num">{money(r.saleRatePaise)}</td>

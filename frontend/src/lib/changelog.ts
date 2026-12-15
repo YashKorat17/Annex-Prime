@@ -5,6 +5,19 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.66', date: '2026-12-15',
+  changes: [
+   'Customers: new Receivable and Payable filters, sorting by fine (biggest first) or by name, and fine shown before the amount, since fine is the main figure in gold and silver.',
+   'A customer\'s page lists their incomplete orders, with due dates and the orders already part invoiced.',
+   'Orders: Unfinished, Completed and All tabs. Converting an order to an invoice now takes only the lines you choose; the rest stay on the order, and the order lists every invoice made from it.',
+   'Racks: a new Temporary rack option. When a sale or shift empties part of a normal rack, the Racks page suggests refilling it from a temporary rack holding the same product and touch, and the refill moves the stock so both racks and the product stock stay in step.',
+   'A rack\'s History tab is now its Activity log, and a rack page shows what it is short of since its last fill.',
+   'AI insights rebuilt from scratch on one live book: totals of sales, retail and purchases, invoice profit in fine (invoice touch + wastage less stock touch + purchase wastage) and retail profit in rupees, profit by range group, product, day and customer (with each customer\'s range groups), for this financial year or any dates.',
+   'Predictions merged into AI insights: one sales and profit forecast for every tab, with charts of actual against predicted, daily and weekly errors, accuracy and lean.',
+   'Market rates: MCX gold and silver, gold and silver futures, Comex gold and silver, USD/INR spot and platinum are read every 5 minutes and kept on the server, charted on the Market rates tab, and their effect on sales feeds the forecast.',
+  ],
+ },
+ {
   version: '1.65', date: '2026-12-14',
   changes: [
    'Moved Scanner, Orders, Racks & Barcode Labels, Customer Care & Problem Reports, Metal Stocks, Expenses, Settings (account, firms, devices, M-Pins, team, audit, categories), and Desktop & Printing APIs to the Rust Axum service with zero warnings and optimized ScyllaDB queries.',

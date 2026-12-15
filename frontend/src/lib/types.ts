@@ -77,6 +77,11 @@ export interface ERPRecord {
  profitSaleRatePaise?: number; profitPurchaseRatePaise?: number; profitSaleWastageBps?: number; profitPurchaseWastageBps?: number;
  // Racks: what the rack counts (blank: the metal's way, see rackQtyOf); a box is sold whole by scanning it on a bill and removed once a sale empties it (soldIn: that bill).
  rackQty?: ''|RackQty; box?: boolean; boxWeightMg?: number; soldIn?: string;
+ // Racks: a temporary rack holds overflow stock that refills the others; fills are a normal rack's refill marks (the most it
+ // held of each product line since it was last full), so mark − now is what a temporary rack can refill (Rust records_ext.rs).
+ temp?: boolean; fills?: { productId: string; touchBps: number; weightMg: number; pieces: number }[];
+ // Orders: the invoices that took their lines (Convert to invoice, a part at a time or all at once).
+ invoiceIds?: string[];
  // A metal stock check (direction 'check') holds what was weighed in weightMg and the computer's stock that day in bookMg.
  // Products: how they show on shopping links (sell.go): a description and variants.
  sell?: ProductSell;

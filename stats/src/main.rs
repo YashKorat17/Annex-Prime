@@ -1,5 +1,6 @@
 mod algorithms;
 mod auth;
+mod board;
 mod book;
 mod cache;
 mod care;
@@ -14,6 +15,7 @@ mod intel;
 mod labels;
 mod mcx;
 mod melting;
+mod metalrates;
 mod models;
 mod ops;
 mod patterns;
@@ -122,6 +124,8 @@ async fn main() -> anyhow::Result<()> {
     // Background cleaners and reminder schedulers (moved from Go).
     storage::spawn_upload_cleaner(state.clone());
     reminders::spawn_reminder_loops(state.clone());
+    // Metal rates from Aadinath, Pritam and Moneycontrol every five minutes (metalrates.rs).
+    metalrates::spawn_rate_loop(state.clone());
 
     let upload_routes = Router::new()
         .route("/api/storage/files", post(storage::upload_storage_file))
@@ -148,6 +152,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/ai/forecast", get(get_ai_forecast))
         .route("/api/ai/models", get(get_ai_models))
         .route("/api/ai/works", get(get_ai_works))
+        // AI insights v1.66: one live board for every tab, and the five-minute metal rates.
+        .route("/api/ai/board", get(board::get_board))
+        .route("/api/ai/rates", get(metalrates::get_rates))
         // Melting Process
         .route("/api/melting", get(melting::list_melting).post(melting::create_melting))
         .route("/api/melting/suggestions", get(melting::melting_suggestions))
@@ -202,6 +209,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/records/racks/{id}/stock", post(records_ext::rack_stock))
         .route("/api/records/racks/{id}/shift", post(records_ext::shift_rack))
         .route("/api/records/racks/{id}/history", get(records_ext::rack_history))
+        .route("/api/records/racks/refill", get(records_ext::rack_refills))
+        .route("/api/records/racks/{id}/refill", post(records_ext::refill_rack))
         .route("/api/labels", get(labels::list_product_labels).post(labels::create_product_label))
         .route("/api/labels/summary", get(labels::get_product_label_summary))
         .route("/api/labels/bulk", post(labels::create_product_labels_bulk))

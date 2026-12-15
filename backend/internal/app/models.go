@@ -749,6 +749,11 @@ type Record struct {
 	// bill; reversing it brings the box back). See boxes.go.
 	RackQty     string `bson:"r_qty,omitempty" json:"rackQty,omitempty"`
 	Box         bool   `bson:"box,omitempty" json:"box,omitempty"`
+	// Racks (v1.66, kept by the stats service, stats/src/records_ext.rs): a temporary rack holds overflow stock that
+	// refills the others; Fills are a normal rack's refill marks, the most it held of each product line since it was
+	// last full, so a sale leaves the rack short by mark − now. Declared here so saving a rack keeps them.
+	Temp  bool       `bson:"tmp,omitempty" json:"temp,omitempty"`
+	Fills []RackItem `bson:"fill,omitempty" json:"fills,omitempty"`
 	BoxWeightMg int64  `bson:"box_wt,omitempty" json:"boxWeightMg,omitempty"`
 	SoldIn      string `bson:"sold,omitempty" json:"soldIn,omitempty"`
 	MinTouchBps int64  `bson:"min_t,omitempty" json:"minTouchBps,omitempty"`

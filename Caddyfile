@@ -53,7 +53,7 @@
 		path_regexp ^/api/records/(works|employees|orders|racks|expenses|commodities)(/[^/]+)?$
 	}
 	@rust_records_sub {
-		path_regexp ^/api/records/(employees/[^/]+/costs|racks/[^/]+/(stock|shift|history)|orders/[^/]+/convert)$
+		path_regexp ^/api/records/(employees/[^/]+/costs|racks/[^/]+/(stock|shift|history|refill)|orders/[^/]+/convert)$
 	}
 	handle @stats_ai {
 		import to_stats

@@ -59,6 +59,7 @@ dependencies = [
  "bytes",
  "chrono",
  "dashmap",
+ "flate2",
  "futures",
  "hex",
  "hmac",
