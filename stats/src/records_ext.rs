@@ -94,7 +94,7 @@ fn signed_qty(mg: i64, pcs: i64) -> String {
 }
 
 #[inline]
-fn touch_at(bps: i64) -> String {
+pub(crate) fn touch_at(bps: i64) -> String {
     if bps == 0 { String::new() } else { format!(" at {}", touch_label(bps)) }
 }
 
@@ -335,6 +335,8 @@ pub fn record_to_json(kind: &str, d: &Document, names: &NameMaps) -> Value {
     push_i(&mut m, "weightMg", "wt");
     push_i(&mut m, "bookMg", "book_wt");
     push_i(&mut m, "minStockMg", "min_wt");
+    // A product's own auto-remove weight (productclear.rs); 0 uses Settings' default.
+    push_i(&mut m, "clearMg", "clr_wt");
     push_i(&mut m, "amountPaise", "amt");
     push_i(&mut m, "paidPaise", "paid");
     push_i(&mut m, "taxBps", "tax");
@@ -774,7 +776,7 @@ async fn move_stock(
     Ok(res.map(|(b, a, _)| (b, a)))
 }
 
-async fn rack_lines_for(state: &AppState, tid: &str, product_id: &str, touch_bps: i64) -> (Vec<(String, i64, i64)>, i64, i64) {
+pub(crate) async fn rack_lines_for(state: &AppState, tid: &str, product_id: &str, touch_bps: i64) -> (Vec<(String, i64, i64)>, i64, i64) {
     let c_lo = encode_str_key(product_id);
     let c_hi = successor(&c_lo);
     let rows = state
@@ -804,7 +806,7 @@ async fn rack_lines_for(state: &AppState, tid: &str, product_id: &str, touch_bps
 /// How a rack move treats the rack's refill mark of that product line ("fill": the most a normal rack held of it).
 /// Sales and trims leave the mark, so mark − now is what the rack is short and a temporary rack can refill it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Fill {
+pub(crate) enum Fill {
     /// Stock came on (placed, shifted in, a purchase): the mark rises to what the rack now holds, if that is more.
     Raise,
     /// Stock left by hand (removed, shifted away): the mark falls to what the rack now holds; it is not short.
@@ -874,7 +876,7 @@ fn reset_fills(d: &mut Document) {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn move_rack(
+pub(crate) async fn move_rack(
     state: &AppState,
     actor: &AuthedActor,
     rack_id: &str,

@@ -56,7 +56,8 @@ export async function api<T = Reply>(path: string, method = 'GET', body?: unknow
   // A tab left open while the account signed in again holds an old security token: it reloads with the new one instead of
   // trying again, as every refused token counts against the device (block.go).
   if (response.status === 403 && data.error === 'Invalid security token') setTimeout(() => location.reload(), 1500);
-  throw failure(response.status, data.error);
+  // A refused purchase touch change names the bills already holding its stock (affectedInvoices), for the page's list.
+  throw Object.assign(failure(response.status, data.error), data.affectedInvoices ? { affectedInvoices: data.affectedInvoices as AffectedInvoice[] } : {});
  }
  return data as T;
 }

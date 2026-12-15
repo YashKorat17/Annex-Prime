@@ -80,7 +80,7 @@
  // Phones: toasts drop from the top, clear of the tab bar and the thumb.
  const phone=new MediaQuery('(max-width: 639.98px)');
  try{collapsed=localStorage.getItem('annexprime-sidebar')==='collapsed'}catch{/* no storage */}
- let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);let ratesOpen=$state(false);let affectedPopup=$state<AffectedInvoice[]|null>(null);
+ let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);let ratesOpen=$state(false);let affectedPopup=$state<AffectedInvoice[]|null>(null);let affectedBlocked=$state(false);
  let searchEver=$state(false);let ratesEver=$state(false);let reportEver=$state(false);
  $effect(()=>{if(searchOpen)searchEver=true});
  $effect(()=>{if(ratesOpen)ratesEver=true});
@@ -187,7 +187,7 @@
  async function save(r:ERPRecord|ERPRecord[],after?:AfterSave){if(view.page!=='form')return;const {kind}=view;const editing=!!view.id;let saved=undefined as ERPRecord|undefined;
   // A saved invoice or retail bill that hands goods over offers its delivery slip (Settings → Printing → Delivery slip).
   const slip=()=>{const done=saved;if(!done||after==='slip'||!hasDeliverySlip(done))return undefined;return {label:'Delivery slip',onClick:()=>void import('$lib/rowmenu').then(({deliveryRow})=>deliveryRow(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true}))}};
-  await run(async()=>{if(Array.isArray(r))return store.createMany(kind,r);const reply=await (editing?store.update(r):store.create(kind,r));saved=reply.data;if(reply.affectedInvoices?.length)affectedPopup=reply.affectedInvoices;return reply},'Saved',slip);
+  await run(async()=>{if(Array.isArray(r))return store.createMany(kind,r);const reply=await (editing?store.update(r):store.create(kind,r)).catch(e=>{const list=(e as {affectedInvoices?:AffectedInvoice[]}).affectedInvoices;if(list?.length){affectedPopup=list;affectedBlocked=true}throw e});saved=reply.data;if(reply.affectedInvoices?.length){affectedPopup=reply.affectedInvoices;affectedBlocked=false}return reply},'Saved',slip);
   // The success animation plays over the page while it moves on (run threw, and this never ran, if the save failed).
   celebrate(editing?'Saved':'Created');
   // A retail bill goes straight on to taking its payment; work added from an employee's page goes back there.
@@ -366,8 +366,9 @@
 <Dialog.Root open={!!affectedPopup?.length} onOpenChange={v=>{if(!v)affectedPopup=null}}>
  <Dialog.Content class="max-h-[85vh] overflow-y-auto sm:max-w-xl">
   <Dialog.Header>
-   <Dialog.Title>Affected invoices updated</Dialog.Title>
-   <Dialog.Description>Because stock touch changed on this invoice, the in-store touch and stock of these bills were automatically updated to match.</Dialog.Description>
+   <!-- A confirmed purchase whose stock is on later bills cannot change its touch (the API refuses and names them). -->
+   <Dialog.Title>{affectedBlocked?'This touch cannot change':'Affected invoices updated'}</Dialog.Title>
+   <Dialog.Description>{affectedBlocked?'This confirmed purchase’s stock at that touch is already on these bills. Change or delete them first, then change the purchase.':'Because stock touch changed on this invoice, the in-store touch and stock of these bills were automatically updated to match.'}</Dialog.Description>
   </Dialog.Header>
   {#if affectedPopup?.length}
    <div class="grid gap-2">

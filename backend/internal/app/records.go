@@ -1123,11 +1123,17 @@ func (a *App) createRecord(c *gin.Context) {
 	if r.Date == "" {
 		r.Date = time.Now().In(time.FixedZone("IST", 19800)).Format("2006-01-02")
 	}
+	// An invoice saved as Pending (status draft, v1.67) posts nothing: no stock moves and the party's amount and fine
+	// stay as they are until it is confirmed (issueInvoice).
+	pending := kind == "invoices" && r.Status == "draft"
 	switch kind {
 	case "invoices", "retail":
-		// Saving an invoice issues it: stock and the party balance post at once. Drafts remain only
-		// from earlier versions; saving or issuing one posts it. A retail bill posts stock only.
+		// Saving an invoice issues it: stock and the party balance post at once, unless it is saved as Pending.
+		// A retail bill posts stock only.
 		r.Status = "issued"
+		if pending {
+			r.Status = "draft"
+		}
 	case "estimates":
 		r.Status = "draft"
 	case "orders":
@@ -1218,7 +1224,7 @@ func (a *App) createRecord(c *gin.Context) {
 		if e := a.aesSource(ctx, tenant(c), &r); e != nil {
 			return e
 		}
-		if kind == "invoices" {
+		if kind == "invoices" && !pending {
 			balance, e := a.postInvoice(ctx, c, r)
 			if e != nil {
 				return e
@@ -1628,7 +1634,7 @@ func (a *App) updateRecord(c *gin.Context) {
 	defer unlock()
 	var saved Record
 	var extra []Record
-	var affected []affectedTouchDoc
+	var affected, blocked []affectedTouchDoc
 	var reached Company // a customer whose new username or GSTIN sent its invoices somewhere
 	var sent int64
 	wasTo, relinked := "", false
@@ -1823,6 +1829,8 @@ func (a *App) updateRecord(c *gin.Context) {
 			r.Name, r.Category, r.HSN, r.TaxBps, r.QRCode, r.Notes, r.Images, r.Phones = in.Name, in.Category, in.HSN, in.TaxBps, strings.TrimSpace(in.QRCode), in.Notes, in.Images, cleanList(in.Phones)
 			r.TaxByPrice = in.TaxByPrice
 			r.SaleRatePaise, r.PurchaseRatePaise, r.SaleWastageBps, r.PurchaseWastageBps, r.MinStockMg = in.SaleRatePaise, in.PurchaseRatePaise, in.SaleWastageBps, in.PurchaseWastageBps, in.MinStockMg
+			// Its own auto-remove weight (the stats service's productclear.rs); 0 uses Settings' default.
+			r.ClearMg = min(max(in.ClearMg, 0), maxWeight)
 			if r.Sell, e = a.cleanSell(ctx, tenant(c), in.Sell); e != nil {
 				return e
 			}
@@ -1965,6 +1973,12 @@ func (a *App) updateRecord(c *gin.Context) {
 				if e != nil {
 					return e
 				}
+				// v1.67: a confirmed purchase whose stock at a touch is already on later bills keeps that touch: the change is
+				// refused and those bills are listed (affectedInvoices), instead of rewriting them. A Pending one changes freely.
+				if len(affected) > 0 {
+					blocked = affected
+					return businessError("The stock of " + r.Code + " at that touch is already on " + strconv.Itoa(len(affected)) + " bill(s), so its touch cannot change")
+				}
 				if preTouchUnpost != nil {
 					if e = preTouchUnpost(); e != nil {
 						return e
@@ -2010,6 +2024,10 @@ func (a *App) updateRecord(c *gin.Context) {
 					return e
 				}
 			}
+			// A Pending invoice saved as Pending again stays unposted; saved without it, it is confirmed and posts.
+			if kind == "invoices" && r.Status == "draft" && in.Status == "draft" {
+				break
+			}
 			if kind == "invoices" {
 				if r.Balance, e = a.postInvoice(ctx, c, r); e != nil {
 					return e
@@ -2045,6 +2063,10 @@ func (a *App) updateRecord(c *gin.Context) {
 		return a.auditChange(ctx, c, "updated "+kind, kind, r.ID, r.Code, before, r)
 	})
 	if err != nil {
+		if len(blocked) > 0 {
+			c.JSON(409, gin.H{"error": err.Error(), "affectedInvoices": blocked})
+			return
+		}
 		operationError(c, err)
 		return
 	}

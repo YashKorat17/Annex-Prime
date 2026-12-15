@@ -20,6 +20,7 @@ mod models;
 mod ops;
 mod patterns;
 mod planner;
+mod productclear;
 mod records_ext;
 mod reminders;
 mod scanner;
@@ -126,6 +127,7 @@ async fn main() -> anyhow::Result<()> {
     reminders::spawn_reminder_loops(state.clone());
     // Metal rates from Aadinath, Pritam and Moneycontrol every five minutes (metalrates.rs).
     metalrates::spawn_rate_loop(state.clone());
+    productclear::spawn_product_clear_loop(state.clone());
 
     let upload_routes = Router::new()
         .route("/api/storage/files", post(storage::upload_storage_file))

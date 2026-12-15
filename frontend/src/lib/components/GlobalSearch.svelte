@@ -8,6 +8,7 @@
  import { menu, apps, settingsTabsFor, searchPages, type MenuItem } from '$lib/menu';
  import { canWrite, dateLabel, kindLabels, kindPath, kinds, metalKinds, money, processHref, selfCustomer, selfLabel, type ERPRecord, type User } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
+ import { readLabelCode } from '$lib/scan';
  // Search everything: pages, settings tabs, "New …" shortcuts, and every record of both metals. Records the app holds match at
  // once; the API's spelling-tolerant vector search adds what that misses. Arrow keys move, Enter opens, a scanned QR opens its record.
  let {store,user,open=$bindable(false)}:{store:WorkspaceStore;user:User;open?:boolean}=$props();
@@ -54,10 +55,16 @@
  function choose(h:Hit){open=false;q='';found=[];go(h.href)}
  function key(e:KeyboardEvent){
   if((e.key==='ArrowDown'||e.key==='ArrowUp')&&hits.length){e.preventDefault();active=(active+(e.key==='ArrowDown'?1:-1)+hits.length)%hits.length;document.getElementById(`hit-${active}`)?.scrollIntoView({block:'nearest'})}
-  else if(e.key==='Enter'){e.preventDefault();if(hits[active])choose(hits[active]);else void lookup(q.trim())}
+  // A scanner types a label's code and Enter: the label opens, not the nearest match.
+  else if(e.key==='Enter'){e.preventDefault();const t=q.trim();if(readLabelCode(t).base!==t||!hits[active])void lookup(t);else choose(hits[active])}
  }
- // Scanners and the camera hand over the QR value: an exact product or rack match opens straight away.
+ // Scanners and the camera hand over the QR value: an exact product or rack match opens straight away. A product label's code
+ // (PRD-0007*T91.6, as a touch's QR code or Generate barcodes writes it) opens the product with that touch alone (?touch=).
  async function lookup(text:string){if(!text)return;const old=oldLabel(text),same=(r:ERPRecord)=>r.id===old||r.qrCode===text||r.code===text;
+  const label=readLabelCode(text),base=label.base;
+  if(base!==text){const own=(r:ERPRecord)=>r.kind==='products'&&(r.qrCode===base||r.code===base);
+   const p=store.view.find(own)??store.records.find(own)??(await store.search(base).catch(()=>[] as ERPRecord[])).find(own);
+   if(p){open=false;q='';found=[];go(`/products/${p.id}${label.touchBps?`?touch=${label.touchBps}`:''}`);return}}
   const exact=local.find(same)??(await store.search(text).catch(e=>{toast.error((e as Error).message);return [] as ERPRecord[]})).find(same);if(exact)choose(hitOf(exact))}
  function scanned(text:string){scanning=false;q=text;active=0;void lookup(text)}
 </script>

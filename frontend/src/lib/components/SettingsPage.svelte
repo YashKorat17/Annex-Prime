@@ -188,6 +188,10 @@
  let rackTime=$state(saved.rackClearUnit==='days'?'days':String(saved.rackClearAfter));let rackDays=$state<number|undefined>(saved.rackClearUnit==='days'?saved.rackClearAfter:30);
  const rackTimes=[['1','1 month'],['2','2 months'],['6','6 months'],['12','12 months'],['days','Days']];
  let rackWait=$derived(rackTime==='days'?`${rackDays||0} day${rackDays===1?'':'s'}`:rackTimes.find(([v])=>v===rackTime)?.[1]);
+ // Product auto-remove (v1.67): the same choices for a product's own stock lines; a product's form can set its own weight.
+ let prodClear=$state(!!saved.productClear);let prodGrams=$state<number|undefined>(saved.productClearMg?toUnit(saved.productClearMg,rackUnit):undefined);
+ let prodTime=$state(saved.productClearUnit==='days'?'days':String(saved.productClearAfter||6));let prodDays=$state<number|undefined>(saved.productClearUnit==='days'?saved.productClearAfter:30);
+ let prodWait=$derived(prodTime==='days'?`${prodDays||0} day${prodDays===1?'':'s'}`:rackTimes.find(([v])=>v===prodTime)?.[1]);
  const toggle=(list:string[],key:string,on:boolean)=>on?[...list,key]:list.filter(x=>x!==key);
  const sample=(n:number)=>`${(12345.678).toLocaleString('en-IN',{minimumFractionDigits:n,maximumFractionDigits:n})} g`;
  async function uploadSign(e:Event,p:LookFields){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;printBusy=true;printError='';try{p.signImage=await store.addImage(file,'signatures');queuePrint()}catch(err){printError=failed((err as Error).message)}finally{printBusy=false;input.value=''}}
@@ -216,6 +220,7 @@
   if(emails.some(x=>!validEmail(x))||emails.length>5){stop('Enter up to 5 valid email addresses with supported domains (Gmail, Yahoo, Microsoft, anxme.in), separated by commas.');return}
   const days=rackTime==='days';if(rackClear&&(!((rackGrams||0)>=0.001)||(days&&!(Number.isInteger(rackDays)&&rackDays!>=1&&rackDays!<=3650)))){stop('Enter a weight above zero and, for days, 1 to 3650.');return}
   if((rackLow||0)<0){stop('Enter a low rack weight of zero or more.');return}
+  const pDays=prodTime==='days';if(prodClear&&(!((prodGrams||0)>=0.001)||(pDays&&!(Number.isInteger(prodDays)&&prodDays!>=1&&prodDays!<=3650)))){stop('Product auto-remove: enter a weight above zero and, for days, 1 to 3650.');return}
   if(dueOn&&!(Number.isInteger(dueDays)&&dueDays!>=1&&dueDays!<=3650)){stop('Customer dues: enter 1 to 3650 days.');return}
   if((dueRupees||0)<0||(dueGrams||0)<0){stop('Customer dues: enter an amount and fine of zero or more.');return}
   if((workDays&&!(Number.isInteger(workDays)&&workDays>=1&&workDays<=31))||(workHours&&!(workHours>=0.5&&workHours<=24))){stop('Working days are 1–31 a month and working hours ½–24 a day.');return}
@@ -225,7 +230,7 @@
   if(new Set(metals.map(m=>m.name.toLowerCase())).size!==metals.length){stop('Two metals have the same name.');return}
   // A removed metal the app opened in gives way to the first one left.
   const metal=mode==='both'?(metals.some(m=>m.name===opensIn)?opensIn:metals[0].name):mode;if(!metals.some(m=>m.name===metal)){stop('Choose the metal the app opens in from the list.');return}
-  setBusy=true;try{(await store.updateSettings({metal,oneMetal:mode!=='both',weightDecimals:metals[0].decimals,metals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:fromUnit(rackGrams,rackUnit),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months',rackLowMg:fromUnit(rackLow,rackUnit),aesSendOff:!aesSend,aesReceiveOff:!aesReceive,workDays:workDays||0,workMinutes:Math.round((workHours||0)*60),
+  setBusy=true;try{(await store.updateSettings({metal,oneMetal:mode!=='both',weightDecimals:metals[0].decimals,metals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:fromUnit(rackGrams,rackUnit),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months',rackLowMg:fromUnit(rackLow,rackUnit),productClear:prodClear,productClearMg:fromUnit(prodGrams,rackUnit),productClearAfter:pDays?prodDays||30:Number(prodTime),productClearUnit:pDays?'days':'months',aesSendOff:!aesSend,aesReceiveOff:!aesReceive,workDays:workDays||0,workMinutes:Math.round((workHours||0)*60),
    dueAlert:dueOn,dueDays:dueDays||30,dueMinPaise:Math.round((dueRupees||0)*100),dueMinFineMg:Math.round((dueGrams||0)*1000),dueMail,retailNoTax,aesAccept,...(gstOwn?{gst}:{})}));setSaved=true}catch(err){stop((err as Error).message)}finally{setBusy=false}}
  const queueSettings=autosave(saveSettings);
  // Business details, with the bank account and UPI ID that bills, estimates and orders print as Pay to; a bank left blank is none.
@@ -587,6 +592,16 @@
     </div>
     {#if rackClear}<p class="rounded-md bg-muted px-3 py-2">A rack line of {rackGrams?grams(fromUnit(rackGrams,rackUnit)):'the weight above'} or less comes off its rack when its weight has not changed and no issued bill has that product at that touch for {rackWait}.</p>{/if}
     <span class="label">A change applies at once when it saves, then it is checked every hour. Each removal is in the activity log.</span>
+   </SettingsCard>
+   <SettingsCard>
+    {@render head('Product auto-remove','Takes small stock lines nobody uses off products, as rack auto-remove does for racks. The weight leaves the product’s stock and any rack holding it; each removal shows in the product’s History.')}
+    <SettingToggle bind:checked={prodClear}>Remove small, unused stock lines from products automatically</SettingToggle>
+    <label class="grid max-w-56 gap-1.5"><span class="label">Weight of the stock line: at or under ({rackUnit})</span><Input type="number" min={unitStep(rackUnit)} step={unitStep(rackUnit)} disabled={!prodClear} bind:value={prodGrams} placeholder={rackUnit==='kg'?'0.05':'50'}/></label>
+    <div class="grid gap-1.5"><span class="label">Not used for</span>
+     <div class="flex flex-wrap items-center gap-2"><ToggleGroup.Root type="single" variant="outline" size="sm" value={prodTime} disabled={!prodClear} onValueChange={v=>{if(v){prodTime=v;queueSettings()}}} aria-label="Product stock not used for">{#each rackTimes as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>{#if prodTime==='days'}<Input class="w-24" type="number" min="1" max="3650" step="1" aria-label="Number of days" disabled={!prodClear} bind:value={prodDays}/>{/if}</div>
+    </div>
+    {#if prodClear}<p class="rounded-md bg-muted px-3 py-2">A product’s stock line of {prodGrams?grams(fromUnit(prodGrams,rackUnit)):'the weight above'} or less (or the product’s own weight, set on its form) comes off when no stock came onto it and no issued bill sold it at that touch for {prodWait}.</p>{/if}
+    <span class="label">A change applies at once when it saves, then it is checked every hour.</span>
    </SettingsCard>
   </fieldset>
   {@render settingsSave('rack settings','racks')}

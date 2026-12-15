@@ -32,6 +32,7 @@
  import OrderConvert from './OrderConvert.svelte';
  import Owed from './Owed.svelte';
  import RackRefills from './RackRefills.svelte';
+ import Categories from './Categories.svelte';
  import { limitBreach, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, isSelfEmployee, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, categoryColor, today, type BulkEdit, type ERPRecord, type Kind, type Company, type Metal } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { payState } from '$lib/algorithms';
@@ -54,7 +55,10 @@
  let orderProgress=$state(['completed','all'].includes(route.query.get('progress')??'')?route.query.get('progress')!:'unfinished');
  let sideAll=$derived(records.filter(x=>x.kind===kind&&(kind!=='orders'||(orderSide==='sent')===(x.type==='purchase'))));
  let progressCounts=$derived(kind==='orders'?sideAll.reduce((n,x)=>{n[progressOf(x)]=(n[progressOf(x)]??0)+1;return n},{} as Record<string,number>):{});
- let all=$derived(kind==='orders'&&orderProgress!=='all'?sideAll.filter(x=>progressOf(x)===orderProgress):sideAll);
+ // Invoices by stage: Pending (saved as pending, nothing posted yet), Confirmed (posted), or All, the default; ?stage= opens one.
+ let invoiceStage=$state(['pending','confirmed'].includes(route.query.get('stage')??'')?route.query.get('stage')!:'all');
+ let pendingCount=$derived(kind==='invoices'?sideAll.filter(x=>x.status==='draft').length:0);
+ let all=$derived(kind==='orders'&&orderProgress!=='all'?sideAll.filter(x=>progressOf(x)===orderProgress):kind==='invoices'&&invoiceStage!=='all'?sideAll.filter(x=>(x.status==='draft')===(invoiceStage==='pending')):sideAll);
  let sideCounts=$derived(kind==='orders'?records.filter(x=>x.kind==='orders').reduce((n,x)=>{n[x.type==='purchase'?1:0]++;return n},[0,0]):[0,0]);
  // Search goes through the API: exact QR or code, then the vector index, so typos and scanned codes still match.
  // Clearing `found` on each keystroke shows local matches immediately while waiting, and `asked` drops stale replies.
@@ -74,6 +78,9 @@
  const text=(x:ERPRecord)=>`${x.name} ${x.code} ${x.rackItems.map(i=>i.productName).join(' ')} ${x.customerName} ${x.businessName} ${x.phones.join(' ')} ${x.email} ${x.category} ${x.group} ${x.hsn} ${x.qrCode}`.toLowerCase();
  // Products: category-wise tabs in the product table, in the company's category order + any extra categories present on products.
  let catTab=$state('all');
+ // Categories are added and edited right here (Add category), and load when the Products page opens, so a new one shows as a tab at once.
+ let catOpen=$state(false);
+ $effect(()=>{if(kind==='products'&&!store.categories.length)void store.loadCategories().catch(()=>{})});
  let categoryTabs=$derived.by(()=>{
   if(kind!=='products')return [];
   const list:string[]=[];
@@ -221,6 +228,9 @@
 <ToggleGroup.Root type="single" variant="outline" size="sm" class="no-print mb-3" value={orderProgress} onValueChange={v=>{if(v){orderProgress=v;page=1;filter='all'}}} aria-label="Order progress">
  {#each [['unfinished','Unfinished'],['completed','Completed'],['all','All']] as [value,text] (value)}<ToggleGroup.Item {value} class="px-3">{text}{value!=='all'?` (${progressCounts[value]??0})`:''}</ToggleGroup.Item>{/each}
 </ToggleGroup.Root>{/if}
+{#if kind==='invoices'}<ToggleGroup.Root type="single" variant="outline" size="sm" class="no-print mb-3" value={invoiceStage} onValueChange={v=>{if(v){invoiceStage=v;page=1;filter='all'}}} aria-label="Invoice stage">
+ {#each [['pending','Pending'],['confirmed','Confirmed'],['all','All']] as [value,text] (value)}<ToggleGroup.Item {value} class="gap-1.5 px-3">{text}{#if value==='pending'}<span class={['rounded-full px-1.5 text-[11px] font-semibold tabular-nums',pendingCount?'bg-amber-500 text-white':'bg-muted text-muted-foreground']}>{pendingCount}</span>{/if}</ToggleGroup.Item>{/each}
+</ToggleGroup.Root>{/if}
 {#if kind==='racks'&&!query.trim()}<RackRefills {store} {metal} {writable}/>{/if}
 {#if listView==='settled'}<Settlements {store} type={kind==='employees'?'employees':'customers'} writable={settleable}/>
 {:else}
@@ -253,11 +263,13 @@
  {#if period==='dates'}<label class="flex items-center gap-1.5 text-sm"><span class="label">From</span><Input type="date" class="w-40" bind:value={from} max={to||undefined} oninput={()=>page=1}/></label><label class="flex items-center gap-1.5 text-sm"><span class="label">to</span><Input type="date" class="w-40" bind:value={to} min={from||undefined} oninput={()=>page=1}/></label>{/if}
  <span class="label">{periodLabel}</span>
 </div>{/if}
-{#if kind==='products'&&listView==='single'&&categoryTabs.length>0}<Tabs.Root value={catTab} onValueChange={v=>{catTab=v;page=1}} class="mt-3"><Tabs.List variant="line" class="no-print no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Product categories">
+{#if kind==='products'&&listView==='single'}<Tabs.Root value={catTab} onValueChange={v=>{catTab=v;page=1}} class="mt-3"><Tabs.List variant="line" class="no-print no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Product categories">
  <Tabs.Trigger value="all" class="flex-none shrink-0 px-3 py-2 text-sm font-medium">All ({all.length})</Tabs.Trigger>
  {#each categoryTabs as cat (cat.name)}<Tabs.Trigger value={cat.name} class="flex-none shrink-0 gap-1.5 px-3 py-2 text-sm font-medium">{#if cat.color}<span class="size-2.5 shrink-0 rounded-full" style:background={cat.color}></span>{/if}{cat.name} ({cat.count})</Tabs.Trigger>{/each}
  {#if uncatCount>0}<Tabs.Trigger value="__none__" class="flex-none shrink-0 px-3 py-2 text-sm font-medium">Uncategorized ({uncatCount})</Tabs.Trigger>{/if}
+ {#if writable}<Button variant="ghost" size="sm" class="ml-auto shrink-0" onclick={()=>catOpen=true}><Plus data-icon="inline-start"/>Add category</Button>{/if}
 </Tabs.List></Tabs.Root>{/if}
+{#if catOpen}<Dialog.Root bind:open={catOpen}><Dialog.Content class="max-h-[85vh] overflow-y-auto sm:max-w-2xl"><Dialog.Header><Dialog.Title>Product categories</Dialog.Title><Dialog.Description>Add, rename, color and order them; each shows as a tab on this page. Pick one on a product’s form.</Dialog.Description></Dialog.Header><Categories {store} canEdit={writable}/></Dialog.Content></Dialog.Root>{/if}
 {#if kind==='expenses'}<div class="mt-3 grid grid-cols-3 gap-2 text-sm" aria-label="Totals of what is listed">
  <div class="rounded-lg border p-3"><div class="label">Incomes</div><div use:fit class="text-lg font-semibold tabular-nums text-emerald-700">+{money(flowTotals.in)}</div></div>
  <div class="rounded-lg border p-3"><div class="label">Expenses</div><div use:fit class="text-lg font-semibold tabular-nums text-red-700">−{money(flowTotals.out)}</div></div>

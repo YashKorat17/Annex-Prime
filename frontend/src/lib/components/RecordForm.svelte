@@ -37,7 +37,6 @@
  import { limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type ProductLabel, type ProductLabelSummary, type RangeType, type Stock, rangeTypeLabels, rangeTypeOf, matchWeightRange, weightRangeText, hasFeature, canLiveRate, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import { gstOf, industryOf, lineSlab, slabLabel, taxFree } from '$lib/industry';
- import { priceBook, checkLine, partyNote } from '$lib/pricecheck';
  import { stockShortages } from '$lib/stockcheck';
  import type { AfterSave } from '$lib/rowmenu';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
@@ -111,10 +110,9 @@
  let payFlow=$derived(direction==='received'?'received':payParty==='customer'?'paid-customer':'paid-vendor');
  let shopper=$state((()=>kind==='retail'?{name:start.name,businessName:start.businessName,phones:start.phones.join(', '),city:start.city,state:start.state??''}:fromCustomer(startCustomer))());
  // A retail bill remembers the counter's earlier buyers (lib/retailbuyers.ts): typing a name or number suggests them, picking one fills
- // the buyer, and a full number already billed fills the name, city and state still empty. The buyer's earlier bills show under the boxes.
+ // the buyer, and a full number already billed fills the name, city and state still empty.
  let buyers=$derived(kind==='retail'?retailBuyers(records.filter(x=>x.id!==start.id)):[]);
  let cities=$derived([...new Set(buyers.map(b=>b.city).filter(Boolean))].sort().slice(0,200));
- let knownBuyer=$derived(kind==='retail'?buyerByPhone(buyers,shopper.phones):undefined);
  function pickBuyer(b:RetailBuyer){shopper={name:b.name,businessName:b.businessName,phones:b.phones.join(', '),city:b.city,state:b.state}}
  function phonesTyped(){const b=buyerByPhone(buyers,shopper.phones);if(b){if(!shopper.name.trim())shopper.name=b.name;if(!shopper.city.trim())shopper.city=b.city;if(!shopper.state.trim())shopper.state=b.state}}let discount=$state<number|undefined>(start.discountPaise?start.discountPaise/100:undefined);
  // A payment is rows of cash, fine and fine cut, any number of each. Inputs show rupees and the metal's unit, and a fine cut's
@@ -451,16 +449,6 @@
  // Once everything is filled, the save's warning goes with the panel.
  $effect(()=>{if(!shortages.length&&untrack(()=>formError)===shortError)formError=''});
  let shortLines=$derived(issuing?new Set(shortages.flatMap(s=>s.lines)).size:0);
- // Price checks by who the party is (pricecheck.ts): a sale to a customer below what the product was bought at, a purchase
- // from a vendor above what it sells at, or a rate far from this party's last. They warn, line by line; the bill can still be saved.
- let priceChecked=$derived((kind==='invoices'||kind==='orders'||kind==='estimates')&&!isRetail&&(invType==='sales'||invType==='purchase'));
- let selling=$derived(invType!=='purchase');
- let prices=$derived(priceChecked?priceBook(records,recordMetal,customerId,start.id):new Map());
- let draftPrice=$derived(priceChecked&&draft&&product?checkLine(draft,prices.get(product.id),selling,!imit,wUnit):[]);
- let linePrices=$derived(priceChecked?lines.flatMap((l,i)=>checkLine(l,prices.get(l.productId),selling,!imit,wUnit).map(t=>`Line ${i+1}, ${l.description}: ${t}`)):[]);
- let partyWarn=$derived(priceChecked?partyNote(customer,selling):'');
- $effect(()=>{if(limitNote)toast.warning(limitNote,{id:'limit-note'})});
- $effect(()=>{const all=[partyWarn,...linePrices].filter(Boolean);if(all.length)toast.warning('Check the prices before saving',{id:'price-note',description:all.join('\n')})});
  let sign=$derived(direction==='paid'?-1:1);
  // Each row as the API keeps it: fine = weight × purity (100% when blank, sent as the fine alone), to the metal's decimals; a
  // fine cut's amount is that fine × rate per gram, rounded like the API.
@@ -854,16 +842,20 @@
  async function save(e:SubmitEvent){
   e.preventDefault();formError='';
   // Save & Print, Save & Instant Print or Save & PDF; Save, Enter, Alt S and Ctrl Enter only save.
-  const after=(pendingAfterSave||((e.submitter as HTMLButtonElement|null)?.value||undefined)) as AfterSave|undefined;
+  // Save as pending (an invoice's second button) keeps the bill Pending: nothing posts until it is confirmed.
+  const pendingSave=kind==='invoices'&&(e.submitter as HTMLButtonElement|null)?.value==='pending';
+  const after=(pendingAfterSave||(pendingSave?undefined:(e.submitter as HTMLButtonElement|null)?.value||undefined)) as AfterSave|undefined;
   pendingAfterSave=undefined;
   const f=new FormData(e.currentTarget as HTMLFormElement);const s=(k:string)=>String(f.get(k)??'').trim();
   // Inputs show rupees, percent and the metal's unit; records keep paise, hundredths of a percent and milligrams.
   const scaled=(k:string,by:number)=>Math.round(Number(f.get(k)||0)*by);
   const r:ERPRecord={...start};
   if(hasMetal)r.metal=recordMetal;
+  // Pending is kept as a draft: saved as pending it stays so; saved with the main button a Pending invoice is confirmed.
+  if(kind==='invoices')r.status=pendingSave?'draft':editing&&start.status==='draft'?'issued':start.status;
   for(const key of ['name','businessName','email','address','city','state','gstin','username','category','group','purity','hsn','qrCode','method','date','dueDate','notes'] as const)if(f.has(key))r[key]=s(key);
   for(const key of ['openingPaise','creditLimitPaise','debitLimitPaise','saleRatePaise','purchaseRatePaise','ratePaise','amountPaise','taxBps','saleWastageBps','purchaseWastageBps'] as const)if(f.has(key))r[key]=scaled(key,100);
-  for(const key of ['openingFineGoldMg','openingFineSilverMg','minStockMg','weightMg','returnMg','netMg','fineMg'] as const)if(f.has(key))r[key]=scaled(key,mgPer(wUnit));
+  for(const key of ['openingFineGoldMg','openingFineSilverMg','minStockMg','weightMg','returnMg','netMg','fineMg','clearMg'] as const)if(f.has(key))r[key]=scaled(key,mgPer(wUnit));
   if(f.has('phones'))r.phones=s('phones').split(',').map(x=>x.trim()).filter(Boolean);
   if(kind==='expenses')r.direction=flow;
   // A state is picked from the list, or left blank (the API checks it again).
@@ -942,7 +934,8 @@
   if(Object.values(r).some(v=>typeof v==='number'&&!Number.isSafeInteger(v))){formError='Check the numbers you entered.';return}
   if(kind==='works'&&!(await askPrices(r)))return;
   // Saving issues the bill: what is short shows now and stops this save. Saving again sends it, and the API decides.
-  if(shortages.length&&!issuing){issuing=true;formError=shortError;await tick();document.getElementById('stock-short')?.scrollIntoView({behavior:'smooth',block:'center'});return}
+  // Saved as pending, nothing posts, so shortages wait for its confirmation.
+  if(shortages.length&&!issuing&&!pendingSave){issuing=true;formError=shortError;await tick();document.getElementById('stock-short')?.scrollIntoView({behavior:'smooth',block:'center'});return}
   issuing=true;
   try{
    if(kind==='invoices'&&isRetail&&!customerId){
@@ -984,7 +977,8 @@
  <div class="save-bar">
   <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2"><h2 class="text-xl font-semibold">{editing?`Edit ${start.name&&!isDocument?start.name:start.code}`:`New ${isRetail?'retail invoice':kindLabels[kind].one.toLowerCase()}`}</h2>{#if hasMetal}{@render metalBadge()}{/if}</div>
   <span class="label hidden xl:inline">{isDocument?`F2 product · Shift+Enter or Alt+U custom product · F4 party · ${kind==='invoices'&&!imit?'Alt F fine · ':''}F9 scale · F10 scale settings · F8 phone · Enter or Alt A adds line · Alt D removes · Alt N new line · `:kind==='racks'||kind==='products'||kind==='commodities'?'F9 scale · F10 scale settings · ':kind==='works'?'F9 scale · F10 scale settings · Alt A adds a row · Alt D removes the last · ':kind==='payments'?`F4 party · ${!imit?'Alt F fine · ':''}F9 scale · F10 scale settings · Alt 1, 2, 3 add cash, fine, fine cut · Alt Shift R direction · ${canLiveRate(store?.user)?'Alt R live rates · ':''}`:''}Alt S saves</span>
-  <Button type="submit" disabled={busy||uploading}><Save data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
+  {#if kind==='invoices'&&(!editing||start.status==='draft')}<Button type="submit" variant="outline" value="pending" disabled={busy||uploading} title="Saves the bill as Pending: no stock moves and the customer's amount and fine stay as they are until you confirm it">Save as pending</Button>{/if}
+  <Button type="submit" disabled={busy||uploading}><Save data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':kind==='invoices'&&(!editing||start.status==='draft')?'Save & confirm':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
   {#if printable}
    <PrintMenuButton
     onPrint={()=>triggerSaveWith('print')}
@@ -1143,6 +1137,8 @@
     {#if editing}<p class="label tabular-nums">Total {qtyLabel(stockLines.reduce((s,x)=>s+x.weightMg,0),piecesOf(stockLines))}, was {qtyLabel(stockTotal(start),piecesOf(start.stocks))}</p>
      {#if stockMoves.length}<label class="field"><span class="label">Reason for the stock change</span><Input required minlength={3} maxlength={500} placeholder="e.g. Counted on the scale" bind:value={stockReason}/></label>{/if}{/if}
     <label class="field"><span class="label">Minimum stock ({wUnit}, 0 = no alert)</span><Input name="minStockMg" type="number" min="0" step={unitStep(wUnit)} value={toUnit(start.minStockMg,wUnit)}/></label>
+    <!-- Product auto-remove (Settings → Racks): this product's own weight; blank uses the default there. -->
+    <label class="field"><span class="label">Auto-remove a stock line at or under ({wUnit}), blank uses Settings</span><Input name="clearMg" type="number" min="0" step={unitStep(wUnit)} value={start.clearMg?toUnit(start.clearMg,wUnit):undefined} placeholder={settingsOf(company).productClearMg?String(toUnit(settingsOf(company).productClearMg!,wUnit)):'Off'}/></label>
    </section>
    {#if editing}<section class="form-card md:col-span-2">{@render head(Layers,'Range groups','The groups this product is in and the stock each counts. Make and change groups under Products → Range groups.')}
     {#each ownRanges as g (g.id)}{@const inside=stockRows.filter(s=>(s.touch||imit)&&inGroupRange(company.rangeGroups??[],g,Math.round((s.touch||0)*100)))}<div class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2">
@@ -1302,7 +1298,6 @@
        <div class="field"><span class="label">State</span>{#if customer}<Input readonly value={shopper.state}/>{:else}<StatePicker bind:value={shopper.state}/>{/if}</div>
       </div>
       {#if kind==='retail'&&cities.length}<datalist id="retail-cities">{#each cities as c (c)}<option value={c}></option>{/each}</datalist>{/if}
-      {#if knownBuyer}<p class="label rounded-md bg-muted px-3 py-2 text-sm" aria-live="polite"><span class="font-medium text-foreground">Returning buyer</span> · {knownBuyer.bills} earlier bill{knownBuyer.bills===1?'':'s'} · {money(knownBuyer.boughtPaise)} bought · last {dateLabel(knownBuyer.last)}{#if knownBuyer.owesPaise}{' · '}<span class="font-medium text-red-700">{money(knownBuyer.owesPaise)} still owed</span>{/if}</p>{/if}
       {#if customer}<Button variant="link" size="sm" class="h-auto p-0 text-current underline label justify-self-start" onclick={()=>{customerId='';shopper=fromCustomer()}}>New customer instead</Button>{/if}
      {:else if customer}{@render partyFacts(customer)}{/if}
      <div class="grid-form"><label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label>{#if !isRetail}<label class="field"><span class="label">{kind==='estimates'?'Valid until':kind==='orders'?'Delivery due':'Due date'}</span><Input name="dueDate" type="date" value={start.dueDate}/></label>{/if}
@@ -1461,7 +1456,6 @@
      {/if}
      {#if kind==='orders'}<div class={['grid gap-2',imit?'@lg:grid-cols-2':'@xl:grid-cols-[1fr_10rem_1fr]']}><label class="field"><span class="label">Name for the party (optional)</span><Input maxlength={120} placeholder={product?.name||lineDescription||'Its own name'} bind:value={lineLabel}/></label>{#if !imit}<label class="field"><span class="label">Touch up to (%)</span><Input type="number" min="0.01" max="100" step="0.01" placeholder="Blank: one touch" title="Asks for touch from the line's touch up to this" bind:value={lineTouchTo}/></label>{/if}<label class="field"><span class="label">Comment for the party (optional)</span><Input maxlength={300} placeholder="e.g. plain finish, 18 inch" bind:value={lineNote}/></label></div>{/if}
      {#if stockNote}<p class="text-destructive" role="alert">{stockNote}</p>{/if}
-     {#each draftPrice as t, i (i)}<p class="flex items-start gap-1.5 text-amber-800" role="alert"><TriangleAlert class="mt-0.5 size-4 shrink-0"/>{t}</p>{/each}
      <div class="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted px-3 py-2"><span class="label tabular-nums">{#if !draft}{entry==='tax'?'Amount = qty × rate':entry==='retail'?'Rate fine = fine rate × (touch + wstg) · Amount = qty × rate fine + qty × labour':imit?'Net = weight − total bag weight · stock moves by net weight and pieces':'Net = weight − total bag weight · Fine = net × (touch + wastage)'}{:else if entry==='tax'}{unitWeight(draft.netWeightMg,'g')} × {money(draft.ratePaise)} / g = {money(draft.amountPaise)}{draft.taxBps?` · GST ${percent(draft.taxBps)}`:''}{:else if entry==='retail'}{draft.retailUnit==='fixed'?`${draft.pieces} × ${money(draft.ratePaise)} a piece`:`${unitWeight(draft.netWeightMg,'g')} × ${money(retailRate(draft))} / g + ${draft.retailUnit==='pc'?`${draft.pieces} × ${money(draft.ratePaise)} a piece`:`labour ${money(retailLabour(draft))}`}`} = {money(draft.amountPaise)}{:else}Weight {unitWeight(draft.weightMg,wUnit)}{draft.bagCount?` − ${draft.bagCount} bag${draft.bagCount>1?'s':''} · ${unitWeight(draft.bagWeightMg,wUnit)}`:''} · Net {unitWeight(draft.netWeightMg,wUnit)}{imit?` · ${draft.pieces} pcs`:` · Fine ${unitWeight(draft.fineMg,wUnit)}`} · Amount {money(draft.amountPaise)}{/if}{#if draft?.stockTouchBps} · billed at {percent(draft.touchBps)}, stock at {percent(draft.stockTouchBps)}{/if}</span><div class="flex gap-2">{#if editIndex>=0}<Button type="button" size="sm" variant="ghost" onclick={clearLine}>Cancel</Button><Button type="button" size="sm" onclick={addLine} title="Enter or Alt+L"><Pencil data-icon="inline-start"/>Update line {editIndex+1}</Button>{:else}<Button type="button" size="sm" onclick={addLine} title="Enter or Alt+L"><Plus data-icon="inline-start"/>Add line</Button>{/if}</div></div>
     </section>
     <section class="form-card"><div class="flex flex-wrap items-center justify-between gap-2">{@render head(Layers,`Lines (${lines.length})`)}

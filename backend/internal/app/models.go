@@ -224,6 +224,12 @@ type Settings struct {
 	RackClearMg    int64    `bson:"rc_wt,omitempty" json:"rackClearMg"`
 	RackClearAfter int      `bson:"rc_n,omitempty" json:"rackClearAfter"`
 	RackClearUnit  string   `bson:"rc_u,omitempty" json:"rackClearUnit"` // months or days
+	// Product auto-remove: the stats service's productclear.rs reads and runs it; kept here so a company saved by this
+	// API keeps it.
+	ProductClear      bool   `bson:"pc_on,omitempty" json:"productClear"`
+	ProductClearMg    int64  `bson:"pc_wt,omitempty" json:"productClearMg"`
+	ProductClearAfter int    `bson:"pc_n,omitempty" json:"productClearAfter"`
+	ProductClearUnit  string `bson:"pc_u,omitempty" json:"productClearUnit"`
 	RackLowMg      int64    `bson:"rl_wt,omitempty" json:"rackLowMg"`
 	AESSendOff     bool     `bson:"aes_s_off,omitempty" json:"aesSendOff"`
 	AESReceiveOff  bool     `bson:"aes_r_off,omitempty" json:"aesReceiveOff"`
@@ -754,6 +760,9 @@ type Record struct {
 	// last full, so a sale leaves the rack short by mark − now. Declared here so saving a rack keeps them.
 	Temp  bool       `bson:"tmp,omitempty" json:"temp,omitempty"`
 	Fills []RackItem `bson:"fill,omitempty" json:"fills,omitempty"`
+	// Products (v1.67): the product's own auto-remove weight; a stock line of it or less that nothing used for Settings'
+	// time comes off the product (the stats service's productclear.rs). 0 uses Settings' default weight.
+	ClearMg int64 `bson:"clr_wt,omitempty" json:"clearMg,omitempty"`
 	BoxWeightMg int64  `bson:"box_wt,omitempty" json:"boxWeightMg,omitempty"`
 	SoldIn      string `bson:"sold,omitempty" json:"soldIn,omitempty"`
 	MinTouchBps int64  `bson:"min_t,omitempty" json:"minTouchBps,omitempty"`

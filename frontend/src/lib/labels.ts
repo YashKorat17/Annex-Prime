@@ -1,5 +1,6 @@
 import QRCode from 'qrcode';
 import { fullRackLabel, grams, percent, piecesOf, qtyLabel, stockTotal, type ERPRecord, type LabelSize } from './types';
+import { labelCode } from './scan';
 // Label size is kept per browser: each computer has its own label printer. Racks, products and pay slips each have their own size.
 export type LabelUse = 'product' | 'rack' | 'slip';
 export const labelPresets: { name: string; w: number; h: number }[] = [
@@ -16,11 +17,13 @@ export function getLabelSize(use: LabelUse = 'product'): LabelSize {
 }
 export function setLabelSize(use: LabelUse, size: LabelSize) { try { localStorage.setItem(keys[use], JSON.stringify(size)); } catch { /* no storage */ } }
 export interface Label { qr: string; title: string; lines: string[] }
-// The QR value is the record's QR code, so the search box or a scanner opens it. Optionally narrow to one stock touch.
+// The QR value is the record's QR code, so the search box or a scanner opens it. Narrowed to one stock touch, the code carries
+// the touch (*T, as Generate barcodes writes it: PRD-0007*T91.6), so a scan opens that touch alone and a bill takes it at once.
+export const touchCode = (p: Pick<ERPRecord,'qrCode'|'code'>, touchBps?: number) => touchBps ? labelCode(p.qrCode || p.code, { touchBps }) : p.qrCode || p.code;
 export const productLabel = (p: ERPRecord, touchBps?: number): Label => {
  if (touchBps) {
   const s = p.stocks.find(x => x.touchBps === touchBps);
-  return { qr: p.qrCode || p.code, title: p.name, lines: [p.qrCode || p.code, `${percent(touchBps)} · ${qtyLabel(s?.weightMg ?? 0, s?.pieces ?? 0)}`] };
+  return { qr: touchCode(p, touchBps), title: p.name, lines: [p.qrCode || p.code, `${percent(touchBps)} · ${qtyLabel(s?.weightMg ?? 0, s?.pieces ?? 0)}`] };
  }
  return { qr: p.qrCode || p.code, title: p.name, lines: [p.qrCode || p.code, `${p.metal} · ${qtyLabel(stockTotal(p), piecesOf(p.stocks))}`] };
 };

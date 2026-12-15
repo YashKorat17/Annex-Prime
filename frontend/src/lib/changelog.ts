@@ -5,6 +5,18 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.67', date: '2026-12-15',
+  changes: [
+   'Invoices can be saved as Pending: a pending invoice moves no stock and leaves the customer\'s amount and fine as they are until you press Confirm invoice on it.',
+   'The Invoices list has Pending, Confirmed and All tabs (All by default), with the number of pending invoices on the Pending tab.',
+   'A confirmed purchase whose stock at a touch is already on later bills can no longer change that touch: a window lists those bills to change first.',
+   'The invoice form no longer shows the price warnings that compared each line with earlier bills, or the returning buyer\'s earlier bills on retail invoices.',
+   'Product auto-remove (Settings → Racks): small stock lines nobody used for a chosen time come off products and their racks by themselves, like rack auto-remove. A product can set its own weight on its form, and each removal shows in its History.',
+   'A product\'s page has Print QR code and Download QR code, which ask which touch to print (or the whole product). A touch\'s code, scanned in Search, opens the product with that touch\'s stock only.',
+   'Products page: Add category opens the category list right there, and every category shows as a tab.',
+  ],
+ },
+ {
   version: '1.66', date: '2026-12-15',
   changes: [
    'Customers: new Receivable and Payable filters, sorting by fine (biggest first) or by name, and fine shown before the amount, since fine is the main figure in gold and silver.',

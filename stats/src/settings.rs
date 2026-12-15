@@ -724,6 +724,10 @@ fn settings_doc_to_json(d: &Document) -> Value {
         "rackClearMg": gi64(d, "rc_wt"),
         "rackClearAfter": gi64(d, "rc_n"),
         "rackClearUnit": gstr(d, "rc_u"),
+        "productClear": gbool(d, "pc_on"),
+        "productClearMg": gi64(d, "pc_wt"),
+        "productClearAfter": gi64(d, "pc_n"),
+        "productClearUnit": gstr(d, "pc_u"),
         "rackLowMg": gi64(d, "rl_wt"),
         "aesSendOff": gbool(d, "aes_s_off"),
         "aesReceiveOff": gbool(d, "aes_r_off"),
@@ -1219,6 +1223,18 @@ async fn update_company_settings(state: &AppState, actor: &AuthedActor, in_v: &V
     set_i(&mut st_doc, "rc_wt", in_v.get("rackClearMg").and_then(Value::as_i64).unwrap_or(0));
     set_i(&mut st_doc, "rc_n", in_v.get("rackClearAfter").and_then(Value::as_i64).unwrap_or(0));
     set_s(&mut st_doc, "rc_u", in_v.get("rackClearUnit").and_then(Value::as_str).unwrap_or(""));
+    // Product auto-remove (productclear.rs): its switch, the weight a line must be at or under, and how long it is unused.
+    let pc_on = in_v.get("productClear").and_then(Value::as_bool).unwrap_or(false);
+    let pc_wt = in_v.get("productClearMg").and_then(Value::as_i64).unwrap_or(0);
+    let pc_n = in_v.get("productClearAfter").and_then(Value::as_i64).unwrap_or(0);
+    let pc_u = in_v.get("productClearUnit").and_then(Value::as_str).unwrap_or("");
+    if pc_on && (!(1..=MAX_WEIGHT).contains(&pc_wt) || !crate::productclear::valid_clear(pc_n, pc_u)) {
+        return fail_resp(400, "Product auto-remove: enter a weight above zero and 1, 2, 6 or 12 months, or 1 to 3650 days");
+    }
+    if pc_on { st_doc.insert("pc_on", true); }
+    set_i(&mut st_doc, "pc_wt", pc_wt);
+    set_i(&mut st_doc, "pc_n", pc_n);
+    set_s(&mut st_doc, "pc_u", pc_u);
     set_i(&mut st_doc, "rl_wt", in_v.get("rackLowMg").and_then(Value::as_i64).unwrap_or(0));
     if in_v.get("aesSendOff").and_then(Value::as_bool).unwrap_or(false) { st_doc.insert("aes_s_off", true); }
     if in_v.get("aesReceiveOff").and_then(Value::as_bool).unwrap_or(false) { st_doc.insert("aes_r_off", true); }
@@ -1291,11 +1307,14 @@ async fn update_company_settings(state: &AppState, actor: &AuthedActor, in_v: &V
             reworked += rework_fine_for_metal(state, actor, &after_co, &nm).await.unwrap_or(0);
         }
     }
+    // Product auto-remove applies at once when it is saved on, as rack auto-remove does, then every hour.
+    let cleared = if pc_on { crate::productclear::clear_products(state, &after).await.unwrap_or(0) } else { 0 };
     state.redis.publish_changed(tid, "company", "", false);
-    if reworked > 0 { state.redis.publish_changed(tid, "records", "", true); }
-    let msg = if reworked > 0 {
+    if reworked > 0 || cleared > 0 { state.redis.publish_changed(tid, "records", "", true); }
+    let mut msg = if reworked > 0 {
         format!("Settings saved. Fine of open bills, payments and balances is now to the new decimals ({reworked} changed)")
-    } else { "Settings saved".into() };
+    } else { "Settings saved".to_string() };
+    if cleared > 0 { msg.push_str(&format!(". {cleared} small unused stock line{} came off products", if cleared == 1 { "" } else { "s" })); }
     ok_val(StatusCode::OK, &msg, company_doc_to_json(&after))
 }
 

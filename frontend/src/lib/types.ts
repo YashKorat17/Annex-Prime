@@ -79,7 +79,7 @@ export interface ERPRecord {
  rackQty?: ''|RackQty; box?: boolean; boxWeightMg?: number; soldIn?: string;
  // Racks: a temporary rack holds overflow stock that refills the others; fills are a normal rack's refill marks (the most it
  // held of each product line since it was last full), so mark − now is what a temporary rack can refill (Rust records_ext.rs).
- temp?: boolean; fills?: { productId: string; touchBps: number; weightMg: number; pieces: number }[];
+ clearMg?: number; temp?: boolean; fills?: { productId: string; touchBps: number; weightMg: number; pieces: number }[];
  // Orders: the invoices that took their lines (Convert to invoice, a part at a time or all at once).
  invoiceIds?: string[];
  // A metal stock check (direction 'check') holds what was weighed in weightMg and the computer's stock that day in bookMg.
@@ -391,6 +391,9 @@ export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: num
  dueAlert?: boolean; dueDays?: number; dueMinPaise?: number; dueMinFineMg?: number; dueMail?: boolean;
  // retailNoTax: a new retail bill starts Without tax. aesAccept: how a received AES invoice is accepted, '' with a click, 'sign' with a signature.
  retailNoTax?: boolean; aesAccept?: ''|'sign';
+ // Product auto-remove (stats service productclear.rs): a product's stock line of productClearMg or less (or the product's own
+ // clearMg), unused for productClearAfter months or days, comes off the product and its racks; the product's History shows it.
+ productClear?: boolean; productClearMg?: number; productClearAfter?: number; productClearUnit?: 'months'|'days';
  // gst: how the business charges GST (Settings → Business → GST; industry.ts gstOf); none saved: its industry's, registered.
  gst?: GSTSetup }
 // Mirrors the API's GSTSetup and PriceSlab: scheme '' registered, 'composition' or 'none' (no tax charged); what a new product starts with;
@@ -863,7 +866,7 @@ const legacyParts = (r: ERPRecord): PayPart[] => r.kind !== 'payments' ? [] : [
  ...(r.fineMg ? [{ mode:'fine' as const, amountPaise:0, method:'', fineMg:r.fineMg, ratePaise:0 }] : []),
  ...(r.cutFineMg ? [{ mode:'cut' as const, amountPaise:r.cutPaise, method:'', fineMg:r.cutFineMg, ratePaise:r.ratePaise }] : []),
 ];
-export const statusLabels: Record<string,string> = {paid:'Paid',partial:'Part paid',issued:'Unpaid',draft:'Draft',active:'Active',open:'Open',in_progress:'In progress',ready:'Ready',completed:'Completed',recorded:'Recorded',converted:'Converted',cancelled:'Cancelled',low:'Low stock',ok:'In stock',inactive:'Inactive',over:'Over limit',running:'Running',failed:'Failed',in:'Added',out:'Removed',check:'Stock check',new:'New',accepted:'Accepted',rejected:'Rejected',paused:'Paused',expired:'Ended',working:'In progress',resolved:'Resolved',unpaid:'Awaiting payment'};
+export const statusLabels: Record<string,string> = {paid:'Paid',partial:'Part paid',issued:'Unpaid',draft:'Pending',active:'Active',open:'Open',in_progress:'In progress',ready:'Ready',completed:'Completed',recorded:'Recorded',converted:'Converted',cancelled:'Cancelled',low:'Low stock',ok:'In stock',inactive:'Inactive',over:'Over limit',running:'Running',failed:'Failed',in:'Added',out:'Removed',check:'Stock check',new:'New',accepted:'Accepted',rejected:'Rejected',paused:'Paused',expired:'Ended',working:'In progress',resolved:'Resolved',unpaid:'Awaiting payment'};
 // What staff and viewers cannot read: what the company spends and pays its people. Mirrors the API's staffHidden.
 // Both also need the account's plan to open the kind (hasFeature), so a list, menu or button the plan leaves out never shows.
 export const canRead = (role: string, kind: string) => hasFeature(kindFeatures[kind] ?? '') && ((role !== 'staff' && role !== 'viewer') || !['expenses','employees','works','wages'].includes(kind));

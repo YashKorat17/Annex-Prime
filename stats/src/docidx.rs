@@ -363,6 +363,8 @@ static COMPANIES_IDX: &[IdxSpec] = &[
     sup("gstin_1", &[("gstin", false)], Partial::Filled("gstin")),
     s("email_1_own_1", &[("email", false), ("own", false)]),
     sp("set.rc_on_1", &[("set.rc_on", false)], Partial::BoolTrue("set.rc_on")),
+    // The hourly product auto-remove (productclear.rs) reads only the companies that turned it on.
+    sp("set.pc_on_1", &[("set.pc_on", false)], Partial::BoolTrue("set.pc_on")),
     s("state_1_c_at_-1", &[("state", false), ("c_at", true)]),
     sp("logo_img_1", &[("logo_img", false)], Partial::Filled("logo_img")),
     spb("del_at_1", &[("del_at", false)], Partial::Exists("del_at")),
