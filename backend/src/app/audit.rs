@@ -141,6 +141,7 @@ pub async fn change(a: &A, c: &Ctx, action: &str, entity: &str, id: &str, detail
         changes: ch,
         master: c.master,
         company: String::new(),
+        ms: 0,
     };
     save(a, e).await
 }
@@ -182,7 +183,9 @@ pub async fn save(a: &A, e: Audit) -> Result<(), DbError> {
     save_now(a, e).await
 }
 
-async fn save_now(a: &A, e: Audit) -> Result<(), DbError> {
+async fn save_now(a: &A, mut e: Audit) -> Result<(), DbError> {
+    // Its latency: how long the request that made the change had taken when it was saved.
+    e.ms = super::reqlog::elapsed_ms().unwrap_or(0);
     a.db.collection("audit").insert_one(crate::m::to_doc(&e)).await?;
     a.audit_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     keep_logs(a, vec![e]);
@@ -210,7 +213,11 @@ where
         })
         .await;
     if res.is_ok() {
-        let entries = std::mem::take(&mut *batch.lock());
+        let mut entries = std::mem::take(&mut *batch.lock());
+        // Each entry's latency: how long its request had taken when the change committed.
+        if let Some(ms) = super::reqlog::elapsed_ms() {
+            entries.iter_mut().for_each(|e| e.ms = ms);
+        }
         if !entries.is_empty() {
             keep_logs(a, entries.clone());
             a.audit_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -296,6 +303,12 @@ struct LogLine<'a> {
     request_id: &'a str,
     #[serde(skip_serializing_if = "<[AuditChange]>::is_empty")]
     changes: &'a [AuditChange],
+    #[serde(skip_serializing_if = "is_zero")]
+    ms: i64,
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
 }
 
 type Files = HashMap<String, std::io::BufWriter<std::fs::File>>;
@@ -323,6 +336,7 @@ fn write_lines(dir: &str, events: &[Audit], files: &mut Files) {
             path: &e.path,
             request_id: &e.request_id,
             changes: &e.changes,
+            ms: e.ms,
         };
         let Ok(mut raw) = crate::db::mode::with_json(|| serde_json::to_vec(&line)) else { continue };
         raw.push(b'\n');

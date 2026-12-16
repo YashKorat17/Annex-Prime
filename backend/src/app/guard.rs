@@ -412,6 +412,8 @@ fn secure(a: &A, r: &mut Response, req_id: &str) {
 /// global runs the outer guards around every request, the older modules' routes too.
 pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
     let start = Instant::now();
+    // The request's clock and, once a sign-in check reads the session, who sent it: for the request log.
+    let here = super::reqlog::Here::new(start);
     let req_id = uuid::Uuid::new_v4().to_string();
     let (mut parts, body) = req.into_parts();
     let path = parts.uri.path().to_string();
@@ -429,6 +431,8 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
     parts.extensions.insert(ReqId(req_id.clone()));
     parts.extensions.insert(Master(master));
     let api = path.starts_with("/api/") || path == "/api";
+    // The browser or app that sent it, kept for the request log (the headers move on with the request).
+    let parts_agent = if api { parts.headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(str::to_string) } else { None };
     let gz = gzip_ok(&a, &path, &parts.headers);
 
     let mut resp = 'answer: {
@@ -484,7 +488,7 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
         }
         let body = Body::new(http_body_util::Limited::new(body, limit));
         let req = Request::from_parts(parts, body);
-        match tokio::time::timeout(timeout, next.run(req)).await {
+        match tokio::time::timeout(timeout, super::reqlog::within(here.clone(), next.run(req))).await {
             Ok(r) => r,
             Err(_) => {
                 tracing::warn!("request {req_id} {method} {path}: out of time after {}s", timeout.as_secs());
@@ -501,6 +505,11 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
     let status = resp.status().as_u16();
     if status >= 500 || (took > Duration::from_secs(2) && !long(&route)) {
         tracing::warn!("request {req_id} {method} {route}: {status} in {}ms", took.as_millis());
+    }
+    // Every API request goes in the request log with its latency, reads too; the status checks of monitors do not.
+    if api && path != "/api/status" {
+        let agent = parts_agent.as_deref().unwrap_or("");
+        super::reqlog::record(&a, &here, super::reqlog::Seen { method: method.as_str(), path: &path, route: &route, status, took, ip: &ip, agent, req_id: &req_id, master });
     }
     resp
 }

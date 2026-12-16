@@ -6,7 +6,7 @@ use axum::http::Method;
 
 use super::guard::{G, OWN_PAYLINK, OWN_RECORD, OWN_SETTLE};
 use super::web::{by_part, h, part, Routes};
-use super::{aes_pages, ai, auth, backup, block, chat, follows, payments, posts, root, site, files, market, ledger, live, mail, pins, process, record_more, record_ops, records, search, statics, A};
+use super::{aes_pages, ai, auth, backup, block, chat, follows, payments, posts, root, site, files, market, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, search, statics, A};
 
 /// auth_limit is the sign-in page's limit: every call that tries a password, code or M-Pin counts on it.
 fn auth_limit() -> G {
@@ -81,6 +81,10 @@ pub fn router(a: &A) -> axum::Router {
     r.api(get.clone(), "/api/settlements", vec![], h(record_more::list_settlements));
     r.api(get.clone(), "/api/settlements/:id", vec![G::Own(OWN_SETTLE)], h(record_more::get_settlement));
     r.api(delete.clone(), "/api/settlements/:id", vec![G::Own(OWN_SETTLE)], h(record_more::undo_settlement));
+
+    // The request log: every request of the company, with who sent it and its latency (reqlog.rs); owners and
+    // administrators read it, as the activity log.
+    r.api(get.clone(), "/api/requests", vec![], h(reqlog::list));
 
     // Search: exact codes first, then RediSearch, then a scan of the text; a few searches run at once (SearchSeated).
     r.api(get.clone(), "/api/search", vec![G::SearchSeated], h(search::search_records));

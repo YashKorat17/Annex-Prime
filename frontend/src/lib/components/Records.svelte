@@ -35,7 +35,7 @@
  import Owed from './Owed.svelte';
  import RackRefills from './RackRefills.svelte';
  import Categories from './Categories.svelte';
- import { limitBreach, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, isSelfEmployee, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, categoryColor, today, type BulkEdit, type ERPRecord, kinds, normalize, type Kind, type Company, type Metal } from '$lib/types';
+ import { faintRanks, searchRank, limitBreach, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, isSelfEmployee, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, categoryColor, today, type BulkEdit, type ERPRecord, kinds, normalize, type Kind, type Company, type Metal } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { payState } from '$lib/algorithms';
  import { viewImages } from '$lib/imageview.svelte';
@@ -165,6 +165,8 @@
  let count=$derived(server?(srv?.total??0):filtered.length);
  let shown=$derived(server?(srv?.page??1):Math.min(page,Math.max(1,Math.ceil(filtered.length/size))));
  let rows=$derived(server?all:filtered.slice((shown-1)*size,shown*size));
+ // A search shows its nearest matches on the page in full and the rest dimmed (v1.72).
+ let faint=$derived(query.trim()?faintRanks(rows.map(r=>searchRank(r,query))):[] as boolean[]);
  const weightOf=(x:ERPRecord)=>kind==='products'?stockTotal(x):x.weightMg;
  // The racks holding a product, with its weight on each.
  const racksOf=(p:ERPRecord)=>(p.racksHeld as unknown as {rack:ERPRecord;weightMg:number;pieces:number}[]|undefined)??records.filter(x=>x.kind==='racks').map(rack=>{const own=rack.rackItems.filter(i=>i.productId===p.id);return {rack,weightMg:own.reduce((s,i)=>s+i.weightMg,0),pieces:piecesOf(own)}}).filter(x=>x.weightMg>0||x.pieces>0);
@@ -226,7 +228,7 @@
  const rowMenu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable,remove:x=>deleting=x,ready:async()=>{await store.need(kinds);return store.records}},convertible(r)?[{label:'Convert to invoice',icon:ArrowRight,run:()=>convertOrder(r),disabled:!canWrite(store.user?.role??'','invoices')?'Your role cannot make invoices':r.lines.length?false:'Add product lines first'}]:r.kind==='products'&&writable?[{label:'Change catalog',icon:Globe,run:()=>catalogRows=[r]}]:[]);
 </script>
 {#snippet card(r:ERPRecord,i:number)}
- <article class="record-card" data-menu={i}>
+ <article class={['record-card transition-opacity',faint[i]&&'opacity-50']} data-menu={i}>
   <div class="flex items-start gap-3">
    {#if ticks}<Checkbox class="relative z-10 mt-0.5 shrink-0" aria-label={`Select ${r.name||r.code}`} checked={chosen.includes(r.id)} onCheckedChange={v=>tick([r.id],v)}/>{/if}
    {#if kind==='products'&&r.images[0]}<button type="button" class="relative z-10 shrink-0 cursor-zoom-in rounded-md" aria-label={`See the photos of ${r.name}`} onclick={()=>viewImages(r.images,0,r.name)}><img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-12 rounded-md border object-cover"/></button>{/if}
@@ -331,7 +333,7 @@
   {:else}<th>Reference</th><th>{kind==='expenses'?'Description':kind==='wages'?'Employee':'Customer'}</th><th>{kind==='orders'?'Due':'Date'}</th>{#if lined&&!imit}<th class="num">Fine {metal.toLowerCase()}</th>{:else if wageWeight}<th class="num">Weight</th>{/if}<th class="num">Amount</th>{#if posted}<th class="num">Balance before</th><th class="num">Balance after</th>{/if}{/if}
   <th>Status</th><th class="no-print text-right">Actions</th>
  </tr></thead><tbody>
- {#each rows as r,i (r.id)}<tr data-menu={i}>
+ {#each rows as r,i (r.id)}<tr data-menu={i} class={faint[i]?'opacity-50 transition-opacity hover:opacity-100':''}>
   {#if ticks}<td class="no-print"><Checkbox aria-label={`Select ${r.name}`} checked={chosen.includes(r.id)} onCheckedChange={v=>tick([r.id],!!v)}/></td>{/if}
   <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<button type="button" class="shrink-0 cursor-zoom-in rounded" aria-label={`See the photos of ${r.name}`} title="See the photos" onclick={()=>viewImages(r.images,0,r.name)}><img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-9 rounded border object-cover"/></button>{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{titleOf(r)}</a>{#if kind==='racks'&&r.box}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Box</span>{/if}{#if kind==='racks'&&r.temp}<span class="ml-1.5 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-300">Temporary</span>{/if}{#if kind==='orders'&&r.invoiceIds?.length&&!r.convertedId}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Part invoiced</span>{/if}{#if isAffiliate(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Affiliate</span>{/if}{#if isSelfEmployee(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Company</span>{/if}<div class="label">{sub(r)}</div></div></div></td>
   {#if kind==='customers'}<td>{#if r.phones.length}{r.phones.join(', ')}{:else}<span class="text-destructive">No phone</span>{/if}</td><td class="max-w-64 truncate">{r.address||'—'}</td>{#if !imit}<td class="num"><Owed value={fineOf(r,metal)} format={grams} amount="text-base"/></td>{/if}<td class="num"><Owed value={balance(r)} format={money}/></td><td><CreditScore score={r.credit??creditScore(r.id,store.records,undefined,metal)} compact/></td>

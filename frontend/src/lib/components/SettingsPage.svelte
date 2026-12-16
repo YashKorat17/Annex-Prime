@@ -497,17 +497,13 @@
     {#if canEdit}{@const fine=store.settings.metals.filter(m=>m.type!=='imitation')}{#if fine.length}<div class="flex flex-wrap items-center gap-2"><span class="label">Bills and payments made before this kept fine to the milligram:</span>{#each fine as m (m.name)}<Button type="button" size="sm" variant="outline" disabled={rounding!==''} onclick={()=>roundFine(m.name)}>{rounding===m.name?'Rounding…':`Round open ${m.name} entries to ${m.decimals} decimal${m.decimals===1?'':'s'}`}</Button>{/each}</div>{/if}{/if}
    </SettingsCard>
    <SettingsCard>
-    {@render head('Default rates and wastage (for profit)','Used in AI Insights → Statistics & Profit when a product does not have its own sale/purchase rate or wastage set.')}
+    {@render head('Default profit rate and wastage','Statistics counts these as the profit of a bill line whose product is not among your products: net weight × profit wastage (fine; in money at a retail bill’s fine rate) plus net weight × profit rate. A product in your products counts its own touch, wastage and rates.')}
     <div class="grid gap-3">
      {#each metalRows as m,i (i)}
-      <div class="grid items-end gap-3 rounded-md border p-3 sm:grid-cols-2 lg:grid-cols-5">
-       <div class="flex items-center gap-2 font-medium sm:col-span-2 lg:col-span-1"><span class={['metal-dot',m.name.toLowerCase()]}></span>{m.name||'Metal'}</div>
-       <label class="grid gap-1"><span class="label">Sale rate (₹ / g)</span><Input type="number" min="0" step="0.01" placeholder="0" value={m.saleRatePaise?m.saleRatePaise/100:''} oninput={e=>{m.saleRatePaise=Math.max(0,Math.round((Number(e.currentTarget.value)||0)*100));queueSettings()}}/></label>
-       <label class="grid gap-1"><span class="label">Purchase rate (₹ / g)</span><Input type="number" min="0" step="0.01" placeholder="0" value={m.purchaseRatePaise?m.purchaseRatePaise/100:''} oninput={e=>{m.purchaseRatePaise=Math.max(0,Math.round((Number(e.currentTarget.value)||0)*100));queueSettings()}}/></label>
-       {#if m.type!=='imitation'}
-        <label class="grid gap-1"><span class="label">Sale wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="0" value={m.saleWastageBps?m.saleWastageBps/100:''} oninput={e=>{m.saleWastageBps=Math.min(10000,Math.max(0,Math.round((Number(e.currentTarget.value)||0)*100)));queueSettings()}}/></label>
-        <label class="grid gap-1"><span class="label">Purchase wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="0" value={m.purchaseWastageBps?m.purchaseWastageBps/100:''} oninput={e=>{m.purchaseWastageBps=Math.min(10000,Math.max(0,Math.round((Number(e.currentTarget.value)||0)*100)));queueSettings()}}/></label>
-       {/if}
+      <div class="grid items-end gap-3 rounded-md border p-3 sm:grid-cols-3">
+       <div class="flex items-center gap-2 font-medium"><span class={['metal-dot',m.name.toLowerCase()]}></span>{m.name||'Metal'}</div>
+       <label class="grid gap-1"><span class="label">Profit rate (₹ / g)</span><Input type="number" min="0" step="0.01" placeholder="0" value={m.profitRatePaise?m.profitRatePaise/100:''} oninput={e=>{m.profitRatePaise=Math.max(0,Math.round((Number(e.currentTarget.value)||0)*100));queueSettings()}}/></label>
+       {#if m.type!=='imitation'}<label class="grid gap-1"><span class="label">Profit wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="0" value={m.profitWastageBps?m.profitWastageBps/100:''} oninput={e=>{m.profitWastageBps=Math.min(10000,Math.max(0,Math.round((Number(e.currentTarget.value)||0)*100)));queueSettings()}}/></label>{/if}
       </div>
      {/each}
     </div>

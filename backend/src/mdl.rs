@@ -275,6 +275,10 @@ model! {
         purchase_rate_paise: i64 => "p_rate" o, "purchaseRatePaise" o;
         sale_wastage_bps: i64 => "s_wst" o, "saleWastageBps" o;
         purchase_wastage_bps: i64 => "p_wst" o, "purchaseWastageBps" o;
+        /// Statistics' profit on a bill line whose product is not among the products: a rate a gram (paise) and a
+        /// wastage (fine, at the bill's fine rate), each the profit itself, not a sale or purchase figure.
+        profit_rate_paise: i64 => "pf_rate" o, "profitRatePaise" o;
+        profit_wastage_bps: i64 => "pf_wst" o, "profitWastageBps" o;
     }
 }
 
@@ -1177,6 +1181,32 @@ model! {
         changes: Vec<AuditChange> => "changes" o, "changes";
         master: bool => "mst" o, "master" o;
         company: String => "-", "company" o;
+        /// ms is how long the request had taken, in milliseconds, when the change was saved (its latency so far).
+        ms: i64 => "ms" o, "ms" o;
+    }
+}
+
+model! {
+    /// ReqLog is one request to the API: who sent it, for which company, what it asked, how it ended and how long it
+    /// took (ms). Every request is logged, reads too, so a company can see each moment of its use with its latency;
+    /// the activity log (Audit) keeps what changed. Kept 90 days in the database (requests' TTL index) and for good
+    /// in LOG_DIR/requests/<day>.jsonl.
+    pub struct ReqLog {
+        id: String => "_id" o, "id";
+        tenant_id: String => "tid" o, "-";
+        at: Time => "at" o, "at";
+        actor: String => "actor" o, "actor" o;
+        actor_id: String => "act_id" o, "actorId" o;
+        actor_role: String => "act_role" o, "actorRole" o;
+        method: String => "method" o, "method";
+        path: String => "path" o, "path";
+        route: String => "route" o, "route" o;
+        status: i64 => "st" o, "status";
+        ms: i64 => "ms" o, "ms";
+        ip: String => "ip" o, "ip" o;
+        user_agent: String => "ua" o, "userAgent" o;
+        request_id: String => "req_id" o, "requestId" o;
+        master: bool => "mst" o, "-";
     }
 }
 

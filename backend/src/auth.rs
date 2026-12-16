@@ -251,6 +251,7 @@ pub async fn authenticate_actor_ex(
             tenant_id: sess.tenant_id.clone(), user_id: user.id, name: user.name, email: user.email, role: user.role, root: user.root,
             ai_full: user.ai_full, csrf: String::new(), bearer: true, ip: client_ip(headers), ua: "AnnexOne Desktop".into(),
         };
+        crate::app::reqlog::identify(&actor.tenant_id, &actor.user_id, &actor.name, &actor.role);
         return Ok((actor, sess, String::new()));
     }
     let (token, bearer) = extract_token(headers).ok_or_else(|| fail_resp(401, "Please sign in"))?;
@@ -294,6 +295,8 @@ pub async fn authenticate_actor_ex(
         ip: client_ip(headers),
         ua,
     };
+    // The request log names who sent this request (the older modules' routes check sign-in here).
+    crate::app::reqlog::identify(&actor.tenant_id, &actor.user_id, &actor.name, &actor.role);
     Ok((actor, sess, key))
 }
 
@@ -800,6 +803,8 @@ pub fn decode_company_bson(raw: &[u8]) -> anyhow::Result<Company> {
                                             "p_rate" => m.purchase_rate_paise = raw_i64(mv),
                                             "s_wst" => m.sale_wastage_bps = raw_i64(mv),
                                             "p_wst" => m.purchase_wastage_bps = raw_i64(mv),
+                                            "pf_rate" => m.profit_rate_paise = raw_i64(mv),
+                                            "pf_wst" => m.profit_wastage_bps = raw_i64(mv),
                                             _ => {}
                                         }
                                     }

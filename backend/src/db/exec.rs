@@ -823,6 +823,22 @@ impl Collection {
         Ok(id)
     }
 
+    /// append_many writes new documents of an append-only log, 16 at a time, without the compare-and-set of an insert
+    /// (see Client::append_doc): for logs written on every request, whose documents get a fresh ID and never change.
+    /// Not inside a transaction: a log entry is written whatever the request's changes did.
+    pub async fn append_many(&self, docs: Vec<Document>) -> DbResult<()> {
+        let results: Vec<DbResult<()>> = stream::iter(docs)
+            .map(|d| async move {
+                let (doc, _, id_key) = extract_or_assign_id(d);
+                let raw = to_raw(&doc)?;
+                self.client.append_doc(&self.ks, &self.name, id_key, raw).await
+            })
+            .buffer_unordered(16)
+            .collect()
+            .await;
+        results.into_iter().collect()
+    }
+
     /// insert_many inserts documents; ordered stops at the first duplicate, unordered tries them all (at once).
     pub async fn insert_many(&self, docs: Vec<Document>, ordered: bool) -> DbResult<Vec<Bson>> {
         let mut errs: Vec<(usize, String)> = Vec::new();

@@ -174,9 +174,18 @@ impl Ctx {
     pub fn set_user(&mut self, u: User) {
         self.locals.lock().login = u.email.clone();
         self.user = Some(u);
+        self.identify();
     }
     pub fn set_session(&mut self, s: Session) {
         self.session = Some(s);
+        self.identify();
+    }
+    /// identify tells the request log who sent this request, once both the person and their company are known.
+    fn identify(&self) {
+        if let Some(u) = &self.user {
+            let tid = if self.tenant().is_empty() { u.tenant_id.as_str() } else { self.tenant() };
+            super::reqlog::identify(tid, &u.id, &u.name, &u.role);
+        }
     }
 }
 

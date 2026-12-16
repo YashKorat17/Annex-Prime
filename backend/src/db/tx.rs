@@ -352,6 +352,35 @@ impl Client {
         self.apply_single_op(op).await
     }
 
+    /// append_doc writes one new document of an append-only log (a fresh ID, no unique index, never changed after):
+    /// its index entries, then the document, by plain writes. An ordinary insert pays a compare-and-set (a Paxos round
+    /// trip in ScyllaDB) to refuse a duplicate ID; a log that writes on every request cannot afford one, and needs none.
+    pub(crate) async fn append_doc(&self, ks: &str, col: &str, id_key: Vec<u8>, raw: Bytes) -> DbResult<()> {
+        let ci = self.col_info(ks, col).await?;
+        let mut op = TxOp { ks: ks.to_string(), col: col.to_string(), id_key, new_raw: raw, is_insert: true, ..Default::default() };
+        compute_entries(&mut op, &ci.defs)?;
+        if !op.new_u.is_empty() {
+            return Err(DbError::db(anyhow::anyhow!("{col} has a unique index: append_doc cannot keep it")));
+        }
+        if ci.has_ttl {
+            if let Ok(d) = bson::from_slice::<Document>(&op.new_raw) {
+                op.ttl_sec = doc_ttl_seconds(&d, &ci.defs);
+            }
+        }
+        let t = &ci.t;
+        // The index entries go first, as on every insert, so a document is never written that no query can find.
+        self.write_index_entries(t, &op.id_key, &[], &op.new_x, op.ttl_sec).await?;
+        let r = if op.ttl_sec > 0 {
+            let stmt = self.prep(&t.q_put_doc_ttl).await?;
+            self.session.execute_unpaged(&stmt, (op.id_key.as_slice(), &op.new_raw[..], 1i64, "", op.ttl_sec)).await
+        } else {
+            let stmt = self.prep(&t.q_put_doc).await?;
+            self.session.execute_unpaged(&stmt, (op.id_key.as_slice(), &op.new_raw[..], 1i64, "")).await
+        };
+        r.map_err(DbError::db)?;
+        Ok(())
+    }
+
     /// apply_single_op writes one document by compare-and-set, without a commit record.
     pub(crate) async fn apply_single_op(&self, mut op: TxOp) -> DbResult<()> {
         let ci = self.col_info(&op.ks, &op.col).await?;

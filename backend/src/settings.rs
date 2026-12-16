@@ -750,7 +750,9 @@ fn settings_doc_to_json(d: &Document) -> Value {
         let mut o = json!({ "name": gstr(ms, "name"), "type": gstr(ms, "type"), "unit": gstr(ms, "unit"), "decimals": gi64(ms, "w_dec") });
         let om = o.as_object_mut().unwrap();
         if !gstr(ms, "qty").is_empty() { om.insert("qty".into(), json!(gstr(ms, "qty"))); }
-        for (jk, bk) in [("saleRatePaise", "s_rate"), ("purchaseRatePaise", "p_rate"), ("saleWastageBps", "s_wst"), ("purchaseWastageBps", "p_wst")] {
+        // Statistics' default profit a gram and profit wastage (v1.72); the sale and purchase defaults before them are
+        // no longer offered and leave with the next save.
+        for (jk, bk) in [("profitRatePaise", "pf_rate"), ("profitWastageBps", "pf_wst")] {
             let v = gi64(ms, bk);
             if v != 0 { om.insert(jk.into(), json!(v)); }
         }
@@ -1304,10 +1306,10 @@ async fn update_company_settings(state: &AppState, actor: &AuthedActor, in_v: &V
             set_s(&mut md, "unit", m.get("unit").and_then(Value::as_str).unwrap_or("g"));
             set_i(&mut md, "w_dec", m.get("decimals").and_then(Value::as_i64).unwrap_or(3).clamp(0, 3));
             set_s(&mut md, "qty", m.get("qty").and_then(Value::as_str).unwrap_or(""));
-            set_i(&mut md, "s_rate", m.get("saleRatePaise").and_then(Value::as_i64).unwrap_or(0));
-            set_i(&mut md, "p_rate", m.get("purchaseRatePaise").and_then(Value::as_i64).unwrap_or(0));
-            set_i(&mut md, "s_wst", m.get("saleWastageBps").and_then(Value::as_i64).unwrap_or(0));
-            set_i(&mut md, "p_wst", m.get("purchaseWastageBps").and_then(Value::as_i64).unwrap_or(0));
+            // The profit a gram (paise, 0 to ₹1,00,000) and profit wastage (0 to 100%) Statistics counts on a line whose
+            // product is not among the products.
+            set_i(&mut md, "pf_rate", m.get("profitRatePaise").and_then(Value::as_i64).unwrap_or(0).clamp(0, 10_000_000));
+            set_i(&mut md, "pf_wst", m.get("profitWastageBps").and_then(Value::as_i64).unwrap_or(0).clamp(0, 10_000));
             metals_bson.push(Bson::Document(md));
             metal_names.push(nm.to_string());
         }
@@ -2543,6 +2545,7 @@ fn audit_to_json(d: &Document, full: bool) -> Value {
         "action": gstr(d, "action"), "entity": gstr(d, "entity"), "recordId": gstr(d, "rec_id"),
         "detail": gstr(d, "detail"), "at": bson_dt_rfc(d, "at").unwrap_or_default(),
         "ip": gstr(d, "ip"), "userAgent": gstr(d, "ua"), "method": gstr(d, "method"), "path": gstr(d, "path"),
+        "ms": gi64(d, "ms"),
     });
     if let Ok(changes) = d.get_array("changes") {
         let cs: Vec<Value> = changes.iter().filter_map(Bson::as_document).map(|ch| {
@@ -2592,10 +2595,30 @@ pub async fn list_audit(State(state): State<Arc<AppState>>, headers: HeaderMap, 
     if let Some(ref f) = q.from { if !valid_day(f) { return fail_resp(400, "Audit dates must use YYYY-MM-DD"); } }
     if let Some(ref t) = q.to { if !valid_day(t) { return fail_resp(400, "Audit dates must use YYYY-MM-DD"); } }
     let tid = &actor.tenant_id;
-    let rows = match state.db.query_idx_docs(&state.db.main_ks, "audit", "tid_1_at_-1__id_-1", encode_str_key(tid), None, None, false, false, Some(2000)).await {
+    // Read only what the page needs, from the index of its filter (each holds the log's whole order), not 2000
+    // entries a call: the Overview and every catch-up ask for the first 15. A record, kind, person or action filter
+    // reads its own index; a second filter or dates still sift in memory, so those read up to 2000 as before.
+    let pick = |v: &Option<String>| v.as_deref().filter(|s| !s.is_empty()).map(str::to_string);
+    let by: Vec<(&str, String)> = [("tid_1_rec_id_1_at_-1__id_-1", pick(&q.record_id)), ("tid_1_entity_1_at_-1__id_-1", pick(&q.entity)), ("tid_1_act_id_1_at_-1__id_-1", pick(&q.actor_id)), ("tid_1_action_1_at_-1__id_-1", pick(&q.action))]
+        .into_iter()
+        .filter_map(|(i, v)| v.map(|v| (i, v)))
+        .collect();
+    let sifted = by.len() > 1 || q.from.is_some() || q.to.is_some();
+    // A few spare entries cover the master console's, which the list leaves out.
+    let need = if sifted { 2000 } else { (page * limit + 1 + 10).min(2000) as i32 };
+    let (idx, lo, hi) = match by.first() {
+        Some((i, v)) => {
+            let lo = encode_str_key(v);
+            let hi = successor(&lo);
+            (*i, Some(lo), hi)
+        }
+        None => ("tid_1_at_-1__id_-1", None, None),
+    };
+    let rows = match state.db.query_idx_docs(&state.db.main_ks, "audit", idx, encode_str_key(tid), lo, hi, false, false, Some(need)).await {
         Ok(r) => r,
         Err(e) => return AppErr::Internal(e).into_response("list_audit"),
     };
+    let read_all = (rows.len() as i32) < need;
     let from_ms = q.from.as_deref().and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()).and_then(|d| d.and_hms_opt(0, 0, 0)).map(|dt| (dt.and_utc() - chrono::Duration::seconds(19800)).timestamp_millis());
     let to_ms = q.to.as_deref().and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()).map(|d| d + chrono::Duration::days(1)).and_then(|d| d.and_hms_opt(0, 0, 0)).map(|dt| (dt.and_utc() - chrono::Duration::seconds(19800)).timestamp_millis());
     let filtered: Vec<Document> = rows.into_iter().map(|(d, _)| d).filter(|d| {
@@ -2609,11 +2632,14 @@ pub async fn list_audit(State(state): State<Arc<AppState>>, headers: HeaderMap, 
         if to_ms.is_some_and(|t| at_ms >= t) { return false; }
         true
     }).collect();
-    let total = filtered.len() as i64;
     let skip = ((page - 1) * limit) as usize;
     let slice = if skip >= filtered.len() { &[] } else { &filtered[skip..filtered.len().min(skip + limit as usize)] };
+    // more: a later page has entries. total counts what was read: every entry when the read reached the end, else
+    // those up to this page and one more.
+    let more = filtered.len() > skip + limit as usize;
+    let total = if read_all { filtered.len() as i64 } else { (skip + slice.len()) as i64 + i64::from(more) };
     let data: Vec<Value> = slice.iter().map(|d| audit_to_json(d, false)).collect();
-    (StatusCode::OK, Json(json!({ "data": data, "total": total, "page": page, "limit": limit }))).into_response()
+    (StatusCode::OK, Json(json!({ "data": data, "total": total, "more": more, "page": page, "limit": limit }))).into_response()
 }
 
 pub async fn get_audit(State(state): State<Arc<AppState>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {

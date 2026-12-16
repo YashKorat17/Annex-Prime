@@ -1,23 +1,27 @@
 <script lang="ts">
  import { untrack } from 'svelte';
+ import { api } from '$lib/api';
  import { Bell, PackagePlus, Trash2 } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import * as Dialog from '$lib/components/ui/dialog';
  import { go } from '$lib/router.svelte';
- import { grams, isLowRack, piecesOf, qtyLabel, rackLimit, settingsOf, type Company, type ERPRecord } from '$lib/types';
+ import { grams, normalize, piecesOf, qtyLabel, rackLimit, settingsOf, type Company, type ERPRecord } from '$lib/types';
  // The header's alert: racks at or under their low weight, lightest first, each asking to be filled or removed.
- let {records,company,writable,remove}:{records:ERPRecord[];company:Company;writable:boolean;remove:(r:ERPRecord)=>Promise<void>}=$props();
+ // v1.72: the server lists the low racks alone (at most 50, the metal's), so no page downloads every rack for it. records
+ // (the lists in memory) and the metal only say when to ask again: after a save, a live update or a switch of metal.
+ let {records,company,metal,writable,remove}:{records:ERPRecord[];company:Company;metal:string;writable:boolean;remove:(r:ERPRecord)=>Promise<void>}=$props();
  let settings=$derived(settingsOf(company));
- let low=$derived(records.filter(r=>isLowRack(r,settings)).sort((a,b)=>a.weightMg-b.weightMg));
+ let low=$state<ERPRecord[]>([]);let loaded=$state(false);
+ $effect(()=>{void records;const m=metal;const t=setTimeout(()=>api<{data:ERPRecord[]}>(`/page/racks?filter=low&limit=50&metal=${encodeURIComponent(m)}`).then(r=>{if(m===metal){low=r.data.map(normalize).sort((a,b)=>a.weightMg-b.weightMg);loaded=true}}).catch(()=>{/* the next change asks again */}),300);return()=>clearTimeout(t)});
  let open=$state(false);let removing=$state('');let busy=$state(false);
  const held=(r:ERPRecord)=>`${r.weightMg||piecesOf(r.rackItems)?qtyLabel(r.weightMg,piecesOf(r.rackItems)):'Empty'}, low at ${grams(rackLimit(r,settings))}`;
  // Each rack is announced once each time it goes low, per browser, like the low-stock emails.
  let known:string[]=[];
  function announce(fresh:ERPRecord[]){const one=fresh.length===1?fresh[0]:undefined;
   toast.warning(one?`Rack ${one.name} is low`:`${fresh.length} racks are low`,{id:'low-racks',description:one?`${held(one)}. Fill it or remove it.`:'Fill them or remove them.',duration:Number.POSITIVE_INFINITY,action:{label:'Fill or remove',onClick:()=>open=true}})}
- // No records yet means the workspace is still loading, not that every rack was filled.
- $effect(()=>{if(!records.length)return;const key=`annexprime-low-racks-${company.id}`;
+ // Until the server answered, nothing is known: not that every rack was filled.
+ $effect(()=>{if(!loaded)return;const key=`annexprime-low-racks-${company.id}`;
   try{known=JSON.parse(localStorage.getItem(key)||'[]')}catch{/* no storage: this visit's list */}
   const fresh=low.filter(r=>!known.includes(r.id));known=low.map(r=>r.id);
   try{localStorage.setItem(key,JSON.stringify(known))}catch{/* no storage */}

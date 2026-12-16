@@ -92,13 +92,14 @@ export class WorkspaceStore {
  recordsLoaded = $state(false);
  // Lists load when a page needs them (need), not all at sign-in: the overview and the list pages ask the server for one
  // page at a time, so signing in downloads no whole list, and a list nobody opens never downloads. A list once loaded
- // stays and catches up with deltas. Racks always load: the header's low rack alerts read them.
+ // stays and catches up with deltas. v1.72: racks no longer load at sign-in either; the header's low rack alerts ask
+ // the server for the low racks alone (/page/racks?filter=low).
  loadedKinds = $state<Kind[]>([]);
  // Moves after every load and catch-up, so a page showing records fetched for it (a record's page: /related) fetches them again.
  refreshed = $state(0);
  /** Keeps records a page fetched for itself (a record and what its page reads), until their whole lists load. */
  absorb(rows: ERPRecord[]) { if (rows.length) this.data = { ...this.data, records: merged(this.data.records, rows.map(normalize), []) }; }
- private wanted = new Set<Kind>(['racks']);
+ private wanted = new Set<Kind>();
  private pendingKinds = new Map<Kind, Promise<void>>();
  /** Whether every list of `which` this person can read is in memory. */
  has(which: readonly Kind[]) { const role = this.user?.role ?? ''; return which.every(k => !canRead(role, k) || this.loadedKinds.includes(k)); }
@@ -297,7 +298,7 @@ export class WorkspaceStore {
   if (any && !this.onlineCheck) this.onlineCheck = setInterval(() => { if (this.user && document.visibilityState === 'visible') void this.loadPrintingDevices(); }, 30000);
   else if (!any && this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; }
  }
- signedOut() { this.loadedKinds = []; this.wanted = new Set<Kind>(['racks']); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
  // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
  // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls

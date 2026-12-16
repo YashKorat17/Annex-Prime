@@ -209,6 +209,9 @@ pub struct MetalSetting {
     pub purchase_rate_paise: i64,
     pub sale_wastage_bps: i64,
     pub purchase_wastage_bps: i64,
+    /// Statistics' profit a gram (paise) and profit wastage (bps) on a line whose product is not among the products.
+    pub profit_rate_paise: i64,
+    pub profit_wastage_bps: i64,
 }
 
 #[derive(Clone, Debug, Default)]

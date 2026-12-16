@@ -429,6 +429,10 @@ pub fn spawn_audit<B: Serialize, A: Serialize>(
     if !changes.is_empty() {
         ev.insert("changes", changes);
     }
+    // Its latency: how long the request that made the change had taken by now (the request log's clock).
+    if let Some(ms) = crate::app::reqlog::elapsed_ms().filter(|v| *v > 0) {
+        ev.insert("ms", ms);
+    }
     let db = db.clone_arc_fields();
     tokio::spawn(async move {
         if let Err(e) = db.insert_doc(&db.main_ks, "audit", &id, &ev).await {

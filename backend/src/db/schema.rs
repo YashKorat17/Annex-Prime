@@ -24,6 +24,8 @@ pub struct ColTables {
     pub q_scan_kd: String,
     pub q_insert_doc: String,
     pub q_insert_doc_ttl: String,
+    pub q_put_doc: String,
+    pub q_put_doc_ttl: String,
     pub q_update_doc: String,
     pub q_update_doc_ttl: String,
     pub q_delete_doc: String,
@@ -53,6 +55,9 @@ impl ColTables {
             q_scan_kd: format!("SELECT k, doc FROM {d}"),
             q_insert_doc: format!("INSERT INTO {d} (k, doc, v, lk) VALUES (?, ?, ?, ?) IF NOT EXISTS"),
             q_insert_doc_ttl: format!("INSERT INTO {d} (k, doc, v, lk) VALUES (?, ?, ?, ?) IF NOT EXISTS USING TTL ?"),
+            // Append-only logs write a fresh ID once and never change it, so they skip the compare-and-set.
+            q_put_doc: format!("INSERT INTO {d} (k, doc, v, lk) VALUES (?, ?, ?, ?)"),
+            q_put_doc_ttl: format!("INSERT INTO {d} (k, doc, v, lk) VALUES (?, ?, ?, ?) USING TTL ?"),
             q_update_doc: format!("UPDATE {d} SET doc = ?, v = ?, lk = '' WHERE k = ? IF v = ? AND lk = ''"),
             q_update_doc_ttl: format!("UPDATE {d} USING TTL ? SET doc = ?, v = ?, lk = '' WHERE k = ? IF v = ? AND lk = ''"),
             q_delete_doc: format!("DELETE FROM {d} WHERE k = ? IF v = ? AND lk = ''"),

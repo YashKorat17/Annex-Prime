@@ -35,9 +35,10 @@ const KEEP_AUTO_BACKUPS: i64 = 7;
 const MAX_BACKUP_DOCS: u64 = 1 << 30;
 const MAX_BACKUP_BYTES: u64 = 8 << 30;
 
-/// NOT_BACKED_UP are the collections a backup leaves out: the list of backups itself, and M-Pins, whose short PINs
-/// would fall to a guess offline; a restore keeps both as they are.
-const NOT_BACKED_UP: [&str; 2] = ["backups", "mpins"];
+/// NOT_BACKED_UP are the collections a backup leaves out: the list of backups itself, M-Pins, whose short PINs
+/// would fall to a guess offline, and the request log, a 90-day trail of every request that would outweigh the data
+/// (its day files keep it); a restore keeps them as they are.
+const NOT_BACKED_UP: [&str; 3] = ["backups", "mpins", "requests"];
 
 /// KEPT_HASHES are the collections whose password and M-Pin hashes stay on the server: a backup can be downloaded, and
 /// a hash in it could be cracked offline. A restore keeps the hashes each account and firm has now.

@@ -5,6 +5,20 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.72', date: '2026-12-16',
+  changes: [
+   'Every request to AnnexOne is now logged, reads too, with who sent it and how long it took. Activity log → Requests lists them 50 a page, newest first, slow ones in amber and red; the last 90 days show there and the server keeps them all.',
+   'Each change in the activity log shows its latency: how long the request that made it took.',
+   'The Overview loads faster: it no longer downloads every rack for the low rack alert (the server sends only the low racks), and the activity log reads only the page it shows instead of 2000 entries each time.',
+   'Search results show the nearest matches in full and the rest dimmed, in the search window and in every list\'s search.',
+   'A rack\'s History tab shows its past and current products only; the rack activity log table is gone from it.',
+   'Retail profit in Statistics counts both parts: the metal, (retail touch + retail wastage) − (stock touch taken + the product\'s purchase wastage) at the bill\'s fine rate, and the rate, what the line charged besides its metal less the product\'s purchase rate.',
+   'Settings → Metal and weights has a default profit rate and profit wastage for each metal, instead of sale and purchase rates and wastages: Statistics counts them as the profit of a bill line whose product is not in your products.',
+   'Statistics keeps invoices and retail bills apart: Profit & ranges and Customers each show invoices or retail bills, with their own buyers, ranges and products.',
+   'Statistics shows how many bills each range group and product was on; it showed 0 before.',
+  ],
+ },
+ {
   version: '1.71', date: '2026-12-16',
   changes: [
    'Barcodes and QR codes print sharp everywhere: on labels, bills, PDFs and downloads they are drawn as shapes, not small pictures, so text and bars no longer blur on thermal and laser printers.',

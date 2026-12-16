@@ -403,9 +403,10 @@ export interface GSTSetup { scheme: ''|'composition'|'none'; taxBps: number; hsn
 export const settingsOf = (c: Company): Settings => { const metals = metalsOf(c.settings), s = { metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, aesSendOff:false, aesReceiveOff:false, workDays:0, workMinutes:0, dueAlert:false, dueDays:30, dueMinPaise:0, dueMinFineMg:0, dueMail:false, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months' as const, metals }; return metals.some(m => m.name === s.metal) ? s : { ...s, metal: metals[0].name }; };
 // A metal and how its weights show: decimals (precision) and the unit lists show them in. Entry and PDFs stay in grams. Mirrors the API's MetalSetting.
 // An imitation metal (Brass) has no touch: no fine, no stock per touch or range groups; its stock and racks hold weight and pieces.
-// Its default rates (paise a gram) and wastages count in Statistics' profit where a product has none of its own.
+// Its default profit rate (paise a gram) and profit wastage (bps) are Statistics' profit on a bill line whose product is not
+// among the products (v1.72); the sale and purchase defaults before them are no longer kept.
 // qty: how an imitation metal (General) is counted on bills: by weight (blank) or by pieces ('pcs': pieces and a rate per piece, no weight).
-export interface MetalSetting { name: string; type: 'precious'|'imitation'; unit: 'g'|'kg'; decimals: number; qty?: 'pcs'; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number }
+export interface MetalSetting { name: string; type: 'precious'|'imitation'; unit: 'g'|'kg'; decimals: number; qty?: 'pcs'; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number; profitRatePaise?: number; profitWastageBps?: number }
 // The company's metals in its order; before they are first saved, Gold and Silver. Gold and Silver can be removed while nothing holds them. Mirrors the API's metalsOf.
 export function metalsOf(s?: Partial<Settings>): MetalSetting[] {
  const saved = s?.metals ?? [], decimals = s?.weightDecimals ?? 3;
@@ -775,7 +776,11 @@ export interface PinCompany { id: string; name: string; main: boolean; expiresAt
 export interface PinStatus { set: boolean; name?: string; companies?: PinCompany[]; expired?: boolean }
 // A backup of the whole database (whole), or, made before backups held it all, of one company (company: its name).
 export interface Backup { id: string; whole: boolean; company?: string; status: 'running'|'ready'|'failed'; auto: boolean; size: number; counts: Record<string,number>; error?: string; createdAt: string; createdByName: string }
-export interface Audit { id: string; actor: string; actorId?: string; actorEmail?: string; actorRole?: string; entity?: string; action: string; recordId: string; detail: string; at: string; ip?: string; changes?: { field: string; before: unknown; after: unknown }[]; master?: boolean }
+export interface Audit { id: string; actor: string; actorId?: string; actorEmail?: string; actorRole?: string; entity?: string; action: string; recordId: string; detail: string; at: string; ip?: string; changes?: { field: string; before: unknown; after: unknown }[]; master?: boolean; ms?: number; method?: string; path?: string }
+// One request to the API (the request log, v1.72): who sent it, what it asked, how it ended and how long it took (ms).
+export interface RequestLog { id: string; at: string; actor?: string; actorId?: string; actorRole?: string; method: string; path: string; route?: string; status: number; ms: number; ip?: string; userAgent?: string; requestId?: string }
+// A latency as people read it: milliseconds under a second, else seconds.
+export const latency = (ms?: number) => ms === undefined || ms === null ? '—' : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10000 ? 2 : 1)} s`;
 export interface Workspace { records: ERPRecord[]; team: User[]; audit: Audit[] }
 export const businessTypes = ['Retailer','Wholesaler','Manufacturer','Refiner','Trader','Other'];
 // Who a customer record is to the business. Mirrors the API's partyTypes; the API keeps both as blank.
@@ -865,6 +870,14 @@ export const blankRecord = (kind: Kind): ERPRecord => ({ id:'',kind,code:'',name
 // API rows leave out every empty field (zero, blank, false, empty list); give every row the full shape, with zeros where a
 // field is missing, not the defaults a new form starts with (GST 3%, today, Bank transfer).
 const zeroRecord = (kind: Kind): ERPRecord => ({ ...blankRecord(kind), taxBps:0, method:'', status:'', date:'', direction:'', type:'' });
+// The words a search finds a record by: its names, codes, phones, GSTIN, email, city, group and category.
+export const searchWords = (r: ERPRecord) => [r.name, r.code, r.qrCode, r.businessName, r.customerName, r.gstin, r.email, r.username, r.city, r.group, r.category, r.purity, ...(r.phones ?? [])].join(' ').toLowerCase();
+// How near a record is to a search (v1.72): 0 its exact code or QR code, 1 a name starting with it, 2 every word of it
+// somewhere in the record, 3 a spelling-tolerant match only. Search results show the nearest in full, the rest dimmed.
+export const searchRank = (r: ERPRecord, q: string) => { const t = q.trim().toLowerCase(); if (!t) return 0; if ((r.code ?? '').toLowerCase() === t || (r.qrCode ?? '').toLowerCase() === t) return 0; const words = searchWords(r); if (!t.split(/\s+/).every(p => words.includes(p))) return 3; return (r.name || r.customerName || '').toLowerCase().startsWith(t) ? 1 : 2; };
+// Which results of a search are dimmed: those less near than the nearest; when only spelling-tolerant matches came, all
+// but the first (the closest the search engine found).
+export const faintRanks = (ranks: number[]) => { const best = Math.min(...ranks); const first = ranks.indexOf(best); return ranks.map((n, i) => n > best || (best === 3 && i !== first)); };
 export const normalize = (r: ERPRecord): ERPRecord => ({ ...zeroRecord(r.kind), ...r, phones: r.phones ?? [], images: r.images ?? [], stocks: r.stocks ?? [], rackItems: r.rackItems ?? [], lines: (r.lines ?? []).map(l => ({ ...l, bags: l.bags ?? [], netWeightMg: l.netWeightMg || l.weightMg, rateType: l.rateType || 'weight', rackId: l.rackId ?? '', rackName: l.rackName ?? '' })), comments: r.comments ?? [], type: r.type || blankRecord(r.kind).type, parts: r.parts?.length ? r.parts : legacyParts(r), ...(r.kind === 'retail' ? { customerName: r.name, type: 'retail', pays: r.pays ?? [] } : {}),
  // The API leaves an empty list out of what it stores, so it comes back as null: a marginer's group without lines, an estimate without works.
  ...(r.marginers ? { marginers: r.marginers.map(m => ({ ...m, notes: m.notes ?? '', groups: (m.groups ?? []).map(g => ({ ...g, lines: g.lines ?? [] })) })) } : {}),

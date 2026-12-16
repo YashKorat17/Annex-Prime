@@ -645,9 +645,9 @@
   </form>{/if}
   <Tabs.Root bind:value={rackView} class="grid gap-3">
    {#if !imit&&holds.weight}<Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Rack stock and history">
-    {#each [['single','In rack now'],['group','Group wise'],['history','Activity log']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+    {#each [['single','In rack now'],['group','Group wise'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>{:else}<Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Rack stock and history">
-    {#each [['single','In rack now'],['history','Activity log']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+    {#each [['single','In rack now'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>{/if}
    <!-- Product, its touch on a precious metal, and what the rack counts: weight, pieces or both. -->
    <Tabs.Content value="single"><div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th>{#if !imit}<th>Touch</th>{/if}{#if holds.weight}<th class="num">Weight</th>{/if}{#if holds.pieces}<th class="num">Pieces</th>{/if}</tr></thead><tbody>
@@ -672,27 +672,6 @@
        </tr>
       {:else}
        <tr><td colspan={imit?4:5} class="label">{rackHistoryBusy?'Loading history…':'No products recorded on this rack yet.'}</td></tr>
-      {/each}
-     </tbody></Table.Root></div>
-    </div>
-    <div class="grid gap-2">
-     <h3 class="font-medium">Rack activity log</h3>
-     <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Date & time</th><th>By</th><th>Activity</th></tr></thead><tbody>
-      {#each rackHistory.events as ev (ev.id)}
-       <tr>
-        <td class="whitespace-nowrap tabular-nums">{when(ev.at)}</td>
-        <td>{ev.actor}{#if ev.actorRole}<div class="label">{ev.actorRole}</div>{/if}</td>
-        <td>
-         <div class="font-medium">{ev.action}{ev.detail?` · ${ev.detail}`:''}</div>
-         {#if ev.items?.length}<div class="mt-1 grid gap-0.5 text-xs tabular-nums text-muted-foreground">
-          {#each ev.items as it (it.productId+':'+it.touchBps)}
-           <div><a class="hover:underline text-foreground" href={`/products/${it.productId}`}>{it.productName}</a>{!imit&&it.touchBps?` (${percent(it.touchBps)})`:''}: {qtyLabel(it.beforeWeightMg,it.beforePieces)} → {qtyLabel(it.afterWeightMg,it.afterPieces)}{it.deltaWeightMg||it.deltaPieces?` (${it.deltaWeightMg?signedGrams(it.deltaWeightMg):''}${it.deltaWeightMg&&it.deltaPieces?' · ':''}${it.deltaPieces?`${it.deltaPieces>0?'+':''}${it.deltaPieces} pcs`:''})`:''}</div>
-          {/each}
-         </div>{/if}
-        </td>
-       </tr>
-      {:else}
-       <tr><td colspan="3" class="label">{rackHistoryBusy?'Loading…':'No rack activity recorded yet.'}</td></tr>
       {/each}
      </tbody></Table.Root></div>
     </div>

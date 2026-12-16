@@ -9,10 +9,18 @@
 //!   - Invoice profit (wholesale) = fine sold − fine it cost, a line at a time:
 //!     fine sold = net weight × (invoice touch + invoice wastage)   (the line's own fine when it has one)
 //!     fine cost = net weight × (touch taken from stock + purchase wastage)
-//!     where purchase wastage is the product's profit purchase wastage, else its purchase wastage, else the metal's.
-//!   - Retail profit: a retail bill is priced in rupees, so it is money: what the buyer paid for the line (less its
-//!     discount) − the metal's cost at the bill's fine rate (net weight × fine rate × (stock touch + purchase wastage)).
-//!     It is also shown as fine at that fine rate, so the two can be added.
+//!     where purchase wastage is the product's profit purchase wastage, else its purchase wastage.
+//!   - Retail profit (v1.72): a retail bill is priced in rupees, so it is money, in two parts. The metal: net weight
+//!     × ((retail touch + retail wastage) − (stock touch taken + product's purchase wastage)) at the bill's fine rate.
+//!     The rate: what the line charged besides its metal (its rate a gram or a piece, less its discount) − net weight
+//!     × the product's purchase rate. It is also shown as fine at that fine rate, so the two can be added.
+//!   - A line whose product is not among the products (typed on the bill, or since removed) counts the metal's default
+//!     profit (Settings → Metal and weights): net weight × profit wastage (fine, in money at a retail bill's fine rate)
+//!     plus net weight × profit rate, less its discount. Those defaults are the profit itself, not sale or purchase
+//!     figures.
+//!
+//! Invoices and retail bills are different bills with different buyers: ranges, products and customers are counted
+//! for each apart.
 //!
 //! General (imitation) metals have no fine: everything is money there.
 
@@ -77,6 +85,9 @@ struct LineProfit {
     fine: i64,
     retail_paise: i64,
     retail_fine: i64,
+    // A retail line's profit in its two parts: the metal's (in money at the bill's fine rate) and the rate's.
+    retail_metal_paise: i64,
+    retail_rate_paise: i64,
     labour_paise: i64,
     amount_paise: i64,
     // A retail line: its fine sold counts in the totals, not in the invoices' fine profit.
@@ -100,29 +111,66 @@ fn cost_by(rate_type: &str, net: i64, pieces: i64, rate: i64) -> i64 {
     }
 }
 
+/// The money value of a weight at a touch (bps) and a fine rate (thousandths of a rupee a gram of fine).
+#[inline]
+fn metal_value(net: i64, f_rate: i64, touch: i64) -> i64 {
+    if f_rate > 0 && net != 0 && touch != 0 {
+        mul_div(net, f_rate, touch, 100_000_000)
+    } else {
+        0
+    }
+}
+
 /// A line's profit by the rules at the top of this file. `retail` is a retail bill (priced in rupees).
 fn line_profit(book: &AiBook, retail: bool, l: &Line) -> LineProfit {
     let net = l.net_mg();
-    let p = book.by_product.get(&l.product_id).map(|&i| &book.products[i]);
-    let md = &book.metal_def;
-    let p_wst = first_nonzero(&[p.map_or(0, |p| p.profit_purchase_wastage_bps), p.map_or(0, |p| p.purchase_wastage_bps), md.purchase_wastage_bps]);
-    let p_rate = first_nonzero(&[p.map_or(0, |p| p.profit_purchase_rate_paise), p.map_or(0, |p| p.purchase_rate_paise), md.purchase_rate_paise]);
     let sold = l.amount_paise - l.discount_paise;
     let mut out = LineProfit { weight: net, amount_paise: sold, ..Default::default() };
+    let is_retail = retail || l.rate_type == "retail";
+    let f_rate = rate_milli_of(l.fine_rate_paise, l.fine_rate_milli);
+    let Some(p) = book.by_product.get(&l.product_id).map(|&i| &book.products[i]) else {
+        // Not among the products: the metal's default profit, counted directly (a gram's profit, or a piece's when
+        // the line has pieces and no weight).
+        let md = &book.metal_def;
+        let rate_profit = cost_by("qty", net, l.pieces, md.profit_rate_paise) - l.discount_paise;
+        if book.imitation {
+            out.labour_paise = rate_profit;
+            return out;
+        }
+        if is_retail {
+            out.retail_metal_paise = metal_value(net, f_rate, md.profit_wastage_bps);
+            out.retail_rate_paise = rate_profit;
+            out.retail_paise = out.retail_metal_paise + out.retail_rate_paise;
+            if f_rate > 0 {
+                out.retail_fine = mul_div(out.retail_paise, 10_000, 1, f_rate);
+            }
+            out.sale_fine = if l.touch_bps > 0 { mul_div(net, l.touch_bps + l.wastage_bps, 1, 10_000) } else { 0 };
+            out.retail = true;
+            return out;
+        }
+        out.labour_paise = rate_profit;
+        if l.rate_type == "qty" {
+            return out;
+        }
+        out.fine = mul_div(net, md.profit_wastage_bps, 1, 10_000);
+        out.sale_fine = l.fine_mg_eff();
+        out.cost_fine = out.sale_fine - out.fine;
+        return out;
+    };
+    // The product's own purchase wastage and rate: those set for Statistics first, else its purchase figures.
+    let p_wst = first_nonzero(&[p.profit_purchase_wastage_bps, p.purchase_wastage_bps]);
+    let p_rate = first_nonzero(&[p.profit_purchase_rate_paise, p.purchase_rate_paise]);
     if book.imitation {
         out.labour_paise = sold - cost_by(&l.rate_type, net, l.pieces, p_rate);
         return out;
     }
-    if retail || l.rate_type == "retail" {
-        let f_rate = rate_milli_of(l.fine_rate_paise, l.fine_rate_milli);
+    if is_retail {
         let touch = l.stock_touch();
-        // Metal sold by weight costs its fine at the bill's fine rate; a piece with no metal value costs its purchase rate.
-        let cost = if f_rate > 0 && touch > 0 && net > 0 {
-            mul_div(net, f_rate, touch + p_wst, 100_000_000)
-        } else {
-            cost_by(if l.pieces > 0 && net == 0 { "piece" } else { &l.rate_type }, net, l.pieces, p_rate)
-        };
-        out.retail_paise = sold - cost;
+        // A fixed price a piece carries no metal value of its own: all of it is the rate's, and the metal is its cost.
+        let metal_sold = if l.retail_unit == "fixed" { 0 } else { metal_value(net, f_rate, l.touch_bps + l.wastage_bps) };
+        out.retail_metal_paise = metal_sold - metal_value(net, f_rate, touch + p_wst);
+        out.retail_rate_paise = (sold - metal_sold) - cost_by("qty", net, l.pieces, p_rate);
+        out.retail_paise = out.retail_metal_paise + out.retail_rate_paise;
         if f_rate > 0 {
             out.retail_fine = mul_div(out.retail_paise, 10_000, 1, f_rate);
         }
@@ -186,6 +234,8 @@ struct Acc {
     fine: i64,
     retail_paise: i64,
     retail_fine: i64,
+    retail_metal: i64,
+    retail_rate: i64,
     labour_paise: i64,
     amount: i64,
     lines: i64,
@@ -202,6 +252,8 @@ impl Acc {
         self.fine += s * lp.fine;
         self.retail_paise += s * lp.retail_paise;
         self.retail_fine += s * lp.retail_fine;
+        self.retail_metal += s * lp.retail_metal_paise;
+        self.retail_rate += s * lp.retail_rate_paise;
         self.labour_paise += s * lp.labour_paise;
         self.amount += s * lp.amount_paise;
         self.lines += 1;
@@ -215,7 +267,60 @@ impl Acc {
             "key": key, "name": self.name, "extra": self.extra, "bills": self.bills, "lines": self.lines,
             "weightMg": self.weight, "saleFineMg": self.sale_fine, "costFineMg": self.cost_fine, "profitFineMg": self.fine,
             "retailProfitPaise": self.retail_paise, "retailProfitFineMg": self.retail_fine, "labourPaise": self.labour_paise,
+            "retailMetalPaise": self.retail_metal, "retailRatePaise": self.retail_rate,
             "amountPaise": self.amount, "totalFineMg": self.fine + self.retail_fine,
+        })
+    }
+}
+
+/// One kind of bill's figures (invoices, or retail bills): by range group, by customer (with their range groups) and
+/// by product.
+#[derive(Default)]
+struct Side {
+    ranges: FxHashMap<String, Acc>,
+    customers: FxHashMap<String, (Acc, FxHashMap<String, Acc>)>,
+    products: FxHashMap<String, Acc>,
+}
+
+impl Side {
+    /// The side's rows, biggest profit first: money-only metals rank by money, the others by fine. At most 300
+    /// customers and 50 products.
+    fn json(&self, groups: &[RangeGroup], imitation: bool) -> Value {
+        let score = |a: &Acc| if imitation { a.labour_paise + a.retail_paise } else { a.fine + a.retail_fine };
+        let mut ranges: Vec<(i64, Value)> = self
+            .ranges
+            .iter()
+            .map(|(k, a)| {
+                let mut v = a.json(k);
+                if let Some(g) = groups.iter().find(|g| g.id == *k) {
+                    v["minTouchBps"] = json!(g.min_touch_bps);
+                    v["maxTouchBps"] = json!(g.max_touch_bps);
+                }
+                (score(a), v)
+            })
+            .collect();
+        ranges.sort_by_key(|(p, _)| Reverse(*p));
+        let mut customers: Vec<(i64, Value)> = self
+            .customers
+            .iter()
+            .map(|(k, (a, rs))| {
+                let mut v = a.json(k);
+                let mut rr: Vec<Value> = rs.iter().map(|(gk, ga)| ga.json(gk)).collect();
+                rr.sort_by_key(|x| Reverse(x["totalFineMg"].as_i64().unwrap_or(0)));
+                v["ranges"] = Value::Array(rr);
+                if let Some(id) = k.strip_prefix("c:") {
+                    v["id"] = json!(id);
+                }
+                (score(a), v)
+            })
+            .collect();
+        customers.sort_by_key(|(p, _)| Reverse(*p));
+        let mut products: Vec<(i64, Value)> = self.products.iter().map(|(k, a)| (score(a), a.json(k))).collect();
+        products.sort_by_key(|(p, _)| Reverse(*p));
+        json!({
+            "ranges": ranges.into_iter().map(|x| x.1).collect::<Vec<_>>(),
+            "customers": customers.into_iter().take(300).map(|x| x.1).collect::<Vec<_>>(),
+            "products": products.into_iter().take(50).map(|x| x.1).collect::<Vec<_>>(),
         })
     }
 }
@@ -426,9 +531,8 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
     let mut retail = Tot::default();
     let mut purchases = Tot::default();
     let mut total = Acc::default();
-    let mut ranges: FxHashMap<String, Acc> = FxHashMap::default();
-    let mut customers: FxHashMap<String, (Acc, FxHashMap<String, Acc>)> = FxHashMap::default();
-    let mut products: FxHashMap<String, Acc> = FxHashMap::default();
+    // Invoices (0) and retail bills (1) apart: their buyers and what they sold are counted each on its own side.
+    let mut sides: [Side; 2] = Default::default();
     let mut daily: BTreeMap<i32, Day> = BTreeMap::new();
     // The whole history's daily sales and profit, for the forecast (not only the period).
     let mut hist: FxHashMap<i32, (f64, f64)> = FxHashMap::default();
@@ -447,6 +551,10 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
         let mut day = Day::default();
         let (pkey, pname, pphone) = book.party_identity(r);
         let pkey = if pkey.is_empty() { "walk-in".to_string() } else { pkey };
+        let side = &mut sides[usize::from(is_retail)];
+        // The range groups and products this bill already counted, so a bill with several lines in one range group
+        // or of one product counts once in that row's bills.
+        let (mut seen_g, mut seen_p): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
         for l in &r.lines {
             let lp = line_profit(&book, is_retail, l);
             bill_fine += s * l.fine_mg_eff();
@@ -462,23 +570,35 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
             total.add(s, &lp);
             let g = range_of(groups, &metal, &l.product_id, l.stock_touch());
             let (gid, gname) = g.map(|g| (g.id.clone(), crate::book::group_path_of(groups, g))).unwrap_or_else(|| (String::new(), "No range group".into()));
-            let ra = ranges.entry(gid.clone()).or_default();
+            let ra = side.ranges.entry(gid.clone()).or_default();
             if ra.name.is_empty() {
                 ra.name = gname.clone();
             }
             ra.add(s, &lp);
-            let (ca, cr) = customers.entry(pkey.clone()).or_default();
+            let new_g = !seen_g.contains(&gid);
+            if new_g {
+                ra.bills += 1;
+                seen_g.push(gid.clone());
+            }
+            let (ca, cr) = side.customers.entry(pkey.clone()).or_default();
             ca.add(s, &lp);
             let crr = cr.entry(gid).or_default();
             if crr.name.is_empty() {
                 crr.name = gname;
             }
             crr.add(s, &lp);
-            let pa = products.entry(if l.product_id.is_empty() { format!("d:{}", l.description) } else { l.product_id.clone() }).or_default();
+            crr.bills += i64::from(new_g);
+            let pk = if l.product_id.is_empty() { format!("d:{}", l.description) } else { l.product_id.clone() };
+            let new_p = !seen_p.contains(&pk);
+            let pa = side.products.entry(pk.clone()).or_default();
             if pa.name.is_empty() {
                 pa.name = book.by_product.get(&l.product_id).map(|&i| book.products[i].name.clone()).unwrap_or_else(|| l.description.clone());
             }
             pa.add(s, &lp);
+            if new_p {
+                pa.bills += 1;
+                seen_p.push(pk);
+            }
         }
         let h = hist.entry(d).or_default();
         h.0 += if imitation { (s * r.amount_paise) as f64 } else { bill_fine as f64 };
@@ -498,7 +618,7 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
             day.sales_amount += s * r.amount_paise;
         }
         day.sales_fine += bill_fine;
-        let ca = &mut customers.entry(pkey).or_default().0;
+        let ca = &mut sides[usize::from(is_retail)].customers.entry(pkey).or_default().0;
         ca.bills += 1;
         if ca.name.is_empty() {
             ca.name = if pname.is_empty() { "Walk-in buyers".into() } else { pname };
@@ -525,36 +645,6 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
         dd.purchase_amount += r.amount_paise;
     }
 
-    // Money-only metals rank by money, the others by fine.
-    let score = |a: &Acc| if imitation { a.labour_paise + a.retail_paise } else { a.fine + a.retail_fine };
-    let mut range_rows: Vec<(i64, Value)> = ranges
-        .iter()
-        .map(|(k, a)| {
-            let mut v = a.json(k);
-            if let Some(g) = groups.iter().find(|g| g.id == *k) {
-                v["minTouchBps"] = json!(g.min_touch_bps);
-                v["maxTouchBps"] = json!(g.max_touch_bps);
-            }
-            (score(a), v)
-        })
-        .collect();
-    range_rows.sort_by_key(|(p, _)| Reverse(*p));
-    let mut cust_rows: Vec<(i64, Value)> = customers
-        .iter()
-        .map(|(k, (a, rs))| {
-            let mut v = a.json(k);
-            let mut rr: Vec<Value> = rs.iter().map(|(gk, ga)| ga.json(gk)).collect();
-            rr.sort_by_key(|x| Reverse(x["totalFineMg"].as_i64().unwrap_or(0)));
-            v["ranges"] = Value::Array(rr);
-            if let Some(id) = k.strip_prefix("c:") {
-                v["id"] = json!(id);
-            }
-            (score(a), v)
-        })
-        .collect();
-    cust_rows.sort_by_key(|(p, _)| Reverse(*p));
-    let mut prod_rows: Vec<(i64, Value)> = products.iter().map(|(k, a)| (score(a), a.json(k))).collect();
-    prod_rows.sort_by_key(|(p, _)| Reverse(*p));
     let daily_rows: Vec<Value> = daily
         .iter()
         .map(|(d, x)| json!({
@@ -575,13 +665,12 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
         },
         "profit": {
             "invoice": { "saleFineMg": total.inv_sale_fine, "costFineMg": total.cost_fine, "profitFineMg": total.fine, "labourPaise": total.labour_paise, "weightMg": total.inv_weight },
-            "retail": { "profitPaise": total.retail_paise, "profitFineMg": total.retail_fine },
+            "retail": { "profitPaise": total.retail_paise, "profitFineMg": total.retail_fine, "metalPaise": total.retail_metal, "ratePaise": total.retail_rate },
             "totalFineMg": total.fine + total.retail_fine,
             "totalPaise": total.labour_paise + total.retail_paise,
         },
-        "ranges": range_rows.into_iter().map(|x| x.1).collect::<Vec<_>>(),
-        "customers": cust_rows.into_iter().take(300).map(|x| x.1).collect::<Vec<_>>(),
-        "products": prod_rows.into_iter().take(50).map(|x| x.1).collect::<Vec<_>>(),
+        "invoices": sides[0].json(groups, imitation),
+        "retailBills": sides[1].json(groups, imitation),
         "daily": daily_rows,
     });
 

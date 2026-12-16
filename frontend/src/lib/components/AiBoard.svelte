@@ -18,7 +18,7 @@
  // money is shown beside it. Demand, patterns and reordering are the older models, under their own tab.
  let {store}:{store:WorkspaceStore}=$props();
  type Tot={count:number;amountPaise:number;fineMg:number;weightMg:number};
- type Acc={key:string;name:string;extra:string;bills:number;lines:number;weightMg:number;saleFineMg:number;costFineMg:number;profitFineMg:number;retailProfitPaise:number;retailProfitFineMg:number;labourPaise:number;amountPaise:number;totalFineMg:number;minTouchBps?:number;maxTouchBps?:number;id?:string;ranges?:Acc[]};
+ type Acc={key:string;name:string;extra:string;bills:number;lines:number;weightMg:number;saleFineMg:number;costFineMg:number;profitFineMg:number;retailProfitPaise:number;retailProfitFineMg:number;retailMetalPaise:number;retailRatePaise:number;labourPaise:number;amountPaise:number;totalFineMg:number;minTouchBps?:number;maxTouchBps?:number;id?:string;ranges?:Acc[]};
  type Day={day:string;salesFineMg:number;salesAmountPaise:number;retailAmountPaise:number;purchaseFineMg:number;purchaseAmountPaise:number;profitFineMg:number;retailProfitPaise:number;retailProfitFineMg:number;labourPaise:number;weightMg:number};
  type Errors={mae:number;rmse:number;wapePct:number;accuracyPct:number;bias:number;days:number};
  type Forecast={ready:boolean;method?:string;daysOfHistory:number;needDays?:number;history?:{day:string;actual:number}[];backtest?:{day:string;actual:number;predicted:number;error:number}[];weeks?:{from:string;to:string;actual:number;predicted:number;error:number}[];future?:{day:string;value:number;low:number;high:number}[];next7?:number;next30?:number;errors?:Errors};
@@ -27,8 +27,10 @@
  type Predictions={measure:'fine'|'amount';sales:Forecast;profit:Forecast;price:{metal:string;source:string;points:{day:string;close:number}[];move:Move;effect:Effect;nudged:boolean};factors:{key:string;name:string;effect:Effect;move:Move;days:number}[]};
  type Board={metal:string;imitation:boolean;from:string;to:string;today:string;generatedAt:string;fullAi:boolean;measure:'fine'|'amount';
   totals:{sales:Tot;salesReturns:Tot;retail:Tot;purchases:Tot;netSalesFineMg:number;netSalesAmountPaise:number};
-  profit:{invoice:{saleFineMg:number;costFineMg:number;profitFineMg:number;labourPaise:number;weightMg:number};retail:{profitPaise:number;profitFineMg:number};totalFineMg:number;totalPaise:number};
-  ranges:Acc[];customers:Acc[];products:Acc[];daily:Day[];predictions?:Predictions};
+  profit:{invoice:{saleFineMg:number;costFineMg:number;profitFineMg:number;labourPaise:number;weightMg:number};retail:{profitPaise:number;profitFineMg:number;metalPaise:number;ratePaise:number};totalFineMg:number;totalPaise:number};
+  invoices:Side;retailBills:Side;daily:Day[];predictions?:Predictions};
+ // Invoices and retail bills are different bills with different buyers: each has its own ranges, products and customers (v1.72).
+ type Side={ranges:Acc[];customers:Acc[];products:Acc[]};
  type Rates={latest:Record<string,{at:number;spot?:Record<string,{ltp?:number;high?:number;low?:number}>}>;series:Record<string,[number,number][]>;names:Record<string,string>;days:number};
 
  let full=$derived(fullAi(store.user));
@@ -73,11 +75,14 @@
  let profitSeries=$derived(days.map(d=>imit?d.labourPaise+d.retailProfitPaise:d.profitFineMg+d.retailProfitFineMg));
  const fmtMain=(v:number)=>imit?money(Math.round(v)):grams(Math.round(v));
 
+ // Profit and Customers tabs: invoices or retail bills, never the two mixed.
+ let kind=$state<'invoices'|'retail'>('invoices');
+ let side=$derived(kind==='retail'?board?.retailBills:board?.invoices);
  // Profit tab: ranges, products or days, biggest profit first.
  let by=$state<'ranges'|'products'|'days'>('ranges');
  // Customers tab: search, and one customer's range breakdown open at a time.
  let who=$state('');let opened=$state('');
- let people=$derived((board?.customers??[]).filter(c=>!who.trim()||`${c.name} ${c.extra}`.toLowerCase().includes(who.trim().toLowerCase())));
+ let people=$derived((side?.customers??[]).filter(c=>!who.trim()||`${c.name} ${c.extra}`.toLowerCase().includes(who.trim().toLowerCase())));
 
  // Predictions: sales or profit, in the main measure.
  let series=$state<'sales'|'profit'>('sales');
@@ -106,6 +111,26 @@
 
 {#snippet tile(label:string,value:string,note='',tone='')}<div class="min-w-0 rounded-lg border p-4"><div class="label">{label}</div><div class={['mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]',tone]}>{value}</div>{#if note}<p class="label mt-1 text-xs">{note}</p>{/if}</div>{/snippet}
 {#snippet head(Icon:typeof Sparkles,title:string,about:string)}<div class="grid gap-0.5"><h3 class="flex items-center gap-2 font-semibold"><Icon class="size-4"/>{title}</h3><p class="label text-sm">{about}</p></div>{/snippet}
+{#snippet sidePick()}<ToggleGroup.Root type="single" value={kind} onValueChange={v=>{if(v){kind=v as typeof kind;opened=''}}} variant="outline" class="justify-start" aria-label="Which bills"><ToggleGroup.Item value="invoices">Invoices · {board?.totals.sales.count??0}</ToggleGroup.Item><ToggleGroup.Item value="retail">Retail bills · {board?.totals.retail.count??0}</ToggleGroup.Item></ToggleGroup.Root>{/snippet}
+<!-- One side's rows: invoices in fine (money in an imitation metal), retail bills in money with their metal and rate parts.
+ Customers open to their range groups. -->
+{#snippet accRow(a:Acc,sub:boolean)}
+ {#if kind==='retail'}<td class="num tabular-nums">{money(a.amountPaise)}</td><td class="num tabular-nums">{money(a.retailMetalPaise)}</td><td class="num tabular-nums">{money(a.retailRatePaise)}</td><td class={['num tabular-nums',!sub&&'font-semibold',a.retailProfitPaise<0&&'text-red-700']}>{money(a.retailProfitPaise)}</td>{#if !imit}<td class="num tabular-nums">{grams(a.retailProfitFineMg)}</td>{/if}
+ {:else if imit}<td class="num tabular-nums">{money(a.amountPaise)}</td><td class={['num tabular-nums',!sub&&'font-semibold',a.labourPaise<0&&'text-red-700']}>{money(a.labourPaise)}</td>
+ {:else}<td class="num tabular-nums">{grams(a.saleFineMg)}</td><td class="num tabular-nums">{grams(a.costFineMg)}</td><td class={['num tabular-nums',!sub&&'font-semibold',a.profitFineMg<0&&'text-red-700']}>{grams(a.profitFineMg)}</td><td class="num tabular-nums">{money(a.labourPaise)}</td>{/if}
+{/snippet}
+{#snippet accTable(rows:Acc[],first:string,people:boolean)}
+ {@const cols=kind==='retail'?(imit?7:8):imit?5:7}
+ <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>{first}</th><th class="num">Bills</th><th class="num">Weight</th>
+  {#if kind==='retail'}<th class="num">Sales</th><th class="num" title="(Retail touch + wastage) − (stock touch + purchase wastage), at the bill's fine rate">Metal profit</th><th class="num" title="What the line charged besides its metal, less the purchase rate">Rate profit</th><th class="num">Retail profit</th>{#if !imit}<th class="num">≈ Fine</th>{/if}
+  {:else if imit}<th class="num">Sales</th><th class="num">Profit</th>
+  {:else}<th class="num">Sold fine</th><th class="num">Cost fine</th><th class="num">Fine profit</th><th class="num">Labour</th>{/if}{#if people}<th></th>{/if}</tr></thead><tbody>
+  {#each rows as a (a.key)}
+   <tr><td>{#if people&&a.id}<a class="font-medium hover:underline" href={`/customers/${a.id}`}>{a.name}</a>{:else}<span class="font-medium">{a.name||'No range group'}</span>{/if}{#if span(a)||a.extra}<span class="label ml-1 text-xs">{span(a)||a.extra}</span>{/if}</td><td class="num">{a.bills}</td><td class="num tabular-nums">{grams(a.weightMg)}</td>{@render accRow(a,false)}{#if people}<td>{#if a.ranges?.length}<Button variant="ghost" size="sm" onclick={()=>opened=opened===a.key?'':a.key}>{opened===a.key?'Hide':'Ranges'}</Button>{/if}</td>{/if}</tr>
+   {#if people&&opened===a.key}{#each a.ranges??[] as g (g.key)}<tr class="bg-muted/40"><td class="pl-6 text-sm">{g.name||'No range group'}</td><td class="num">{g.bills||''}</td><td class="num tabular-nums">{grams(g.weightMg)}</td>{@render accRow(g,true)}<td></td></tr>{/each}{/if}
+  {:else}<tr><td colspan={cols+(people?1:0)} class="label">{people?(kind==='retail'?'No retail buyer in this period.':'No customer bought on an invoice in this period.'):`No ${kind==='retail'?'retail bills':'invoices'} in this period.`}</td></tr>{/each}
+ </tbody></Table.Root></div>
+{/snippet}
 {#snippet moveCell(m:Move)}{#if m}<span class={['inline-flex items-center gap-1',m.trend==='rising'?'text-emerald-700':m.trend==='falling'?'text-red-700':'']}>{#if m.trend==='rising'}<TrendingUp class="size-3.5"/>{:else if m.trend==='falling'}<TrendingDown class="size-3.5"/>{/if}{m.trend||'—'}</span>{:else}—{/if}{/snippet}
 
 <section class="grid gap-4">
@@ -154,33 +179,28 @@
   </Tabs.Content>
 
   <Tabs.Content value="profit" class="grid gap-4">
-   <div class="rounded-lg border bg-muted/40 p-4 text-sm"><p><strong>How profit is counted.</strong> {#if imit}An invoice's profit is its amount less what its stock cost; a retail bill's is its price less what its stock cost.{:else}An invoice's fine profit is its net weight × (invoice touch + invoice wastage), less net weight × (the stock's touch + purchase wastage). A retail bill has a price, so its profit is in rupees: price less discount, less net weight × the fine rate × (stock touch + purchase wastage); its fine beside it is that profit at the bill's fine rate.{/if}</p></div>
+   <div class="rounded-lg border bg-muted/40 p-4 text-sm"><p><strong>How profit is counted.</strong> {#if imit}An invoice's profit is its amount less what its stock cost; a retail bill's is its price less what its stock cost.{:else}An invoice's fine profit is its net weight × (invoice touch + invoice wastage), less net weight × (the stock's touch + purchase wastage). A retail bill has a price, so its profit is in rupees, in two parts: the metal, net weight × ((retail touch + retail wastage) − (stock touch + the product's purchase wastage)) at the bill's fine rate; and the rate, what the line charged besides its metal less net weight × the product's purchase rate. Its fine beside it is that profit at the bill's fine rate.{/if} A line whose product is not in your products counts your default profit rate and wastage (Settings → Metal and weights). Invoices and retail bills are counted apart.</p></div>
    <div class="grid gap-3 sm:grid-cols-3">
     {@render tile('Total profit',imit?money(board.profit.totalPaise):fine(board.profit.totalFineMg),imit?'':`Invoices ${grams(board.profit.invoice.profitFineMg)} + retail ${grams(board.profit.retail.profitFineMg)}`)}
     {@render tile('Invoice profit',imit?money(board.profit.invoice.labourPaise):fine(board.profit.invoice.profitFineMg),`On ${grams(board.profit.invoice.weightMg)} net sold`)}
     {@render tile('Retail profit',money(board.profit.retail.profitPaise),imit?'':`≈ ${fine(board.profit.retail.profitFineMg)}`)}
    </div>
+   {@render sidePick()}
    <ToggleGroup.Root type="single" value={by} onValueChange={v=>{if(v)by=v as typeof by}} variant="outline" class="justify-start"><ToggleGroup.Item value="ranges">By range group</ToggleGroup.Item><ToggleGroup.Item value="products">By product</ToggleGroup.Item><ToggleGroup.Item value="days">By day</ToggleGroup.Item></ToggleGroup.Root>
    {#if by==='days'}
-    <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Day</th><th class="num">Sales</th><th class="num">Purchases</th><th class="num">Invoice profit</th><th class="num">Retail profit</th></tr></thead><tbody>
-     {#each days.slice().reverse() as d (d.day)}<tr><td class="whitespace-nowrap">{dateLabel(d.day)}</td><td class="num tabular-nums">{imit?money(d.salesAmountPaise+d.retailAmountPaise):grams(d.salesFineMg)}</td><td class="num tabular-nums">{imit?money(d.purchaseAmountPaise):grams(d.purchaseFineMg)}</td><td class="num tabular-nums">{imit?money(d.labourPaise):grams(d.profitFineMg)}</td><td class="num tabular-nums">{money(d.retailProfitPaise)}</td></tr>{:else}<tr><td colspan="5" class="label">No bills in this period.</td></tr>{/each}
+    <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Day</th>{#if kind==='retail'}<th class="num">Retail sales</th><th class="num">Retail profit</th>{:else}<th class="num">Sales</th><th class="num">Purchases</th><th class="num">Invoice profit</th>{/if}</tr></thead><tbody>
+     {#each days.slice().reverse() as d (d.day)}<tr><td class="whitespace-nowrap">{dateLabel(d.day)}</td>{#if kind==='retail'}<td class="num tabular-nums">{money(d.retailAmountPaise)}</td><td class={['num tabular-nums',d.retailProfitPaise<0&&'text-red-700']}>{money(d.retailProfitPaise)}</td>{:else}<td class="num tabular-nums">{imit?money(d.salesAmountPaise):grams(d.salesFineMg)}</td><td class="num tabular-nums">{imit?money(d.purchaseAmountPaise):grams(d.purchaseFineMg)}</td><td class="num tabular-nums">{imit?money(d.labourPaise):grams(d.profitFineMg)}</td>{/if}</tr>{:else}<tr><td colspan="4" class="label">No bills in this period.</td></tr>{/each}
     </tbody></Table.Root></div>
    {:else}
-    {@const rows=by==='ranges'?board.ranges:board.products}
-    <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>{by==='ranges'?'Range group':'Product'}</th><th class="num">Bills</th><th class="num">Weight</th>{#if !imit}<th class="num">Sold fine</th><th class="num">Cost fine</th><th class="num">Invoice profit</th>{/if}<th class="num">Retail profit</th><th class="num">{imit?'Profit':'Total fine'}</th></tr></thead><tbody>
-     {#each rows as a (a.key)}<tr><td><span class="font-medium">{a.name||'No range group'}</span>{#if span(a)||a.extra}<span class="label ml-1 text-xs">{span(a)||a.extra}</span>{/if}</td><td class="num">{a.bills}</td><td class="num tabular-nums">{grams(a.weightMg)}</td>{#if !imit}<td class="num tabular-nums">{grams(a.saleFineMg)}</td><td class="num tabular-nums">{grams(a.costFineMg)}</td><td class={['num tabular-nums',a.profitFineMg<0&&'text-red-700']}>{grams(a.profitFineMg)}</td>{/if}<td class="num tabular-nums">{money(a.retailProfitPaise)}</td><td class="num font-semibold tabular-nums">{imit?money(a.labourPaise+a.retailProfitPaise):grams(a.totalFineMg)}</td></tr>{:else}<tr><td colspan="8" class="label">No sales in this period.</td></tr>{/each}
-    </tbody></Table.Root></div>
+    {@const rows=(by==='ranges'?side?.ranges:side?.products)??[]}
+    {@render accTable(rows,by==='ranges'?'Range group':'Product',false)}
    {/if}
   </Tabs.Content>
 
   <Tabs.Content value="customers" class="grid gap-4">
-   <div class="flex flex-wrap items-end justify-between gap-2">{@render head(Users,'Profit by customer','Each customer’s sales and profit in the period, biggest first; open one to see it by range group.')}<Input class="max-w-64" placeholder="Search customers" bind:value={who}/></div>
-   <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Customer</th><th class="num">Bills</th><th class="num">{imit?'Sales':'Sold fine'}</th>{#if !imit}<th class="num">Invoice profit</th>{/if}<th class="num">Retail profit</th><th class="num">{imit?'Profit':'Total fine'}</th><th></th></tr></thead><tbody>
-    {#each people as c (c.key)}
-     <tr><td>{#if c.id}<a class="font-medium hover:underline" href={`/customers/${c.id}`}>{c.name}</a>{:else}<span class="font-medium">{c.name}</span>{/if}{#if c.extra}<span class="label ml-1 text-xs">{c.extra}</span>{/if}</td><td class="num">{c.bills}</td><td class="num tabular-nums">{imit?money(c.amountPaise):grams(c.saleFineMg)}</td>{#if !imit}<td class={['num tabular-nums',c.profitFineMg<0&&'text-red-700']}>{grams(c.profitFineMg)}</td>{/if}<td class="num tabular-nums">{money(c.retailProfitPaise)}</td><td class="num font-semibold tabular-nums">{imit?money(c.labourPaise+c.retailProfitPaise):grams(c.totalFineMg)}</td><td>{#if c.ranges?.length}<Button variant="ghost" size="sm" onclick={()=>opened=opened===c.key?'':c.key}>{opened===c.key?'Hide':'Ranges'}</Button>{/if}</td></tr>
-     {#if opened===c.key}{#each c.ranges??[] as g (g.key)}<tr class="bg-muted/40"><td class="pl-6 text-sm">{g.name||'No range group'}</td><td class="num">{g.bills}</td><td class="num tabular-nums">{imit?money(g.amountPaise):grams(g.saleFineMg)}</td>{#if !imit}<td class="num tabular-nums">{grams(g.profitFineMg)}</td>{/if}<td class="num tabular-nums">{money(g.retailProfitPaise)}</td><td class="num tabular-nums">{imit?money(g.labourPaise+g.retailProfitPaise):grams(g.totalFineMg)}</td><td></td></tr>{/each}{/if}
-    {:else}<tr><td colspan="7" class="label">No customer bought in this period.</td></tr>{/each}
-   </tbody></Table.Root></div>
+   <div class="flex flex-wrap items-end justify-between gap-2">{@render head(Users,kind==='retail'?'Profit by retail buyer':'Profit by customer',kind==='retail'?'Each retail buyer’s bills and profit in the period, biggest first; open one to see it by range group.':'Each customer’s invoices and profit in the period, biggest first; open one to see it by range group.')}<Input class="max-w-64" placeholder={kind==='retail'?'Search buyers':'Search customers'} bind:value={who}/></div>
+   {@render sidePick()}
+   {@render accTable(people,kind==='retail'?'Buyer':'Customer',true)}
   </Tabs.Content>
 
   {#if full}<Tabs.Content value="predictions" class="grid gap-4">

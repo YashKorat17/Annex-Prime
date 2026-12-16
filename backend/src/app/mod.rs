@@ -31,6 +31,7 @@ pub mod process;
 pub mod record_more;
 pub mod record_ops;
 pub mod records;
+pub mod reqlog;
 pub mod root;
 pub mod risk;
 pub mod search;
@@ -53,7 +54,7 @@ use crate::cache::RedisCache;
 use crate::config::Config;
 use crate::db::{Client, Database};
 use crate::handlers::AppState;
-use crate::mdl::{Audit, Company, User};
+use crate::mdl::{Audit, Company, ReqLog, User};
 use hot::{Hot, ListCache};
 use plans::Access;
 
@@ -96,6 +97,8 @@ pub struct App {
     pub live_q: mpsc::Sender<live::LiveMsg>,
     pub audit_q: mpsc::Sender<Vec<Audit>>,
     pub log_q: mpsc::Sender<Vec<Audit>>,
+    /// req_q carries every finished request to the request log's writer (reqlog.rs).
+    pub req_q: mpsc::Sender<ReqLog>,
     pub event_q: mpsc::Sender<events::Event>,
     /// streams counts each person's (or shop visitor's) open live and scan streams.
     pub streams: Mutex<HashMap<String, i32>>,
@@ -144,6 +147,7 @@ impl App {
         let (live_tx, live_rx) = mpsc::channel(16384);
         let (audit_tx, audit_rx) = mpsc::channel(16384);
         let (log_tx, log_rx) = mpsc::channel(16384);
+        let (req_tx, req_rx) = mpsc::channel(65536);
         let (event_tx, event_rx) = mpsc::channel(16384);
         let n = cpus();
         let a = Arc::new(App {
@@ -169,6 +173,7 @@ impl App {
             live_q: live_tx,
             audit_q: audit_tx,
             log_q: log_tx,
+            req_q: req_tx,
             event_q: event_tx,
             streams: Mutex::new(HashMap::new()),
             low_wait: Mutex::new(HashSet::new()),
@@ -212,6 +217,7 @@ impl App {
             tokio::spawn(audit::audit_worker(Arc::downgrade(&a), audit_rx.clone()));
         }
         tokio::spawn(audit::log_worker(a.cfg.log_dir.clone(), log_rx));
+        tokio::spawn(reqlog::worker(Arc::downgrade(&a), a.cfg.log_dir.clone(), req_rx));
         let event_rx = Arc::new(tokio::sync::Mutex::new(event_rx));
         for _ in 0..events::WORKERS {
             tokio::spawn(events::worker(Arc::downgrade(&a), event_rx.clone()));
@@ -286,11 +292,15 @@ pub async fn start(a: &A) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// stop gives the queued activity-log entries, log lines and events a moment to be written before the process ends.
+/// stop gives the queued activity-log entries, log lines, requests and events a moment to be written before the
+/// process ends.
 pub async fn stop(a: &A) {
     let until = Instant::now() + Duration::from_secs(5);
     while Instant::now() < until
-        && (a.audit_q.capacity() < a.audit_q.max_capacity() || a.log_q.capacity() < a.log_q.max_capacity() || a.event_q.capacity() < a.event_q.max_capacity())
+        && (a.audit_q.capacity() < a.audit_q.max_capacity()
+            || a.log_q.capacity() < a.log_q.max_capacity()
+            || a.req_q.capacity() < a.req_q.max_capacity()
+            || a.event_q.capacity() < a.event_q.max_capacity())
     {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
