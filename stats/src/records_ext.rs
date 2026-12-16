@@ -548,7 +548,7 @@ pub struct ListQuery {
     pub limit: Option<i64>,
 }
 
-async fn auth_kind(state: &AppState, method: &Method, headers: &HeaderMap, kind: &str, write: bool) -> Result<AuthedActor, Response> {
+pub(crate) async fn auth_kind(state: &AppState, method: &Method, headers: &HeaderMap, kind: &str, write: bool) -> Result<AuthedActor, Response> {
     let actor = authenticate_actor(headers, &state.db, &state.redis, &state.auth).await?;
     enforce_csrf(method, headers, &actor)?;
     enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await?;

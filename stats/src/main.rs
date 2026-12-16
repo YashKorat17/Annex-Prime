@@ -9,6 +9,8 @@ mod desktop;
 mod docdb;
 mod docidx;
 mod forecast;
+mod goj;
+mod goj_fields;
 mod handlers;
 mod insights;
 mod intel;
@@ -18,12 +20,14 @@ mod melting;
 mod metalrates;
 mod models;
 mod ops;
+mod pages;
 mod patterns;
 mod planner;
 mod productclear;
 mod records_ext;
 mod reminders;
 mod scanner;
+mod settle;
 mod settings;
 mod stats;
 mod storage;
@@ -156,6 +160,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/ai/works", get(get_ai_works))
         // AI insights v1.66: one live board for every tab, and the five-minute metal rates.
         .route("/api/ai/board", get(board::get_board))
+        .route("/api/page/{kind}", get(pages::get_page))
+        .route("/api/overview", get(pages::get_overview))
         .route("/api/ai/rates", get(metalrates::get_rates))
         // Melting Process
         .route("/api/melting", get(melting::list_melting).post(melting::create_melting))

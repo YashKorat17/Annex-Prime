@@ -16,7 +16,7 @@
  import { desktop } from '$lib/desktop';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
  import { industryOf } from '$lib/industry';
- import { accessLabel, featureLabels, fullAi, canLiveRate, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, settingsOf, unitOf, dateLabel, percent, invoiceTypes, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
+ import { accessLabel, featureLabels, fullAi, canLiveRate, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, settingsOf, unitOf, dateLabel, percent, invoiceTypes, kinds, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { gates, loadSiteFlags } from '$lib/gates.svelte';
  import { title as titleCase, patterns } from '$lib/validate';
  import type { AfterSave } from '$lib/rowmenu';
@@ -92,6 +92,14 @@
  $effect(()=>{if(view.page==='predictions')go('/ai?tab=predictions',true)});
  // An alias, an old address or a stray slash is put right in the address bar first, so each page has one address.
  $effect(()=>{if(route.path==='/statistics'){go('/ai?tab=statistics',true);return}const to=canonical(route.path);if(to)go(to+location.search+location.hash,true)});
+ // The lists a page works from in memory: store.need loads each once (then it stays current), and the page shows Loading
+ // until they are in. The overview, the list pages and the AI page ask the server for what they show, so they need none;
+ // every other page reads every list, as before (v1.68).
+ const lightPages=['overview','list','ai','predictions','changelog'];
+ let pageKinds=$derived<Kind[]>(lightPages.includes(view.page)?[]:kinds);
+ // Not from the sign-in page: signing in lands on the overview, which needs no list.
+ $effect(()=>{const k=pageKinds;if(store.user&&!route.path.startsWith('/login'))untrack(()=>void store.need(k).catch(e=>toast.error((e as Error).message)))});
+ let pageReady=$derived(store.has(pageKinds));
  let record=$derived('id' in view&&view.id?store.records.find(x=>x.id===view.id&&x.kind===view.kind):undefined);
  // The list a record's page goes back to: Retail invoices (/retail) are a table of their own.
  let listHome=$derived('kind' in view?{label:kindLabels[view.kind].many,href:`/${kindPath(view.kind)}`}:{label:'',href:'/'});
@@ -265,7 +273,8 @@
   {:else if gatedPage}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">{gatedPage}</p><p class="label">{'kind' in view?'Metal stock keeps fine, and an imitation metal such as General has none. Its stock is the products’ own, under Products.':'AnnexOne does not take payments for plans yet. Ask AnnexOne which plan suits your business.'}</p><Button variant="outline" href="/">Go to Overview</Button></div>
   <!-- Plans, downloads and the legal pages open here too, inside the workspace, for someone signed in. -->
   {:else if view.page==='site'}<div class="mx-auto max-w-6xl">{#if view.site==='plans'}{#if SitePlansView.current}{@const C=SitePlansView.current}<C access={store.access} signedIn/>{/if}{:else if view.site==='downloads'}{#if SiteDownloadsView.current}{@const C=SiteDownloadsView.current}<C root={!!user.root}/>{/if}{:else}<div class="mx-auto max-w-3xl">{#if SiteLegalView.current}{@const C=SiteLegalView.current}<C page={view.site}/>{/if}</div>{/if}</div>
-  {:else if view.page==='overview'}{#if DashboardView.current}{@const C=DashboardView.current}<C records={store.view} company={store.company} metal={store.metal} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)} liveRate={canLiveRate(user)}/>{/if}
+  {:else if !pageReady}<p class="label py-12 text-center">Loading…</p>
+  {:else if view.page==='overview'}{#if DashboardView.current}{@const C=DashboardView.current}<C records={store.view} company={store.company} metal={store.metal} stamp={store.changes.records??0} ready={async()=>{await store.need(kinds);return store.records}} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)} liveRate={canLiveRate(user)}/>{/if}
   {:else if view.page==='list'&&view.kind==='retail'}{#if RetailPageView.current}{@const C=RetailPageView.current}<C {store}/>{/if}
   {:else if view.page==='list'}{#if RecordsView.current}{@const C=RecordsView.current}{#key view.kind}<C kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}{/if}
   {:else if view.page==='form'}

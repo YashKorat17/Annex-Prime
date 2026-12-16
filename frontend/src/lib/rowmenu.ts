@@ -16,13 +16,15 @@ export interface MenuChoice { label: string; icon?: typeof Users; run?: () => un
 export type MenuList = (MenuChoice | false | null | undefined)[];
 
 // What a record's menu works with. remove: Delete (it asks first); none: no Delete.
-export interface RecordMenu { company: Company; records: ERPRecord[]; metal: Metal; writable: boolean; remove?: (r: ERPRecord) => unknown }
+// ready: the lists in memory a print needs, loaded first when the page left them out (a server list: Records.svelte).
+export interface RecordMenu { company: Company; records: ERPRecord[]; metal: Metal; writable: boolean; remove?: (r: ERPRecord) => unknown; ready?: () => Promise<ERPRecord[]> }
 
 const fail = (e: unknown) => { toast.error((e as Error).message); };
 export const recordHref = (r: ERPRecord) => `/${kindPath(r.kind)}/${r.id}`;
 
 /** Print: a document's PDF, a rack's label, else the record's own page, in this browser's print dialog. */
 export async function printRow(r: ERPRecord, c: RecordMenu) {
+  if (c.ready) c = { ...c, records: await c.ready() };
   try {
     if (r.kind === 'racks') await printRackSheets([r], c.records);
     else if (printsPDF(r)) await (await import('./pdf')).printRecordPDF(r, c.company, c.records, c.metal);
@@ -33,6 +35,7 @@ export async function printRow(r: ERPRecord, c: RecordMenu) {
 /** Instant Print on AnnexOne Desktop: a product's QR or barcode label, else the record's PDF (a rack: its label). A customer's
  * or employee's statement asks its page in the Instant Print window first; closing it prints nothing. */
 export async function instantRow(r: ERPRecord, c: RecordMenu, label: 'qr' | 'barcode' = 'qr') {
+  if (c.ready) c = { ...c, records: await c.ready() };
   try {
     if (r.kind === 'products') { toast.success(await instantProduct(c.company, r, label)); return; }
     const options = r.kind === 'customers' || r.kind === 'employees' ? await askPrintOptions(c.company, `Statement · ${r.name}`, r.kind === 'employees' ? 'employee' : 'statement') : undefined;
@@ -43,6 +46,7 @@ export async function instantRow(r: ERPRecord, c: RecordMenu, label: 'qr' | 'bar
 
 /** PDF: a document's PDF downloaded, a rack its label. */
 export async function pdfRow(r: ERPRecord, c: RecordMenu) {
+  if (c.ready) c = { ...c, records: await c.ready() };
   try {
     const pdf = await import('./pdf');
     if (r.kind === 'racks') await pdf.exportRackSheetsPDF([r], c.records, getLabelSize('rack'));
@@ -52,12 +56,14 @@ export async function pdfRow(r: ERPRecord, c: RecordMenu) {
 
 /** An order's slip: printed in this browser's print dialog, or downloaded. */
 export async function slipRow(r: ERPRecord, c: RecordMenu, download: boolean) {
+  if (c.ready) c = { ...c, records: await c.ready() };
   try { const pdf = await import('./pdf'); await (download ? pdf.exportOrderSlipPDF : pdf.printOrderSlip)(r, c.company, c.records); } catch (e) { fail(e); }
 }
 
 /** An invoice's or retail bill's delivery slip (Settings → Printing → Delivery slip): printed in this browser's print dialog,
  * downloaded, or sent to AnnexOne Desktop. */
 export async function deliveryRow(r: ERPRecord, c: RecordMenu, how: 'print' | 'pdf' | 'instant' = 'print') {
+  if (c.ready) c = { ...c, records: await c.ready() };
   try {
     const pdf = await import('./pdf');
     if (how === 'instant') toast.success(await pdf.instantDeliverySlip(r, c.company, c.records));

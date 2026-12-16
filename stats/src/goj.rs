@@ -1,0 +1,123 @@
+//! Records answered exactly as the Go API answers them (its Record struct's JSON), so a page the stats service serves
+//! (pages.rs) needs nothing from the Go API: the field table comes from the Go struct tags (scripts/gen-goj.py writes
+//! goj_fields.rs), stored metals ("G", "S") read as their names, times as Go writes them (RFC 3339, trailing zeros
+//! of the fraction dropped), and the names Go's withNames fills (party, each line's product and rack, each rack line's
+//! product, the company an AES bill went to) from the name maps.
+
+use bson::{Bson, Document};
+use rustc_hash::FxHashMap;
+use serde_json::{json, Map, Value};
+
+use crate::goj_fields::RECORD;
+use crate::models::metal_from_bson;
+use crate::ops::rev_of;
+use crate::records_ext::{gstr, NameMaps};
+
+/// One stored field: its bson name, the JSON name Go answers, and how its value reads.
+pub struct F {
+    pub b: &'static str,
+    pub j: &'static str,
+    pub t: T,
+}
+
+pub enum T {
+    Plain,
+    Metal,
+    MetalArr,
+    Time,
+    One(&'static [F]),
+    Arr(&'static [F]),
+}
+
+/// A bson time as Go's JSON writes a time.Time: 2026-12-15T15:16:55.729Z, 2026-12-15T15:16:55Z.
+fn time_json(ms: i64) -> Value {
+    let Some(t) = chrono::DateTime::from_timestamp_millis(ms) else { return Value::Null };
+    let frac = format!("{:03}", ms.rem_euclid(1000));
+    let frac = frac.trim_end_matches('0');
+    json!(format!("{}{}{}Z", t.format("%Y-%m-%dT%H:%M:%S"), if frac.is_empty() { "" } else { "." }, frac))
+}
+
+/// Any value with no field table of its own (strings, numbers, maps of metal to amount, lists of strings).
+fn plain(v: &Bson) -> Option<Value> {
+    Some(match v {
+        Bson::String(s) => json!(s),
+        Bson::Int32(n) => json!(n),
+        Bson::Int64(n) => json!(n),
+        Bson::Double(f) => json!(f),
+        Bson::Boolean(b) => json!(b),
+        Bson::DateTime(d) => time_json(d.timestamp_millis()),
+        Bson::Array(a) => Value::Array(a.iter().filter_map(plain).collect()),
+        Bson::Document(d) => Value::Object(d.iter().filter_map(|(k, v)| plain(v).map(|j| (k.clone(), j))).collect()),
+        _ => return None,
+    })
+}
+
+fn val(t: &T, v: &Bson) -> Option<Value> {
+    match t {
+        T::Plain => plain(v),
+        T::Metal => v.as_str().map(|s| json!(metal_from_bson(s))),
+        T::MetalArr => v.as_array().map(|a| Value::Array(a.iter().filter_map(Bson::as_str).map(|s| json!(metal_from_bson(s))).collect())),
+        T::Time => match v {
+            Bson::DateTime(d) => Some(time_json(d.timestamp_millis())),
+            _ => None,
+        },
+        T::One(fs) => v.as_document().map(|d| Value::Object(obj(fs, d))),
+        T::Arr(fs) => v.as_array().map(|a| Value::Array(a.iter().filter_map(Bson::as_document).map(|d| Value::Object(obj(fs, d))).collect())),
+    }
+}
+
+/// A stored document's fields under their JSON names, as far as the table knows them.
+pub fn obj(fs: &[F], d: &Document) -> Map<String, Value> {
+    let mut m = Map::new();
+    for f in fs {
+        if let Some(v) = d.get(f.b) {
+            if let Some(j) = val(&f.t, v) {
+                m.insert(f.j.to_string(), j);
+            }
+        }
+    }
+    m
+}
+
+/// A record of a kind (its collection) as the Go API answers it, before its names: with its kind and revision.
+pub fn record(kind: &str, d: &Document) -> Map<String, Value> {
+    let mut m = obj(&RECORD, d);
+    m.insert("kind".into(), json!(kind));
+    let u_at = d.get_datetime("u_at").map(|t| t.timestamp_millis()).unwrap_or(0);
+    let rev = rev_of(&gstr(d, "_id"), u_at);
+    if !rev.is_empty() {
+        m.insert("rev".into(), json!(rev));
+    }
+    m
+}
+
+/// The names Go's withNames gives a record: its party (an employee on works and wages, else a customer), each line's
+/// product name (as its description) and rack, each rack line's product, and the company an AES bill went to.
+pub fn name(kind: &str, d: &Document, m: &mut Map<String, Value>, names: &NameMaps, companies: &FxHashMap<String, String>) {
+    let party = gstr(d, "cus_id");
+    if !party.is_empty() {
+        let of = if kind == "works" || kind == "wages" { &names.employees } else { &names.customers };
+        if let Some(n) = of.get(&party) {
+            m.insert("customerName".into(), json!(n));
+        }
+    }
+    if let Some(n) = companies.get(&gstr(d, "aes_to")) {
+        m.insert("aesName".into(), json!(n));
+    }
+    if let Some(Value::Array(lines)) = m.get_mut("lines") {
+        for l in lines.iter_mut().filter_map(Value::as_object_mut) {
+            if let Some(n) = l.get("productId").and_then(Value::as_str).and_then(|id| names.products.get(id)).cloned() {
+                l.insert("description".into(), json!(n));
+            }
+            if let Some(n) = l.get("rackId").and_then(Value::as_str).and_then(|id| names.racks.get(id)).cloned() {
+                l.insert("rackName".into(), json!(n));
+            }
+        }
+    }
+    if let Some(Value::Array(items)) = m.get_mut("rackItems") {
+        for i in items.iter_mut().filter_map(Value::as_object_mut) {
+            let n = i.get("productId").and_then(Value::as_str).and_then(|id| names.products.get(id)).cloned().unwrap_or_default();
+            i.insert("productName".into(), json!(n));
+        }
+    }
+}

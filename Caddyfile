@@ -47,7 +47,7 @@
 		path /api/ai /api/ai/*
 	}
 	@rust_modules {
-		path /api/melting /api/melting/* /api/storage /api/storage/* /api/public/storage/* /api/planner /api/planner/* /api/reminders /api/reminders/* /api/scan/* /api/public/care /api/public/care/* /api/care /api/care/* /api/problems /api/problems/* /api/labels /api/labels/* /api/auth/me /api/auth/signature /api/company /api/company/fine-decimals /api/categories /api/account /api/account/* /api/firms /api/firms/* /api/privacy/requests /api/privacy/requests/* /api/devices /api/devices/* /api/team /api/team/* /api/audit /api/audit/* /api/desktop/* /api/printer/* /api/printing/*
+		path /api/page/* /api/overview /api/melting /api/melting/* /api/storage /api/storage/* /api/public/storage/* /api/planner /api/planner/* /api/reminders /api/reminders/* /api/scan/* /api/public/care /api/public/care/* /api/care /api/care/* /api/problems /api/problems/* /api/labels /api/labels/* /api/auth/me /api/auth/signature /api/company /api/company/fine-decimals /api/categories /api/account /api/account/* /api/firms /api/firms/* /api/privacy/requests /api/privacy/requests/* /api/devices /api/devices/* /api/team /api/team/* /api/audit /api/audit/* /api/desktop/* /api/printer/* /api/printing/*
 	}
 	@rust_records {
 		path_regexp ^/api/records/(works|employees|orders|racks|expenses|commodities)(/[^/]+)?$

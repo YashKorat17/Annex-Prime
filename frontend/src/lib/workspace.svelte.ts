@@ -1,4 +1,4 @@
-import { api, clearSessionHint, sendFile, setAuth, loadWorkspace, loadChanges, searchRecords, sessionEnded, prepareImage, tabId, getPrintingDevices, type AuthResponse, type ListCursors, type Reply } from './api';
+import { api, clearSessionHint, sendFile, setAuth, loadWorkspace, loadChanges, loadKinds, searchRecords, sessionEnded, prepareImage, tabId, getPrintingDevices, type AuthResponse, type ListCursors, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
 import type { LogoFit } from './logofit';
@@ -89,6 +89,34 @@ export class WorkspaceStore {
  // page, a busy or restarting server) keeps the person signed in: the page says so and loads again later.
  loadError = $state('');
  recordsLoaded = $state(false);
+ // Lists load when a page needs them (need), not all at sign-in: the overview and the list pages ask the server for one
+ // page at a time, so signing in downloads no whole list, and a list nobody opens never downloads. A list once loaded
+ // stays and catches up with deltas. Racks always load: the header's low rack alerts read them.
+ loadedKinds = $state<Kind[]>([]);
+ private wanted = new Set<Kind>(['racks']);
+ private pendingKinds = new Map<Kind, Promise<void>>();
+ /** Whether every list of `which` this person can read is in memory. */
+ has(which: readonly Kind[]) { const role = this.user?.role ?? ''; return which.every(k => !canRead(role, k) || this.loadedKinds.includes(k)); }
+ /** Loads the lists of `which` not in memory yet (each once, however many pages ask) and keeps them from then on. */
+ async need(which: readonly Kind[]) {
+  const role = this.user?.role ?? '';
+  const missing = which.filter(k => canRead(role, k) && !this.loadedKinds.includes(k));
+  missing.forEach(k => this.wanted.add(k));
+  // A whole load in flight brings what was wanted when it began; what it leaves out loads after it.
+  if (this.loading) await this.loading.catch(() => {});
+  const todo = missing.filter(k => !this.loadedKinds.includes(k) && !this.pendingKinds.has(k));
+  if (todo.length && this.user) {
+   const run = loadKinds(role, todo).then(({ records, cursors }) => {
+    if (!this.user) return;
+    const fresh = todo.filter(k => !this.loadedKinds.includes(k));
+    this.data = { ...this.data, records: merged(this.data.records, records.filter(r => fresh.includes(r.kind)), []) };
+    this.cursors = { ...(this.cursors ?? {}), ...Object.fromEntries(fresh.map(k => [k, cursors[k]])) };
+    this.loadedKinds = [...this.loadedKinds, ...fresh];
+   }).finally(() => todo.forEach(k => this.pendingKinds.delete(k)));
+   todo.forEach(k => this.pendingKinds.set(k, run));
+  }
+  await Promise.all(missing.map(k => this.pendingKinds.get(k)).filter(Boolean));
+ }
  private knownAuth: { company: Company; firms: Firm[] } | null = null;
  // Opening the app: only the API's "not signed in" (401) shows the sign-in page. Any other failure is thrown,
  // so the page can say the server is not answering and offer to try again.
@@ -234,9 +262,14 @@ export class WorkspaceStore {
     } else {
      const known = this.knownAuth;
      this.knownAuth = null;
-     const { company, firms, cursors: next, ...data } = await loadWorkspace(role, known ?? undefined);
+     const want = [...this.wanted];
+     const { company, firms, cursors: next, ...data } = await loadWorkspace(role, known ?? undefined, want);
      if (!this.user) return;
      this.data = data; this.cursors = next; this.wholeAt = Date.now(); this.firms = firms; this.setCompany(company);
+     this.loadedKinds = want.filter(k => canRead(role, k));
+     // A page that asked while this load ran gets its lists now.
+     const late = [...this.wanted].filter(k => !want.includes(k));
+     if (late.length) setTimeout(() => void this.need(late).catch(() => {}));
     }
     this.recordsLoaded = true;
     this.loadError = '';
@@ -258,7 +291,7 @@ export class WorkspaceStore {
   if (any && !this.onlineCheck) this.onlineCheck = setInterval(() => { if (this.user && document.visibilityState === 'visible') void this.loadPrintingDevices(); }, 30000);
   else if (!any && this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; }
  }
- signedOut() { clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { this.loadedKinds = []; this.wanted = new Set<Kind>(['racks']); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
  // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
  // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls

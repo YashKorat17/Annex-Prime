@@ -1,0 +1,616 @@
+//! Paged lists (v1.68): GET /api/page/{kind} answers one page of a list (15 rows by default, at most 100; all=1 for
+//! an export, at most 5000) with its total and the counts its tabs show, filtered, searched and sorted here, so the
+//! app no longer downloads every record of a list (pages of 2000) to page it itself.
+//!
+//! Each company's lists are held in RAM (TENANTS): read whole from Scylla the first time, then kept current with what
+//! changed since (the tid_1_u_at_1 index, as the app's own delta loads), checked when the company's list version
+//! (Redis lver, moved by every save of the Go API and this service) changes or every 5 seconds. A list is read whole
+//! again every 15 minutes, and the companies used least recently leave RAM past MAX_DOCS documents. Rows answer as the
+//! Go API's JSON (goj.rs) plus what the app worked out from other lists: an invoice's paid state (settle.rs), a
+//! customer's credit score, a product's low flag and the racks holding it.
+
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use bson::{Bson, DateTime as BsonDateTime, Document};
+use dashmap::DashMap;
+use rustc_hash::FxHashMap;
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use tokio::sync::{Mutex, OwnedMutexGuard};
+
+use crate::auth::{fail_resp, load_company};
+use crate::docdb::{encode_datetime_key, encode_str_key};
+use crate::goj;
+use crate::handlers::AppState;
+use crate::models::metal_from_bson;
+use crate::ops::{ist_today, AppErr};
+use crate::records_ext::{auth_kind, gbool, gi64, gstr, load_name_maps};
+use crate::settle::{self, Settled};
+
+/// The lists a page can ask for (the app's record kinds).
+const KINDS: [&str; 13] = ["customers", "products", "racks", "invoices", "retail", "estimates", "orders", "payments", "expenses", "commodities", "employees", "works", "wages"];
+/// The documents RAM holds for all companies together before the least recently used companies leave.
+const MAX_DOCS: usize = 400_000;
+
+#[derive(Default)]
+pub(crate) struct Table {
+    docs: FxHashMap<String, Arc<Document>>,
+    sorted: Vec<Arc<Document>>,
+    dirty: bool,
+    synced_ms: i64,
+    full_at: Option<Instant>,
+}
+
+#[derive(Default)]
+pub(crate) struct Tenant {
+    tables: FxHashMap<&'static str, Table>,
+    lver: Option<String>,
+    checked: Option<Instant>,
+    used: Option<Instant>,
+    ver: u64,
+    held: usize,
+    settled: Option<(u64, Arc<FxHashMap<String, Settled>>)>,
+    by_party: Option<(u64, Arc<FxHashMap<String, Vec<(bool, Arc<Document>)>>>)>,
+}
+
+static TENANTS: LazyLock<DashMap<String, Arc<Mutex<Tenant>>>> = LazyLock::new(DashMap::new);
+
+fn live(d: &Document, tid: &str) -> bool {
+    gstr(d, "tid") == tid && !gbool(d, "is_delete") && !gbool(d, "is_settle")
+}
+
+fn c_at(d: &Document) -> i64 {
+    d.get_datetime("c_at").map(|t| t.timestamp_millis()).unwrap_or(0)
+}
+
+async fn read_whole(state: &AppState, tid: &str, kind: &str) -> anyhow::Result<Table> {
+    let started = chrono::Utc::now().timestamp_millis();
+    let rows = state.db.find_docs_by_tid(&state.db.main_ks, kind, tid).await?;
+    let docs = rows.into_iter().filter(|(d, _)| live(d, tid)).map(|(d, _)| (gstr(&d, "_id"), Arc::new(d))).collect();
+    Ok(Table { docs, sorted: Vec::new(), dirty: true, synced_ms: started, full_at: Some(Instant::now()) })
+}
+
+/// What changed in a list since it was last read, 30 seconds back so a save that committed late still comes in.
+async fn catch_up(state: &AppState, tid: &str, kind: &str, t: &mut Table) -> anyhow::Result<bool> {
+    let started = chrono::Utc::now().timestamp_millis();
+    let since = encode_datetime_key(BsonDateTime::from_millis(t.synced_ms - 30_000));
+    let rows = state.db.query_idx_docs(&state.db.main_ks, kind, "tid_1_u_at_1", encode_str_key(tid), Some(since), None, false, false, Some(2001)).await?;
+    if rows.len() > 2000 {
+        *t = read_whole(state, tid, kind).await?;
+        return Ok(true);
+    }
+    let mut changed = false;
+    for (d, _) in rows {
+        if gstr(&d, "tid") != tid {
+            continue;
+        }
+        let id = gstr(&d, "_id");
+        if live(&d, tid) {
+            t.docs.insert(id, Arc::new(d));
+        } else {
+            t.docs.remove(&id);
+        }
+        changed = true;
+    }
+    t.synced_ms = started;
+    t.dirty |= changed;
+    Ok(changed)
+}
+
+/// The company's lists in RAM, current, with those `need` names loaded; locked while the request reads them.
+pub(crate) async fn tenant(state: &AppState, tid: &str, need: &[&'static str]) -> anyhow::Result<OwnedMutexGuard<Tenant>> {
+    let slot = TENANTS.entry(tid.to_string()).or_default().value().clone();
+    let mut t = slot.lock_owned().await;
+    let lver = state.redis.list_version(tid).await;
+    let stale = (lver.is_some() && lver != t.lver) || t.checked.map_or(true, |c| c.elapsed() > Duration::from_secs(5));
+    let mut changed = false;
+    let mut read = false;
+    let held: Vec<&'static str> = t.tables.keys().copied().collect();
+    for k in held {
+        let Some(tb) = t.tables.get_mut(k) else { continue };
+        if tb.full_at.map_or(true, |f| f.elapsed() > Duration::from_secs(900)) {
+            *tb = read_whole(state, tid, k).await?;
+            changed = true;
+            read = true;
+        } else if stale {
+            changed |= catch_up(state, tid, k, tb).await?;
+        }
+    }
+    for k in need {
+        if !t.tables.contains_key(k) {
+            let tb = read_whole(state, tid, k).await?;
+            t.tables.insert(k, tb);
+            changed = true;
+            read = true;
+        }
+    }
+    if stale {
+        t.lver = lver;
+        t.checked = Some(Instant::now());
+    }
+    if changed {
+        t.ver += 1;
+    }
+    t.used = Some(Instant::now());
+    t.held = t.tables.values().map(|x| x.docs.len()).sum();
+    if read {
+        evict();
+    }
+    Ok(t)
+}
+
+/// Past MAX_DOCS, the companies used least recently leave RAM (one in use now stays; it is read again when asked).
+fn evict() {
+    let mut list: Vec<(Instant, String, usize)> = TENANTS
+        .iter()
+        .filter_map(|e| e.value().try_lock().ok().map(|t| (t.used.unwrap_or_else(Instant::now), e.key().clone(), t.held)))
+        .collect();
+    let mut total: usize = list.iter().map(|x| x.2).sum();
+    if total <= MAX_DOCS {
+        return;
+    }
+    list.sort_by_key(|x| x.0);
+    for (_, tid, n) in list {
+        if total <= MAX_DOCS * 3 / 4 {
+            break;
+        }
+        TENANTS.remove(&tid);
+        total = total.saturating_sub(n);
+    }
+}
+
+/// A list in the Go API's order: newest saved first, then by ID.
+pub(crate) fn rows(tb: &mut Table) -> Vec<Arc<Document>> {
+    if tb.dirty {
+        let mut v: Vec<(i64, Arc<Document>)> = tb.docs.values().map(|d| (c_at(d), d.clone())).collect();
+        v.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| gstr(&a.1, "_id").cmp(&gstr(&b.1, "_id"))));
+        tb.sorted = v.into_iter().map(|x| x.1).collect();
+        tb.dirty = false;
+    }
+    tb.sorted.clone()
+}
+
+fn list_of(t: &mut Tenant, kind: &str) -> Vec<Arc<Document>> {
+    t.tables.get_mut(kind).map(rows).unwrap_or_default()
+}
+
+/// Every posted invoice's paid state, worked out again only when a list changed.
+pub(crate) fn settled(t: &mut Tenant) -> Arc<FxHashMap<String, Settled>> {
+    if let Some((v, s)) = &t.settled {
+        if *v == t.ver {
+            return s.clone();
+        }
+    }
+    let (invoices, payments) = (list_of(t, "invoices"), list_of(t, "payments"));
+    let customers: FxHashMap<String, Arc<Document>> = t.tables.get("customers").map(|x| x.docs.clone()).unwrap_or_default();
+    let s = Arc::new(settle::invoice_states(&invoices, &payments, &customers));
+    t.settled = Some((t.ver, s.clone()));
+    s
+}
+
+/// Each customer's invoices and payments, oldest saved first, for their credit score.
+fn by_party(t: &mut Tenant) -> Arc<FxHashMap<String, Vec<(bool, Arc<Document>)>>> {
+    if let Some((v, s)) = &t.by_party {
+        if *v == t.ver {
+            return s.clone();
+        }
+    }
+    let mut out: FxHashMap<String, Vec<(bool, Arc<Document>)>> = FxHashMap::default();
+    for (inv, kind) in [(true, "invoices"), (false, "payments")] {
+        for d in list_of(t, kind).into_iter().rev() {
+            let party = gstr(&d, "cus_id");
+            if !party.is_empty() {
+                out.entry(party).or_default().push((inv, d));
+            }
+        }
+    }
+    let s = Arc::new(out);
+    t.by_party = Some((t.ver, s.clone()));
+    s
+}
+
+#[derive(Deserialize, Default)]
+pub struct PageQuery {
+    page: Option<usize>,
+    limit: Option<usize>,
+    q: Option<String>,
+    metal: Option<String>,
+    filter: Option<String>,
+    stage: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    category: Option<String>,
+    sort: Option<String>,
+    progress: Option<String>,
+    side: Option<String>,
+    customer: Option<String>,
+    all: Option<String>,
+}
+
+/// types.ts inMetal: the records of the metal the app works in (a customer who deals in it; anything of no metal).
+fn in_metal(kind: &str, d: &Document, metal: &str) -> bool {
+    match kind {
+        "customers" => d.get_array("cs").map(|a| a.iter().filter_map(Bson::as_str).any(|m| metal_from_bson(m) == metal)).unwrap_or(false),
+        "employees" if gstr(d, "e_type") == "self" => true,
+        "products" | "racks" | "invoices" | "retail" | "estimates" | "orders" | "payments" | "commodities" | "expenses" | "employees" | "works" | "wages" => settle::metal(d) == metal,
+        _ => true,
+    }
+}
+
+fn stock_total(d: &Document) -> i64 {
+    d.get_array("stk").map(|a| a.iter().filter_map(Bson::as_document).map(|s| gi64(s, "wt")).sum()).unwrap_or(0)
+}
+
+/// types.ts limitBreach: a customer past a credit or debit limit, in money or in this metal's fine.
+fn over_limit(c: &Document, metal: &str) -> bool {
+    let (paise, fine) = (settle::amount_of(c, metal), settle::fine_of(c, metal));
+    let per = |k: &str| c.get_document(k).ok().map(|m| gi64(m, metal)).unwrap_or(0);
+    let (cr, dr, crf, drf) = (gi64(c, "cr_lim"), gi64(c, "dr_lim"), per("cr_fine"), per("dr_fine"));
+    (cr > 0 && paise > cr) || (dr > 0 && -paise > dr) || (crf > 0 && fine > crf) || (drf > 0 && -fine > drf)
+}
+
+/// GET /api/page/{kind}: one page of a list, as the list page of the app shows it (Records.svelte).
+pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(kind): Path<String>, Query(q): Query<PageQuery>) -> Response {
+    let Some(kind) = KINDS.iter().copied().find(|k| *k == kind) else { return fail_resp(404, "Unknown module") };
+    let actor = match auth_kind(&state, &Method::GET, &headers, kind, false).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let tid = actor.tenant_id.clone();
+    let co = match load_company(&state.db, &state.auth, &tid).await {
+        Ok(c) => c,
+        Err(e) => return AppErr::Internal(e).into_response("page_company"),
+    };
+    let metal = q.metal.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(String::from).unwrap_or_else(|| if co.default_metal.is_empty() { "Gold".into() } else { co.default_metal.clone() });
+    let imitation = co.is_imitation(&metal);
+    let text = q.q.as_deref().unwrap_or("").trim().to_lowercase();
+    if text.chars().count() > 100 {
+        return fail_resp(400, "Search is too long");
+    }
+    // The lists a page's figures come from: an invoice's paid state reads payments and customers' balances, a
+    // customer's credit score their bills and payments, a product its racks, a bill or work its party's name.
+    let need: Vec<&'static str> = match kind {
+        "invoices" | "customers" => vec!["invoices", "payments", "customers"],
+        "payments" | "retail" | "estimates" | "orders" => vec![kind, "customers"],
+        "products" => vec!["products", "racks"],
+        "works" | "wages" => vec![kind, "employees"],
+        _ => vec![kind],
+    };
+    let mut t = match tenant(&state, &tid, &need).await {
+        Ok(t) => t,
+        Err(e) => return AppErr::Internal(e).into_response("page_lists"),
+    };
+    let states = if kind == "invoices" { Some(settled(&mut t)) } else { None };
+    let parties = if kind == "customers" { Some(by_party(&mut t)) } else { None };
+    // Names to search by: the party of a bill or payment, the employee of a work.
+    let party_names: FxHashMap<String, String> = {
+        let of = if kind == "works" || kind == "wages" { "employees" } else { "customers" };
+        if text.is_empty() || !matches!(kind, "invoices" | "retail" | "estimates" | "orders" | "payments" | "works" | "wages") {
+            FxHashMap::default()
+        } else {
+            t.tables.get(of).map(|x| x.docs.iter().map(|(id, d)| (id.clone(), gstr(d, "name"))).collect()).unwrap_or_default()
+        }
+    };
+    let racks = if kind == "products" { list_of(&mut t, "racks") } else { Vec::new() };
+    let all_rows = list_of(&mut t, kind);
+    drop(t);
+
+    let settings_low = co.rack_low_mg;
+    let status_of = |d: &Document| -> String {
+        match kind {
+            "products" => if gi64(d, "min_wt") > 0 && stock_total(d) <= gi64(d, "min_wt") { "low".into() } else { "ok".into() },
+            "customers" => if over_limit(d, &metal) { "over".into() } else { "active".into() },
+            "commodities" => gstr(d, "dir"),
+            "invoices" => match states.as_ref().and_then(|s| s.get(&gstr(d, "_id"))) {
+                Some(s) if matches!(gstr(d, "status").as_str(), "issued" | "partial" | "paid") => settle::bill_status(s).into(),
+                _ => gstr(d, "status"),
+            },
+            "racks" => {
+                let limit = if gi64(d, "min_wt") > 0 { gi64(d, "min_wt") } else { settings_low };
+                if !gbool(d, "box") && gstr(d, "r_qty") != "piece" && limit > 0 && gi64(d, "wt") <= limit { "low".into() } else { gstr(d, "status") }
+            }
+            _ => gstr(d, "status"),
+        }
+    };
+    let main_bal = |c: &Document| if imitation { settle::amount_of(c, &metal) } else { settle::fine_of(c, &metal) };
+    let done = |d: &Document| gstr(d, "status") == "completed" || !gstr(d, "conv_id").is_empty();
+    let progress_of = |d: &Document| if done(d) { "completed" } else if gstr(d, "status") == "cancelled" { "cancelled" } else { "unfinished" };
+
+    // The metal the app works in, then the side of orders (received or sent).
+    let scoped: Vec<Arc<Document>> = all_rows.into_iter().filter(|d| in_metal(kind, d, &metal)).collect();
+    let mut counts = Map::new();
+    if kind == "orders" {
+        let sent = scoped.iter().filter(|d| gstr(d, "type") == "purchase").count();
+        counts.insert("received".into(), json!(scoped.len() - sent));
+        counts.insert("sent".into(), json!(sent));
+    }
+    let side_sent = q.side.as_deref() == Some("sent");
+    let side: Vec<Arc<Document>> = scoped.into_iter().filter(|d| kind != "orders" || (gstr(d, "type") == "purchase") == side_sent).collect();
+    if kind == "orders" {
+        for p in ["unfinished", "completed", "cancelled"] {
+            counts.insert(p.into(), json!(side.iter().filter(|d| progress_of(d) == p).count()));
+        }
+    }
+    if kind == "invoices" {
+        let pending = side.iter().filter(|d| gstr(d, "status") == "draft").count();
+        counts.insert("pending".into(), json!(pending));
+        counts.insert("confirmed".into(), json!(side.len() - pending));
+    }
+    // The list's tab: orders by progress, invoices by stage.
+    let progress = q.progress.as_deref().unwrap_or("all");
+    let stage = q.stage.as_deref().unwrap_or("all");
+    let tabbed: Vec<Arc<Document>> = side
+        .into_iter()
+        .filter(|d| match kind {
+            "orders" if progress != "all" => progress_of(d) == progress,
+            "invoices" if stage != "all" => (gstr(d, "status") == "draft") == (stage == "pending"),
+            _ => true,
+        })
+        .collect();
+    if kind == "customers" {
+        let (mut rec, mut pay) = (0, 0);
+        for d in &tabbed {
+            let v = main_bal(d);
+            if v > 0 {
+                rec += 1;
+            } else if v < 0 {
+                pay += 1;
+            }
+        }
+        counts.insert("receivable".into(), json!(rec));
+        counts.insert("payable".into(), json!(pay));
+    }
+    // Products: each category's count (as first spelled), and those with none.
+    let mut categories: Vec<(String, usize)> = Vec::new();
+    if kind == "products" {
+        let mut at: FxHashMap<String, usize> = FxHashMap::default();
+        let mut none = 0;
+        for d in &tabbed {
+            let c = gstr(d, "cat").split_whitespace().collect::<Vec<_>>().join(" ");
+            if c.is_empty() {
+                none += 1;
+                continue;
+            }
+            match at.get(&c.to_lowercase()) {
+                Some(&i) => categories[i].1 += 1,
+                None => {
+                    at.insert(c.to_lowercase(), categories.len());
+                    categories.push((c, 1));
+                }
+            }
+        }
+        counts.insert("uncategorized".into(), json!(none));
+    }
+    let category = q.category.as_deref().unwrap_or("all");
+    let cat_rows: Vec<Arc<Document>> = tabbed
+        .iter()
+        .filter(|d| kind != "products" || category == "all" || if category == "__none__" { gstr(d, "cat").trim().is_empty() } else { gstr(d, "cat").trim().eq_ignore_ascii_case(category.trim()) })
+        .cloned()
+        .collect();
+    // The statuses the filter offers, over the list as the tabs leave it.
+    let mut statuses: FxHashMap<String, usize> = FxHashMap::default();
+    for d in &cat_rows {
+        *statuses.entry(status_of(d)).or_default() += 1;
+    }
+    let from = q.from.as_deref().unwrap_or("");
+    let to = q.to.as_deref().unwrap_or("");
+    let filter = q.filter.as_deref().unwrap_or("all");
+    let customer = q.customer.as_deref().unwrap_or("");
+    let search_of = |d: &Document| -> String {
+        let items: Vec<String> = d.get_array("r_items").map(|a| a.iter().filter_map(Bson::as_document).map(|i| gstr(i, "pro_id")).collect()).unwrap_or_default();
+        let phones: Vec<String> = d.get_array("phones").map(|a| a.iter().filter_map(Bson::as_str).map(String::from).collect()).unwrap_or_default();
+        let party = party_names.get(&gstr(d, "cus_id")).cloned().unwrap_or_default();
+        format!("{} {} {} {} {} {} {} {} {} {} {} {}", gstr(d, "name"), gstr(d, "code"), items.join(" "), party, gstr(d, "bus_n"), phones.join(" "), gstr(d, "email"), gstr(d, "cat"), gstr(d, "grp"), gstr(d, "hsn"), gstr(d, "qr"), gstr(d, "city")).to_lowercase()
+    };
+    let mut picked: Vec<Arc<Document>> = cat_rows
+        .into_iter()
+        .filter(|d| {
+            (filter == "all"
+                || status_of(d) == filter
+                || (kind == "invoices" && ((filter == "tax" && !gbool(d, "no_tax")) || (filter == "notax" && gbool(d, "no_tax"))))
+                || (kind == "expenses" && ((filter == "income" && gstr(d, "dir") == "income") || (filter == "expense" && gstr(d, "dir") != "income")))
+                || (kind == "customers" && ((filter == "receivable" && main_bal(d) > 0) || (filter == "payable" && main_bal(d) < 0))))
+                && (from.is_empty() || gstr(d, "date").as_str() >= from)
+                && (to.is_empty() || gstr(d, "date").as_str() <= to)
+                && (customer.is_empty() || gstr(d, "cus_id") == customer)
+                && (text.is_empty() || search_of(d).contains(&text))
+        })
+        .collect();
+    // Order: a search puts an exact code or QR first, then names starting with it; customers by fine (or name);
+    // low racks first, lightest on top; anything else newest first, as the Go API lists it.
+    if !text.is_empty() {
+        let rank = |d: &Document| if gstr(d, "code").to_lowercase() == text || gstr(d, "qr").to_lowercase() == text { 0 } else if gstr(d, "name").to_lowercase().starts_with(&text) { 1 } else { 2 };
+        picked.sort_by_key(|d| rank(d));
+    } else if kind == "customers" {
+        if q.sort.as_deref() == Some("name") {
+            picked.sort_by_key(|d| gstr(d, "name").to_lowercase());
+        } else {
+            picked.sort_by(|a, b| {
+                let (x, y) = (main_bal(a), main_bal(b));
+                match filter {
+                    "payable" => x.cmp(&y),
+                    "receivable" => y.cmp(&x),
+                    _ => y.abs().cmp(&x.abs()).then(y.cmp(&x)),
+                }
+            });
+        }
+    } else if kind == "racks" {
+        picked.sort_by_key(|d| {
+            let low = status_of(d) == "low";
+            (!low, if low { gi64(d, "wt") } else { 0 })
+        });
+    }
+    // Expenses and incomes: money in and out of what is listed.
+    if kind == "expenses" {
+        let (mut inn, mut out) = (0i64, 0i64);
+        for d in &picked {
+            if gstr(d, "dir") == "income" { inn += gi64(d, "amt") } else { out += gi64(d, "amt") }
+        }
+        counts.insert("inPaise".into(), json!(inn));
+        counts.insert("outPaise".into(), json!(out));
+    }
+    let total = picked.len();
+    let export = q.all.as_deref() == Some("1");
+    let limit = if export { 5000 } else { q.limit.unwrap_or(15).clamp(1, 100) };
+    let last = total.div_ceil(limit).max(1);
+    let page = q.page.unwrap_or(1).clamp(1, last);
+    let docs: Vec<Arc<Document>> = picked.into_iter().skip((page - 1) * limit).take(limit).collect();
+
+    // The page's rows as the Go API answers them, with their names and what the app works out for them.
+    let plain: Vec<Document> = docs.iter().map(|d| (**d).clone()).collect();
+    let names = load_name_maps(&state, &tid, &plain).await;
+    let companies = company_names(&state, &plain).await;
+    let today = ist_today();
+    let mut data = Vec::with_capacity(docs.len());
+    for d in &docs {
+        let mut m = goj::record(kind, d);
+        goj::name(kind, d, &mut m, &names, &companies);
+        match kind {
+            "invoices" => {
+                m.insert("payState".into(), json!(status_of(d)));
+            }
+            "customers" => {
+                let mine = parties.as_ref().and_then(|p| p.get(&gstr(d, "_id"))).map(Vec::as_slice).unwrap_or(&[]);
+                m.insert("credit".into(), settle::credit_score(mine, &metal, &today));
+            }
+            "products" => {
+                let id = gstr(d, "_id");
+                let held: Vec<Value> = racks
+                    .iter()
+                    .filter_map(|r| {
+                        let mine: Vec<&Document> = r.get_array("r_items").map(|a| a.iter().filter_map(Bson::as_document).filter(|i| gstr(i, "pro_id") == id).collect()).unwrap_or_default();
+                        let (w, p): (i64, i64) = mine.iter().fold((0, 0), |s, i| (s.0 + gi64(i, "wt"), s.1 + gi64(i, "pcs")));
+                        (w > 0 || p > 0).then(|| json!({ "rack": { "id": gstr(r, "_id"), "name": gstr(r, "name"), "code": gstr(r, "code") }, "weightMg": w, "pieces": p }))
+                    })
+                    .collect();
+                m.insert("racksHeld".into(), Value::Array(held));
+            }
+            _ => {}
+        }
+        data.push(Value::Object(m));
+    }
+    let mut reply = json!({
+        "message": format!("{total} {kind} found"), "data": data, "total": total, "page": page, "limit": limit,
+        "counts": counts, "statuses": statuses,
+    });
+    if kind == "products" {
+        reply["categories"] = Value::Array(categories.into_iter().map(|(n, c)| json!({ "name": n, "count": c })).collect());
+    }
+    (StatusCode::OK, axum::Json(reply)).into_response()
+}
+
+/// The names of the companies AES bills went to (aes_to), which belong to no one company.
+async fn company_names(state: &AppState, docs: &[Document]) -> FxHashMap<String, String> {
+    let ids: Vec<Vec<u8>> = docs.iter().map(|d| gstr(d, "aes_to")).filter(|s| !s.is_empty()).map(|s| encode_str_key(&s)).collect();
+    let mut out = FxHashMap::default();
+    if ids.is_empty() {
+        return out;
+    }
+    if let Ok(rows) = state.db.batch_get_docs(&state.db.main_ks, "companies", &ids).await {
+        for (_, raw, _) in rows {
+            if let Ok(d) = bson::from_slice::<Document>(&raw) {
+                out.insert(gstr(&d, "_id"), gstr(&d, "name"));
+            }
+        }
+    }
+    out
+}
+
+/// GET /api/overview?metal=: the Dashboard's figures, so the first page after sign-in needs no whole list: sales and
+/// what is still owed on them, what customers owe in money and fine, product stock, the latest invoices and the open
+/// orders (5 of each, with their counts), and every product of the metal as its name, minimum and stock alone, from
+/// which the app works out what is low (range groups included) as before. Each part only for a role that reads it.
+pub async fn get_overview(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
+    let actor = match crate::auth::authenticate_actor(&headers, &state.db, &state.redis, &state.auth).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if let Err(r) = crate::auth::enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await {
+        return r;
+    }
+    let can = |k: &str| crate::auth::require_read(&actor, k).is_ok();
+    let tid = actor.tenant_id.clone();
+    let co = match load_company(&state.db, &state.auth, &tid).await {
+        Ok(c) => c,
+        Err(e) => return AppErr::Internal(e).into_response("overview_company"),
+    };
+    let metal = q.metal.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(String::from).unwrap_or_else(|| if co.default_metal.is_empty() { "Gold".into() } else { co.default_metal.clone() });
+    let mut need: Vec<&'static str> = Vec::new();
+    if can("invoices") {
+        need.extend(["invoices", "payments", "customers", "retail"]);
+    }
+    if can("customers") && !need.contains(&"customers") {
+        need.push("customers");
+    }
+    if can("products") {
+        need.push("products");
+    }
+    if can("orders") {
+        need.push("orders");
+    }
+    let mut t = match tenant(&state, &tid, &need).await {
+        Ok(t) => t,
+        Err(e) => return AppErr::Internal(e).into_response("overview_lists"),
+    };
+    let states = if can("invoices") { Some(settled(&mut t)) } else { None };
+    let of = |t: &mut Tenant, k: &str| -> Vec<Arc<Document>> { if need.contains(&k) { list_of(t, k).into_iter().filter(|d| in_metal(k, d, &metal)).collect() } else { Vec::new() } };
+    let (invoices, retail, customers, products, orders) = (of(&mut t, "invoices"), of(&mut t, "retail"), of(&mut t, "customers"), of(&mut t, "products"), of(&mut t, "orders"));
+    drop(t);
+    let mut out = Map::new();
+    if can("invoices") {
+        let sales: Vec<&Arc<Document>> = invoices.iter().chain(retail.iter()).filter(|d| gstr(d, "status") != "draft" && matches!(if gstr(d, "type").is_empty() { "sales".to_string() } else { gstr(d, "type") }.as_str(), "sales" | "retail")).collect();
+        let amount: i64 = sales.iter().map(|d| gi64(d, "amt")).sum();
+        let due: i64 = sales.iter().map(|d| gi64(d, "amt") - gi64(d, "paid")).sum();
+        let unpaid = sales.iter().filter(|d| gi64(d, "paid") < gi64(d, "amt")).count();
+        out.insert("sales".into(), json!({ "amountPaise": amount, "count": sales.len(), "duePaise": due, "unpaid": unpaid }));
+        let latest: Vec<Document> = invoices.iter().take(5).map(|d| (**d).clone()).collect();
+        out.insert("invoiceCount".into(), json!(invoices.len()));
+        let names = load_name_maps(&state, &tid, &latest).await;
+        let companies = company_names(&state, &latest).await;
+        let rows: Vec<Value> = latest
+            .iter()
+            .map(|d| {
+                let mut m = goj::record("invoices", d);
+                goj::name("invoices", d, &mut m, &names, &companies);
+                let posted = matches!(gstr(d, "status").as_str(), "issued" | "partial" | "paid");
+                let st = match states.as_ref().and_then(|s| s.get(&gstr(d, "_id"))) {
+                    Some(s) if posted => settle::bill_status(s).to_string(),
+                    _ => gstr(d, "status"),
+                };
+                m.insert("payState".into(), json!(st));
+                Value::Object(m)
+            })
+            .collect();
+        out.insert("invoices".into(), Value::Array(rows));
+    }
+    if can("customers") {
+        let owed: i64 = customers.iter().map(|c| settle::amount_of(c, &metal).max(0)).sum();
+        let fine: i64 = customers.iter().map(|c| settle::fine_of(c, &metal).max(0)).sum();
+        out.insert("customers".into(), json!({ "owedPaise": owed, "fineDueMg": fine, "count": customers.len() }));
+    }
+    if can("products") {
+        let weight: i64 = products.iter().map(|p| stock_total(p)).sum();
+        let pieces: i64 = products.iter().map(|p| p.get_array("stk").map(|a| a.iter().filter_map(Bson::as_document).map(|s| gi64(s, "pcs")).sum::<i64>()).unwrap_or(0)).sum();
+        let slim: Vec<Value> = products
+            .iter()
+            .map(|p| {
+                let stocks: Vec<Value> = p.get_array("stk").map(|a| a.iter().filter_map(Bson::as_document).map(|s| json!({ "touchBps": gi64(s, "touch"), "weightMg": gi64(s, "wt"), "pieces": gi64(s, "pcs") })).collect()).unwrap_or_default();
+                json!({ "id": gstr(p, "_id"), "kind": "products", "name": gstr(p, "name"), "code": gstr(p, "code"), "metal": metal, "minStockMg": gi64(p, "min_wt"), "stocks": stocks })
+            })
+            .collect();
+        out.insert("products".into(), json!({ "count": products.len(), "weightMg": weight, "pieces": pieces, "list": slim }));
+    }
+    if can("orders") {
+        let mut open: Vec<&Arc<Document>> = orders.iter().filter(|d| matches!(gstr(d, "status").as_str(), "open" | "in_progress" | "ready")).collect();
+        open.sort_by_key(|d| { let due = gstr(d, "due"); if due.is_empty() { "9".to_string() } else { due } });
+        let first: Vec<Document> = open.iter().take(5).map(|d| (***d).clone()).collect();
+        let names = load_name_maps(&state, &tid, &first).await;
+        let rows: Vec<Value> = first.iter().map(|d| { let mut m = goj::record("orders", d); goj::name("orders", d, &mut m, &names, &FxHashMap::default()); Value::Object(m) }).collect();
+        out.insert("orders".into(), json!({ "count": open.len(), "list": rows }));
+    }
+    (StatusCode::OK, axum::Json(json!({ "message": "Overview", "data": out }))).into_response()
+}

@@ -5,36 +5,41 @@
  import { ArrowRight, FileDown, BellRing, RefreshCw } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
- import { getMCXPrices, type MCXPrices } from '$lib/api';
+ import { api, getMCXPrices, type MCXPrices } from '$lib/api';
  import McxTiles from './McxTiles.svelte';
  import Status from './Status.svelte';
  import PriorityBadge from './PriorityBadge.svelte';
  import TableMenu from './TableMenu.svelte';
 
  import { recordMenu } from '$lib/rowmenu';
- import { money, grams, dateLabel, stockTotal, lowList, fineOf, metalStock, amountOf, isImitation, piecesOf, qtyLabel, settingsOf, reminderDue, reminderState, reminderWhen, type ERPRecord, type Company, type Metal, type Reminder } from '$lib/types';
+ import { normalize, money, grams, dateLabel, lowList, metalStock, isImitation, qtyLabel, settingsOf, reminderDue, reminderState, reminderWhen, type ERPRecord, type Company, type Metal, type Reminder } from '$lib/types';
  // records are those of the metal the app works in, plus customers (whose amount and fine shown are that metal's). reminders: Annex Reminder's,
  // for those who see finance (none for the rest).
- let {records, company, metal, reminders=[], canWrite=()=>false, liveRate=false}: {records:ERPRecord[];company:Company;metal:Metal;reminders?:Reminder[];canWrite?:(kind:string)=>boolean;liveRate?:boolean}=$props();
+ let {records, company, metal, reminders=[], canWrite=()=>false, liveRate=false, stamp=0, ready}: {records:ERPRecord[];company:Company;metal:Metal;reminders?:Reminder[];canWrite?:(kind:string)=>boolean;liveRate?:boolean;stamp?:number;ready?:()=>Promise<ERPRecord[]>}=$props();
+ // v1.68: the figures, the latest invoices and the open orders come from the server (/overview), worked out from the lists it
+ // holds, so the first page after sign-in downloads no whole list. Products come as name, minimum and stock alone, for the low
+ // stock list worked out here as before. Asked again when the metal changes or records change elsewhere (stamp).
+ type Overview={sales?:{amountPaise:number;count:number;duePaise:number;unpaid:number};customers?:{owedPaise:number;fineDueMg:number;count:number};products?:{count:number;weightMg:number;pieces:number;list:ERPRecord[]};invoices?:ERPRecord[];invoiceCount?:number;orders?:{count:number;list:ERPRecord[]}};
+ let ov=$state<Overview|null>(null);let ovError=$state('');
+ $effect(()=>{const m=metal;void stamp;api<{data:Overview}>(`/overview?metal=${encodeURIComponent(m)}`).then(r=>{ov=r.data;ovError=''}).catch(e=>ovError=(e as Error).message)});
  // Right-click an invoice or order (long-press on a phone) for its menu: View, Edit, Print, Instant Print, PDF.
- const menu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable:canWrite(r.kind)});
+ const menu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable:canWrite(r.kind),ready});
  // Each list shows its first 5; Show all opens the rest in place.
  const few=5;
  let all=$state<Record<string,boolean>>({});
  const cap=<T,>(key:string,list:T[])=>all[key]?list:list.slice(0,few);
- let invoices=$derived((records ?? []).filter(x=>x.kind==='invoices'));
+ let invoices=$derived((ov?.invoices??[]).map(normalize));
  // Sales: issued sales invoices and retail bills (their own table, and retail invoices made before it).
- let sales=$derived((records ?? []).filter(x=>(x.kind==='invoices'||x.kind==='retail')&&x.status!=='draft'&&['sales','retail'].includes(x.type||'sales')));
- let products=$derived((records ?? []).filter(x=>x.kind==='products'));
- let orders=$derived((records ?? []).filter(x=>x.kind==='orders'&&['open','in_progress','ready'].includes(x.status)).sort((a,b)=>(a.dueDate||'9').localeCompare(b.dueDate||'9')));
+ let products=$derived((ov?.products?.list??[]).map(normalize));
+ let orders=$derived((ov?.orders?.list??[]).map(normalize));let orderCount=$derived(ov?.orders?.count??0);
  // Range groups and products at their minimum or less, the most urgent first.
- let low=$derived(lowList(company,records ?? [],metal));
+ let low=$derived(lowList(company,products,metal));
  let due=$derived((reminders ?? []).filter(reminderDue));
- async function lowPDF(){try{const {exportLowStockPDF}=await import('$lib/pdf');await exportLowStockPDF(company,records ?? [],metal)}catch(e){toast.error((e as Error).message)}}
+ async function lowPDF(){try{const {exportLowStockPDF}=await import('$lib/pdf');await exportLowStockPDF(company,products,metal)}catch(e){toast.error((e as Error).message)}}
  // An imitation metal has no fine: its cards show the stock products hold and what customers owe in it instead.
  let imit=$derived(isImitation(settingsOf(company),metal));
- let owedHere=$derived((records ?? []).filter(x=>x.kind==='customers').reduce((s,c)=>s+Math.max(amountOf(c,metal),0),0));
- let fineDue=$derived((records ?? []).filter(x=>x.kind==='customers').reduce((s,c)=>s+Math.max(fineOf(c,metal),0),0));
+ let owedHere=$derived(ov?.customers?.owedPaise??0);
+ let fineDue=$derived(ov?.customers?.fineDueMg??0);
  // A General business (no gold or silver) reads plain words: Sales, Stock, Customers owe.
  let general=$derived(imit&&metal.toLowerCase()==='general');
  // MCX Silver and Gold live futures rates (the contract root set as default) for jewellery and bullion businesses.
@@ -42,11 +47,11 @@
  async function loadMCX(){mcxBusy=true;mcxError='';try{mcx=(await getMCXPrices()).data}catch(e){mcxError=(e as Error).message}finally{mcxBusy=false}}
  $effect(()=>{if(liveRate&&!general&&!mcx&&!mcxBusy&&!mcxError)void loadMCX()});
  let stats=$derived([
-  {label:general?'Sales':`${metal} sales`,value:money(sales.reduce((s,x)=>s+(x.amountPaise ?? 0),0)),sub:`${sales.length} issued sales invoices`,href:'/invoices'},
-  {label:'Outstanding',value:money(sales.reduce((s,x)=>s+(x.amountPaise ?? 0)-(x.paidPaise ?? 0),0)),sub:`${sales.filter(x=>(x.paidPaise ?? 0)<(x.amountPaise ?? 0)).length} invoices awaiting payment`,href:'/invoices'},
-  ...(imit?[{label:general?'Stock':`${metal} stock`,value:qtyLabel(products.reduce((s,p)=>s+stockTotal(p),0),products.reduce((s,p)=>s+piecesOf(p.stocks ?? []),0)),sub:`${products.length} products`,href:'/products'},
+  {label:general?'Sales':`${metal} sales`,value:money(ov?.sales?.amountPaise??0),sub:`${ov?.sales?.count??0} issued sales invoices`,href:'/invoices'},
+  {label:'Outstanding',value:money(ov?.sales?.duePaise??0),sub:`${ov?.sales?.unpaid??0} invoices awaiting payment`,href:'/invoices'},
+  ...(imit?[{label:general?'Stock':`${metal} stock`,value:qtyLabel(ov?.products?.weightMg??0,ov?.products?.pieces??0),sub:`${ov?.products?.count??0} products`,href:'/products'},
    {label:general?'Customers owe':`Customers owe in ${metal.toLowerCase()}`,value:money(owedHere),sub:'Closing amount receivable from customers',href:'/customers'}]
-  :[{label:`Fine ${metal.toLowerCase()} in metal stock`,value:grams(metalStock(company,metal)),sub:`Products hold ${grams(products.reduce((s,p)=>s+stockTotal(p),0))} of ${metal.toLowerCase()}`,href:'/metal-stock'},
+  :[{label:`Fine ${metal.toLowerCase()} in metal stock`,value:grams(metalStock(company,metal)),sub:`Products hold ${grams(ov?.products?.weightMg??0)} of ${metal.toLowerCase()}`,href:'/metal-stock'},
    {label:`Fine ${metal.toLowerCase()} customers owe`,value:grams(fineDue),sub:'Closing fine receivable from customers',href:'/customers'}]),
  ]);
 </script>
@@ -75,7 +80,7 @@
   <section class="min-w-0 rounded-lg border">
    <div class="flex items-center justify-between border-b px-4 py-3"><h2 class="font-semibold">Recent invoices</h2><Button variant="ghost" size="sm" href="/invoices">View all<ArrowRight data-icon="inline-end"/></Button></div>
    <TableMenu rows={invoices.slice(0,few)} {menu} class="overflow-x-auto px-2"><Table.Root class="data-table w-full"><thead><tr><th>Invoice</th><th>Customer</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
-    {#each invoices.slice(0,few) as inv,i}<tr data-menu={i}><td><a class="font-medium hover:underline" href={`/invoices/${inv.id}`}>{inv.code}</a><div class="label">{dateLabel(inv.date)}</div></td><td>{inv.customerName}</td><td class="num">{money(inv.amountPaise)}</td><td><Status value={payState(inv,records)}/></td></tr>{:else}<tr><td colspan="4" class="label">No invoices yet.</td></tr>{/each}
+    {#each invoices.slice(0,few) as inv,i}<tr data-menu={i}><td><a class="font-medium hover:underline" href={`/invoices/${inv.id}`}>{inv.code}</a><div class="label">{dateLabel(inv.date)}</div></td><td>{inv.customerName}</td><td class="num">{money(inv.amountPaise)}</td><td><Status value={inv.payState??payState(inv,records)}/></td></tr>{:else}<tr><td colspan="4" class="label">No invoices yet.</td></tr>{/each}
    </tbody></Table.Root></TableMenu>
   </section>
   {#if due.length}<section class="min-w-0 rounded-lg border">
@@ -87,8 +92,8 @@
  <div class="grid content-start gap-6">
   <section class="min-w-0 rounded-lg border">
    <div class="flex items-center justify-between border-b px-4 py-3"><h2 class="font-semibold">Orders due</h2><Button variant="ghost" size="sm" href="/orders">All<ArrowRight data-icon="inline-end"/></Button></div>
-   <TableMenu rows={cap('orders',orders)} {menu}><ul>{#each cap('orders',orders) as o,i (o.id)}<li data-menu={i}><a href={`/orders/${o.id}`} class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{o.customerName}</span><span class="label">{o.code}{o.dueDate?` · due ${dateLabel(o.dueDate)}`:''}</span></span><Status value={o.status}/></a></li>{:else}<li class="label px-4 py-3">No open orders.</li>{/each}</ul></TableMenu>
-   {@render more('orders',orders.length)}
+   <TableMenu rows={orders} {menu}><ul>{#each orders as o,i (o.id)}<li data-menu={i}><a href={`/orders/${o.id}`} class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{o.customerName}</span><span class="label">{o.code}{o.dueDate?` · due ${dateLabel(o.dueDate)}`:''}</span></span><Status value={o.status}/></a></li>{:else}<li class="label px-4 py-3">No open orders.</li>{/each}</ul></TableMenu>
+   {#if orderCount>orders.length}<a href="/orders" class="label block border-t px-4 py-2 text-center hover:text-black">All {orderCount} open orders</a>{/if}
   </section>
   <section class="min-w-0 rounded-lg border">
    <div class="flex items-start justify-between gap-2 border-b px-4 py-3"><div><h2 class="font-semibold">Low stock</h2><p class="label">Products at or below their minimum in a group or on their own, the most urgent first.</p></div><span class="flex shrink-0 gap-1"><Button variant="ghost" size="sm" disabled={!low.length} onclick={lowPDF}><FileDown data-icon="inline-start"/>PDF</Button><Button variant="ghost" size="sm" href="/products?tab=low" title="Low stock with AI priorities and ordering">All<ArrowRight data-icon="inline-end"/></Button></span></div>

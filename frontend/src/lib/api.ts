@@ -122,19 +122,29 @@ type ListReply = Reply<ERPRecord[]> & { cursor?: number; gone?: string[]; full?:
 // The team, the activity log and the signed-in person come with every load, alongside the lists, not after them: from far
 // away (India to a server in Europe) each wait in turn is a round trip.
 const extras = (role: string, known?: { company: Company; firms: Firm[] }) => { const admin = ['owner','admin'].includes(role); return Promise.all([admin ? api<Reply<User[]>>('/team?limit=200') : Promise.resolve({data:[] as User[]}), admin ? api<Reply<Workspace['audit']>>('/audit') : Promise.resolve({data:[] as Workspace['audit']}), known ? Promise.resolve(known as AuthResponse) : api<AuthResponse>('/auth/me')]); };
-export async function loadWorkspace(role: string, known?: { company: Company; firms: Firm[] }): Promise<Workspace & { company: Company; firms: Firm[]; cursors: ListCursors }> {
- // Every list API sends 15 rows unless asked for more (limit). Records come in pages of 2000, each starting where the one before
- // ended (after/next): no page re-reads the records before it and none needs a count, so most lists load in one request.
- const [lists, [team, audit, me]] = await Promise.all([Promise.all(kinds.filter(kind => canRead(role, kind)).map(async kind => { const rows: ERPRecord[] = []; let after = '', cursor = 0; while (true) { const result = await api<ListReply>(`/records/${kind}?limit=2000&after=${encodeURIComponent(after)}`); cursor ||= result.cursor ?? 0; rows.push(...result.data); if (!result.next || !result.data.length) break; after = result.next; } return { kind, rows, cursor }; })), extras(role, known)]);
+// One list whole, for a page that works from it in memory: pages of 2000, each starting where the one before ended
+// (after/next), so no page re-reads the records before it and none needs a count.
+async function loadList(kind: Kind) { const rows: ERPRecord[] = []; let after = '', cursor = 0; while (true) { const result = await api<ListReply>(`/records/${kind}?limit=2000&after=${encodeURIComponent(after)}`); cursor ||= result.cursor ?? 0; rows.push(...result.data); if (!result.next || !result.data.length) break; after = result.next; } return { kind, rows, cursor }; }
+// The lists of `which` (those a page asked for: store.need) and the company, team and activity log. A list no page has asked
+// for is not loaded at all: the list pages and the overview ask the server for one page at a time (/page, /overview).
+export async function loadWorkspace(role: string, known: { company: Company; firms: Firm[] } | undefined, which: Kind[]): Promise<Workspace & { company: Company; firms: Firm[]; cursors: ListCursors }> {
+ const [lists, [team, audit, me]] = await Promise.all([Promise.all(which.filter(kind => canRead(role, kind)).map(loadList)), extras(role, known)]);
  const cursors: ListCursors = {};
- for (const l of lists) if (l.cursor) cursors[l.kind] = l.cursor;
+ for (const l of lists) cursors[l.kind] = l.cursor || Date.now() - 30000;
  return { records:lists.flatMap(l => l.rows).map(normalize), team:team.data, audit:audit.data, company:me.company, firms:me.firms ?? [], cursors };
+}
+// Lists a page asks for after sign-in (store.need), each whole, with where its next delta starts.
+export async function loadKinds(role: string, which: Kind[]): Promise<{ records: ERPRecord[]; cursors: ListCursors }> {
+ const lists = await Promise.all(which.filter(kind => canRead(role, kind)).map(loadList));
+ const cursors: ListCursors = {};
+ for (const l of lists) cursors[l.kind] = l.cursor || Date.now() - 30000;
+ return { records: lists.flatMap(l => l.rows).map(normalize), cursors };
 }
 // loadChanges asks each list only for what changed since its last load (?since=): the records saved since, and the IDs of those
 // deleted or settled since (gone). null when a list must load whole (no cursor yet, or more changed than a delta holds).
 export async function loadChanges(role: string, cursors: ListCursors): Promise<(Omit<Workspace, 'records'> & { company: Company; firms: Firm[]; cursors: ListCursors; changed: ERPRecord[]; gone: string[] }) | null> {
- const readable = kinds.filter(kind => canRead(role, kind));
- if (readable.some(kind => !cursors[kind])) return null;
+ // Only the lists in memory (those with a cursor) catch up; one never loaded stays unloaded.
+ const readable = kinds.filter(kind => canRead(role, kind) && cursors[kind]);
  const [lists, [team, audit, me]] = await Promise.all([Promise.all(readable.map(async kind => ({ kind, reply: await api<ListReply>(`/records/${kind}?since=${cursors[kind]}`) }))), extras(role)]);
  if (lists.some(l => l.reply.full || !l.reply.cursor)) return null;
  const next: ListCursors = {};

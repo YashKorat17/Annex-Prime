@@ -5,6 +5,14 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.68', date: '2026-12-16',
+  changes: [
+   'Much faster sign-in and lists: the Overview and the Invoices, Customers, Products and Payments lists now load one page (15 rows) at a time from the server, with search, tabs, filters, dates and counts worked out there, instead of downloading every record first.',
+   'Other pages load the records they need the first time they open, then keep them up to date.',
+   'The server keeps each business\'s lists in memory and updates them as records change, so pages and counts come back at once.',
+  ],
+ },
+ {
   version: '1.67', date: '2026-12-15',
   changes: [
    'Invoices can be saved as Pending: a pending invoice moves no stock and leaves the customer\'s amount and fine as they are until you press Confirm invoice on it.',
