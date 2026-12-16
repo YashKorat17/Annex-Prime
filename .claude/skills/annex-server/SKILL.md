@@ -1,80 +1,101 @@
 ---
 name: annex-server
-description: Add or change AnnexOne Go API endpoints (backend/internal/app, Gin) — routes and guards, handlers, request checks, replies, business errors, audit, permissions, rate limits, uploads and the list cache. Use for any backend .go change or new server feature.
+description: Add or change AnnexOne API endpoints (backend/, Rust, Axum) — routes and guards, handlers, request checks, replies, business errors, audit, permissions, rate limits, uploads and the list cache. Use for any backend .rs change or new server feature.
 ---
 
-# AnnexOne server (Go 1.27, Gin, one package)
+# AnnexOne server (Rust, Axum 0.8 on Tokio, one crate)
 
 ## Layout
 
-- `backend/cmd/server/main.go` — config (`app.LoadConfig`), `app.New` (migrations, indexes), HTTP server timeouts.
-- `backend/internal/app/routes.go` — every route, grouped by module, with the guard list in its header comment.
-  Read it first; add a route to its module's group so it inherits that group's guards.
-- One file a module (`retail.go`, `images.go`, `payments.go`, `aes.go`…). Models in `models.go`, Mongo helpers in
-  `store.go`, record CRUD in `records.go`, guards in `guard.go` / `block.go` / `admit.go`, config in `config.go`.
+- `backend/src/main.rs` — config (`config.rs`), the older modules' routes, `app::start` (indexes, start-up work,
+  loops), `app::routes::router`, the outer guard (`app::guard::global`), compression, then the listener.
+- `backend/src/app/routes.rs` — the routes of the `app` modules, grouped by module, with the guards each passes.
+  Read it first; add a route beside its module's others so it takes the same guards.
+- One file a module in `backend/src/app` (`records.rs`, `record_ops.rs`, `ledger.rs`, `payments.rs`, `aes.rs`,
+  `posts.rs`, `chat.rs`…). Models in `backend/src/mdl.rs` (`model!`: field, short BSON name, JSON name, `o` for
+  omitempty), store helpers in `app/store.rs`, guards in `app/guard.rs` / `app/block.rs` / `app/risk.rs`, the request
+  context and replies in `app/web.rs`, config in `config.rs`.
+- The older modules (`settings.rs`, `records_ext.rs`, `workforce.rs`, `melting.rs`, `storage.rs`, `labels.rs`,
+  `desktop.rs`, `care.rs`, `planner.rs`, `reminders.rs`, the AI and statistics files) put up their own routes in
+  `main.rs` with `{id}` paths and check sign-in themselves (`auth.rs`). A static path there wins over an `app` route
+  with a `:param` in the same place.
+- The database layer is `backend/src/db` (documents on ScyllaDB, see `annex-database`); Redis is `backend/src/kv.rs`.
 
-## Guards (already on the groups)
+## Guards
 
-`/api/*` (signed in): `authenticate`, `localRateLimit("api", 240, time.Minute)`, `entitled` (plan feature),
-`ownBody`, `watchStock`, `announce`, then per module `permit(kind)`, `ownData`. Public routes: `rateLimit` +
-`publicLink`. Root console: `rootOnly`, `rootUnlocked`. Do not re-check what the group checks; do check write
-access in a handler that the group does not cover: `if !requireWrite(c, "products") { return }`.
+`r.api(method, "/api/…", guards, h(handler))` puts a route behind the signed-in app's guards (`api_group()`:
+`G::Auth`, `G::LocalRate("api", 600, 60)`, `G::Entitled`, `G::OwnBody`, `G::Post`) and then the route's own:
+`G::Permit(kind)` (the role may use the kind; `""` reads `:kind`), `G::Own(OWN_RECORD…)` (the ID in the path is the
+company's), `G::Rate(scope, n, secs)` (Redis, across servers), `G::Risk(action)` (sign-in scoring), `G::MartOn`
+(AnnexMart is on), `G::RootOnly` / `G::RootUnlocked` (master console). `r.add` puts up a public route with only the
+guards given; `r.api_stream` one whose body the handler streams. Every request first passes `guard::global` (host
+gate, lanes, body limits in `limits()`, origin check, blocked devices). Do not re-check what a guard checks; check
+write access a guard does not cover with `require_write(&c, "products")?`.
 
 ## Handler pattern
 
-```go
-// payRetail: POST /records/retail/:id/pay {date, parts, cash, returnPaise} takes a payment on a retail bill…
-func (a *App) payRetail(c *gin.Context) {
-	var in struct{ Date string `json:"date"` }
-	if err := c.ShouldBindJSON(&in); err != nil {
-		fail(c, 400, "Send the payment as JSON")
-		return
-	}
-	ctx := c.Request.Context()
-	r, err := a.retailBill(ctx, c)
-	if err != nil {
-		operationError(c, err)
-		return
-	}
-	// … change r, write it with a guard on what it was, audit it …
-	ok(c, 200, "Payment taken", r)
+```rust
+/// pay_retail: POST /api/records/retail/:id/pay {date, parts, cash, returnPaise} takes a payment on a retail bill…
+pub async fn pay_retail(a: A, c: Ctx) -> Res {
+    let input: PayIn = c.bind("Send the payment as JSON")?;
+    let (ar, cr) = (&a, &c);
+    let r = audit::tx(&a, || async move {
+        let (a, c) = (ar, cr);
+        let mut r = get_record(a, c.tenant(), "retail", c.param("id")).await?;
+        let before = r.clone();
+        // … change r, save it with a guard on what it was …
+        ch(a, c, "updated retail", "retail", &r.id, &r.code, Some(&before), Some(&r)).await?;
+        Ok::<_, E>(r)
+    })
+    .await?;
+    ok(200, "Payment taken", &r)
 }
 ```
 
 - Doc comment names the route, its body and what it does, in plain words.
-- `tenant(c)` is the company, `actor(c)` the user. Every filter carries `"tid": tenant(c)`.
-- Replies: `ok(c, status, message, data)` → `{message, data}`; `fail(c, status, message)` → `{error}`.
-  Messages are user-facing sentences ("Enter the buyer's phone number").
-- A rule the user broke: return `businessError("…")` from the inner function; reply with
-  `operationError(c, err)` (422 with that sentence, else `dbError`). `dbError(c, err)` alone maps not-found to 404,
-  a duplicate key to 409 and logs any other database error as a plain 500, never leaking it.
-- Changes: `a.tx(ctx, func(ctx context.Context) error {...})`, update with `setFields(...)`, guard concurrent edits in
-  the filter, then `a.auditChange(ctx, c, action, entity, id, detail, before, after)`.
-- Background work: `go safely("name", func() {...})` (recovers and logs panics). Stop on `<-a.quit`.
+- `c.tenant()` is the company, `c.actor()` the signed-in person. Every filter carries `"tid": c.tenant()`; live
+  records use `live_scope(tid)` (store.rs).
+- Replies: `ok(status, message, &data)` → `{message, data}`; `done(status, message)` → `{message}`;
+  `Err(fail(status, message))` → `{error}`. Messages are user-facing sentences ("Enter the buyer's phone number").
+- A rule the user broke: `return Err(biz("…"))` (an `E`), which replies 422 with that sentence. A database error
+  (`E::Db`) maps not-found to 404 and a duplicate key to 409, and logs anything else as a plain 500, never leaking it.
+- Changes: `audit::tx(&a, || async move {…})` runs them in one transaction (it may run the closure again after a
+  conflict), and `ch(…)` / `audit::change(…)` writes the activity log with the before and after.
+- Background work: `spawn("name", async move {…})` (logs a panic and carries on). Loops stop on `a.quit`.
 
 ## Lists, cache, events
 
-- Lists page by cursor (`?limit=&after=`) and deltas (`?since=` cursor → changed + `gone`), see `records.go`.
-- `listcache.go` holds first pages; a save of a kind (or the parties/products/racks it names) must bump its `u_at`
-  so the cache and deltas see it — go through the existing save helpers rather than raw `UpdateOne` where one exists.
-- Async events (`events.go`) run on a bounded in-process background worker pool.
+- Lists page by cursor (`?limit=&after=`) and deltas (`?since=` cursor → changed + `gone`), see `records.rs`.
+- `ListCache` (`hot.rs`) holds first pages under the company's list version; a save must go through the existing
+  save helpers (`save_record`, `save_new_record`…) so `u_at` and the list version move and the cache and deltas see it.
+- The app's list pages and Overview read `GET /api/page/{kind}` and `GET /api/overview` (`pages.rs`): each company's
+  lists held in RAM, caught up through `u_at` when the list version moves, rows written as `/api/records` writes them
+  by the field table in `goj_fields.rs`. After a `Record` field (or a struct it holds) changes in `mdl.rs`, run
+  `python3 scripts/gen-goj.py` to write that table again. Paid states and credit scores are in `settle.rs`.
+- Async events (`app/events.rs`) run on a bounded in-process worker pool; add an arm to its dispatch for a new one.
 
 ## Uploads and files
 
-- Images: `POST /api/images` (`images.go`), `use` = products | signatures | logos | banners, JPEG/PNG/WebP checked by
-  bytes, 5 MB full + optional 512 KB `thumb`. Files live under `UPLOAD_DIR` via `uploadRel` / `writeFile`;
-  `GET /api/images/:id?size=thumb` serves them `immutable`. The browser does the resizing (`prepareImage`).
-- `r.MaxMultipartMemory` is 8 MB; bigger parts spool to disk.
+- Images: `POST /api/images` (`files.rs`), JPEG/PNG/WebP checked by bytes, 5 MB full + optional 512 KB `thumb`.
+  Files live under `UPLOAD_DIR` (`upload_path`, `write_file`); `GET /api/images/:id?size=thumb` serves them
+  `immutable`. The browser does the resizing (`prepareImage`).
+- Bodies are read whole up to their route's limit (`limits()` in guard.rs); post videos go up in parts that the
+  handler streams to disk (`r.api_stream`, `c.stream`).
 
 ## Config
 
-`config.go` reads env (`.env` in production, mode 600). Add a setting there with a safe default and document it in
-README → Configuration. Dev mode (`APP_ENV=development`) uses database `annexprime_dev` and logs emails' subjects.
+`config.rs` reads env (`.env` in production, mode 600). Add a setting there with a safe default and document it in
+README → Configuration. Dev mode (`APP_ENV=development`) uses the `_dev` keyspaces and logs emails' subjects.
 
 ## Check
 
 ```bash
-cd backend && docker run --rm -v "$PWD":/src -v annex-gocache:/go -w /src golang:1.27-alpine sh -c 'go build ./... && go vet ./...'
+cd backend && docker run --rm -v "$PWD":/src -v annex-cargo-registry:/usr/local/cargo/registry -v annex-cargo-git:/usr/local/cargo/git -v annex-rust-only-target:/src/target -w /src annex-rust-dev cargo clippy
 ```
 
-There is no Go toolchain on the host; that image (and the `annex-gocache` volume) is the toolchain.
+There is no Rust toolchain on the host; that image and its volumes are the toolchain. Warnings are errors
+(`[lints.rust] warnings = "deny"` in Cargo.toml), clippy's lints too. Without the image, make it once:
+
+```bash
+printf 'FROM rust:alpine\nRUN apk add --no-cache musl-dev && rustup component add clippy rustfmt\n' | docker build -t annex-rust-dev -
+```

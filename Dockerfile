@@ -1,5 +1,5 @@
-# AnnexOne for a real server: one small image with the API and the built app it serves.
-# compose.production.yaml builds and runs it with MongoDB, Redis, Qdrant and Caddy (HTTPS).
+# AnnexOne for a real server: one small image with the API (one Rust binary) and the built app it serves.
+# compose.production.yaml builds and runs it with ScyllaDB, Redis and Caddy (HTTPS).
 FROM node:26-alpine AS web
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
@@ -11,12 +11,16 @@ COPY VERSION /src/VERSION
 ARG DOMAIN=
 RUN npm run build
 
-FROM golang:1.27-alpine AS api
+FROM rust:alpine AS api
+RUN apk add --no-cache musl-dev
 WORKDIR /src/backend
-COPY backend/go.mod backend/go.sum ./
-RUN go mod download
-COPY backend/ ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/annexprime ./cmd/server && mkdir -p /out/data/uploads /out/data/backups /out/data/logs
+COPY backend/.cargo ./.cargo
+COPY backend/Cargo.toml backend/Cargo.lock ./
+# The dependencies build first, in a layer of their own, so a change to the API's code rebuilds only the API.
+RUN mkdir src && echo "fn main() {}" > src/main.rs && cargo build --release --locked && rm -rf src
+COPY backend/src ./src
+COPY VERSION /src/VERSION
+RUN touch src/main.rs && cargo build --release --locked && mkdir -p /out/data/uploads /out/data/downloads /out/data/backups /out/data/logs && cp target/release/annexprime /out/annexprime
 
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=mwader/static-ffmpeg:7.1 /ffmpeg /usr/local/bin/ffmpeg
@@ -27,6 +31,9 @@ COPY --from=web /src/frontend/dist /app/dist
 # The API reads its version from VERSION beside it (WORKDIR /app).
 COPY VERSION /app/VERSION
 ENV APP_ENV=production API_ADDR=0.0.0.0:8080 STATIC_DIR=/app/dist UPLOAD_DIR=/data/uploads DOWNLOAD_DIR=/data/downloads BACKUP_DIR=/data/backups LOG_DIR=/data/logs COOKIE_SECURE=true
+# The server's allocator (mimalloc) asks Linux for transparent huge pages by default, and then every 2 MB block it
+# touches stays fully in RAM: about 120 MB of the server's 160 MB at rest. Without them it holds only what it uses.
+ENV MIMALLOC_ALLOW_THP=0
 WORKDIR /app
 EXPOSE 8080
 USER nonroot

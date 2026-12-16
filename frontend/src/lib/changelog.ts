@@ -5,6 +5,15 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.70', date: '2026-12-16',
+  changes: [
+   'The whole server is now one Rust program instead of a Go server beside a Rust one: the same pages, buttons and data.',
+   'Faster and lighter on the same data: pages answer about 10% sooner overall, posts, reels and chat up to twice as fast, saving a bill about a fifth faster and editing one about twice as fast, and the server needs about half the memory.',
+   'PDFs up to 20 MB can be sent in chat and by email (anything over 1 MB was refused before).',
+   'A hashtag\'s posts leave out businesses you blocked, as the other post lists already did.',
+  ],
+ },
+ {
   version: '1.69', date: '2026-12-16',
   changes: [
    'Faster record pages: an invoice, customer, payment, order, estimate, retail bill or product opens with just that record and what its page shows (the customer, their bills and payments, the products on its lines), instead of downloading every list first.',

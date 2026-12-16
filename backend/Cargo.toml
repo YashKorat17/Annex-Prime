@@ -1,0 +1,66 @@
+[package]
+name = "annexprime"
+version = "1.68.0"
+edition = "2021"
+description = "AnnexOne's API: the whole server (records, bills, payments, stock, AES, AnnexMart, statistics and predictions, files) on Axum and ScyllaDB"
+
+[lints.rust]
+warnings = "deny"
+
+# Handlers keep the Go API's signatures (audit::change takes the request and the change's parts, the analytics take
+# their inputs whole), and the numeric kernels index several arrays in step, as their Go originals did.
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+needless_range_loop = "allow"
+
+[dependencies]
+aes-gcm = "0.10"
+anyhow = "1"
+argon2 = "0.5"
+axum = { version = "0.8", features = ["multipart"] }
+base64 = "0.22"
+bcrypt = "0.17"
+bson = { version = "2.15", features = ["chrono-0_4"] }
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+dashmap = "6"
+parking_lot = "0.12"
+regex = "1"
+futures = "0.3"
+hex = "0.4"
+hmac = "0.12"
+http = "1"
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls", "hostname"] }
+multer = "3"
+mimalloc = { version = "0.1", default-features = false }
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+redis = { version = "1", features = ["tokio-comp", "connection-manager"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rustc-hash = "2"
+scylla = "1.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+serde_path_to_error = "0.1"
+flate2 = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+http-body-util = "0.1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal", "fs", "io-util", "process"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-util = { version = "0.7", features = ["io", "rt"] }
+tower-http = { version = "0.6", features = ["compression-gzip", "limit", "timeout", "catch-panic"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+urlencoding = "2"
+uuid = { version = "1", features = ["v4"] }
+
+# Thin LTO over 16 codegen units runs on every core: the whole server builds in minutes on the production host, where
+# fat LTO with one unit took over an hour on one core, for a server that is nearly as fast either way.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+panic = "abort"
+strip = true

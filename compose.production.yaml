@@ -1,4 +1,4 @@
-# AnnexOne on a real server (a Linux machine with Docker): the app, Rust API/stats, ScyllaDB,
+# AnnexOne on a real server (a Linux machine with Docker): the app (one Rust server: the API and the built app), ScyllaDB,
 # Redis 8.10 (with built-in RediSearch/VectorSets/JSON replacing Qdrant) and Caddy (HTTPS for DOMAIN).
 # 1. Point DOMAIN's DNS at the server, and master.DOMAIN too (the root account's master console), and open ports 80 and 443.
 #    DOMAIN_MART is AnnexMart's old address (annexmart.anxme.in), which Caddy only sends on to DOMAIN.
@@ -24,7 +24,6 @@ services:
       SCYLLA_MART_KEYSPACE: annexmart
       SCYLLA_FILES_KEYSPACE: annexfiles
       SCYLLA_STATS_KEYSPACE: statistics
-      STATS_API_URL: http://stats:8081
       # This deployment runs Redis 8.10 (sessions, limits, pub/sub, and RediSearch replacing Qdrant).
       USE_REDIS: "yes"
       REDIS_ADDR: redis:6379
@@ -43,9 +42,6 @@ services:
       CARE_EMAIL: ${CARE_EMAIL:-}
       # The server key M-Pins are hashed under; blank makes one in the app_data volume instead.
       MPIN_KEY: ${MPIN_KEY:-}
-      # Go's collector: under load a larger heap between collections spends less CPU on them; the soft limit keeps it bounded.
-      GOGC: "200"
-      GOMEMLIMIT: 3GiB
     volumes: [app_data:/data]
     ulimits:
       nofile: { soft: 524288, hard: 524288 }
@@ -56,43 +52,6 @@ services:
       net.ipv4.tcp_tw_reuse: "1"
       net.ipv4.tcp_fin_timeout: "15"
       net.ipv4.tcp_slow_start_after_idle: "0"
-    security_opt: [no-new-privileges:true]
-    depends_on:
-      scylla: { condition: service_healthy }
-      redis: { condition: service_healthy }
-      stats: { condition: service_started }
-    networks: [internal]
-  stats:
-    build: { context: ., dockerfile: stats/Dockerfile }
-    image: annexone-stats:latest
-    restart: unless-stopped
-    environment:
-      APP_ENV: production
-      APP_ORIGIN: https://${DOMAIN:?Set DOMAIN in .env}
-      DOMAIN: ${DOMAIN}
-      ROOT_EMAIL: ${ROOT_EMAIL:-yashkorat17@gmail.com}
-      CARE_EMAIL: ${CARE_EMAIL:-}
-      BACKUP_DIR: /data/backups
-      MPIN_KEY: ${MPIN_KEY:-}
-      STATS_ADDR: 0.0.0.0:8081
-      SCYLLA_HOSTS: scylla
-      SCYLLA_PORT: "9042"
-      SCYLLA_RF: "1"
-      SCYLLA_KEYSPACE: annexprime
-      SCYLLA_FILES_KEYSPACE: annexfiles
-      SCYLLA_STATS_KEYSPACE: statistics
-      UPLOAD_DIR: /data/uploads
-      USE_REDIS: "yes"
-      REDIS_ADDR: redis:6379
-      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM: ${SMTP_FROM:-}
-    volumes: [app_data:/data]
-    ulimits:
-      nofile: { soft: 524288, hard: 524288 }
     security_opt: [no-new-privileges:true]
     depends_on:
       scylla: { condition: service_healthy }

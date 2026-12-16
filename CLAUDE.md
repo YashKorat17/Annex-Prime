@@ -6,23 +6,27 @@ businesses), posts, reels and chat. Live at https://one.anxme.in; the root conso
 
 ## Stack
 
-- `backend/` — Go 1.27, Gin, ScyllaDB (`internal/docdb` over `scylladb/gocql`, with `mongo-driver/v2/bson` for document
-  encoding; the `mongo-db` branch keeps direct MongoDB v2 for local PCs). One package, `backend/internal/app`
-  (one file per module: `retail.go`, `images.go`, `records.go`…), entry point `backend/cmd/server`. Redis (sessions,
-  rate limits) and Qdrant (vector search) are optional (`USE_REDIS`, `USE_QDRANT`); async events run in-process (`events.go`).
+- `backend/` — one Rust crate (since v1.68; no Go): Axum 0.8 on Tokio, ScyllaDB through its own document layer
+  (`src/db`, BSON documents with the same tables and keys the Go API wrote; the `mongo-db` branch keeps the Go API on
+  MongoDB for local PCs). Entry point `src/main.rs`; the API's modules are `src/app` (one file per module:
+  `records.rs`, `record_ops.rs`, `posts.rs`, `chat.rs`…, routes in `app/routes.rs`, guards in `app/guard.rs`) and the
+  older ones in `src/*.rs` (settings, records_ext, workforce, melting, storage, labels, desktop, AI and statistics).
+  Models in `src/mdl.rs`. Redis (sessions, rate limits, pub/sub) is optional (`USE_REDIS`); async events run
+  in-process (`app/events.rs`).
 - `frontend/` — Svelte 5 (runes) + Vite 8 + Tailwind CSS 4 + shadcn-svelte (bits-ui 2). Not SvelteKit: a single-page
   app with its own router (`src/lib/router.svelte.ts`, `src/lib/routes.ts`). `master.html` / `src/master.ts` is the
   root console. Components in `src/lib/components`, shadcn kit in `src/lib/components/ui`.
-- `Dockerfile` builds one distroless image (API + built app). `compose.production.yaml` runs app, scylla, redis,
-  qdrant and caddy (HTTPS, `Caddyfile`).
+- `Dockerfile` builds one distroless image (the API binary + built app). `compose.production.yaml` runs app, scylla,
+  redis and caddy (HTTPS, `Caddyfile`).
 
 ## Skills in this repo
 
 Load the matching one before working in that area (`.claude/skills/`):
 
 - `annex-ui` — Svelte 5 pages and components, shadcn-svelte, Tailwind, the workspace store, i18n, phone layouts.
-- `annex-database` — MongoDB collections, document shape (short bson names, `tid` first), indexes, queries at scale.
-- `annex-server` — Gin handlers, routes and guards, replies, audit, list cache, uploads.
+- `annex-database` — ScyllaDB document layer, collections, document shape (short bson names, `tid` first), indexes,
+  queries at scale.
+- `annex-server` — Axum handlers, routes and guards, replies, audit, list cache, uploads.
 - `annex-deploy` — checks, a throwaway test stack, version + changelog, commit, push and deploy to production.
 
 ## Rules that always apply
@@ -35,8 +39,8 @@ Load the matching one before working in that area (`.claude/skills/`):
   comments of code you edit. Code is dense: one-space indent in Svelte/TS, short lines of logic, no needless helpers.
 - Money is integer paise (`amountPaise`), weights integer milligrams (`weightMg`), percentages basis points (`taxBps`).
   Never floats for stored amounts. Show them with `money()`, `grams()`, `percent()` from `src/lib/types.ts`.
-- Every query names its company: `tid` (`tenant(c)` on the server). A document of another company is never read
+- Every query names its company: `tid` (`c.tenant()` on the server). A document of another company is never read
   or written unless the feature is cross-company by design (AES, posts, chat, shops) and says so in a comment.
 - The repo has no test files on purpose; do not add any unless asked. Check with `svelte-check`, `vite build`,
-  `go build` + `go vet`, and a throwaway stack (see `annex-deploy`).
+  `cargo clippy` (warnings are errors), and a throwaway stack (see `annex-deploy`).
 - Never print or commit secrets: `.env` (mode 600) holds them; never regenerate `MONGO_PASSWORD` or `MONGO_KEY`.
