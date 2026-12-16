@@ -5,6 +5,27 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.71', date: '2026-12-16',
+  changes: [
+   'Barcodes and QR codes print sharp everywhere: on labels, bills, PDFs and downloads they are drawn as shapes, not small pictures, so text and bars no longer blur on thermal and laser printers.',
+   'Settings → Printing → General has Barcodes and QR codes: choose the barcode type, its text, height and bar thickness, the QR code\'s error correction and shape (squares, rounded or dots), the clear edge, the colours, and whether a downloaded QR code shows its text, with a sample of each.',
+   'Two print shortcuts on every page that prints: Print (Ctrl+P) opens the print window with the document itself, never a picture of the screen, and Direct print (Ctrl+Shift+P) sends it straight to its printer through AnnexOne Desktop. Settings → Printing → Print shortcuts changes either key for this computer.',
+   'Inside AnnexOne Desktop, Instant Print to that same computer prints at once without going round the server, and its own weighing scale or scanner reads straight into the page the moment it weighs. Readings still go to the server for your other computers.',
+   'AnnexOne Desktop can read any of the business\'s data it is allowed (never change it), and a record now brings its related records: a customer\'s bills, payments and works, a bill\'s party, products and payments, a product\'s racks and bills.',
+   'Label layouts get proper values from every record: a bill\'s total weight, net, fine, pieces, amounts, taxes, paid and due, its lines, the party\'s details and balance; a product\'s stock weights, touches and price; a rack\'s products.',
+  ],
+  desktop: {
+   version: '1.14.0',
+   changes: [
+    'PDFs print much sharper: each page is drawn at up to 600 dots an inch for the printer instead of about 200, so small text and lines are crisp.',
+    'The web app in AnnexOne Desktop prints on this computer at once and gets this computer\'s scale and scanner readings straight away, without the round trip to the server.',
+    'Layouts: every variable of a layout\'s type shows in the designer, a record\'s related records come as lists to add as tables, and fields of the record show by name (record.weightMg).',
+    'Layouts: a QR code or barcode can have its own colour, clear edge and, for a QR code, rounded or dotted modules.',
+    'Studio: Product catalogue makes a proper brochure PDF: tick products (or all shown), choose the page, how many a page, the look, a title and footer, cover page and page numbers, and what each product shows (photo, code, category, metal and purity, weight, touch, price, QR code). Photos and details come from AnnexOne, and the PDF is saved at 300 dots an inch.',
+   ],
+  },
+ },
+ {
   version: '1.70', date: '2026-12-16',
   changes: [
    'The whole server is now one Rust program instead of a Go server beside a Rust one: the same pages, buttons and data.',

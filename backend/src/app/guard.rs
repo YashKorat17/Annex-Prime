@@ -137,6 +137,26 @@ pub fn is_desktop(p: &str) -> bool {
     as_desktop(p).starts_with("/api/desktop/")
 }
 
+/// desktop_token is AnnexOne Desktop's token (apt_…) when the request carries it as its bearer, else "".
+pub fn desktop_token(h: &HeaderMap) -> &str {
+    let auth = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
+    match auth.get(..7) {
+        Some(b) if b.eq_ignore_ascii_case("bearer ") && auth[7..].trim().starts_with("apt_") => auth[7..].trim(),
+        _ => "",
+    }
+}
+
+/// desktop_reads is what AnnexOne Desktop's token may do besides its own routes (v1.71): read (GET) any of the company's
+/// API as the person who signed the computer in, with that person's role, so a layout, a label or the Studio can show any
+/// list or record and what it relates to. Changes, and the account's own security (sign-in, devices, firms, backups,
+/// root, private messages, live streams), stay with the app.
+fn desktop_reads(method: &Method, p: &str) -> bool {
+    const CLOSED: [&str; 12] = ["/api/root", "/api/backups", "/api/devices", "/api/account", "/api/firms", "/api/privacy", "/api/payouts", "/api/live", "/api/scan", "/api/chat", "/api/pins", "/api/mpin"];
+    (method == Method::GET || method == Method::HEAD)
+        && !(p.starts_with("/api/auth/") && p != "/api/auth/me")
+        && !CLOSED.iter().any(|x| p == *x || p.strip_prefix(x).is_some_and(|r| r.starts_with('/')))
+}
+
 /// streaming: the routes that stay open while their page or app does.
 pub fn streaming(p: &str) -> bool {
     (p.starts_with("/api/scan/") && p.ends_with("/events")) || p == "/api/live" || as_desktop(p) == "/api/desktop/events" || p == "/api/printing/input/stream"
@@ -415,6 +435,9 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
         // The host gate splits the two services before anything else runs.
         if api && ((master && !master_api(&method, &path)) || (!master && master_only(&path))) {
             break 'answer fail(404, "Not found");
+        }
+        if api && !is_desktop(&path) && !desktop_token(&parts.headers).is_empty() && !desktop_reads(&method, &path) {
+            break 'answer fail(403, "AnnexOne Desktop reads the API; make changes in the app");
         }
         // Admission: light reads take a lane, changes a write lane; the rest pass straight through.
         let admitted = path.starts_with("/api/")
@@ -721,6 +744,21 @@ fn busy_retry(msg: &str) -> Response {
 /// the person out (401: the app goes to sign-in); Redis slow or down answers 503, which the app tries again.
 async fn authenticate(a: &A, c: &mut Ctx) -> Result<(), Response> {
     let (token, bearer) = token_of(&c.headers, &c.method, &c.path, &query_string(c));
+    // AnnexOne Desktop's token reads the API as the person who signed the computer in (global lets it read alone).
+    if bearer && token.starts_with("apt_") {
+        let Some((tid, uid)) = crate::desktop::desktop_owner(&a.old.db, &token).await else {
+            return Err(fail(401, "This computer was signed out of AnnexOne Desktop. Sign in again."));
+        };
+        let u = match active_user(a, &uid, &tid).await {
+            Ok(u) => u,
+            Err(None) => return Err(fail(401, "Account unavailable")),
+            Err(Some(_)) => return Err(busy_retry("The server is busy; trying again")),
+        };
+        let now = util::now();
+        c.session = Some(Session { user_id: uid, tenant_id: tid, agent: "AnnexOne Desktop".into(), ip: c.ip.clone(), at: now, seen: now, ..Default::default() });
+        c.set_user(u);
+        return Ok(());
+    }
     if token.len() != 64 {
         return Err(fail(401, "Please sign in"));
     }

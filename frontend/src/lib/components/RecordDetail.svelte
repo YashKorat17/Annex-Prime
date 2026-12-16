@@ -6,7 +6,7 @@
  import SendDocument from './SendDocument.svelte';
  import { customerDues, payState, settledOf } from '$lib/algorithms';
  import { viewImages } from '$lib/imageview.svelte';
- import QRCode from 'qrcode';
+ import { qrUrl } from '$lib/codes';
  import { Tabs } from 'bits-ui';
  import { Barcode, BadgeCheck, Check, ChevronDown, Truck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap, Ellipsis, Tag, QrCode, ImagePlus, X } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -191,7 +191,7 @@
  let productOptions=$derived(products.map(p=>({value:p.id,label:`${p.name} · ${p.metal}`,hint:`${p.code} · ${p.stocks.map(stockChip).join(', ')||'no stock yet'}`,text:`${p.name} ${p.code} ${p.qrCode} ${p.category} ${p.metal}`,exact:[p.qrCode,p.code]})));
  let picked=$derived(products.find(p=>p.id===pickId));
  // The label encodes the record's QR code value, so any scanner or the search box finds it.
- $effect(()=>{if(r.kind==='products'||r.kind==='racks')QRCode.toDataURL(r.qrCode||r.code,{width:240,margin:2,color:{dark:'#000000',light:'#ffffff'}}).then(url=>qr=url)});
+ $effect(()=>{if(r.kind==='products'||r.kind==='racks')qr=qrUrl(r.qrCode||r.code)});
  const when=(at:string)=>new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(at));
  // A Pending (draft) invoice is confirmed here: what its lines would take that is not there shows first (stockcheck.ts), to fill or to
  // edit the bill. Once shown, Confirm invoice sends it, and the API decides.
@@ -229,8 +229,10 @@
    if(!instantReady){toast.error(`Instant Print is off: ${instantReason}`);return}
    if(!instantBusy&&!pdfBusy)void instantNow();
   };
+  const onGlobalPrint=(e:Event)=>{if(e.defaultPrevented||document.querySelector('[role="dialog"]'))return;e.preventDefault();if(!pdfBusy)void printNow()};
   window.addEventListener('annex:instant-print',onGlobalInstant);
-  return ()=>window.removeEventListener('annex:instant-print',onGlobalInstant);
+  window.addEventListener('annex:print',onGlobalPrint);
+  return ()=>{window.removeEventListener('annex:instant-print',onGlobalInstant);window.removeEventListener('annex:print',onGlobalPrint)};
  });
  async function rackPDF(){pdfBusy=true;error='';try{const {exportRackSheetsPDF}=await import('$lib/pdf');await exportRackSheetsPDF([r],records,getLabelSize('rack'))}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  async function addComment(e:SubmitEvent){e.preventDefault();error='';try{await comment(r,commentText);commentText=''}catch(err){error=(err as Error).message}}

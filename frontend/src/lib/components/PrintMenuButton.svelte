@@ -75,14 +75,6 @@
 			return;
 		}
 
-		// Ctrl+P (without Shift) -> Print
-		if (isCtrlOrMeta && !e.shiftKey && !e.altKey && (e.code === 'KeyP' || e.key === 'p' || e.key === 'P')) {
-			e.preventDefault();
-			e.stopPropagation();
-			handlePrint();
-			return;
-		}
-
 		// Ctrl+Shift+S -> Save PDF (Alt+Shift+S puts the MCX Silver rate in a field, App.svelte)
 		if (isCtrlOrMeta && e.shiftKey && !e.altKey && (e.code === 'KeyS' || e.key === 'S' || e.key === 's')) {
 			e.preventDefault();
@@ -98,8 +90,15 @@
 			e.preventDefault();
 			handleInstant();
 		};
+		// The Print shortcut (Ctrl+P unless Settings → Printing changed it), from App.svelte.
+		const onGlobalPrint = (e: Event) => {
+			if (e.defaultPrevented) return;
+			e.preventDefault();
+			handlePrint();
+		};
 		window.addEventListener('annex:instant-print', onGlobalInstant);
-		return () => window.removeEventListener('annex:instant-print', onGlobalInstant);
+		window.addEventListener('annex:print', onGlobalPrint);
+		return () => { window.removeEventListener('annex:instant-print', onGlobalInstant); window.removeEventListener('annex:print', onGlobalPrint); };
 	});
 </script>
 

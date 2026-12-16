@@ -2,6 +2,7 @@ import { untrack } from 'svelte';
 import { toast } from 'svelte-sonner';
 import { controlDevicePort, getPrintingDevices, listenDeviceInput } from './api';
 import { printing } from './printready.svelte';
+import { desktop } from './desktop';
 import { hasFeature, type DeviceInput, type PrintingDevice } from './types';
 
 export type ScaleField = 'weight' | 'pieces' | 'unitWeight';
@@ -57,6 +58,9 @@ class ScaleController {
   private stopStream: (() => void) | null = null;
   private ticker: ReturnType<typeof setInterval> | null = null;
   private subscribers = new Set<(d: DeviceInput) => void>();
+  // When this computer's own port last gave a reading straight from AnnexOne Desktop: the same reading coming back round the
+  // server a moment later is not taken again.
+  private localAt = 0;
 
   private hasOpenOnlinePort(deviceId?: string): boolean {
     if (!printing.devices.length) return true;
@@ -67,11 +71,20 @@ class ScaleController {
     return printing.devices.some(d => d.connected && d.online && d.portConfig?.open);
   }
 
-  /** True only when the live stream is connected, the COM port is open/online, and a reading arrived recently. */
+  /** True only when a reading arrived recently and either came from this computer's own port (AnnexOne Desktop) or the live
+   * stream is connected and the COM port is open and online. */
   get isLive(): boolean {
-    if (!this.connected || !this.lastInput || this.lastReceivedAt <= 0) return false;
+    if (!this.lastInput || this.lastReceivedAt <= 0) return false;
     if (this.now - this.lastReceivedAt > LIVE_TIMEOUT_MS) return false;
-    return this.hasOpenOnlinePort(this.lastInput.deviceId);
+    if (this.lastInput.local) return true;
+    return this.connected && this.hasOpenOnlinePort(this.lastInput.deviceId);
+  }
+
+  private feed(data: DeviceInput) {
+    this.lastInput = data;
+    this.lastReceivedAt = Date.now();
+    this.now = this.lastReceivedAt;
+    for (const cb of this.subscribers) cb(data);
   }
 
   savePrefs() {
@@ -134,8 +147,9 @@ class ScaleController {
   }
 
   readF9(): { field: ScaleField; weightMg?: number; rawWeightMg?: number; pieces?: number; error?: string } {
-    if (!this.connected) return { field: this.prefs.f9Field, error: 'Scale live stream is disconnected' };
-    if (printing.devices.length > 0 && !this.hasOpenOnlinePort(this.lastInput?.deviceId)) {
+    const local = this.isLive && !!this.lastInput?.local;
+    if (!this.connected && !local) return { field: this.prefs.f9Field, error: 'Scale live stream is disconnected' };
+    if (!local && printing.devices.length > 0 && !this.hasOpenOnlinePort(this.lastInput?.deviceId)) {
       return { field: this.prefs.f9Field, error: 'Scale COM port is closed or offline' };
     }
     const d = this.lastInput;
@@ -164,21 +178,24 @@ class ScaleController {
       if (this.listeners === 1 && hasFeature('printing') && !this.stopStream) {
         this.now = Date.now();
         this.ticker = setInterval(() => { this.now = Date.now(); }, 500);
-        this.stopStream = listenDeviceInput(
+        const stop = listenDeviceInput(
           data => {
-            this.lastInput = data;
-            this.lastReceivedAt = Date.now();
-            this.now = this.lastReceivedAt;
-            for (const cb of this.subscribers) cb(data);
+            if (desktop?.deviceId && data.deviceId === desktop.deviceId && Date.now() - this.localAt < LIVE_TIMEOUT_MS) return;
+            this.feed(data);
           },
           conn => {
             this.connected = conn;
-            if (!conn) {
+            if (!conn && !this.lastInput?.local) {
               this.lastInput = null;
               this.lastReceivedAt = 0;
             }
           },
         );
+        // Inside AnnexOne Desktop, this computer's own scale or scanner reads straight into the page.
+        const local = (e: Event) => { this.localAt = Date.now(); this.feed({ ...(e as CustomEvent<DeviceInput>).detail, deviceId: desktop?.deviceId ?? '', local: true }); };
+        // deviceId comes a moment after the page starts, so the listener goes on with call (Desktop 1.14) and reads it each time.
+        if (desktop?.call) addEventListener('annexone:input', local);
+        this.stopStream = () => { stop(); removeEventListener('annexone:input', local); };
         if (!printing.devices.length) {
           void getPrintingDevices()
             .then(r => { printing.devices = r.data ?? []; })

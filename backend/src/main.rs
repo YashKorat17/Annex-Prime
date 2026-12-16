@@ -8,6 +8,7 @@ mod care;
 mod config;
 mod db;
 mod desktop;
+mod desktopdata;
 mod docdb;
 mod docidx;
 mod forecast;

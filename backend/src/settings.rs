@@ -657,6 +657,46 @@ pub fn company_doc_to_json(d: &Document) -> Value {
     Value::Object(m)
 }
 
+/// CODE_LOOK: how the company's barcodes and QR codes print (Settings → Printing → Barcodes and QR codes, v1.71): the
+/// API's name of each choice, its stored name and the values it takes (none listed: a #rrggbb colour). A choice left out
+/// is the app's own.
+const CODE_LOOK: [(&str, &str, &[&str]); 10] = [
+    ("barFormat", "bar", &["CODE128", "CODE39", "EAN13", "EAN8", "UPC", "ITF14", "codabar"]),
+    ("barText", "bar_t", &["show", "hide"]),
+    ("barHeight", "bar_h", &["short", "normal", "tall"]),
+    ("barWidth", "bar_w", &["thin", "normal", "bold"]),
+    ("qrLevel", "qr_l", &["L", "M", "Q", "H"]),
+    ("qrStyle", "qr_s", &["square", "rounded", "dots"]),
+    ("qrText", "qr_t", &["show", "hide"]),
+    ("quiet", "quiet", &["0", "1", "2", "4"]),
+    ("dark", "dark", &[]),
+    ("light", "light", &[]),
+];
+
+/// code_look_doc keeps the choices of a sent code look that are one of their values.
+fn code_look_doc(v: &Value) -> Document {
+    let mut d = Document::new();
+    let colour = |s: &str| s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit());
+    for (jk, bk, ok) in CODE_LOOK.iter() {
+        let s = v.get(jk).and_then(Value::as_str).unwrap_or("").trim();
+        if ok.is_empty() {
+            if colour(s) { d.insert(*bk, s.to_ascii_lowercase()); }
+        } else if ok.contains(&s) {
+            d.insert(*bk, s);
+        }
+    }
+    d
+}
+
+fn code_look_json(d: &Document) -> Value {
+    let mut m = Map::new();
+    for (jk, bk, _) in CODE_LOOK.iter() {
+        let s = gstr(d, bk);
+        if !s.is_empty() { m.insert(jk.to_string(), json!(s)); }
+    }
+    Value::Object(m)
+}
+
 fn print_doc_to_json(d: &Document) -> Value {
     let copies: Vec<String> = d.get_array("copies").ok().map(|a| a.iter().filter_map(Bson::as_str).map(String::from).collect()).unwrap_or_default();
     let show: Vec<String> = d.get_array("show").ok().map(|a| a.iter().filter_map(Bson::as_str).map(String::from).collect()).unwrap_or_default();
@@ -674,6 +714,9 @@ fn print_doc_to_json(d: &Document) -> Value {
         "terms": gstr(d, "terms"),
         "footer": gstr(d, "foot"),
     });
+    if let Ok(cd) = d.get_document("codes") {
+        m.as_object_mut().unwrap().insert("codes".into(), code_look_json(cd));
+    }
     if let Ok(st) = d.get_document("stmt") {
         m.as_object_mut().unwrap().insert("statement".into(), json!({
             "pageSize": gstr(st, "size"), "orientation": gstr(st, "orient"),
@@ -1096,6 +1139,7 @@ pub async fn update_company_print(state: &AppState, actor: &AuthedActor, in_v: &
     }
     let pages_sent = in_v.get("pages").is_some();
     let stmt_sent = in_v.get("statement").is_some();
+    let codes_sent = in_v.get("codes").is_some();
     let mut pr_doc = doc! { "size": page_size, "per_pg": per_page, "copies": copies, "show": show };
     set_s(&mut pr_doc, "orient", &orient);
     set_s(&mut pr_doc, "sign_img", &sign_img);
@@ -1143,6 +1187,10 @@ pub async fn update_company_print(state: &AppState, actor: &AuthedActor, in_v: &
         }
         if !pd.is_empty() { pr_doc.insert("pages", pd); }
     }
+    if let Some(cv) = in_v.get("codes").filter(|v| v.is_object()) {
+        let cd = code_look_doc(cv);
+        if !cd.is_empty() { pr_doc.insert("codes", cd); }
+    }
 
     let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
         let mut d = old.clone();
@@ -1150,6 +1198,7 @@ pub async fn update_company_print(state: &AppState, actor: &AuthedActor, in_v: &
         if let Ok(old_p) = old.get_document("print") {
             if !stmt_sent { if let Ok(s) = old_p.get_document("stmt") { p.insert("stmt", s.clone()); } }
             if !pages_sent { if let Ok(pg) = old_p.get_document("pages") { p.insert("pages", pg.clone()); } }
+            if !codes_sent { if let Ok(cd) = old_p.get_document("codes") { p.insert("codes", cd.clone()); } }
         }
         d.insert("print", p);
         Ok(Some((d, ())))

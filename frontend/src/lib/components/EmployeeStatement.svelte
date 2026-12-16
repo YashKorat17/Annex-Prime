@@ -43,8 +43,10 @@
    if (instantOff()) { toast.error(`Instant Print is off: ${instantOff()}`); return; }
    if (!busy) void make('instant');
   };
+  const onGlobalPrint = (e: Event) => { if (e.defaultPrevented || !result.statement) return; e.preventDefault(); if (!busy) void make('print'); };
   window.addEventListener('annex:instant-print', onGlobalInstant);
-  return () => window.removeEventListener('annex:instant-print', onGlobalInstant);
+  window.addEventListener('annex:print', onGlobalPrint);
+  return () => { window.removeEventListener('annex:instant-print', onGlobalInstant); window.removeEventListener('annex:print', onGlobalPrint); };
  });
 </script>
 

@@ -1,6 +1,7 @@
 <script lang="ts">
  import { onMount, tick, untrack } from 'svelte';
  import { MediaQuery } from 'svelte/reactivity';
+ import { keyName, printKeys } from '$lib/printkeys.svelte';
  import { ArrowLeft, Search, Plus, Menu, LogOut, PanelLeft, ChevronRight, Keyboard, MonitorCog, Settings as SettingsIcon, ShieldAlert, Monitor } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -169,8 +170,13 @@
    if(desktop&&e.ctrlKey&&!e.altKey&&e.key===','){e.preventDefault();desktop.settings();return}
    if(!store.user)return;
    if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();searchOpen=true;return}
-   if(((e.metaKey||e.ctrlKey)&&e.shiftKey&&!e.altKey&&(e.code==='KeyP'||e.key==='P'||e.key==='p'))||(e.altKey&&e.shiftKey&&!e.metaKey&&!e.ctrlKey&&(e.code==='KeyI'||e.key==='I'||e.key==='i'))){
+   // The print shortcuts this computer chose (Settings → Printing): Direct print (or Alt+Shift+I) sends the page's document
+   // straight to its printer; Print opens its print window. A page that prints takes the event; on a page with nothing to
+   // print, Ctrl+P is the browser's own print of the screen and any other key says so.
+   const name=keyName(e);
+   if(name&&(name===printKeys.direct||name==='Alt+Shift+I')){
     e.preventDefault();const ev=new CustomEvent('annex:instant-print',{cancelable:true});window.dispatchEvent(ev);if(!ev.defaultPrevented)toast.info('Open a printable record, statement, or barcode page to use Instant Print.');return}
+   if(name&&name===printKeys.print){const ev=new CustomEvent('annex:print',{cancelable:true});window.dispatchEvent(ev);if(ev.defaultPrevented||name!=='Ctrl+P'){e.preventDefault();if(!ev.defaultPrevented)toast.info('Open a printable record, statement, or barcode page to print.')}return}
    const typing=(e.target as HTMLElement).closest?.('input,textarea,select,[contenteditable]');
    if(!typing&&!e.altKey&&!e.ctrlKey&&!e.metaKey){
     if(e.key==='Escape'&&!e.defaultPrevented&&!searchOpen&&!keysOpen&&!ratesOpen&&!statementOpen&&!teamOpen&&!menu&&!document.querySelector('[role="dialog"],[role="alertdialog"],[data-bits-floating-content-wrapper]')&&canGoBack()){e.preventDefault();goBack('/')}
@@ -227,9 +233,9 @@
  async function addMember(e:SubmitEvent){e.preventDefault();const f=new FormData(e.currentTarget as HTMLFormElement);if(await run(()=>store.addUser({name:String(f.get('name')),email:String(f.get('email')),username:String(f.get('username')).trim().toLowerCase(),password:String(f.get('password')),role:String(f.get('role'))})).catch(()=>false))teamOpen=false}
  $effect(()=>{if(!canLiveRate(user))ratesOpen=false});
  let shortcuts=$derived<[string,[string,string][]][]>([
-  ['Anywhere',[['Ctrl+K','Search'],...(desktop?[['Ctrl+,','Desktop settings (this computer)'] as [string,string]]:[]),['Ctrl+Shift+P Alt+Shift+I','Instant Print (any printable page)'],['Esc','Go back'],...(canLiveRate(user)?[['Alt+R','Live rates (MCX and bullion feeds)'] as [string,string],['Alt+Shift+G','MCX Gold rate into the field (a g or kg)'] as [string,string],['Alt+Shift+S','MCX Silver rate into the field (a g or kg)'] as [string,string]]:[]),['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],...(gates.metalStock?[['Alt+M','Metal stock'] as [string,string]]:[]),['/','Search this list'],['?','These shortcuts']]],
-  ['Invoices, orders and estimates',[['F2','Product search'],['F4','Customer or supplier'],['Alt+F','See customer fine & previous fine changes'],['F9 / Alt+W','Scale weight directly'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Enter','Add the line (in weight, touch, wastage or rate)'],['Alt+L','Add the line'],['Alt+C','Retail: price at touch + wastage into the fine rate'],['F8','Scan with phone'],['Alt+S Ctrl+Enter','Save']]],
-  ['Payments',[['F4','Customer or vendor'],['Alt+F','See party fine & previous fine changes'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Alt+1','Cash row'],['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+Shift+R','Received or paid'],['Alt+S','Record payment']]],
+  ['Anywhere',[['Ctrl+K','Search'],...(desktop?[['Ctrl+,','Desktop settings (this computer)'] as [string,string]]:[]),[printKeys.print,'Print (any printable page)'],[`${printKeys.direct} Alt+Shift+I`,'Direct print (Instant Print, any printable page)'],['Esc','Go back'],...(canLiveRate(user)?[['Alt+R','Live rates (MCX and bullion feeds)'] as [string,string],['Alt+Shift+G','MCX Gold rate into the field (a g or kg)'] as [string,string],['Alt+Shift+S','MCX Silver rate into the field (a g or kg)'] as [string,string]]:[]),['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],...(gates.metalStock?[['Alt+M','Metal stock'] as [string,string]]:[]),['/','Search this list'],['?','These shortcuts']]],
+  ['Invoices, orders and estimates',[['F2','Product search'],['F4','Customer or supplier'],['Alt+F','See customer fine & previous fine changes'],['F9 / Alt+W','Scale weight directly'],[printKeys.print,'Print'],[printKeys.direct,'Direct print'],['Ctrl+Shift+S','Save PDF'],['Enter','Add the line (in weight, touch, wastage or rate)'],['Alt+L','Add the line'],['Alt+C','Retail: price at touch + wastage into the fine rate'],['F8','Scan with phone'],['Alt+S Ctrl+Enter','Save']]],
+  ['Payments',[['F4','Customer or vendor'],['Alt+F','See party fine & previous fine changes'],[printKeys.print,'Print'],[printKeys.direct,'Direct print'],['Ctrl+Shift+S','Save PDF'],['Alt+1','Cash row'],['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+Shift+R','Received or paid'],['Alt+S','Record payment']]],
   ['Metal stock',[['Alt+Shift+R','Add or remove'],['Alt+S','Save']]],
  ]);
  let decisionBusy=$state(false);

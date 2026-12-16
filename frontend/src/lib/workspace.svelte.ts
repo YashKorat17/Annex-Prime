@@ -1,6 +1,7 @@
 import { api, clearSessionHint, sendFile, setAuth, loadWorkspace, loadChanges, loadKinds, searchRecords, sessionEnded, prepareImage, tabId, getPrintingDevices, type AuthResponse, type ListCursors, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
+import { setCodeLook } from './codes';
 import type { LogoFit } from './logofit';
 import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, setFineSteps, type AesInvoice, type GSTSetup, type Marginer, type EmployeeCost, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
@@ -52,7 +53,7 @@ export class WorkspaceStore {
  weightFormat = $derived.by(() => { const m = metalSetting(this.settings, this.metal); return `${m.decimals}${m.unit}`; });
  // Every company the API returns passes here, so its weight decimals and metal apply at once.
  // A saved choice of a metal that was since removed falls back to the company's.
- private setCompany(c: Company) { this.company = c; const s = settingsOf(c), saved = savedMetal(); this.metal = !s.oneMetal && saved && s.metals.some(m => m.name === saved) ? saved : s.metal; setWeightFormat(metalSetting(s, this.metal)); setFineSteps(s); }
+ private setCompany(c: Company) { this.company = c; setCodeLook(c.print?.codes); const s = settingsOf(c), saved = savedMetal(); this.metal = !s.oneMetal && saved && s.metals.some(m => m.name === saved) ? saved : s.metal; setWeightFormat(metalSetting(s, this.metal)); setFineSteps(s); }
  devices = $state<Devices | null>(null);
  printingDevices = $state<PrintingDevice[]>([]);
  backups = $state<Backup[]>([]);

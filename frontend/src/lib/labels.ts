@@ -1,4 +1,4 @@
-import QRCode from 'qrcode';
+import { barSize, barSvg, barsOf, qrSvg, svgPng } from './codes';
 import { fullRackLabel, grams, percent, piecesOf, qtyLabel, stockTotal, type ERPRecord, type LabelSize } from './types';
 import { labelCode } from './scan';
 // Label size is kept per browser: each computer has its own label printer. Racks, products and pay slips each have their own size.
@@ -28,37 +28,31 @@ export const productLabel = (p: ERPRecord, touchBps?: number): Label => {
  return { qr: p.qrCode || p.code, title: p.name, lines: [p.qrCode || p.code, `${p.metal} · ${qtyLabel(stockTotal(p), piecesOf(p.stocks))}`] };
 };
 
+// Barcodes print as SVG (bars as shapes) in the company's look, so a thermal printer gets sharp edges a scanner reads.
 export async function printBarcodeLabels(labels: Label[], size = getLabelSize()) {
- const { default: JsBarcode } = await import('jsbarcode');
- const imgs = labels.map(l => {
-  const canvas = document.createElement('canvas');
-  JsBarcode(canvas, l.qr, { format: 'CODE128', displayValue: true, height: 90, width: 2.4, fontSize: 22, margin: 10 });
-  return canvas.toDataURL('image/png');
- });
+ const imgs = await Promise.all(labels.map(async l => { const b = await barsOf(l.qr); return b ? barSvg(b) : ''; }));
  const pt = Math.max(5, Math.min(10, Math.min(size.w, size.h) / 4));
- const body = labels.map((l, i) => `<div class="l"><div class="h"><b>${esc(l.title)}</b>${l.lines.length ? `<span>${esc(l.lines.join(' · '))}</span>` : ''}</div><img src="${imgs[i]}" alt="${esc(l.qr)}"/></div>`).join('');
+ const body = labels.map((l, i) => `<div class="l"><div class="h"><b>${esc(l.title)}</b>${l.lines.length ? `<span>${esc(l.lines.join(' · '))}</span>` : ''}</div>${imgs[i]}</div>`).join('');
  printPage('Barcode labels', `@page{size:${size.w}mm ${size.h}mm;margin:0}*{box-sizing:border-box;margin:0}body{font:${pt}pt Inter,Arial,sans-serif;color:#000}
 .l{width:${size.w}mm;height:${size.h}mm;padding:${size.m}mm;display:flex;flex-direction:column;justify-content:space-between;align-items:center;overflow:hidden;break-after:page}
 .h{width:100%;text-align:center;min-width:0}b{display:block;font-size:1.05em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}span{display:block;font-size:0.85em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-img{max-width:100%;max-height:70%;object-fit:contain}`, body);
+svg{width:100%;max-height:70%;flex:1 1 auto;min-height:0}`, body);
 }
-/** Download barcode: the record's QR code value as a Code 128 barcode, a PNG named after it. */
+/** Download barcode: the record's QR code value as a barcode in the company's look, a PNG (drawn 3 times its own size, for
+ * printing) named after it. */
 export async function downloadBarcode(r: Pick<ERPRecord,'qrCode'|'code'>, overrideCode?: string, fileBase?: string) {
- const text = overrideCode || r.qrCode || r.code;
- const { default: JsBarcode } = await import('jsbarcode');
- const canvas = document.createElement('canvas');
- JsBarcode(canvas, text, { format: 'CODE128', displayValue: true, height: 120, width: 3, fontSize: 28, margin: 16 });
- Object.assign(document.createElement('a'), { href: canvas.toDataURL('image/png'), download: `${fileBase || text}-barcode.png` }).click();
+ const text = overrideCode || r.qrCode || r.code, b = await barsOf(text); if (!b) return;
+ const { w, h } = barSize(b);
+ Object.assign(document.createElement('a'), { href: await svgPng(barSvg(b), w * 3, h * 3), download: `${fileBase || text}-barcode.png` }).click();
 }
-/** Download QR code: the record's QR code (or custom payload) as a PNG named after it. */
+/** Download QR code: the record's QR code (or custom payload) in the company's look, a 1200 px PNG named after it. */
 export async function downloadQr(r: Pick<ERPRecord,'qrCode'|'code'>, overrideCode?: string, fileBase?: string) {
- const text = overrideCode || r.qrCode || r.code;
- const href = await QRCode.toDataURL(text, { width: 480, margin: 2, color: { dark: '#000000', light: '#ffffff' } });
- Object.assign(document.createElement('a'), { href, download: `${fileBase || text}-qr.png` }).click();
+ const text = overrideCode || r.qrCode || r.code, svg = qrSvg(text, undefined, text), [, vw, vh] = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(svg) ?? [];
+ Object.assign(document.createElement('a'), { href: await svgPng(svg, 1200, 1200 * (+vh / +vw || 1)), download: `${fileBase || text}-qr.png` }).click();
 }
 export const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 // SVG stays sharp at any size, which small labels and thermal printers need for a QR code that scans.
-const qrCode = (text: string) => QRCode.toString(text, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
+const qrCode = (text: string) => qrSvg(text);
 // Prints through a hidden frame, so the app page stays as it is. A page of plain HTML goes straight to the print dialog: no PDF to
 // build first, and no PDF viewer to open it. ready runs once the page is laid out, before it prints (to fit text, size pages).
 export function printPage(title: string, style: string, body: string, ready?: (page: Document) => void) {

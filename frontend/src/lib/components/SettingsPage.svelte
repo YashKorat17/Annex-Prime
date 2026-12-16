@@ -38,7 +38,9 @@
  import IndustryPicker from './IndustryPicker.svelte';
  import GstSetupFields from './GstSetupFields.svelte';
  import { industries, industryByKey, industryOf, startGST, taxFree, type IndustryKey } from '$lib/industry';
- import type { GSTSetup } from '$lib/types';
+ import type { GSTSetup, CodeLook } from '$lib/types';
+ import { barSvg, barsOf, codeDefaults, qrUrl } from '$lib/codes';
+ import { keyName, printKeyDefaults, printKeys, setPrintKey, usableKey } from '$lib/printkeys.svelte';
  import type { LogoFit } from '$lib/logofit';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
  // The open tab is in the address (/settings?tab=printing), so it survives a reload and can be linked. Each tab is a column of cards,
@@ -115,10 +117,29 @@
  // Print settings belong to the company: everyone's printouts and PDFs follow them. Two copies a page are always landscape.
  // Statements have their own sheet (statement), A4 portrait unless changed: the bills' sheet never turns them.
  // pages: each print page's own settings (Settings → Printing's sidebar), every page present so the form can bind to it.
- let ps=$state((()=>{const p=printOf(store.company);return {...p,orientation:(p.perPage===2?'landscape':p.orientation??'') as ''|'landscape',accent:p.accent??'',textSize:p.textSize??'',margin:p.margin??'',terms:p.terms??'',footer:p.footer??'',statement:statementPrintOf(store.company),
+ let ps=$state((()=>{const p=printOf(store.company);return {...p,orientation:(p.perPage===2?'landscape':p.orientation??'') as ''|'landscape',accent:p.accent??'',textSize:p.textSize??'',margin:p.margin??'',terms:p.terms??'',footer:p.footer??'',statement:statementPrintOf(store.company),codes:{...p.codes} as CodeLook,
   pages:Object.fromEntries(printPages.map(x=>[x.key,{...structuredClone($state.snapshot(p.pages?.[x.key]??{}))}])) as Record<PrintPage,PagePrint>}})());
  // The print page open in Settings → Printing (?page=, so it survives a reload): General or one of printPages.
  const pageMenu:[string,string,string][]=[['general','General','What every page follows until it has its own settings'],...printPages.map(x=>[x.key,x.label,x.note] as [string,string,string])];
+ // Barcodes and QR codes (Settings → Printing → General): each choice and its values; a sample of both drawn in the draft look.
+ const codeChoices:[Exclude<keyof CodeLook,'dark'|'light'>,string,[string,string][]][]=[
+  ['barFormat','Barcode type (a code it cannot hold prints as Code 128)',[['CODE128','Code 128'],['CODE39','Code 39'],['EAN13','EAN-13'],['EAN8','EAN-8'],['UPC','UPC'],['ITF14','ITF-14'],['codabar','Codabar']]],
+  ['barText','Text under the barcode',[['show','Show'],['hide','Hide']]],
+  ['barHeight','Barcode height',[['short','Short'],['normal','Normal'],['tall','Tall']]],
+  ['barWidth','Bars',[['thin','Thin (thermal printers)'],['normal','Normal'],['bold','Bold (faint ink)']]],
+  ['qrLevel','QR code error correction',[['L','Low (7%)'],['M','Medium (15%)'],['Q','Good (25%)'],['H','High (30%, a logo or wear)']]],
+  ['qrStyle','QR code shape',[['square','Squares'],['rounded','Rounded'],['dots','Dots']]],
+  ['qrText','Text under a downloaded QR code',[['show','Show'],['hide','Hide']]],
+  ['quiet','Clear edge around codes',[['0','None'],['1','Small'],['2','Normal'],['4','Wide']]],
+ ];
+ let barSample=$state('');
+ $effect(()=>{const l=$state.snapshot(ps.codes);void barsOf('PRD-0007',undefined,l).then(b=>barSample=b?barSvg(b,l):'')});
+ // The shortcut being set (Print shortcuts): the next key press with Ctrl or Alt, or a function key, becomes it.
+ let keyFor=$state<''|'print'|'direct'>('');
+ function takeKey(e:KeyboardEvent){if(!keyFor)return;e.preventDefault();e.stopPropagation();if(e.key==='Escape'){keyFor='';return}const name=keyName(e);if(!name)return;
+  if(!usableKey(name)){toast.error('Use Ctrl or Alt with a key, or a function key (F1–F12), so typing never prints.');return}
+  const other=keyFor==='print'?printKeys.direct:printKeys.print;if(name===other){toast.error(`${name} is already the other print shortcut.`);return}
+  setPrintKey(keyFor,name);keyFor='';toast.success(`${name} saved for this computer`)}
  let printPage=$derived(pageMenu.some(([k])=>k===route.query.get('page'))?route.query.get('page')!:'general');
  const openPage=(key:string)=>go(`/settings?tab=printing${key==='general'?'':`&page=${key}`}`,true);
  // The look a page or General prints with (the look snippet binds to either).
@@ -615,7 +636,29 @@
    </nav>
    <div class="grid min-w-0 gap-4">
     {#if printPage==='general'}
-     <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queuePrint}>{@render look(ps,'general',true)}</fieldset>
+     <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queuePrint}>{@render look(ps,'general',true)}
+      <!-- Every barcode and QR code the business prints or shows (lib/codes.ts), drawn as shapes so they print sharp. -->
+      <SettingsCard>
+       {@render head('Barcodes and QR codes','How every barcode and QR code prints and shows: labels, bills, PDFs, downloads and the screen. A label layout made in AnnexOne Desktop can give a code its own type, colour and edge.')}
+       <div class="flex flex-wrap items-end gap-6"><img src={qrUrl('PRD-0007',ps.codes)} alt="Sample QR code" class="size-28 rounded border bg-white"/><div class="h-24 w-64 rounded border bg-white p-1 [&_svg]:size-full" aria-label="Sample barcode">{@html barSample}</div></div>
+       <div class="grid gap-4 sm:grid-cols-2">
+        {#each codeChoices as [k,label,opts] (k)}<div class={['grid gap-1.5',k==='barFormat'||k==='qrLevel'?'sm:col-span-2':'']}><span class="label">{label}</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={ps.codes[k]??codeDefaults[k]} onValueChange={v=>{if(!v)return;(ps.codes as Record<string,string>)[k]=v;queuePrint()}} aria-label={label}>{#each opts as [value,text] (value)}<ToggleGroup.Item {value}>{text}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>{/each}
+        <label class="flex items-center gap-2"><input type="color" class="h-9 w-12 cursor-pointer rounded border bg-white" value={ps.codes.dark||codeDefaults.dark} onchange={e=>ps.codes.dark=e.currentTarget.value}/><span class="label">Code colour (dark enough to scan)</span></label>
+        <label class="flex items-center gap-2"><input type="color" class="h-9 w-12 cursor-pointer rounded border bg-white" value={ps.codes.light||codeDefaults.light} onchange={e=>ps.codes.light=e.currentTarget.value}/><span class="label">Background</span></label>
+       </div>
+       <Button type="button" variant="ghost" size="sm" class="justify-self-start" onclick={()=>{ps.codes={};queuePrint()}}>Back to AnnexOne’s look</Button>
+      </SettingsCard>
+     </fieldset>
+     <!-- The two print shortcuts are this computer's own (lib/printkeys.svelte.ts), so they sit outside the business's settings. -->
+     <SettingsCard>
+      {@render head('Print shortcuts (this computer)','Two keys on every page that prints: Print opens the print window for the document itself, and Direct print sends it straight to its printer through AnnexOne Desktop, with no window. Click one, then press the keys you want.')}
+      <div class="grid gap-3 sm:grid-cols-2" onkeydowncapture={takeKey}>
+       {#each [['print','Print (with the print window)'],['direct','Direct print (straight to the printer)']] as [k,label] (k)}{@const which=k as 'print'|'direct'}
+        <div class="grid gap-1.5"><span class="label">{label}</span><Button type="button" variant={keyFor===which?'default':'outline'} class="justify-start font-mono" onclick={()=>keyFor=keyFor===which?'':which} onblur={()=>{if(keyFor===which)keyFor=''}}>{keyFor===which?'Press the keys… (Esc to stop)':printKeys[which]}</Button></div>
+       {/each}
+      </div>
+      {#if printKeys.print!==printKeyDefaults.print||printKeys.direct!==printKeyDefaults.direct}<Button type="button" variant="ghost" size="sm" class="justify-self-start" onclick={()=>{setPrintKey('print',printKeyDefaults.print);setPrintKey('direct',printKeyDefaults.direct)}}>Back to Ctrl+P and Ctrl+Shift+P</Button>{/if}
+     </SettingsCard>
      <div class="flex flex-wrap gap-2"><Button variant="outline" class="max-sm:w-full" onclick={()=>preview('general')} disabled={previewing}><Eye data-icon="inline-start"/>{previewing?'Making the preview…':'Preview a sample invoice'}</Button></div>
     {:else}{@const meta=printPages.find(x=>x.key===printPage)!}{@const pg=ps.pages[meta.key]!}{@const kind=printerKind(meta.key)}{@const paper=meta.onLabel||kind==='label'?'label':kind==='receipt'?'roll':''}{@const choices=[...layouts].filter(l=>!l.hidden&&(!paper||l.paper===paper)).sort((a,b)=>Number(a.type!==meta.layout)-Number(b.type!==meta.layout)||Number(!!a.preset)-Number(!!b.preset))}
      <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queuePrint}>

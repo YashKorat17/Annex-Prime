@@ -143,6 +143,13 @@ pub(crate) async fn tenant(state: &AppState, tid: &str, need: &[&'static str]) -
     Ok(t)
 }
 
+/// docs_of hands another module (desktopdata.rs, AnnexOne Desktop's data) a company's live records of some kinds as this
+/// cache holds them, caught up like a list page's, without holding the company's lock while they are read.
+pub(crate) async fn docs_of(state: &AppState, tid: &str, kinds: &[&'static str]) -> anyhow::Result<FxHashMap<&'static str, Vec<Arc<Document>>>> {
+    let t = tenant(state, tid, kinds).await?;
+    Ok(kinds.iter().map(|k| (*k, t.tables.get(k).map(|x| x.docs.values().cloned().collect()).unwrap_or_default())).collect())
+}
+
 /// Past MAX_DOCS, the companies used least recently leave RAM (one in use now stays; it is read again when asked).
 fn evict() {
     let mut list: Vec<(Instant, String, usize)> = TENANTS

@@ -147,7 +147,7 @@ pub fn norm_inv(p: f64) -> f64 {
         3.754408661907416e+00,
     ];
     const P_LOW: f64 = 0.02425;
-    if p < P_LOW || p > 1.0 - P_LOW {
+    if !(P_LOW..=1.0 - P_LOW).contains(&p) {
         let q = (-2.0 * (if p < P_LOW { p } else { 1.0 - p }).ln()).sqrt();
         let v = (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
             / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0);

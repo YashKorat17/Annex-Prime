@@ -1,5 +1,5 @@
 <script lang="ts">
- import QRCode from 'qrcode';
+ import { qrUrl } from '$lib/codes';
  import { Banknote, QrCode } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -24,7 +24,7 @@
  let back=$derived(changeNotes(change));
  let upiId=$derived((company.upi??'').trim());
  let qr=$state('');
- $effect(()=>{const link=mode!=='cash'&&upiId&&upiPaise>0?upiLink(upiId,company.name,upiPaise,invoice.code):'';if(!link){qr='';return}let live=true;void QRCode.toDataURL(link,{width:320,margin:1,errorCorrectionLevel:'M'}).then(x=>{if(live)qr=x}).catch(()=>{if(live)qr=''});return()=>{live=false}});
+ $effect(()=>{qr=mode!=='cash'&&upiId&&upiPaise>0?qrUrl(upiLink(upiId,company.name,upiPaise,invoice.code)):''});
  // Enter moves down the counter, so a pile of notes can be typed without the mouse.
  function nextField(e:KeyboardEvent){if(e.key!=='Enter')return;e.preventDefault();const all=[...(e.currentTarget as HTMLElement).closest('form')!.querySelectorAll<HTMLInputElement>('input[type=number]')];all[all.indexOf(e.currentTarget as HTMLInputElement)+1]?.focus()}
  const row=(amountPaise:number,method:string):PayPart=>({mode:'cash',amountPaise,method,fineMg:0,ratePaise:0});

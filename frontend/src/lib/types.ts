@@ -553,7 +553,12 @@ export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'; orientati
  accent?: PrintAccent; textSize?: TextSize; margin?: ''|'narrow'|'wide'; terms?: string; footer?: string; statement?: StatementPrint;
  // pages: each print page's own settings (Settings → Printing's sidebar), over these. page: set on the settings forPage made for a
  // page, so they are not made again (never saved).
- pages?: Partial<Record<PrintPage, PagePrint>>; page?: PrintPage }
+ pages?: Partial<Record<PrintPage, PagePrint>>; page?: PrintPage; codes?: CodeLook }
+// How every barcode and QR code the company prints looks (Settings → Printing → Barcodes and QR codes; the API's CodeLook): the
+// barcode type for codes that name none, its text, height and bar width; the QR code's error correction, module shape and text;
+// the clear edge around both in modules (quiet); the colours. A choice left out is the app's own (codes.ts codeDefaults).
+export interface CodeLook { barFormat?: 'CODE128'|'CODE39'|'EAN13'|'EAN8'|'UPC'|'ITF14'|'codabar'; barText?: 'show'|'hide'; barHeight?: 'short'|'normal'|'tall'; barWidth?: 'thin'|'normal'|'bold';
+ qrLevel?: 'L'|'M'|'Q'|'H'; qrStyle?: 'square'|'rounded'|'dots'; qrText?: 'show'|'hide'; quiet?: '0'|'1'|'2'|'4'; dark?: string; light?: string }
 // Print pages (the API's printpages.go): each kind of printout has a page in Settings → Printing. A page follows the general
 // settings until it is given its own (own): then its sheet, copies, colour, details, logo, signature, terms and footer are its
 // own. Any page may name a layout AnnexOne Desktop made for its kind (layoutId: Instant Print prints with it in place of the
@@ -703,6 +708,8 @@ export interface DeviceInput {
   // A scale that sends several lines a reading: the device made in AnnexOne Desktop and each line (weight, unit weight, pieces).
   scale?: string;
   values?: { field: 'weight' | 'unitWeight' | 'pieces' | 'other'; label?: string; trimmedValue: string; numericValue?: number; unit?: string }[];
+  // Read on this very computer's port and handed over by AnnexOne Desktop, not round the server (scale.svelte.ts).
+  local?: boolean;
 }
 
 // Print always opens this browser's print dialog. Instant Print sends the document to AnnexOne Desktop on the company's printing
@@ -759,6 +766,8 @@ export interface PrintJobPayload {
   layoutId?: string;
   layoutType?: string;
   record?: { kind: string; id: string };
+  // The page runs in AnnexOne Desktop and prints on this computer: the API fills the layout and answers the job, sending it nowhere.
+  local?: boolean;
 }
 // What the sign-in page of a device with M-Pins learns: whose they are, and the companies they open (the one worked in last first).
 // expiresAt: when the M-Pin stops opening unless changed first (60 days after it was set). expired: this device's M-Pins expired.

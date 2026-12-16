@@ -1,6 +1,6 @@
 <script lang="ts">
  import { onDestroy, onMount, untrack } from 'svelte';
- import QRCode from 'qrcode';
+ import { qrUrl } from '$lib/codes';
  import { Barcode, Box, Check, FileDown, ImagePlus, LayoutTemplate, PackagePlus, Pencil, Plus, Printer, QrCode, RotateCcw, Scale, Tag, Trash2, X, Zap } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
@@ -464,7 +464,7 @@
 
  let preview = $state('');
  let layoutPreview = $state('');
- $effect(() => { const text = code(draft); void QRCode.toDataURL(text, { width: 200, margin: 1 }).then(u => preview = u).catch(() => preview = ''); });
+ $effect(() => { preview = qrUrl(code(draft)); });
  $effect(() => { const l = layout, v = varsOf(draft); if (!l) { layoutPreview = ''; return; } void layoutSvg(l, v).then(s => layoutPreview = s).catch(() => layoutPreview = ''); });
 
  let rows = $state<Row[]>([]);
@@ -717,8 +717,10 @@
    if (rows.length) void run('instant');
    else if (picked.id) void runBaseProduct('print');
   };
+  const onGlobalPrint = (e: Event) => { if (e.defaultPrevented || !rows.length) return; e.preventDefault(); if (!busy) void run('print'); };
   window.addEventListener('annex:instant-print', onGlobalInstant);
-  return () => window.removeEventListener('annex:instant-print', onGlobalInstant);
+  window.addEventListener('annex:print', onGlobalPrint);
+  return () => { window.removeEventListener('annex:instant-print', onGlobalInstant); window.removeEventListener('annex:print', onGlobalPrint); };
  });
 
  function applyF9() {

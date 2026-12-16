@@ -4,6 +4,8 @@
 import type { jsPDF } from 'jspdf';
 import { hasFeature, pageOfRecord, pagePrintOf, printDocOf, printRoutesOf, productBarcodeLayout, type Company, type ERPRecord, type PrintPage, type PrintingDevice, type Stock } from './types.ts';
 import { printing } from './printready.svelte.ts';
+import { desktop } from './desktop.ts';
+import type { PrintJobPayload } from './types.ts';
 
 export interface Printable { document: jsPDF; filename: string }
 
@@ -62,16 +64,27 @@ export function pageOf(doc: jsPDF) {
   return { width: Math.min(w, h), height: Math.max(w, h), orientation: w > h ? 'landscape' : 'portrait', margins };
 }
 
+/** Sends an Instant Print job. Inside AnnexOne Desktop, a job for this very computer (or one no computer is named for) goes
+ * straight to the app beside the page and prints at once, never round the server: a PDF as it is, a layout once the server has
+ * filled it with the record's values (local: nothing is stored or sent to a computer). Anywhere else the server sends it on. */
+async function send(job: PrintJobPayload): Promise<string> {
+  const { submitPrintJob } = await import('./api.ts');
+  if (desktop?.call && desktop.deviceId && (!job.deviceId || job.deviceId === desktop.deviceId)) {
+    const ready = job.type === 'pdf' ? job : { ...(await submitPrintJob({ ...job, local: true })).data, printer: job.printer };
+    return (await desktop.call('print', { job: ready })).message || 'Printing on this computer';
+  }
+  return (await submitPrintJob(job)).message;
+}
+
 /** Instant Print: AnnexOne Desktop prints the PDF at once, at the PDF's own page size and orientation, copies times (1 to
  * 99; none: as many as the record's print page says, else once); the answer says where it went. A page that names a layout
  * AnnexOne Desktop made (Settings → Printing) prints with it instead, filled with vars. */
 export async function instantPrint(company: Company, record: ERPRecord, build: () => Promise<Printable>, title = record.code || record.name || 'Print', copies?: number, vars?: () => Promise<Record<string, unknown>>): Promise<string> {
   instantReady();
   const page = company.print?.page || pageOfRecord(record), own = pagePrintOf(company, page), times = copies ?? (own.prints || 1);
-  const { submitPrintJob } = await import('./api.ts');
-  if (own.layoutId && vars) return (await submitPrintJob({ ...target(company, record.kind, page), layoutId: own.layoutId, record: { kind: record.kind, id: record.id }, data: await vars(), title, copies: times })).message;
+  if (own.layoutId && vars) return send({ ...target(company, record.kind, page), layoutId: own.layoutId, record: { kind: record.kind, id: record.id }, data: await vars(), title, copies: times });
   const { document } = await build();
-  return (await submitPrintJob({ ...target(company, record.kind, page), type: 'pdf', base64: document.output('datauristring'), page: pageOf(document), title, copies: times })).message;
+  return send({ ...target(company, record.kind, page), type: 'pdf', base64: document.output('datauristring'), page: pageOf(document), title, copies: times });
 }
 
 /** Instant print QR code or barcode: the product's label at once on AnnexOne Desktop; the API fills it from the product. The QR
@@ -80,22 +93,22 @@ export async function instantPrint(company: Company, record: ERPRecord, build: (
  * computer and printer (else the Labels route), as many times as the page says. */
 export async function instantProduct(company: Company, product: ERPRecord, label: 'qr' | 'barcode' = 'qr', stock?: Stock): Promise<string> {
   instantReady();
-  const { submitPrintJob } = await import('./api.ts');
   const own = pagePrintOf(company, 'products');
   const layout = label === 'barcode' ? { layoutId: productBarcodeLayout } : own.layoutId ? { layoutId: own.layoutId } : { layoutType: 'product' };
   const data = stock ? {
     touch: stock.touchBps ? (stock.touchBps / 100).toFixed(2) : '',
     stockWeight: (stock.weightMg / 1000).toFixed(3),
+    // One stock's label: its weight is the stock's, not the product's whole.
+    grossWeight: (stock.weightMg / 1000).toFixed(3), netWeight: (stock.weightMg / 1000).toFixed(3),
     ...(stock.pieces ? { pieces: String(stock.pieces) } : {}),
   } : undefined;
   const suffix = stock?.touchBps ? ` · ${(stock.touchBps / 100).toFixed(2)}%` : '';
-  return (await submitPrintJob({ ...target(company, 'products', 'products'), ...layout, record: { kind: 'products', id: product.id }, ...(data ? { data } : {}), title: `${label === 'barcode' ? 'Barcode' : 'QR code'} · ${product.name}${suffix}`, copies: own.prints || 1 })).message;
+  return send({ ...target(company, 'products', 'products'), ...layout, record: { kind: 'products', id: product.id }, ...(data ? { data } : {}), title: `${label === 'barcode' ? 'Barcode' : 'QR code'} · ${product.name}${suffix}`, copies: own.prints || 1 });
 }
 
 /** Instant Print of a product label drawn from a layout AnnexOne Desktop made (Generate barcodes): the API fills the product's own
  * values, and data (the label's weights, touch and code) goes over them. */
 export async function instantLayoutLabel(company: Company, productId: string, layoutId: string, data: Record<string, string>, copies: number, title: string): Promise<string> {
   instantReady();
-  const { submitPrintJob } = await import('./api.ts');
-  return (await submitPrintJob({ ...target(company, 'products'), layoutId, record: { kind: 'products', id: productId }, data, title, copies: Math.max(1, Math.min(99, copies)) })).message;
+  return send({ ...target(company, 'products'), layoutId, record: { kind: 'products', id: productId }, data, title, copies: Math.max(1, Math.min(99, copies)) });
 }

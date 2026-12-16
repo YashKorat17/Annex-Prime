@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
-import QRCode from 'qrcode';
+import { drawQr as drawQR } from './codes';
 import { forPage, logoOf, pageOfRecord, billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fineOf, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
@@ -117,25 +117,6 @@ function imageData(id: string | undefined, fit?: Fit): Promise<PDFImage | null> 
     void loading.then(image => { if (!image) images.delete(key); });
   }
   return loading;
-}
-
-/** A QR code drawn as black squares (one per run of dark modules in a row) with a one-module quiet zone: sharp at any size, and
- * far quicker than drawing it as a picture, encoding that and having jsPDF decode and pack it again. */
-function drawQR(doc: jsPDF, text: string, x: number, y: number, side: number) {
-  const { modules } = QRCode.create(text, { errorCorrectionLevel: 'M' });
-  const n = modules.size, cell = side / (n + 2);
-  doc.setFillColor(255, 255, 255); doc.rect(x, y, side, side, 'F');
-  doc.setFillColor(0, 0, 0);
-  for (let row = 0; row < n; row++) {
-    let start = -1;
-    for (let col = 0; col <= n; col++) {
-      const dark = col < n && !!modules.get(row, col);
-      if (dark && start < 0) start = col;
-      // A hair taller than a module, so rows meet without a seam in viewers that smooth edges.
-      else if (!dark && start >= 0) { doc.rect(x + (start + 1) * cell, y + (row + 1) * cell, (col - start) * cell, cell + 0.02, 'F'); start = -1; }
-    }
-  }
-  doc.setFillColor(255, 255, 255);
 }
 
 /** What a document's body draws with: `table` keeps every table inside this copy's area and repeats the

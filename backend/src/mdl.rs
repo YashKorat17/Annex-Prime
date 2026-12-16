@@ -352,6 +352,24 @@ model! {
         footer: String => "foot" o, "footer";
         statement: Option<StatementPrint> => "stmt" o, "statement" o;
         pages: BTreeMap<String, Option<PagePrint>> => "pages" o, "pages" o;
+        codes: Option<CodeLook> => "codes" o, "codes" o;
+    }
+}
+
+model! {
+    /// CodeLook is how the company's barcodes and QR codes print (settings.rs CODE_LOOK says what each takes; "" is the
+    /// app's own choice).
+    pub struct CodeLook {
+        bar_format: String => "bar" o, "barFormat" o;
+        bar_text: String => "bar_t" o, "barText" o;
+        bar_height: String => "bar_h" o, "barHeight" o;
+        bar_width: String => "bar_w" o, "barWidth" o;
+        qr_level: String => "qr_l" o, "qrLevel" o;
+        qr_style: String => "qr_s" o, "qrStyle" o;
+        qr_text: String => "qr_t" o, "qrText" o;
+        quiet: String => "quiet" o, "quiet" o;
+        dark: String => "dark" o, "dark" o;
+        light: String => "light" o, "light" o;
     }
 }
 

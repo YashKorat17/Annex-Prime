@@ -2,10 +2,14 @@
 // preview in Generate barcodes, and its PDF and Print. Instant Print sends the layout to AnnexOne Desktop, which draws it the same
 // way. A layout places elements in millimetres from its top left corner (backend printing.go LayoutElement): text with {{key}}
 // variables, a field (label, value, suffix), a QR code, a barcode (CODE128 and the like, JsBarcode), a line, a box or an image.
-import QRCode from 'qrcode';
 import type { jsPDF } from 'jspdf';
+import { barSvg, barsOf, drawBarcode, drawQr, qrSvg } from './codes';
+import type { CodeLook } from './types';
 
-export interface LayoutElement { id: string; type: string; field?: string; label?: string; value?: string; suffix?: string; x: number; y: number; width: number; height: number; fontSize?: number; fontWeight?: string; align?: string; rotate?: number; stroke?: number; upper?: boolean; barcodeType?: string; showValue?: boolean }
+export interface LayoutElement { id: string; type: string; field?: string; label?: string; value?: string; suffix?: string; x: number; y: number; width: number; height: number; fontSize?: number; fontWeight?: string; align?: string; rotate?: number; stroke?: number; upper?: boolean; barcodeType?: string; showValue?: boolean;
+ // A QR code's or barcode's own look over the company's (Desktop's designer sets them): error correction (ecc L/M/Q/H), colour,
+ // clear edge in modules (quiet), a QR code's module shape (codeStyle square/rounded/dots) and the box's fill (its background).
+ ecc?: string; color?: string; quiet?: number; codeStyle?: string; fill?: string }
 export interface LabelLayout { id: string; name: string; type: string; paper: string; widthMm: number; heightMm: number; margins?: { top: number; right: number; bottom: number; left: number }; isDefault?: boolean; preset?: boolean; hidden?: boolean; elements: LayoutElement[] }
 export type LabelVars = Record<string, string>;
 
@@ -19,25 +23,12 @@ export function elementText(e: LayoutElement, vars: LabelVars): string {
 }
 /** The text a QR code or barcode holds: its variable, or its value with {{key}}. */
 export const codeText = (e: LayoutElement, vars: LabelVars) => e.field ? vars[e.field] ?? '' : fill(e.value ?? '', vars);
-// Desktop's barcode types by JsBarcode's names; anything else is CODE128, which holds any text.
-const barFormat = (t?: string) => { const k = (t ?? '').toUpperCase().replace(/[^A-Z0-9]/g, ''); return ['CODE128', 'CODE39', 'EAN13', 'EAN8', 'UPC', 'ITF14', 'MSI', 'CODABAR'].includes(k) ? k : 'CODE128'; };
 const height = (l: LabelLayout) => l.heightMm || 25;
-
-/** A barcode as an SVG drawing (its bars as rects), or '' when the text cannot be encoded in its type. */
-export async function barcodeSvg(text: string, type?: string, showValue = false): Promise<string> {
- if (!text) return '';
- try {
-  const { default: JsBarcode } = await import('jsbarcode');
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  JsBarcode(svg, text, { format: barFormat(type), displayValue: showValue, margin: 0, height: 60, fontSize: 14, textMargin: 1 });
-  svg.setAttribute('preserveAspectRatio', 'none');
-  return svg.outerHTML;
- } catch { return ''; }
-}
-
-async function barcodePng(text: string, type?: string, showValue = false): Promise<string> {
- try { const { default: JsBarcode } = await import('jsbarcode'); const canvas = document.createElement('canvas'); JsBarcode(canvas, text, { format: barFormat(type), displayValue: showValue, margin: 0, height: 80, width: 3, fontSize: 18 }); return canvas.toDataURL('image/png'); } catch { return ''; }
-}
+// An element's own code look, as AnnexOne Desktop draws it (its layout.js drawCodes), so the preview here is what it prints:
+// a layout is designed there, so the company's look (Settings → Printing) does not change it.
+const lookOf = (e: LayoutElement): CodeLook => ({ qrLevel: (e.ecc || 'M') as CodeLook['qrLevel'], dark: e.color || '#000000', light: e.fill || '#ffffff', quiet: String(e.quiet ?? 0) as CodeLook['quiet'], qrStyle: (e.codeStyle || 'square') as CodeLook['qrStyle'], barWidth: 'normal' });
+// An SVG drawing placed in the label's box, kept a vector.
+const place = (svg: string, x: number, y: number, w: number, h: number, turn: string) => `<g${turn}>${svg.replace('<svg ', `<svg x="${x}" y="${y}" width="${w}" height="${h}" `)}</g>`;
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -55,11 +46,11 @@ export async function layoutSvg(l: LabelLayout, vars: LabelVars): Promise<string
    parts.push(`<text x="${tx}" y="${box.y + box.h / 2}" font-size="${size}" font-family="Helvetica, Arial, sans-serif" font-weight="${e.fontWeight === 'bold' ? 700 : 400}" text-anchor="${anchor}" dominant-baseline="central"${turn}>${esc(t)}</text>`);
   } else if (e.type === 'qrcode') {
    const t = codeText(e, vars); if (!t) continue;
-   const side = Math.min(box.w, box.h), src = await QRCode.toDataURL(t, { margin: 0, width: 240 }).catch(() => '');
-   if (src) parts.push(`<image href="${src}" x="${box.x + (box.w - side) / 2}" y="${box.y + (box.h - side) / 2}" width="${side}" height="${side}" style="image-rendering:pixelated"${turn}/>`);
+   const side = Math.min(box.w, box.h);
+   parts.push(place(qrSvg(t, lookOf(e)), box.x + (box.w - side) / 2, box.y + (box.h - side) / 2, side, side, turn));
   } else if (e.type === 'barcode') {
-   const t = codeText(e, vars), svg = await barcodeSvg(t, e.barcodeType, e.showValue);
-   if (svg) parts.push(`<svg x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" viewBox="${/viewBox="([^"]+)"/.exec(svg)?.[1] ?? '0 0 100 60'}" preserveAspectRatio="none">${svg.replace(/^<svg[^>]*>|<\/svg>$/g, '')}</svg>`);
+   const b = await barsOf(codeText(e, vars), e.barcodeType, lookOf(e));
+   if (b) parts.push(place(barSvg(b, lookOf(e), box, !!e.showValue), box.x, box.y, box.w, box.h, turn));
   } else if (e.type === 'line') {
    const s = e.stroke || 0.3;
    parts.push(box.w >= box.h ? `<line x1="${box.x}" y1="${box.y + box.h / 2}" x2="${box.x + box.w}" y2="${box.y + box.h / 2}" stroke="#000" stroke-width="${s}"/>` : `<line x1="${box.x + box.w / 2}" y1="${box.y}" x2="${box.x + box.w / 2}" y2="${box.y + box.h}" stroke="#000" stroke-width="${s}"/>`);
@@ -90,11 +81,11 @@ export async function layoutLabelsPDF(l: LabelLayout, labels: { vars: LabelVars;
      else doc.text(doc.splitTextToSize(t, box.w)[0] ?? t, align === 'center' ? box.x + box.w / 2 : align === 'right' ? box.x + box.w : box.x, box.y + box.h / 2, { align, baseline: 'middle' });
     } else if (e.type === 'qrcode') {
      const t = codeText(e, vars); if (!t) continue;
-     const side = Math.min(box.w, box.h), src = await QRCode.toDataURL(t, { margin: 0, width: 300 }).catch(() => '');
-     if (src) doc.addImage(src, 'PNG', box.x + (box.w - side) / 2, box.y + (box.h - side) / 2, side, side);
+     const side = Math.min(box.w, box.h);
+     drawQr(doc, t, box.x + (box.w - side) / 2, box.y + (box.h - side) / 2, side, lookOf(e));
     } else if (e.type === 'barcode') {
-     const src = await barcodePng(codeText(e, vars), e.barcodeType, e.showValue);
-     if (src) doc.addImage(src, 'PNG', box.x, box.y, box.w, box.h);
+     const b = await barsOf(codeText(e, vars), e.barcodeType, lookOf(e));
+     if (b) drawBarcode(doc, b, box.x, box.y, box.w, box.h, lookOf(e), !!e.showValue);
     } else if (e.type === 'line') {
      doc.setLineWidth(e.stroke || 0.3);
      if (box.w >= box.h) doc.line(box.x, box.y + box.h / 2, box.x + box.w, box.y + box.h / 2); else doc.line(box.x + box.w / 2, box.y, box.x + box.w / 2, box.y + box.h);

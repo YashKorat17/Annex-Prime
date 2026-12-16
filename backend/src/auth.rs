@@ -241,6 +241,18 @@ pub async fn authenticate_actor_ex(
     auth: &AuthState,
     allow_master: bool,
 ) -> Result<(AuthedActor, Session, String), Response> {
+    // AnnexOne Desktop's token reads the API as the person who signed the computer in (guard.rs lets it read alone).
+    if let Some(tok) = headers.get("authorization").and_then(|h| h.to_str().ok()).and_then(|a| a.get(7..).filter(|_| a[..7].eq_ignore_ascii_case("bearer "))).map(str::trim).filter(|t| t.starts_with("apt_")) {
+        let (tid, uid) = crate::desktop::desktop_owner(db, tok).await.ok_or_else(|| fail_resp(401, "This computer was signed out of AnnexOne Desktop. Sign in again."))?;
+        let user = active_user(db, redis, auth, &uid, &tid).await?;
+        let now = Utc::now();
+        let sess = Session { user_id: uid, tenant_id: tid, csrf: String::new(), device: String::new(), agent: "AnnexOne Desktop".into(), ip: client_ip(headers), at: now, seen: now, home: false, master: false };
+        let actor = AuthedActor {
+            tenant_id: sess.tenant_id.clone(), user_id: user.id, name: user.name, email: user.email, role: user.role, root: user.root,
+            ai_full: user.ai_full, csrf: String::new(), bearer: true, ip: client_ip(headers), ua: "AnnexOne Desktop".into(),
+        };
+        return Ok((actor, sess, String::new()));
+    }
     let (token, bearer) = extract_token(headers).ok_or_else(|| fail_resp(401, "Please sign in"))?;
     let key = session_key(token);
 

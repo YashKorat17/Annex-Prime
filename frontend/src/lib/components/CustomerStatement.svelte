@@ -56,8 +56,14 @@
       if (instantOff()) { toast.error(`Instant Print is off: ${instantOff()}`); return; }
       if (!printing) void printIt(true);
     };
+    const onGlobalPrint = (e: Event) => {
+      if (e.defaultPrevented || demo || !result.statement) return;
+      e.preventDefault();
+      if (!printing) void printIt(false);
+    };
     window.addEventListener('annex:instant-print', onGlobalInstant);
-    return () => window.removeEventListener('annex:instant-print', onGlobalInstant);
+    window.addEventListener('annex:print', onGlobalPrint);
+    return () => { window.removeEventListener('annex:instant-print', onGlobalInstant); window.removeEventListener('annex:print', onGlobalPrint); };
   });
 </script>
 

@@ -18,15 +18,15 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::auth::{
-    access_for, active_user_public, authenticate_actor_ex, can_read, can_write, client_ip,
+    access_for, active_user_public, authenticate_actor_ex, can_write, client_ip,
     desktop_plan, enforce_csrf, enforce_plan, enforce_public_rate_limit, enforce_rate_limit_named,
-    fail_resp, load_company, require_read, require_write, AuthedActor,
+    fail_resp, require_read, require_write, AuthedActor,
 };
 use crate::docdb::{encode_str_key, successor};
 use crate::handlers::AppState;
-use crate::models::{metal_from_bson, Access};
+use crate::models::Access;
 use crate::ops::{
-    bson_now_ms, ist_now, new_token, new_uuid, ok_val, rupees, spawn_audit, AppErr,
+    bson_now_ms, new_token, new_uuid, ok_val, spawn_audit, AppErr,
 };
 use crate::records_ext::{bson_dt_rfc, gbool, gdt_ms, gi64, gstr, set_s};
 use crate::settings::{company_doc_to_json, firm_companies, load_pin_secret, pin_hash, pin_live, update_company_print};
@@ -39,6 +39,9 @@ const MAX_PRINT_FILE: usize = 10 << 20;
 
 static INPUT_LAST_DOC: std::sync::LazyLock<DashMap<String, Document>> = std::sync::LazyLock::new(DashMap::new);
 static INPUT_PENDING: std::sync::LazyLock<DashMap<String, bool>> = std::sync::LazyLock::new(DashMap::new);
+/// DESKTOP_TOKENS keeps, a minute at a time, the company and person each AnnexOne Desktop token reads the API as, so a
+/// layout's or the Studio's reads cost no database read each.
+static DESKTOP_TOKENS: std::sync::LazyLock<DashMap<String, (std::time::Instant, String, String)>> = std::sync::LazyLock::new(DashMap::new);
 
 fn p_tok_hash(tok: &str) -> String { hex::encode(Sha256::digest(tok.as_bytes())) }
 fn print_dev_key(state: &AppState, tid: &str, dev_id: &str) -> String { format!("annexprime:{}:print:device:{tid}:{dev_id}", state.cfg.database) }
@@ -243,17 +246,6 @@ fn preset_layouts_json() -> Vec<Value> {
 }
 
 fn layout_types_json() -> Vec<Value> {
-    let biz = json!([
-        { "key": "companyName", "label": "Business name", "kind": "text", "sample": "Annex Jewellers" },
-        { "key": "companyPhone", "label": "Business phone", "kind": "text", "sample": "98250 00000" },
-        { "key": "companyEmail", "label": "Business email", "kind": "text", "sample": "shop@example.com" },
-        { "key": "companyAddress", "label": "Business address", "kind": "text", "sample": "12 MG Road" },
-        { "key": "companyCity", "label": "Business city", "kind": "text", "sample": "Surat" },
-        { "key": "companyState", "label": "Business state", "kind": "text", "sample": "Gujarat" },
-        { "key": "companyGstin", "label": "Business GSTIN", "kind": "text", "sample": "24AAAAA0000A1Z5" },
-        { "key": "printedAt", "label": "Printed on", "kind": "date", "sample": "15 Nov 2026, 10:30 am" },
-        { "key": "printedBy", "label": "Printed by", "kind": "text", "sample": "Owner" }
-    ]);
     let defs: [(&str, &str, &str, &[&str], &str); 10] = [
         ("product", "Product label", "label", &["products"], "A tag or label on a product"),
         ("invoice", "Invoice", "sheet", &["invoices", "retail", "estimates", "orders"], "Invoices, retail bills, estimates and orders"),
@@ -264,10 +256,11 @@ fn layout_types_json() -> Vec<Value> {
         ("work", "Work", "sheet", &["works"], "A work entry"),
         ("statement", "Customer statement", "sheet", &["customers"], "A customer's statement for a period"),
         ("employee", "Employee statement", "sheet", &["employees"], "An employee's statement"),
-        ("custom", "Custom layout", "label", &["products", "invoices", "retail", "estimates", "orders", "payments", "works", "racks", "customers", "employees"], "Custom layouts with your own size, paper, and fields"),
+        ("custom", "Custom layout", "label", &["products", "invoices", "retail", "estimates", "orders", "payments", "works", "racks", "customers", "employees", "wages", "expenses", "commodities"], "Custom layouts with your own size, paper, and fields"),
     ];
+    // Each type with every variable its jobs carry (desktopdata.rs fills them), so the designer offers what prints.
     defs.iter().map(|(k, n, p, recs, desc)| {
-        json!({ "key": k, "name": n, "paper": p, "records": recs, "description": desc, "variables": biz })
+        json!({ "key": k, "name": n, "paper": p, "records": recs, "description": desc, "variables": crate::desktopdata::type_variables(k) })
     }).collect()
 }
 
@@ -315,6 +308,30 @@ async fn authenticate_printer(state: &AppState, headers: &HeaderMap, feature: &s
     };
     enforce_rate_limit_named(&actor, "printer", 240, 60, &state.redis).await?;
     Ok((actor, dev, access))
+}
+
+/// desktop_owner is the company and person an AnnexOne Desktop token (apt_…) reads the rest of the API as (guard.rs and
+/// auth.rs take it in place of a session, for GETs alone): the one who signed this computer in, while it stays signed in
+/// and that person may still print for the company (owner, admin or manager). None for anything else.
+pub async fn desktop_owner(db: &crate::docdb::DocDb, tok: &str) -> Option<(String, String)> {
+    if !tok.starts_with(PRINTER_PREFIX) || tok.len() != PRINTER_PREFIX.len() + 64 {
+        return None;
+    }
+    let th = p_tok_hash(tok);
+    if let Some(e) = DESKTOP_TOKENS.get(&th) {
+        if e.0.elapsed() < Duration::from_secs(60) {
+            return Some((e.1.clone(), e.2.clone()));
+        }
+    }
+    let (dev, _) = db.find_one_unique(&db.main_ks, "printing_devices", "tok_h_1", &encode_str_key(&th)).await.ok().flatten()?;
+    let (tid, uid) = (gstr(&dev, "tid"), gstr(&dev, "uid"));
+    let (user, _) = db.get_doc(&db.main_ks, "users", &uid).await.ok().flatten()?;
+    if !printer_role_ok(&gstr(&user, "role")) {
+        DESKTOP_TOKENS.remove(&th);
+        return None;
+    }
+    DESKTOP_TOKENS.insert(th, (std::time::Instant::now(), tid.clone(), uid.clone()));
+    Some((tid, uid))
 }
 
 pub async fn to_printer(state: &AppState, tid: &str, dev_id: &str, event: &str, data: Value) -> i64 {
@@ -642,6 +659,8 @@ pub async fn printer_logout(State(state): State<Arc<AppState>>, headers: HeaderM
     let _ = state.db.update_doc_with(&state.db.main_ks, "printing_devices", &did, |old| {
         let mut n = old.clone(); n.remove("tok_h"); Ok(Some((n, ())))
     }).await;
+    // Its token reads nothing more at once (desktop_owner keeps tokens a minute).
+    DESKTOP_TOKENS.remove(&gstr(&dev, "tok_h"));
     let _ = to_printer(&state, &actor.tenant_id, &did, "revoked", json!({ "message": "Signed out" })).await;
     state.redis.del(&print_dev_key(&state, &actor.tenant_id, &did)).await;
     state.redis.publish_changed(&actor.tenant_id, "printing", "", false);
@@ -895,118 +914,47 @@ pub struct DesktopDataQuery {
     pub limit: Option<i64>,
     #[serde(rename = "type")]
     pub layout_type: Option<String>,
+    pub with: Option<String>,
 }
 
+/// GET /api/desktop/data: every module the person's role reads, the layout types each fills and what its records relate
+/// to (a customer's invoices, a bill's party…).
 pub async fn desktop_sources(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (actor, _, _) = match authenticate_printer(&state, &headers, "").await { Ok(v) => v, Err(r) => return r };
-    let defs = [
-        ("products", "Products", vec!["product", "rack", "custom"]),
-        ("racks", "Racks", vec!["rack", "custom"]),
-        ("customers", "Customers", vec!["customer", "statement", "custom"]),
-        ("employees", "Employees", vec!["customer", "employee", "custom"]),
-        ("invoices", "Invoices", vec!["invoice", "retail", "custom"]),
-        ("retail", "Retail invoices", vec!["invoice", "retail", "custom"]),
-        ("estimates", "Estimates", vec!["invoice", "retail", "custom"]),
-        ("orders", "Orders", vec!["invoice", "retail", "custom"]),
-        ("payments", "Payments", vec!["payment", "custom"]),
-        ("works", "Works", vec!["work", "custom"]),
-    ];
-    let out: Vec<Value> = defs.iter().filter(|(k, _, _)| can_read(&actor.role, k)).map(|(k, lbl, ts)| {
-        json!({ "kind": k, "label": lbl, "types": ts, "path": format!("/api/desktop/data/{k}") })
-    }).collect();
+    let out = crate::desktopdata::sources_json(&actor);
     ok_val(StatusCode::OK, &format!("{} data sources", out.len()), out)
 }
 
+/// GET /api/desktop/data/{kind}?q=&limit= — a module's records, newest first, by name, code, party, phone or city.
 pub async fn desktop_records(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(kind): Path<String>, Query(q): Query<DesktopDataQuery>) -> Response {
     let (actor, _, _) = match authenticate_printer(&state, &headers, "").await { Ok(v) => v, Err(r) => return r };
-    if !matches!(kind.as_str(), "products" | "racks" | "customers" | "employees" | "invoices" | "retail" | "estimates" | "orders" | "payments" | "works") {
+    if !crate::desktopdata::is_source(&kind) {
         return fail_resp(404, &format!("Layouts do not print {kind}"));
     }
     if let Err(r) = require_read(&actor, &kind) { return r; }
     let limit = q.limit.unwrap_or(20);
-    if !(1..=50).contains(&limit) { return fail_resp(400, "Limit must be 1–50"); }
-    let rows = state.db.query_idx_docs(&state.db.main_ks, &kind, "live_1", encode_str_key(&actor.tenant_id), None, None, false, false, Some(200)).await.unwrap_or_default();
-    let ql = q.q.as_deref().unwrap_or("").trim().to_ascii_lowercase();
-    let out: Vec<Value> = rows.into_iter().map(|(d, _)| d).filter(|d| !gbool(d, "is_delete")).filter(|d| {
-        ql.is_empty() || gstr(d, "name").to_ascii_lowercase().contains(&ql) || gstr(d, "code").to_ascii_lowercase().contains(&ql)
-    }).take(limit as usize).map(|d| {
-        let mut sub = Vec::new();
-        for s in [gstr(&d, "date"), metal_from_bson(&gstr(&d, "c")), gstr(&d, "grp")] {
-            if !s.is_empty() { sub.push(s); }
-        }
-        let nm = if !gstr(&d, "name").is_empty() { gstr(&d, "name") } else { gstr(&d, "code") };
-        json!({ "id": gstr(&d, "_id"), "code": gstr(&d, "code"), "name": nm, "sub": sub.join(" · ") })
-    }).collect();
-    ok_val(StatusCode::OK, &format!("{} {kind}", out.len()), out)
-}
-
-async fn layout_data_map(state: &AppState, actor: &AuthedActor, type_key: &str, kind: &str, id: &str) -> Result<Map<String, Value>, AppErr> {
-    let tid = &actor.tenant_id;
-    let co = load_company(&state.db, &state.auth, tid).await?;
-    let Some((co_doc, _)) = state.db.get_doc(&state.db.main_ks, "companies", tid).await? else { return Err(AppErr::NotFound("Company not found".into())) };
-    let Some((r, _)) = state.db.get_doc(&state.db.main_ks, kind, id).await? else { return Err(AppErr::NotFound("Record not found".into())) };
-    if gstr(&r, "tid") != *tid || gbool(&r, "is_delete") { return Err(AppErr::NotFound("Record not found".into())); }
-    let mut m = Map::new();
-    m.insert("companyName".into(), json!(co.name));
-    m.insert("companyPhone".into(), json!(gstr(&co_doc, "phone")));
-    m.insert("companyEmail".into(), json!(co.email));
-    m.insert("companyAddress".into(), json!(gstr(&co_doc, "addr")));
-    m.insert("companyCity".into(), json!(gstr(&co_doc, "city")));
-    m.insert("companyState".into(), json!(gstr(&co_doc, "state")));
-    m.insert("companyGstin".into(), json!(gstr(&co_doc, "gstin")));
-    m.insert("printedAt".into(), json!(ist_now().format("%-d %b %Y, %-I:%M %P").to_string()));
-    m.insert("printedBy".into(), json!(actor.name));
-    let qr = if gstr(&r, "qr").is_empty() { gstr(&r, "code") } else { gstr(&r, "qr") };
-    m.insert("qrCode".into(), json!(qr));
-    if kind == "products" || type_key == "product" {
-        let mut wt = 0i64;
-        let mut pcs = 0i64;
-        let mut touch = 0i64;
-        if let Ok(stk) = r.get_array("stk") {
-            for s in stk.iter().filter_map(Bson::as_document) {
-                wt += gi64(s, "wt"); pcs += gi64(s, "pcs"); touch = gi64(s, "touch");
-            }
-        }
-        m.insert("name".into(), json!(gstr(&r, "name")));
-        m.insert("code".into(), json!(gstr(&r, "code")));
-        m.insert("category".into(), json!(gstr(&r, "cat")));
-        m.insert("metal".into(), json!(metal_from_bson(&gstr(&r, "c"))));
-        m.insert("purity".into(), json!(gstr(&r, "purity")));
-        m.insert("hsn".into(), json!(gstr(&r, "hsn")));
-        m.insert("touch".into(), json!(if touch == 0 { String::new() } else { format!("{:.2}", touch as f64 / 100.0) }));
-        m.insert("wastage".into(), json!(if gi64(&r, "s_wst") == 0 { String::new() } else { format!("{:.2}", gi64(&r, "s_wst") as f64 / 100.0) }));
-        m.insert("saleRate".into(), json!(if gi64(&r, "s_rate") == 0 { String::new() } else { rupees(gi64(&r, "s_rate")) }));
-        m.insert("stockWeight".into(), json!(format!("{:.3}", wt as f64 / 1000.0)));
-        m.insert("pieces".into(), json!(if pcs == 0 { String::new() } else { pcs.to_string() }));
-        for k in ["grossWeight", "lessWeight", "netWeight", "size", "mark", "price"] { m.insert(k.into(), json!("")); }
-    } else if kind == "racks" {
-        let mut wt = 0i64;
-        let mut pcs = 0i64;
-        if let Ok(arr) = r.get_array("r_items") {
-            for it in arr.iter().filter_map(Bson::as_document) { wt += gi64(it, "wt"); pcs += gi64(it, "pcs"); }
-        }
-        m.insert("name".into(), json!(gstr(&r, "name")));
-        m.insert("code".into(), json!(gstr(&r, "code")));
-        m.insert("group".into(), json!(gstr(&r, "grp")));
-        m.insert("metal".into(), json!(metal_from_bson(&gstr(&r, "c"))));
-        m.insert("totalWeight".into(), json!(format!("{:.3}", wt as f64 / 1000.0)));
-        m.insert("weight".into(), json!(format!("{:.3}", wt as f64 / 1000.0)));
-        m.insert("pieces".into(), json!(if pcs == 0 { String::new() } else { pcs.to_string() }));
-    } else {
-        m.insert("number".into(), json!(gstr(&r, "code")));
-        m.insert("date".into(), json!(gstr(&r, "date")));
-        m.insert("notes".into(), json!(gstr(&r, "notes")));
-        m.insert("partyName".into(), json!(gstr(&r, "name")));
+    if !(1..=200).contains(&limit) { return fail_resp(400, "Limit must be 1–200"); }
+    match crate::desktopdata::records_of(&state, &actor, &kind, q.q.as_deref().unwrap_or(""), limit as usize).await {
+        Ok(out) => ok_val(StatusCode::OK, &format!("{} {kind}", out.len()), out),
+        Err(e) => AppErr::Internal(e).into_response("desktop_records"),
     }
-    Ok(m)
 }
 
+/// layout_data_map is what a layout of type_key prints for one record: desktopdata.rs fills every variable of the type,
+/// the record as the API sends it and what it relates to.
+async fn layout_data_map(state: &AppState, actor: &AuthedActor, type_key: &str, kind: &str, id: &str) -> Result<Map<String, Value>, AppErr> {
+    crate::desktopdata::record_data(state, actor, type_key, kind, id, &[]).await.map(|(m, _)| m)
+}
+
+/// GET /api/desktop/data/{kind}/{id}?type=&with= — one record's variables for a layout type, the record itself and its
+/// relations (with: the relation keys to fill, comma separated; none: all of them). relations names each with its count.
 pub async fn desktop_record_data(State(state): State<Arc<AppState>>, headers: HeaderMap, Path((kind, id)): Path<(String, String)>, Query(q): Query<DesktopDataQuery>) -> Response {
     let (actor, _, _) = match authenticate_printer(&state, &headers, "").await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = require_read(&actor, &kind) { return r; }
-    let tkey = q.layout_type.as_deref().unwrap_or(match kind.as_str() { "products" => "product", "racks" => "rack", "payments" => "payment", "works" => "work", _ => "invoice" });
-    match layout_data_map(&state, &actor, tkey, &kind, &id).await {
-        Ok(data) => ok_val(StatusCode::OK, &format!("{tkey} from {kind}"), json!({ "type": tkey, "kind": kind, "id": id, "data": data, "web": [] })),
+    let tkey = q.layout_type.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| crate::desktopdata::type_of(&kind).to_string());
+    let with: Vec<String> = q.with.as_deref().unwrap_or("").split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    match crate::desktopdata::record_data(&state, &actor, &tkey, &kind, &id, &with).await {
+        Ok((data, relations)) => ok_val(StatusCode::OK, &format!("{tkey} from {kind}"), json!({ "type": tkey, "kind": kind, "id": id, "data": data, "relations": relations, "web": [] })),
         Err(e) => e.into_response("desktop_record_data"),
     }
 }
@@ -1332,6 +1280,11 @@ pub async fn submit_print_job(State(state): State<Arc<AppState>>, headers: Heade
         if title.is_empty() { title = jtype.clone(); }
     }
     set_s(&mut job_doc, "title", &title);
+    // local: the web app runs inside AnnexOne Desktop and prints on this very computer: it needs the job (a layout
+    // filled with the record's values) and nothing sent to a computer, stored or queued.
+    if body.get("local").and_then(Value::as_bool) == Some(true) {
+        return ok_val(StatusCode::OK, "Ready to print on this computer", job_doc_to_json(&job_doc));
+    }
 
     let want_dev = body.get("deviceId").and_then(Value::as_str).unwrap_or("").trim();
     let target = if !want_dev.is_empty() {
