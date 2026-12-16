@@ -93,6 +93,10 @@ export class WorkspaceStore {
  // page at a time, so signing in downloads no whole list, and a list nobody opens never downloads. A list once loaded
  // stays and catches up with deltas. Racks always load: the header's low rack alerts read them.
  loadedKinds = $state<Kind[]>([]);
+ // Moves after every load and catch-up, so a page showing records fetched for it (a record's page: /related) fetches them again.
+ refreshed = $state(0);
+ /** Keeps records a page fetched for itself (a record and what its page reads), until their whole lists load. */
+ absorb(rows: ERPRecord[]) { if (rows.length) this.data = { ...this.data, records: merged(this.data.records, rows.map(normalize), []) }; }
  private wanted = new Set<Kind>(['racks']);
  private pendingKinds = new Map<Kind, Promise<void>>();
  /** Whether every list of `which` this person can read is in memory. */
@@ -272,6 +276,7 @@ export class WorkspaceStore {
      if (late.length) setTimeout(() => void this.need(late).catch(() => {}));
     }
     this.recordsLoaded = true;
+    this.refreshed++;
     this.loadError = '';
     if (hasFeature('printing')) quiet(this.loadPrintingDevices());
    } catch (e) { if (this.user) this.loadError = (e as Error).message; throw e; }

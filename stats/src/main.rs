@@ -162,6 +162,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/ai/board", get(board::get_board))
         .route("/api/page/{kind}", get(pages::get_page))
         .route("/api/overview", get(pages::get_overview))
+        .route("/api/related/{kind}/{id}", get(pages::get_related))
         .route("/api/ai/rates", get(metalrates::get_rates))
         // Melting Process
         .route("/api/melting", get(melting::list_melting).post(melting::create_melting))

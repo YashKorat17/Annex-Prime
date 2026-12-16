@@ -11,7 +11,7 @@
  import * as Alert from '$lib/components/ui/alert';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { WorkspaceStore } from '$lib/workspace.svelte';
- import { hasSessionHint, onSignedOut, type AffectedInvoice, type Reply } from '$lib/api';
+ import { api, hasSessionHint, onSignedOut, type AffectedInvoice, type Reply } from '$lib/api';
  import { route, go, goBack, canGoBack } from '$lib/router.svelte';
  import { desktop } from '$lib/desktop';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
@@ -96,7 +96,23 @@
  // until they are in. The overview, the list pages and the AI page ask the server for what they show, so they need none;
  // every other page reads every list, as before (v1.68).
  const lightPages=['overview','list','ai','predictions','changelog'];
- let pageKinds=$derived<Kind[]>(lightPages.includes(view.page)?[]:kinds);
+ // v1.69: a record's page reads the record and what it shows besides it from the server (/related): kept in the store
+ // (absorb) and fetched again after every catch-up, instead of whole lists. A product's page also lists its range groups,
+ // so it loads products whole. Other record pages and forms load only the lists they read; any other page loads every
+ // list, as before.
+ const bundled:Kind[]=['invoices','customers','payments','orders','estimates','retail','products'];
+ const bill:Kind[]=['customers','products','racks','invoices','payments','employees'];
+ const formKinds:Partial<Record<Kind,Kind[]>>={invoices:bill,estimates:bill,orders:bill,retail:['products','racks','retail','customers','employees'],payments:['customers','invoices','payments','employees'],
+  products:['products','racks','customers','employees'],racks:['products','racks'],customers:['customers'],employees:['employees','works','wages'],works:['employees','works','products','customers'],wages:['employees','works','wages'],expenses:['expenses','employees','customers']};
+ const detailKinds:Partial<Record<Kind,Kind[]>>={products:['products'],racks:['products','racks'],employees:['employees','works','wages','products','customers'],works:['works','employees','products','customers'],wages:['wages','employees','works'],expenses:['expenses','customers','employees']};
+ const kindOf=(v:View)=>('kind' in v?v.kind:undefined) as Kind|undefined;
+ let pageKinds=$derived.by<Kind[]>(()=>{const k=kindOf(view);if(lightPages.includes(view.page))return [];
+  if(view.page==='detail'&&k)return detailKinds[k]??(bundled.includes(k)?[]:kinds);
+  if(view.page==='form'&&k)return formKinds[k]??kinds;
+  return kinds});
+ let bundleKey=$derived.by(()=>{const k=kindOf(view);return view.page==='detail'&&k&&bundled.includes(k)&&'id' in view&&view.id?`${k}/${view.id}`:''});
+ let bundleDone=$state('');
+ $effect(()=>{const key=bundleKey;void store.refreshed;if(!key||!store.user)return;untrack(()=>void api<{data:{record:ERPRecord;related:ERPRecord[]}}>(`/related/${key}`).then(r=>{store.absorb([r.data.record,...r.data.related]);bundleDone=key}).catch(e=>{bundleDone=key;if((e as {status?:number}).status!==404)toast.error((e as Error).message)}))});
  // Not from the sign-in page: signing in lands on the overview, which needs no list.
  $effect(()=>{const k=pageKinds;if(store.user&&!route.path.startsWith('/login'))untrack(()=>void store.need(k).catch(e=>toast.error((e as Error).message)))});
  let pageReady=$derived(store.has(pageKinds));
@@ -289,7 +305,7 @@
   {:else if view.page==='detail'}
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(listHome.href)}><ArrowLeft data-icon="inline-start"/>Back</Button>
     <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if RecordDetailView.current}{@const C=RecordDetailView.current}{#key record.id}<C {record} records={store.records} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>record?.kind==='retail'?store.payRetail(record,p):store.pay(p))} {store} settleable={canSettle(user.role,record.kind)} settle={r=>run(()=>store.settle(r))}/>{/key}{/if}</section></div>
-   {:else if !store.recordsLoaded}<p class="label py-12 text-center">Loading…</p>
+   {:else if !store.recordsLoaded||(bundleKey&&bundleDone!==bundleKey)}<p class="label py-12 text-center">Loading…</p>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This record was not found. It may have been deleted.</p><Button variant="outline" href={`/${kindPath(view.kind)}`}>Back to {kindLabels[view.kind].many.toLowerCase()}</Button></div>{/if}
   {:else if view.page==='generate-code'}
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(`/products/${record.id}`)}><ArrowLeft data-icon="inline-start"/>Back</Button>

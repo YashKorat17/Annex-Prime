@@ -65,19 +65,20 @@
  // dates and search go with the request; the reply is the page's rows, their total and the tabs' counts, with what the app
  // used to work out from other lists (an invoice's paid state, a customer's credit score, the racks holding a product). Other
  // lists, and the products' range and low views, work from lists in memory as before (store.need loads them).
- const serverKinds:Kind[]=['invoices','customers','products','payments'];
+ const serverKinds:Kind[]=['invoices','customers','products','payments','orders','estimates','expenses'];
  let server=$derived(serverKinds.includes(kind)&&listView==='single');
  type PageReply={data:ERPRecord[];total:number;page:number;counts:Record<string,number>;statuses:Record<string,number>;categories?:{name:string;count:number}[]};
  let srv=$state<PageReply|null>(null);let srvError=$state('');let srvAsk=0;
  const srvQuery=(extra:Record<string,string>={})=>{const p=new URLSearchParams({metal,page:String(page),limit:String(size),filter,...extra});const q=query.trim();if(q)p.set('q',q);
-  if(kind==='invoices')p.set('stage',invoiceStage);if(kind==='products')p.set('category',catTab);if(kind==='customers')p.set('sort',custSort);
+  if(kind==='invoices')p.set('stage',invoiceStage);if(kind==='orders'){p.set('side',orderSide);p.set('progress',orderProgress)}if(kind==='products')p.set('category',catTab);if(kind==='customers')p.set('sort',custSort);
   if(hasPeriod){if(dateRange.from)p.set('from',dateRange.from);if(dateRange.to)p.set('to',dateRange.to)}return p};
  // Asked again when the request changes or any record changes here or elsewhere (records moves with every save and live update).
  $effect(()=>{if(!server)return;const p=srvQuery().toString();void records;const n=++srvAsk;const t=setTimeout(()=>api<PageReply>(`/page/${kind}?${p}`).then(r=>{if(n===srvAsk){const data=r.data.map(normalize);srv={...r,data};srvError='';for(const x of data)seenRows[x.id]=x}}).catch(e=>{if(n===srvAsk)srvError=(e as Error).message}),query.trim()?250:0);return()=>clearTimeout(t)});
  // Every listed row (all its pages), for an export, the printed list, labels or a bulk edit of all listed.
  async function srvAll(){return (await api<PageReply>(`/page/${kind}?${srvQuery({all:'1',page:'1'}).toString()}`)).data.map(normalize)}
- // Lists that still work in memory load whole the first time they open.
- let needs=$derived<Kind[]>(server?[]:kinds);
+ // Lists that still work in memory load the lists they read the first time they open (v1.69: only those).
+ const listKinds:Partial<Record<Kind,Kind[]>>={racks:['racks','products'],employees:['employees','works','wages'],works:['works','employees','products','customers'],wages:['wages','employees','works'],retail:['retail','products','racks'],products:['products','racks']};
+ let needs=$derived<Kind[]>(server?[]:listKinds[kind]??kinds);
  $effect(()=>{const k=needs;untrack(()=>void store.need(k).catch(e=>toast.error((e as Error).message)))});
  let ready=$derived(server?!!srv||!!srvError:store.has(needs));
  // Invoices by stage: Pending (saved as pending, nothing posted yet), Confirmed (posted), or All, the default; ?stage= opens one.
@@ -151,7 +152,10 @@
   :kind==='customers'&&!query.trim()?[...list].sort((a,b)=>custSort==='name'?a.name.localeCompare(b.name):filter==='payable'?mainBal(a)-mainBal(b):filter==='receivable'?mainBal(b)-mainBal(a):Math.abs(mainBal(b))-Math.abs(mainBal(a))||mainBal(b)-mainBal(a)):list;
  let filtered=$derived(server?all:lowFirst((found??all.filter(x=>text(x).includes(query.trim().toLowerCase()))).filter(x=>(filter==='all'||statusOf(x)===filter||(kind==='invoices'&&(filter==='tax'?!x.noTax:filter==='notax'&&x.noTax))||(kind==='expenses'&&(filter==='income'?x.direction==='income':filter==='expense'&&x.direction!=='income'))||(kind==='customers'&&(filter==='receivable'?mainBal(x)>0:filter==='payable'&&mainBal(x)<0)))&&(kind!=='products'||listView!=='single'||catTab==='all'||(catTab==='__none__'? !x.category.trim():x.category.trim().toLowerCase()===catTab.toLowerCase()))&&(!hasPeriod||inDateRange(x.date)))));
  // Expenses & Incomes: money in and out of what is listed, and what is left.
- let flowTotals=$derived(kind==='expenses'?filtered.reduce((t,x)=>{if(x.direction==='income')t.in+=x.amountPaise;else t.out+=x.amountPaise;return t},{in:0,out:0}):{in:0,out:0});
+ // Orders' tab counts and expenses' totals come from the server in its lists.
+ let progressShown=$derived(server&&kind==='orders'?(srv?.counts??{}):progressCounts);
+ let sideShown=$derived(server&&kind==='orders'?[srv?.counts.received??0,srv?.counts.sent??0]:sideCounts);
+ let flowTotals=$derived(kind==='expenses'&&server?{in:srv?.counts.inPaise??0,out:srv?.counts.outPaise??0}:kind==='expenses'?filtered.reduce((t,x)=>{if(x.direction==='income')t.in+=x.amountPaise;else t.out+=x.amountPaise;return t},{in:0,out:0}):{in:0,out:0});
  const flowSign=(r:ERPRecord)=>r.direction==='income'?'+':'−';
  let filters=$derived([...(kind==='customers'?['receivable','payable']:[]),...new Set(server?Object.keys(srv?.statuses??{}):all.map(statusOf)),...(kind==='invoices'?['tax','notax']:[]),...(kind==='expenses'?['expense','income']:[])].filter(Boolean));
  let custCounts=$derived(kind==='customers'&&server?{receivable:srv?.counts.receivable??0,payable:srv?.counts.payable??0}:kind==='customers'?all.reduce((n,x)=>{const v=mainBal(x);if(v>0)n.receivable++;else if(v<0)n.payable++;return n},{receivable:0,payable:0}):{receivable:0,payable:0});
@@ -214,7 +218,8 @@
  // An order still open converts to its invoice from its row too, step by step (OrderConvert: party and bill type, products, then
  // the rest and save), and the invoice opens.
  let converting=$state<ERPRecord|null>(null);let convertOpen=$state(false);
- const convertOrder=(r:ERPRecord)=>{converting=r;convertOpen=true};
+ // Converting needs the parties, products and racks in memory (a server list leaves them out).
+ const convertOrder=(r:ERPRecord)=>{void store.need(['customers','products','racks']).then(()=>{converting=r;convertOpen=true}).catch(e=>toast.error((e as Error).message))};
  // A completed order not yet invoiced converts too.
  const convertible=(r:ERPRecord)=>r.kind==='orders'&&['open','in_progress','ready','completed'].includes(r.status)&&!r.convertedId;
  // Printing a row (its party, products and payments) works from lists in memory: they load first if a server list left them out.
@@ -252,11 +257,11 @@
  {#each ranged?[['single','Single'],['range','Range groups'],['low','Low stock']]:grouped?[['single','Single'],['group','Group wise']]:[['single',kindLabels[kind].many],['settled','Settled data']] as [value,tab] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{tab}</Tabs.Trigger>{/each}
 </Tabs.List></Tabs.Root>{/if}
 {#if kind==='orders'}<Tabs.Root value={orderSide} onValueChange={v=>{orderSide=v;page=1;filter='all'}}><Tabs.List variant="line" class="no-print no-scrollbar mb-3 h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Orders">
- {#each [['received',`Received orders (${sideCounts[0]})`],['sent',`Sent orders (${sideCounts[1]})`]] as [value,tab] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{tab}</Tabs.Trigger>{/each}
+ {#each [['received',`Received orders (${sideShown[0]})`],['sent',`Sent orders (${sideShown[1]})`]] as [value,tab] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{tab}</Tabs.Trigger>{/each}
 </Tabs.List></Tabs.Root>
 <p class="label no-print mb-3">{orderSide==='sent'?'Purchase orders you sent to suppliers, and orders you placed on other businesses’ shops.':'Orders your customers placed with you. Those from your shopping links carry the Link order tag, with the buyer’s address and payment.'}</p>
 <ToggleGroup.Root type="single" variant="outline" size="sm" class="no-print mb-3" value={orderProgress} onValueChange={v=>{if(v){orderProgress=v;page=1;filter='all'}}} aria-label="Order progress">
- {#each [['unfinished','Unfinished'],['completed','Completed'],['all','All']] as [value,text] (value)}<ToggleGroup.Item {value} class="px-3">{text}{value!=='all'?` (${progressCounts[value]??0})`:''}</ToggleGroup.Item>{/each}
+ {#each [['unfinished','Unfinished'],['completed','Completed'],['all','All']] as [value,text] (value)}<ToggleGroup.Item {value} class="px-3">{text}{value!=='all'?` (${progressShown[value]??0})`:''}</ToggleGroup.Item>{/each}
 </ToggleGroup.Root>{/if}
 {#if kind==='invoices'}<ToggleGroup.Root type="single" variant="outline" size="sm" class="no-print mb-3" value={invoiceStage} onValueChange={v=>{if(v){invoiceStage=v;page=1;filter='all'}}} aria-label="Invoice stage">
  {#each [['pending','Pending'],['confirmed','Confirmed'],['all','All']] as [value,text] (value)}<ToggleGroup.Item {value} class="gap-1.5 px-3">{text}{#if value==='pending'}<span class={['rounded-full px-1.5 text-[11px] font-semibold tabular-nums',pendingCount?'bg-amber-500 text-white':'bg-muted text-muted-foreground']}>{pendingCount}</span>{/if}</ToggleGroup.Item>{/each}

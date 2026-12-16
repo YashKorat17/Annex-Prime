@@ -25,13 +25,13 @@ type Company struct {
 	// from WorksIn (industryOf).
 	Industry string `bson:"ind,omitempty" json:"industry,omitempty"`
 	Email    string `bson:"email,omitempty" json:"email"`
-	Phone   string `bson:"phone,omitempty" json:"phone"`
-	Address string `bson:"addr,omitempty" json:"address"`
-	City    string `bson:"city,omitempty" json:"city"`
-	State   string `bson:"state,omitempty" json:"state"`
-	Pincode string `bson:"pin,omitempty" json:"pincode"`
-	GSTIN   string `bson:"gstin,omitempty" json:"gstin"`
-	PAN     string `bson:"pan,omitempty" json:"pan"`
+	Phone    string `bson:"phone,omitempty" json:"phone"`
+	Address  string `bson:"addr,omitempty" json:"address"`
+	City     string `bson:"city,omitempty" json:"city"`
+	State    string `bson:"state,omitempty" json:"state"`
+	Pincode  string `bson:"pin,omitempty" json:"pincode"`
+	GSTIN    string `bson:"gstin,omitempty" json:"gstin"`
+	PAN      string `bson:"pan,omitempty" json:"pan"`
 	// Bank is the account the business is paid into and UPI its UPI ID, saved with the business details (Settings →
 	// Business); bills, estimates and orders print them as Pay to, and a UPI QR code pays what is due (print show "upiQr").
 	Bank *BankDetails `bson:"bank,omitempty" json:"bank,omitempty"`
@@ -167,26 +167,26 @@ type ProcessType struct {
 // EmpPieceRate), or the whole step on no template. A work linked to the step fills its rate from the employee's;
 // what the customer pays is the customer's rate × what the step's works did, less their amounts the company's profit.
 type Process struct {
-	ID           string     `bson:"id,omitempty" json:"id"`
-	Code         string     `bson:"code,omitempty" json:"code"`
-	ProcessName  string     `bson:"prc_name,omitempty" json:"processName,omitempty"`
-	Name         string     `bson:"name,omitempty" json:"name"`
-	TemplateID   string     `bson:"tpl,omitempty" json:"templateId,omitempty"`
-	CustomerID       string     `bson:"cus_id,omitempty" json:"customerId,omitempty"`
-	RatePaise        int64      `bson:"rate,omitempty" json:"ratePaise,omitempty"`
-	RateMilli        int64      `bson:"rate_m,omitempty" json:"rateMilli,omitempty"`
-	PieceRate        int64      `bson:"p_rate,omitempty" json:"pieceRatePaise,omitempty"`
-	PieceRateMilli   int64      `bson:"p_rate_m,omitempty" json:"pieceRateMilli,omitempty"`
-	Status           string     `bson:"status,omitempty" json:"status"`
-	EmployeeID       string     `bson:"emp_id,omitempty" json:"employeeId,omitempty"`
-	EmployeeIDs      []string   `bson:"emp_ids,omitempty" json:"employeeIds,omitempty"`
-	EmpRate          int64      `bson:"e_rate,omitempty" json:"employeeRatePaise,omitempty"`
-	EmpRateMilli     int64      `bson:"e_rate_m,omitempty" json:"employeeRateMilli,omitempty"`
-	EmpPieceRate     int64      `bson:"e_p_rate,omitempty" json:"employeePieceRatePaise,omitempty"`
-	EmpPieceRateMilli int64     `bson:"e_p_rate_m,omitempty" json:"employeePieceRateMilli,omitempty"`
-	WorkID       string     `bson:"w_id,omitempty" json:"workId,omitempty"`
-	CreatedAt    time.Time  `bson:"c_at,omitempty" json:"createdAt,omitzero"`
-	CompletedAt  *time.Time `bson:"done_at,omitempty" json:"completedAt,omitzero"`
+	ID                string     `bson:"id,omitempty" json:"id"`
+	Code              string     `bson:"code,omitempty" json:"code"`
+	ProcessName       string     `bson:"prc_name,omitempty" json:"processName,omitempty"`
+	Name              string     `bson:"name,omitempty" json:"name"`
+	TemplateID        string     `bson:"tpl,omitempty" json:"templateId,omitempty"`
+	CustomerID        string     `bson:"cus_id,omitempty" json:"customerId,omitempty"`
+	RatePaise         int64      `bson:"rate,omitempty" json:"ratePaise,omitempty"`
+	RateMilli         int64      `bson:"rate_m,omitempty" json:"rateMilli,omitempty"`
+	PieceRate         int64      `bson:"p_rate,omitempty" json:"pieceRatePaise,omitempty"`
+	PieceRateMilli    int64      `bson:"p_rate_m,omitempty" json:"pieceRateMilli,omitempty"`
+	Status            string     `bson:"status,omitempty" json:"status"`
+	EmployeeID        string     `bson:"emp_id,omitempty" json:"employeeId,omitempty"`
+	EmployeeIDs       []string   `bson:"emp_ids,omitempty" json:"employeeIds,omitempty"`
+	EmpRate           int64      `bson:"e_rate,omitempty" json:"employeeRatePaise,omitempty"`
+	EmpRateMilli      int64      `bson:"e_rate_m,omitempty" json:"employeeRateMilli,omitempty"`
+	EmpPieceRate      int64      `bson:"e_p_rate,omitempty" json:"employeePieceRatePaise,omitempty"`
+	EmpPieceRateMilli int64      `bson:"e_p_rate_m,omitempty" json:"employeePieceRateMilli,omitempty"`
+	WorkID            string     `bson:"w_id,omitempty" json:"workId,omitempty"`
+	CreatedAt         time.Time  `bson:"c_at,omitempty" json:"createdAt,omitzero"`
+	CompletedAt       *time.Time `bson:"done_at,omitempty" json:"completedAt,omitzero"`
 }
 
 // MetalSetting is one metal the company works in and how its weights show: Gold and Silver until the
@@ -230,9 +230,9 @@ type Settings struct {
 	ProductClearMg    int64  `bson:"pc_wt,omitempty" json:"productClearMg"`
 	ProductClearAfter int    `bson:"pc_n,omitempty" json:"productClearAfter"`
 	ProductClearUnit  string `bson:"pc_u,omitempty" json:"productClearUnit"`
-	RackLowMg      int64    `bson:"rl_wt,omitempty" json:"rackLowMg"`
-	AESSendOff     bool     `bson:"aes_s_off,omitempty" json:"aesSendOff"`
-	AESReceiveOff  bool     `bson:"aes_r_off,omitempty" json:"aesReceiveOff"`
+	RackLowMg         int64  `bson:"rl_wt,omitempty" json:"rackLowMg"`
+	AESSendOff        bool   `bson:"aes_s_off,omitempty" json:"aesSendOff"`
+	AESReceiveOff     bool   `bson:"aes_r_off,omitempty" json:"aesReceiveOff"`
 	// Metals: every metal and its weight settings, in the company's order; none saved yet is Gold and Silver (see metalsOf).
 	Metals []MetalSetting `bson:"metals,omitempty" json:"metals"`
 	// The working month and day a new employee cost estimate starts with (see empcost.go): days in a month and minutes
@@ -694,11 +694,11 @@ type Record struct {
 	Phones       []string `bson:"phones,omitempty" json:"phones,omitempty"`
 	// PhoneKeys: each phone's last ten digits, written with the record (phonekeys.go), so a number is found by an index.
 	PhoneKeys []string `bson:"phk,omitempty" json:"-"`
-	Address      string   `bson:"addr,omitempty" json:"address,omitempty"`
-	City         string   `bson:"city,omitempty" json:"city,omitempty"`
-	State        string   `bson:"state,omitempty" json:"state,omitempty"` // customers: decides CGST + SGST or IGST (see interState)
-	GSTIN        string   `bson:"gstin,omitempty" json:"gstin,omitempty"`
-	Username     string   `bson:"uname,omitempty" json:"username,omitempty"` // customers: their AnnexOne username; it or their GSTIN sends them their invoices (see aes.go)
+	Address   string   `bson:"addr,omitempty" json:"address,omitempty"`
+	City      string   `bson:"city,omitempty" json:"city,omitempty"`
+	State     string   `bson:"state,omitempty" json:"state,omitempty"` // customers: decides CGST + SGST or IGST (see interState)
+	GSTIN     string   `bson:"gstin,omitempty" json:"gstin,omitempty"`
+	Username  string   `bson:"uname,omitempty" json:"username,omitempty"` // customers: their AnnexOne username; it or their GSTIN sends them their invoices (see aes.go)
 	// Customers: the company the seller confirmed holds their GSTIN rightly, and the one it turned down.
 	AESOk string `bson:"aes_ok,omitempty" json:"aesOk,omitempty"`
 	// Customers: who they are to the business: "customer" (buys from it), "vendor" (sells to it) or "both"; blank is both,
@@ -723,26 +723,26 @@ type Record struct {
 	Metal               Metal  `bson:"c,omitempty" json:"metal,omitempty"`
 	// Customers: the metals they show in, each a book of its own. One is made in a metal and joins another only
 	// when a document of that metal is made for them (see partyIn), so a new metal starts with no customers.
-	Metals             []Metal      `bson:"cs,omitempty" json:"metals,omitempty"`
-	Purity             string       `bson:"purity,omitempty" json:"purity,omitempty"`
-	HSN                string       `bson:"hsn,omitempty" json:"hsn,omitempty"`
-	QRCode             string       `bson:"qr,omitempty" json:"qrCode,omitempty"`
-	Images             []string     `bson:"imgs,omitempty" json:"images,omitempty"`
-	SaleRatePaise      int64        `bson:"s_rate,omitempty" json:"saleRatePaise,omitempty"`
-	PurchaseRatePaise  int64        `bson:"p_rate,omitempty" json:"purchaseRatePaise,omitempty"`
-	SaleWastageBps     int64        `bson:"s_wst,omitempty" json:"saleWastageBps,omitempty"`
-	PurchaseWastageBps int64        `bson:"p_wst,omitempty" json:"purchaseWastageBps,omitempty"`
+	Metals             []Metal  `bson:"cs,omitempty" json:"metals,omitempty"`
+	Purity             string   `bson:"purity,omitempty" json:"purity,omitempty"`
+	HSN                string   `bson:"hsn,omitempty" json:"hsn,omitempty"`
+	QRCode             string   `bson:"qr,omitempty" json:"qrCode,omitempty"`
+	Images             []string `bson:"imgs,omitempty" json:"images,omitempty"`
+	SaleRatePaise      int64    `bson:"s_rate,omitempty" json:"saleRatePaise,omitempty"`
+	PurchaseRatePaise  int64    `bson:"p_rate,omitempty" json:"purchaseRatePaise,omitempty"`
+	SaleWastageBps     int64    `bson:"s_wst,omitempty" json:"saleWastageBps,omitempty"`
+	PurchaseWastageBps int64    `bson:"p_wst,omitempty" json:"purchaseWastageBps,omitempty"`
 	// Products: the rates and wastages Statistics (AI insights) counts profit with, saved there. They are for that
 	// count alone: the product's own rates and wastages above, and what bills fill in, never change with them.
 	// Blank: the product's own, else the metal's default (MetalSetting).
-	ProfitSaleRatePaise      int64 `bson:"pf_s_rate,omitempty" json:"profitSaleRatePaise,omitempty"`
-	ProfitPurchaseRatePaise  int64 `bson:"pf_p_rate,omitempty" json:"profitPurchaseRatePaise,omitempty"`
-	ProfitSaleWastageBps     int64 `bson:"pf_s_wst,omitempty" json:"profitSaleWastageBps,omitempty"`
-	ProfitPurchaseWastageBps int64 `bson:"pf_p_wst,omitempty" json:"profitPurchaseWastageBps,omitempty"`
-	MinStockMg               int64 `bson:"min_wt,omitempty" json:"minStockMg,omitempty"`
-	Stocks             []Stock      `bson:"stk,omitempty" json:"stocks,omitempty"`
-	StockGroups        []StockGroup `bson:"st_grp,omitempty" json:"-"` // kept as stored; see StockGroup
-	RackItems          []RackItem   `bson:"r_items,omitempty" json:"rackItems,omitempty"`
+	ProfitSaleRatePaise      int64        `bson:"pf_s_rate,omitempty" json:"profitSaleRatePaise,omitempty"`
+	ProfitPurchaseRatePaise  int64        `bson:"pf_p_rate,omitempty" json:"profitPurchaseRatePaise,omitempty"`
+	ProfitSaleWastageBps     int64        `bson:"pf_s_wst,omitempty" json:"profitSaleWastageBps,omitempty"`
+	ProfitPurchaseWastageBps int64        `bson:"pf_p_wst,omitempty" json:"profitPurchaseWastageBps,omitempty"`
+	MinStockMg               int64        `bson:"min_wt,omitempty" json:"minStockMg,omitempty"`
+	Stocks                   []Stock      `bson:"stk,omitempty" json:"stocks,omitempty"`
+	StockGroups              []StockGroup `bson:"st_grp,omitempty" json:"-"` // kept as stored; see StockGroup
+	RackItems                []RackItem   `bson:"r_items,omitempty" json:"rackItems,omitempty"`
 	// Products: how they show on shopping links and on the AnnexOne Shop (sell.go).
 	Sell *ProductSell `bson:"sell,omitempty" json:"sell,omitempty"`
 	// Products: how they sell on retail bills (retailprice.go): wastage and rate, by the gram, by the piece or a fixed
@@ -753,8 +753,8 @@ type Record struct {
 	// Racks: what the rack counts (weight, piece or both; blank: weight, and pieces too on an imitation metal), and
 	// whether it is a box, sold whole by scanning it on a bill and removed when a sale empties it (SoldIn: that
 	// bill; reversing it brings the box back). See boxes.go.
-	RackQty     string `bson:"r_qty,omitempty" json:"rackQty,omitempty"`
-	Box         bool   `bson:"box,omitempty" json:"box,omitempty"`
+	RackQty string `bson:"r_qty,omitempty" json:"rackQty,omitempty"`
+	Box     bool   `bson:"box,omitempty" json:"box,omitempty"`
 	// Racks (v1.66, kept by the stats service, stats/src/records_ext.rs): a temporary rack holds overflow stock that
 	// refills the others; Fills are a normal rack's refill marks, the most it held of each product line since it was
 	// last full, so a sale leaves the rack short by mark − now. Declared here so saving a rack keeps them.
@@ -763,14 +763,17 @@ type Record struct {
 	// Products (v1.67): the product's own auto-remove weight; a stock line of it or less that nothing used for Settings'
 	// time comes off the product (the stats service's productclear.rs). 0 uses Settings' default weight.
 	ClearMg int64 `bson:"clr_wt,omitempty" json:"clearMg,omitempty"`
-	BoxWeightMg int64  `bson:"box_wt,omitempty" json:"boxWeightMg,omitempty"`
-	SoldIn      string `bson:"sold,omitempty" json:"soldIn,omitempty"`
-	MinTouchBps int64  `bson:"min_t,omitempty" json:"minTouchBps,omitempty"`
-	MaxTouchBps int64  `bson:"max_t,omitempty" json:"maxTouchBps,omitempty"`
-	WeightMg    int64  `bson:"wt,omitempty" json:"weightMg,omitempty"`
-	BookMg      int64  `bson:"book_wt,omitempty" json:"bookMg,omitempty"`  // a metal stock check: the computer's stock that day; WeightMg is what was weighed
-	ReturnMg    int64  `bson:"ret_wt,omitempty" json:"returnMg,omitempty"` // works: the weight that came back
-	NetMg       int64  `bson:"net,omitempty" json:"netMg,omitempty"`       // works: the return weight after what was taken off it, typed in
+	// Orders (v1.66, kept by the stats service): the invoices that took the order's lines, a part at a time or all at
+	// once (stats/src/records_ext.rs convert_order_to_invoice). Declared here so a save of the order keeps them.
+	InvoiceIDs  []string `bson:"invs,omitempty" json:"invoiceIds,omitempty"`
+	BoxWeightMg int64    `bson:"box_wt,omitempty" json:"boxWeightMg,omitempty"`
+	SoldIn      string   `bson:"sold,omitempty" json:"soldIn,omitempty"`
+	MinTouchBps int64    `bson:"min_t,omitempty" json:"minTouchBps,omitempty"`
+	MaxTouchBps int64    `bson:"max_t,omitempty" json:"maxTouchBps,omitempty"`
+	WeightMg    int64    `bson:"wt,omitempty" json:"weightMg,omitempty"`
+	BookMg      int64    `bson:"book_wt,omitempty" json:"bookMg,omitempty"`  // a metal stock check: the computer's stock that day; WeightMg is what was weighed
+	ReturnMg    int64    `bson:"ret_wt,omitempty" json:"returnMg,omitempty"` // works: the weight that came back
+	NetMg       int64    `bson:"net,omitempty" json:"netMg,omitempty"`       // works: the return weight after what was taken off it, typed in
 	// Works: the template it was entered from, its piece rows (pieces × rate) and its products (name,
 	// weight, touch; their weights add up to WeightMg). A difference work keeps weight − return in FineMg.
 	// Employees: the templates they work on (TemplateIDs).
@@ -791,11 +794,11 @@ type Record struct {
 	AffiliatePaise int64  `bson:"aff_amt,omitempty" json:"affiliatePaise,omitempty"`
 	AffSource      string `bson:"aff_src,omitempty" json:"affiliateSource,omitempty"`
 	// ReminderID: an expense Annex Reminder filed when a payment was marked on that reminder (reminders.go).
-	ReminderID string      `bson:"rem_id,omitempty" json:"reminderId,omitempty"`
+	ReminderID string `bson:"rem_id,omitempty" json:"reminderId,omitempty"`
 	// MeltID: a metal stock out record auto-created by the Rust Melting Process module (stats/src/melting.rs).
-	MeltID     string      `bson:"melt_id,omitempty" json:"meltId,omitempty"`
-	PieceRows  []WorkPiece `bson:"w_pcs,omitempty" json:"pieceRows,omitempty"`
-	WorkItems  []WorkItem  `bson:"w_items,omitempty" json:"workItems,omitempty"`
+	MeltID    string      `bson:"melt_id,omitempty" json:"meltId,omitempty"`
+	PieceRows []WorkPiece `bson:"w_pcs,omitempty" json:"pieceRows,omitempty"`
+	WorkItems []WorkItem  `bson:"w_items,omitempty" json:"workItems,omitempty"`
 	// RemoveStock: the work took its products' weights off their stock (workStock); editing or deleting it puts them back.
 	RemoveStock bool `bson:"rm_stk,omitempty" json:"removeStock,omitempty"`
 	// Works: Open while what it is paid on is not filled in yet (workOpen, worked out on every save). DoneDate: the day
@@ -847,16 +850,16 @@ type Record struct {
 	PaidPaise     int64          `bson:"paid,omitempty" json:"paidPaise,omitempty"`
 	TaxBps        int64          `bson:"tax,omitempty" json:"taxBps,omitempty"`
 	// TaxByPrice: a product taxed by its price (GSTSetup.PriceSlab), not by TaxBps, on bills.
-	TaxByPrice    bool           `bson:"tax_bp,omitempty" json:"taxByPrice,omitempty"`
-	NoTax         bool           `bson:"no_tax,omitempty" json:"noTax,omitempty"`       // invoices: a without-tax bill charges no tax on any line
-	IGST          bool           `bson:"igst,omitempty" json:"igst,omitempty"`          // bills: the party was in another state when saved, so tax is IGST, not CGST + SGST
-	DiscountPaise int64          `bson:"disc,omitempty" json:"discountPaise,omitempty"` // retail invoices: taken off before tax
-	CustomerID    string         `bson:"cus_id,omitempty" json:"customerId,omitempty"`  // the party; on works and work payments, the employee
-	CustomerName  string         `bson:"-" json:"customerName,omitempty"`               // the party's name, read by withNames, never stored
-	InvoiceID     string         `bson:"inv_id,omitempty" json:"invoiceId,omitempty"`
-	PaymentID     string         `bson:"pay_id,omitempty" json:"paymentId,omitempty"` // metal stock: the fine payment that made the entry
-	Type          string         `bson:"type,omitempty" json:"type,omitempty"`        // invoices: sales, retail, purchase, sales_return, purchase_return; works: the template; settlements: the party's kind
-	Direction     string         `bson:"dir,omitempty" json:"direction,omitempty"`    // payments: received or paid; metal stock: in, out or check
+	TaxByPrice    bool   `bson:"tax_bp,omitempty" json:"taxByPrice,omitempty"`
+	NoTax         bool   `bson:"no_tax,omitempty" json:"noTax,omitempty"`       // invoices: a without-tax bill charges no tax on any line
+	IGST          bool   `bson:"igst,omitempty" json:"igst,omitempty"`          // bills: the party was in another state when saved, so tax is IGST, not CGST + SGST
+	DiscountPaise int64  `bson:"disc,omitempty" json:"discountPaise,omitempty"` // retail invoices: taken off before tax
+	CustomerID    string `bson:"cus_id,omitempty" json:"customerId,omitempty"`  // the party; on works and work payments, the employee
+	CustomerName  string `bson:"-" json:"customerName,omitempty"`               // the party's name, read by withNames, never stored
+	InvoiceID     string `bson:"inv_id,omitempty" json:"invoiceId,omitempty"`
+	PaymentID     string `bson:"pay_id,omitempty" json:"paymentId,omitempty"` // metal stock: the fine payment that made the entry
+	Type          string `bson:"type,omitempty" json:"type,omitempty"`        // invoices: sales, retail, purchase, sales_return, purchase_return; works: the template; settlements: the party's kind
+	Direction     string `bson:"dir,omitempty" json:"direction,omitempty"`    // payments: received or paid; metal stock: in, out or check
 	// A payment's rows (Parts) are any number of cash, fine and fine cut rows, posted together; the
 	// fields below hold their totals: cash (amount, methods), fine, and fine cut (fine and amount).
 	Parts []PayPart `bson:"parts,omitempty" json:"parts,omitempty"`
@@ -873,10 +876,10 @@ type Record struct {
 	// Orders: the web order (a shopping link's) that accepting made it, so the order shows its buyer, delivery
 	// address and payment (Link order).
 	WebOrderID string `bson:"web_ord,omitempty" json:"webOrderId,omitempty"`
-	Method      string      `bson:"method,omitempty" json:"method,omitempty"`
-	Status      string      `bson:"status,omitempty" json:"status,omitempty"`
-	Date        string      `bson:"date,omitempty" json:"date,omitempty"`
-	DueDate     string      `bson:"due,omitempty" json:"dueDate,omitempty"`
+	Method     string `bson:"method,omitempty" json:"method,omitempty"`
+	Status     string `bson:"status,omitempty" json:"status,omitempty"`
+	Date       string `bson:"date,omitempty" json:"date,omitempty"`
+	DueDate    string `bson:"due,omitempty" json:"dueDate,omitempty"`
 	// Orders: remind on the due date in Annex Reminder; the order keeps that reminder in step (remindlinks.go).
 	Remind  bool          `bson:"remind,omitempty" json:"remind,omitempty"`
 	Notes   string        `bson:"notes,omitempty" json:"notes,omitempty"`

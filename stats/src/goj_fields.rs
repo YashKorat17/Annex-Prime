@@ -258,7 +258,7 @@ pub static AESACCEPTANCE: [F; 6] = [
     F { b: "undo_n", j: "undoByName", t: T::Plain },
     F { b: "undo_at", j: "undoAt", t: T::Time },
 ];
-pub static RECORD: [F; 133] = [
+pub static RECORD: [F; 134] = [
     F { b: "_id", j: "id", t: T::Plain },
     F { b: "code", j: "code", t: T::Plain },
     F { b: "name", j: "name", t: T::Plain },
@@ -310,6 +310,7 @@ pub static RECORD: [F; 133] = [
     F { b: "tmp", j: "temp", t: T::Plain },
     F { b: "fill", j: "fills", t: T::Arr(&RACKITEM) },
     F { b: "clr_wt", j: "clearMg", t: T::Plain },
+    F { b: "invs", j: "invoiceIds", t: T::Plain },
     F { b: "box_wt", j: "boxWeightMg", t: T::Plain },
     F { b: "sold", j: "soldIn", t: T::Plain },
     F { b: "min_t", j: "minTouchBps", t: T::Plain },

@@ -5,6 +5,14 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.69', date: '2026-12-16',
+  changes: [
+   'Faster record pages: an invoice, customer, payment, order, estimate, retail bill or product opens with just that record and what its page shows (the customer, their bills and payments, the products on its lines), instead of downloading every list first.',
+   'The Orders, Estimates and Expenses & Incomes lists now load one page at a time from the server too.',
+   'Forms and the other pages load only the lists they use, not all of them.',
+  ],
+ },
+ {
   version: '1.68', date: '2026-12-16',
   changes: [
    'Much faster sign-in and lists: the Overview and the Invoices, Customers, Products and Payments lists now load one page (15 rows) at a time from the server, with search, tabs, filters, dates and counts worked out there, instead of downloading every record first.',

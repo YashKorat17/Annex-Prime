@@ -614,3 +614,120 @@ pub async fn get_overview(State(state): State<Arc<AppState>>, headers: HeaderMap
     }
     (StatusCode::OK, axum::Json(json!({ "message": "Overview", "data": out }))).into_response()
 }
+
+/// GET /api/related/{kind}/{id}: one record and what its page reads besides it, so a record's page needs no whole list
+/// (v1.69). A bill or payment comes with its party and the party's bills, payments, orders and estimates (its paid
+/// state and balance are worked out from them); a customer with theirs, the works charged to them and the products whose
+/// processes are theirs (with those steps' works); any record with what its fields point at (its lines' products and
+/// racks, the invoice it converted to, its affiliate and the source of a commission), and the employees, whose names the
+/// process tables show. The app keeps them (store.absorb) until the whole lists load.
+pub async fn get_related(State(state): State<Arc<AppState>>, headers: HeaderMap, Path((kind, id)): Path<(String, String)>) -> Response {
+    let Some(kind) = KINDS.iter().copied().find(|k| *k == kind) else { return fail_resp(404, "Unknown module") };
+    let actor = match auth_kind(&state, &Method::GET, &headers, kind, false).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let tid = actor.tenant_id.clone();
+    let mut need: Vec<&'static str> = vec!["customers", "invoices", "payments", "orders", "estimates", "employees", "works", "products"];
+    if !need.contains(&kind) {
+        need.push(kind);
+    }
+    let t = match tenant(&state, &tid, &need).await {
+        Ok(t) => t,
+        Err(e) => return AppErr::Internal(e).into_response("related_lists"),
+    };
+    let Some(rec) = t.tables.get(kind).and_then(|x| x.docs.get(&id)).cloned() else { drop(t); return fail_resp(404, "Record not found") };
+    // Each document once, by kind and ID.
+    let mut out: Vec<(&'static str, Arc<Document>)> = Vec::new();
+    let mut seen: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+    seen.insert(id.clone());
+    let mut add = |k: &'static str, d: &Arc<Document>, out: &mut Vec<(&'static str, Arc<Document>)>| {
+        if seen.insert(gstr(d, "_id")) {
+            out.push((k, d.clone()));
+        }
+    };
+    // What the record's fields point at.
+    let mut refs: Vec<String> = ["cus_id", "aff_id", "aff_src", "conv_id", "pay_id", "inv_id", "prc_pro", "prc_cus"].iter().map(|k| gstr(&rec, k)).filter(|s| !s.is_empty()).collect();
+    for arr in ["invs"] {
+        if let Ok(a) = rec.get_array(arr) {
+            refs.extend(a.iter().filter_map(Bson::as_str).map(String::from));
+        }
+    }
+    for (list, fields) in [("lines", ["pro_id", "rac_id"]), ("r_items", ["pro_id", "pro_id"])] {
+        if let Ok(a) = rec.get_array(list) {
+            for l in a.iter().filter_map(Bson::as_document) {
+                refs.extend(fields.iter().map(|f| gstr(l, f)).filter(|s| !s.is_empty()));
+            }
+        }
+    }
+    // A product's process steps name their customer and employee; their works come with them below.
+    if let Ok(a) = rec.get_array("prc") {
+        for st in a.iter().filter_map(Bson::as_document) {
+            refs.extend(["cus_id", "emp_id"].iter().map(|f| gstr(st, f)).filter(|s| !s.is_empty()));
+        }
+    }
+    let tables: Vec<&'static str> = t.tables.keys().copied().collect();
+    for r in &refs {
+        for k in &tables {
+            if let Some(d) = t.tables.get(k).and_then(|x| x.docs.get(r)).cloned() {
+                add(k, &d, &mut out);
+            }
+        }
+    }
+    // The party's own documents (a customer's page: the customer's).
+    let party = if kind == "customers" { id.clone() } else if matches!(kind, "invoices" | "payments" | "orders" | "estimates") { gstr(&rec, "cus_id") } else { String::new() };
+    if !party.is_empty() {
+        for k in ["invoices", "payments", "orders", "estimates"] {
+            let mine: Vec<Arc<Document>> = t.tables.get(k).map(|x| x.docs.values().filter(|d| gstr(d, "cus_id") == party).cloned().collect()).unwrap_or_default();
+            for d in &mine {
+                add(k, d, &mut out);
+            }
+        }
+    }
+    if kind == "customers" {
+        // Works charged to them, and the products whose process steps are theirs with those steps' works.
+        let charged: Vec<Arc<Document>> = t.tables.get("works").map(|x| x.docs.values().filter(|d| gstr(d, "prc_cus") == id).cloned().collect()).unwrap_or_default();
+        for d in &charged {
+            add("works", d, &mut out);
+        }
+        let mut steps: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+        let theirs: Vec<Arc<Document>> = t
+            .tables
+            .get("products")
+            .map(|x| x.docs.values().filter(|p| p.get_array("prc").map(|a| a.iter().filter_map(Bson::as_document).any(|s| gstr(s, "cus_id") == id)).unwrap_or(false)).cloned().collect())
+            .unwrap_or_default();
+        for p in &theirs {
+            if let Ok(a) = p.get_array("prc") {
+                steps.extend(a.iter().filter_map(Bson::as_document).map(|s| gstr(s, "id")));
+            }
+            add("products", p, &mut out);
+        }
+        let step_works: Vec<Arc<Document>> = t.tables.get("works").map(|x| x.docs.values().filter(|d| steps.contains(&gstr(d, "prc_id"))).cloned().collect()).unwrap_or_default();
+        for d in &step_works {
+            add("works", d, &mut out);
+        }
+    }
+    if kind == "products" {
+        let works: Vec<Arc<Document>> = t.tables.get("works").map(|x| x.docs.values().filter(|d| gstr(d, "prc_pro") == id).cloned().collect()).unwrap_or_default();
+        for d in &works {
+            add("works", d, &mut out);
+        }
+    }
+    // Employees: few, and every process table names them.
+    let employees: Vec<Arc<Document>> = t.tables.get("employees").map(|x| x.docs.values().cloned().collect()).unwrap_or_default();
+    for d in &employees {
+        add("employees", d, &mut out);
+    }
+    drop(t);
+    let mut docs: Vec<Document> = vec![(*rec).clone()];
+    docs.extend(out.iter().map(|(_, d)| (**d).clone()));
+    let names = load_name_maps(&state, &tid, &docs).await;
+    let companies = company_names(&state, &docs).await;
+    let json_of = |k: &str, d: &Document| {
+        let mut m = goj::record(k, d);
+        goj::name(k, d, &mut m, &names, &companies);
+        Value::Object(m)
+    };
+    let related: Vec<Value> = out.iter().map(|(k, d)| json_of(k, d)).collect();
+    (StatusCode::OK, axum::Json(json!({ "message": "Record", "data": { "record": json_of(kind, &rec), "related": related } }))).into_response()
+}
