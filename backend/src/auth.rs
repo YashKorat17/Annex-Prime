@@ -161,9 +161,9 @@ pub fn can_write(role: &str, kind: &str) -> bool {
         "manager" => kind != "team",
         "accountant" => matches!(
             kind,
-            "invoices" | "retail" | "estimates" | "payments" | "expenses" | "customers" | "employees" | "works" | "wages"
+            "invoices" | "retail" | "estimates" | "payments" | "expenses" | "customers" | "employees" | "works" | "wages" | "storage"
         ),
-        "staff" => matches!(kind, "customers" | "orders" | "estimates"),
+        "staff" => matches!(kind, "customers" | "orders" | "estimates" | "storage"),
         _ => false,
     }
 }

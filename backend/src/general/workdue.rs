@@ -1,14 +1,12 @@
 use std::collections::HashMap;
 use std::hash::BuildHasher;
+use std::sync::Arc;
 
-use anyhow::Result;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 
 use crate::algorithms::quant::base::quantile;
-use crate::auth::{load_company, AuthState};
-use crate::general::book::{day_number, day_string, decode_record_bson, today_number, ymd_of_day};
-use crate::docdb::DocDb;
+use crate::general::book::{day_number, day_string, today_number, ymd_of_day, Rows};
 use crate::models::{Company, Record, WorkTemplate};
 use crate::general::stats::round_to;
 
@@ -149,19 +147,11 @@ pub struct DueBook {
     pub templates: Vec<WorkTemplate>,
     by_template: FxHashMap<String, WorkTemplate>,
     fits: FxHashMap<String, DueFit>,
-    pub works: Vec<Record>,
+    pub works: Vec<Arc<Record>>,
 }
 
 impl DueBook {
-    pub async fn load(db: &DocDb, auth: &AuthState, tid: &str) -> Result<Self> {
-        let (company, raw_works) = tokio::try_join!(
-            load_company(db, auth, tid),
-            db.find_by_tid(&db.main_ks, "works", tid),
-        )?;
-        Ok(Self::from_company_and_rows(company, raw_works))
-    }
-
-    pub fn from_company_and_rows(company: Company, raw_works: Vec<(Vec<u8>, Vec<u8>, i64)>) -> Self {
+    pub fn build(company: Company, rows: &Rows) -> Self {
         let today = today_number();
         let templates = company.work_templates;
         let by_template: FxHashMap<String, WorkTemplate> = templates
@@ -169,15 +159,9 @@ impl DueBook {
             .map(|t| (t.id.clone(), t.clone()))
             .collect();
 
-        let mut works = Vec::with_capacity(raw_works.len());
+        let mut works = Vec::new();
         let mut samples: FxHashMap<String, Vec<(f64, f64)>> = FxHashMap::default();
-        for (_, raw, _) in raw_works {
-            let Ok(r) = decode_record_bson("works", &raw, None) else {
-                continue;
-            };
-            if r.is_delete {
-                continue;
-            }
+        for r in rows.iter() {
             if !r.open && !r.is_settle {
                 if let (Some(s_day), Some(d_day)) = (r.date_day, day_number(&r.done_date)) {
                     if d_day >= s_day {
@@ -185,11 +169,11 @@ impl DueBook {
                         samples
                             .entry(r.template_id.clone())
                             .or_default()
-                            .push((took, work_grams(&r)));
+                            .push((took, work_grams(r)));
                     }
                 }
             }
-            works.push(r);
+            works.push(r.clone());
         }
 
         let fits = templates
@@ -247,6 +231,7 @@ impl DueBook {
         let mut open_works: Vec<&Record> = self
             .works
             .iter()
+            .map(Arc::as_ref)
             .filter(|r| r.open && !r.is_settle && !r.is_delete)
             .collect();
         open_works.sort_by(|a, b| {
@@ -297,6 +282,7 @@ impl DueBook {
         let mut open_works: Vec<&Record> = self
             .works
             .iter()
+            .map(Arc::as_ref)
             .filter(|r| r.open && r.due_sent.is_empty() && !r.is_settle && !r.is_delete)
             .collect();
         open_works.sort_by(|a, b| a.id.cmp(&b.id));

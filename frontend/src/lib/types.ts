@@ -509,12 +509,12 @@ export const hasFeature = (f: string): boolean => {
 	return access.full || !!access.features?.includes(f);
 };
 // The feature each kind of record (or module) needs; customers, products and metal stock are in every plan. Mirrors the API's kindFeatures.
-export const kindFeatures: Record<string,string> = { planner:'reminders', invoices:'invoices', retail:'retail', estimates:'estimates', payments:'payments', orders:'orders', racks:'racks', expenses:'expenses', employees:'work', works:'work', wages:'work', cad:'cad', wax:'cad' };
+export const kindFeatures: Record<string,string> = { planner:'reminders', invoices:'invoices', retail:'retail', estimates:'estimates', payments:'payments', orders:'orders', racks:'racks', expenses:'expenses', employees:'work', works:'work', wages:'work' };
 // The feature each page needs, by its address.
-export const pageFeatures: Record<string,string> = { '/planner':'reminders', '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/ai':'ai', '/predictions':'ai', '/scanner':'scanner', '/cad':'cad', '/wax':'cad', '/apis':'layouts' };
+export const pageFeatures: Record<string,string> = { '/planner':'reminders', '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/ai':'ai', '/predictions':'ai', '/scanner':'scanner', '/apis':'layouts' };
 export const pageOpens = (href: string) => hasFeature(pageFeatures[href] ?? '');
 // The features' names, as the root console lists them (the API's featureList).
-export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses & Incomes', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', care:'Customer care', cad:'CAD and Wax Department', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Desktop', instant:'Instant Print', layouts:'Print layouts', scale:'Weighing scale', barcode:'Barcode scanner', team:'Team members', firms:'More companies' };
+export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses & Incomes', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Desktop', instant:'Instant Print', layouts:'Print layouts', scale:'Weighing scale', barcode:'Barcode scanner', team:'Team members', firms:'More companies' };
 export const accessLabel = (x: Access) => `${x.plan}${x.free ? ' · free' : ''}${x.endsAt ? ` · until ${dateLabel(new Date(new Date(x.endsAt).getTime() - 1000).toISOString())}` : ''}`;
 export interface Feature { key: string; label: string; group: string; about: string }
 export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; storageMb?: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
@@ -555,11 +555,24 @@ export const maxFirms = 5;
 // heads; textSize and margin scale the page; terms (and the UPI QR code, show upiQr) print on bills, estimates and orders; footer
 // is a line at the foot of every page. Mirrors the API's PrintSettings. The bank account and UPI ID are business details (Company).
 export interface BankDetails { name: string; holder: string; account: string; ifsc: string; branch: string }
-export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'; orientation?: ''|'landscape'; perPage: 1|2; copies: string[]; show: string[]; signImage: string; signLabel: string; logoImage?: string;
+export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'|'Custom'; orientation?: ''|'landscape'; perPage: 1|2; copies: string[]; show: string[]; signImage: string; signLabel: string; logoImage?: string;
  accent?: PrintAccent; textSize?: TextSize; margin?: ''|'narrow'|'wide'; terms?: string; footer?: string; statement?: StatementPrint;
  // pages: each print page's own settings (Settings → Printing's sidebar), over these. page: set on the settings forPage made for a
  // page, so they are not made again (never saved).
- pages?: Partial<Record<PrintPage, PagePrint>>; page?: PrintPage; codes?: CodeLook }
+ pages?: Partial<Record<PrintPage, PagePrint>>; page?: PrintPage; codes?: CodeLook; fine?: FinePrint;
+ // pdf: how PDFs that are downloaded or sent look when they have settings of their own (own), apart from what prints (forPDF).
+ pdf?: PdfPrint }
+export type PdfPrint = Partial<Omit<PrintSettings, 'pdf'|'page'>> & { own?: boolean };
+// A printout's small settings (Settings → Printing → Fine settings; the API's FINE): the sheet of a Custom page and each margin in
+// mm (blank: as Margins says), the text in % of the chosen size, the rows' height in %, the room left at the top for the company's
+// own printed letterhead (then its heading is not printed), the height of the signature and of the UPI QR code in mm, the table
+// lines, the made-on line and page numbers, and a colour in place of the named ones.
+export interface FinePrint { widthMm?: number; heightMm?: number; topMm?: number; rightMm?: number; bottomMm?: number; leftMm?: number; textPct?: number; rowPct?: number; letterheadMm?: number; signMm?: number; qrMm?: number;
+ lines?: ''|'none'|'grid'|'bold'; stamp?: ''|'hide'; pageNo?: ''|'hide'; colour?: string }
+// The small settings without those of the sheet, for what lies on another one.
+const offSheet = ({ widthMm: _w, heightMm: _h, topMm: _t, rightMm: _r, bottomMm: _b, leftMm: _l, ...rest }: FinePrint = {}): FinePrint => rest;
+/** The company as its PDFs are drawn: with the PDFs' own settings when it has them, else as it prints. */
+export const forPDF = (c: Company): Company => { const p = c.print?.pdf; return p?.own ? { ...c, print: { ...p, logoImage: c.print?.logoImage } as PrintSettings } : c; };
 // How every barcode and QR code the company prints looks (Settings → Printing → Barcodes and QR codes; the API's CodeLook): the
 // barcode type for codes that name none, its text, height and bar width; the QR code's error correction, module shape and text;
 // the clear edge around both in modules (quiet); the colours. A choice left out is the app's own (codes.ts codeDefaults).
@@ -597,8 +610,8 @@ export function forPage(c: Company, page: PrintPage | ''): Company {
  const base = printOf(c), own = c.print?.pages?.[page];
  if (!own?.own) return { ...c, print: { ...base, page, show: page === 'delivery' ? [...new Set([...base.show, ...slipDefaults])] : base.show } };
  const p: PrintSettings = { ...base, page, pageSize: own.pageSize ?? 'A4', orientation: own.perPage === 2 ? 'landscape' : own.orientation ?? '', perPage: own.perPage === 2 ? 2 : 1, copies: own.copies?.length ? own.copies : ['Original'], show: own.show ?? [],
-  signImage: own.signImage ?? '', signLabel: own.signLabel ?? '', logoImage: own.logoImage ?? '', accent: own.accent ?? '', textSize: own.textSize ?? '', margin: own.margin ?? '', terms: own.terms ?? '', footer: own.footer ?? '' };
- if (printPages.find(x => x.key === page)?.statement) p.statement = { pageSize: p.pageSize, orientation: p.orientation ?? '', margin: p.margin ?? '', perPage: p.perPage, textSize: p.textSize || 'normal' };
+  signImage: own.signImage ?? '', signLabel: own.signLabel ?? '', logoImage: own.logoImage ?? '', accent: own.accent ?? '', textSize: own.textSize ?? '', margin: own.margin ?? '', terms: own.terms ?? '', footer: own.footer ?? '', fine: own.fine };
+ if (printPages.find(x => x.key === page)?.statement) p.statement = { pageSize: p.pageSize, orientation: p.orientation ?? '', margin: p.margin ?? '', perPage: p.perPage, textSize: p.textSize || 'normal', fine: p.fine };
  return { ...c, print: p };
 }
 // A page's own entry (empty: it follows the general settings and prints the PDF the usual way).
@@ -609,7 +622,8 @@ export interface ApiLabel { id: string; name: string; paper: string; kind: Kind 
 export interface PrintLayout { id: string; name: string; type: string; paper: string; widthMm: number; heightMm: number; preset?: boolean; hidden?: boolean; useForType?: boolean; updatedBy?: string; updatedAt?: string }
 // Statements' own sheet (Settings → Printing → Statements), apart from the bills' and payments' above; none is A4 portrait.
 // textSize: blank prints at the invoices' size; 'normal' is normal whatever they use.
-export interface StatementPrint { pageSize: PrintSettings['pageSize']; orientation: ''|'landscape'; margin: ''|'narrow'|'wide'; perPage: 1|2; textSize?: TextSize|'normal' }
+// fine: set by forPage for a statement page with its own settings (never saved here).
+export interface StatementPrint { pageSize: PrintSettings['pageSize']; orientation: ''|'landscape'; margin: ''|'narrow'|'wide'; perPage: 1|2; textSize?: TextSize|'normal'; fine?: FinePrint }
 // How big printouts' text is: blank is normal. Each size scales every font of the PDF. Mirrors the API's textSizes.
 export type TextSize = ''|'xsmall'|'small'|'large'|'xlarge'|'xxlarge';
 export const textSizes: [size: TextSize, label: string, scale: number][] = [['xsmall','Extra small',0.84],['small','Small',0.92],['','Normal',1],['large','Large',1.1],['xlarge','Extra large',1.22],['xxlarge','Huge',1.36]];
@@ -663,14 +677,14 @@ export const printOf = (c: Company): PrintSettings => { const d = defaultPrint()
 // side on one sheet (two: always landscape) and how many copies print. withPrintOptions: the company with that sheet in its print
 // settings, which the statement's PDF is drawn with; the rest (details, colour, signature) stays the company's.
 export interface PrintOptions extends StatementPrint { copies: number }
-export const withPrintOptions = (c: Company, o: PrintOptions): Company => ({ ...c, print: { ...printOf(c), statement: { pageSize: o.pageSize, orientation: o.perPage === 2 ? 'landscape' : o.orientation, margin: o.margin, perPage: o.perPage, textSize: o.textSize || 'normal' } } });
+export const withPrintOptions = (c: Company, o: PrintOptions): Company => ({ ...c, print: { ...printOf(c), statement: { fine: o.pageSize === statementPrintOf(c).pageSize && o.margin === statementPrintOf(c).margin ? c.print?.statement?.fine : undefined, pageSize: o.pageSize, orientation: o.perPage === 2 ? 'landscape' : o.orientation, margin: o.margin, perPage: o.perPage, textSize: o.textSize || 'normal' } } });
 // The statements' sheet: their own settings, else A4 portrait, normal margins, one a page; two a page always lie landscape.
 export const statementPrintOf = (c: Company): StatementPrint => { const s = c.print?.statement; const perPage = s?.perPage === 2 ? 2 : 1;
- return { pageSize: s?.pageSize && pageSizes.includes(s.pageSize) ? s.pageSize : 'A4', orientation: perPage === 2 || s?.orientation === 'landscape' ? 'landscape' : '', margin: s?.margin ?? '', perPage, textSize: s?.textSize ?? '' }; };
+ return { pageSize: s?.pageSize && (s.pageSize === 'Custom' ? s.fine?.widthMm : pageSizes.includes(s.pageSize)) ? s.pageSize : 'A4', orientation: perPage === 2 || s?.orientation === 'landscape' ? 'landscape' : '', margin: s?.margin ?? '', perPage, textSize: s?.textSize ?? '' }; };
 // The text size statements print at: their own, else the invoices'.
 export const statementTextOf = (c: Company): TextSize => { const t = statementPrintOf(c).textSize; return t === 'normal' ? '' : t || (printOf(c).textSize ?? ''); };
 // The company as a statement is drawn: the bills' print settings (details, colour, logo, signature) on the statements' sheet.
-export const statementSheet = (c: Company): Company => ({ ...c, print: { ...printOf(c), ...statementPrintOf(c), textSize: statementTextOf(c) } });
+export const statementSheet = (c: Company): Company => ({ ...c, print: { ...printOf(c), ...statementPrintOf(c), textSize: statementTextOf(c), fine: c.print?.statement?.fine ?? offSheet(c.print?.fine) } });
 // Files and folders removed
 // A browser signed in to your account (a session); only the main device signs out the others.
 // pins: the M-Pins saved on the device, one a company (none: empty); signedOut: a device listed only because it keeps one.
@@ -899,7 +913,7 @@ const legacyParts = (r: ERPRecord): PayPart[] => r.kind !== 'payments' ? [] : [
 export const statusLabels: Record<string,string> = {paid:'Paid',partial:'Part paid',issued:'Unpaid',draft:'Pending',active:'Active',open:'Open',in_progress:'In progress',ready:'Ready',completed:'Completed',recorded:'Recorded',converted:'Converted',cancelled:'Cancelled',low:'Low stock',ok:'In stock',inactive:'Inactive',over:'Over limit',running:'Running',failed:'Failed',in:'Added',out:'Removed',check:'Stock check',new:'New',accepted:'Accepted',rejected:'Rejected',paused:'Paused',expired:'Ended',working:'In progress',resolved:'Resolved',unpaid:'Awaiting payment'};
 // What staff and viewers cannot read: what the company spends and pays its people. Mirrors the API's staffHidden.
 // Both also need the account's plan to open the kind (hasFeature), so a list, menu or button the plan leaves out never shows.
-// A custom role (Team → Roles) is written out whole, "Wax Department{cad:r,wax:w}": what it names it opens (r looks, w also changes).
+// A custom role (Team → Roles) is written out whole, "Wax Department{storage:r,downloads:r}": what it names it opens (r looks, w also changes).
 const customLevel = (role: string, area: string) => { const p = role.split('{')[1]?.replace('}', '').split(',').find(x => x.split(':')[0] === area); return p ? p.endsWith(':w') ? 2 : 1 : 0; };
 export const roleLabel = (role = '') => role.split('{')[0];
 export const canRead = (role: string, kind: string) => hasFeature(kindFeatures[kind] ?? '') && (role.includes('{') ? customLevel(role, kind) > 0 : (role !== 'staff' && role !== 'viewer') || !['expenses','employees','works','wages'].includes(kind));

@@ -89,7 +89,8 @@ export function sendFile<T = Reply>(path: string, form: FormData, progress: (per
    if (request.status >= 200 && request.status < 300) return done(request.response);
    if (request.status === 401) signedOut();
    if (request.status === 412) setTimeout(() => location.reload(), 1500);
-   failed(failure(request.status, request.response?.error));
+   // An upload in parts the server did not get whole names what is missing (storage.ts sends it again).
+   failed(Object.assign(failure(request.status, request.response?.error), request.response?.missing ? { missing: request.response.missing as number[] } : {}));
   };
   request.send(form);
  }).finally(ended);

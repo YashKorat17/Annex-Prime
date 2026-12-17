@@ -1,54 +1,145 @@
 <script lang="ts">
- import { onMount } from 'svelte';
- import { ArrowLeft, Copy, Download, Eye, File as FileIcon, Film, Folder, FolderPlus, HardDrive, Image as ImageIcon, Pencil, Search, Share2, Trash2, Upload } from '@lucide/svelte';
+ import { untrack } from 'svelte';
+ import { Copy, Download, Ellipsis, Eye, File as FileIcon, FileBox, FilePlus2, Film, Folder, FolderPlus, HardDrive, Lock, Pencil, RefreshCw, RotateCcw, Search, Share2, Tags, Trash2, Upload, UserRoundCheck } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
+ import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
+ import * as Tabs from '$lib/components/ui/tabs';
  import { Badge } from '$lib/components/ui/badge';
- import { api, sendFile, sendPart, type Reply } from '$lib/api';
- import { dateLabel } from '$lib/types';
-
- interface StorageItem { id: string; parentId?: string; type: 'folder'|'file'; name: string; mime?: string; size: number; hasThumb?: boolean; qualities?: string[]; shareToken?: string; createdByName?: string; createdAt: string; updatedAt: string }
- interface StorageList { items: StorageItem[]; breadcrumbs: StorageItem[]; usedBytes: number; limitBytes: number; unlimited: boolean }
+ import { NativeSelect } from '$lib/components/ui/native-select';
+ import { Progress } from '$lib/components/ui/progress';
+ import SettingToggle from './SettingToggle.svelte';
+ import StorageAccess from './StorageAccess.svelte';
+ import StorageDetails from './StorageDetails.svelte';
+ import { api, type Reply } from '$lib/api';
+ import { download, fileUrl, stonesText, stonesTotal, uploadFile, type StorageItem, type StorageList } from '$lib/storage';
+ import { viewImages } from '$lib/imageview.svelte';
+ import { bytes, dateLabel, grams, imageSrc } from '$lib/types';
+ import type { WorkspaceStore } from '$lib/workspace.svelte';
+ // The company's files and folders, CAD designs among them (their pages were one of their own until v1.74): what a file is in
+ // (category, weight, stones, pictures) shows on it. What a person may do comes with each item, so a button they may not use is
+ // not there; the API checks every one of them again.
  type VideoQuality = 'original'|'medium'|'low';
-
+ let {store}:{store:WorkspaceStore}=$props();
  let parentId = $state('');
  let q = $state('');
- let data = $state<StorageList>({ items: [], breadcrumbs: [], usedBytes: 0, limitBytes: 200 << 20, unlimited: false });
+ let category = $state('');
+ // '' every file, new: with details and not yet taken by anybody who only downloads, done: taken.
+ let taken = $state<''|'new'|'done'>('');
+ let data = $state<StorageList>({ items: [], breadcrumbs: [], usedBytes: 0, limitBytes: 200 << 20, unlimited: false, categories: [], waiting: 0, canAdd: false, canManage: false });
  let loading = $state(true);
+ let failed = $state('');
  let busy = $state(false);
  let folderOpen = $state(false);
  let folderName = $state('');
  let renaming = $state<StorageItem | null>(null);
  let renameText = $state('');
  let sharing = $state<StorageItem | null>(null);
+ let shareOnce = $state(false);
+ let deleting = $state<StorageItem | null>(null);
+ let detailing = $state<StorageItem | 'new' | null>(null);
+ let allowing = $state<StorageItem | null>(null);
  let preview = $state<StorageItem | null>(null);
  let videoQuality = $state<VideoQuality>('original');
  let videoChunk = $state<number>(512 * 1024);
  let probingSpeed = $state(false);
  let measuredMbps = $state<number | null>(null);
  let imageQuality = $state<'original'|'low'>('original');
- let uploadProgress = $state<{ name: string; index: number; total: number; percent: number } | null>(null);
- let downloadProgress = $state<{ name: string; loaded: number; total: number; percent: number } | null>(null);
+ let uploading = $state<{ name: string; files: number; loaded: number; total: number; startedAt: number } | null>(null);
  let fileInput = $state<HTMLInputElement | null>(null);
+ let replaceInput = $state<HTMLInputElement | null>(null);
+ let replacing: StorageItem | null = null;
 
- const fmtBytes = (b: number) => b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(1)} KB` : b < 1073741824 ? `${(b / 1048576).toFixed(1)} MB` : `${(b / 1073741824).toFixed(2)} GB`;
  const pct = $derived(data.unlimited || data.limitBytes <= 0 ? 0 : Math.min(100, Math.round((data.usedBytes / data.limitBytes) * 100)));
+ const anywhere = $derived(!!(q.trim() || category || taken));
  const isImage = (m?: string) => !!m?.startsWith('image/');
  const isVideo = (m?: string) => !!m?.startsWith('video/');
  const isAudio = (m?: string) => !!m?.startsWith('audio/');
  const isPdf = (m?: string) => m === 'application/pdf';
- const fileUrl = (id: string, inline = false, quality?: string, chunk?: number) => {
-  const qs = new URLSearchParams();
-  if (inline) qs.set('inline', '1');
-  if (quality && quality !== 'original') qs.set('quality', quality);
-  if (chunk && chunk > 0) qs.set('chunk', String(chunk));
-  const s = qs.toString();
-  return `/api/storage/${id}/file${s ? `?${s}` : ''}`;
- };
  const shareUrl = (tok: string) => `${location.origin}/share/${tok}`;
 
+ // ----- the list -----
+ let asked = 0;
+ async function load() {
+  const n = ++asked;
+  try {
+   const p = new URLSearchParams({ ...(parentId && !anywhere ? { parent: parentId } : {}), ...(q.trim() ? { q: q.trim() } : {}), ...(category ? { category } : {}), ...(taken ? { state: taken } : {}) });
+   const r = await api<Reply<StorageList>>(`/storage?${p}`);
+   if (n === asked) { data = r.data; failed = ''; }
+  } catch (e) {
+   if (n !== asked) return;
+   // The folder went away, or was closed to this person: back to Home.
+   if (parentId && (e as { status?: number }).status === 404) { parentId = ''; return; }
+   failed = (e as Error).message;
+  } finally {
+   if (n === asked) loading = false;
+  }
+ }
+ // Another person or tab changed a file: the list reads again. Typing in the search waits a moment.
+ $effect(() => { void store.changes.storage; void parentId; void category; void taken; const t = setTimeout(() => untrack(() => void load()), q ? 250 : 0); return () => clearTimeout(t); });
+ function openFolder(id: string) { q = ''; category = ''; taken = ''; parentId = id; }
+ async function run(call: () => Promise<unknown>) {
+  busy = true;
+  try { const r = await call() as Reply; toast.success(r?.message || 'Saved'); await load(); return true; }
+  catch (e) { toast.error((e as Error).message); return false; }
+  finally { busy = false; }
+ }
+ async function makeFolder(e: SubmitEvent) {
+  e.preventDefault();
+  if (await run(() => api('/storage/folders', 'POST', { parentId, name: folderName.trim() }))) { folderName = ''; folderOpen = false; }
+ }
+ async function saveRename(e: SubmitEvent) {
+  e.preventDefault();
+  const r = renaming;
+  if (r && await run(() => api(`/storage/${r.id}`, 'PATCH', { name: renameText.trim() }))) renaming = null;
+ }
+ async function remove() { const d = deleting; if (d && await run(() => api(`/storage/${d.id}`, 'DELETE'))) deleting = null; }
+ async function share(item: StorageItem, enabled: boolean) {
+  await run(async () => { const r = await api<Reply<StorageItem>>(`/storage/${item.id}/share`, 'POST', { enabled, once: enabled && shareOnce }); sharing = r.data; return r; });
+ }
+ async function copyLink(tok: string) {
+  try { await navigator.clipboard.writeText(shareUrl(tok)); toast.success('Share link copied'); }
+  catch { toast.error('Could not copy link'); }
+ }
+ // A one-time download is used up once it starts, and a new design counts as taken: the list says so a moment later.
+ function take(item: StorageItem) { download(item); if (item.oneTime || item.specs) setTimeout(() => void load(), 1500); }
+
+ // ----- uploads -----
+ const maxBytes = 2 * 1024 ** 3;
+ async function uploadFiles(e: Event & { currentTarget: HTMLInputElement }) {
+  const files = [...(e.currentTarget.files ?? [])], on = replacing;
+  e.currentTarget.value = ''; replacing = null;
+  if (!files.length) return;
+  const total = files.reduce((n, f) => n + f.size, 0), left = data.limitBytes - data.usedBytes;
+  for (const f of files) {
+   if (!f.size) return void toast.error(`${f.name} is empty.`);
+   if (f.size > maxBytes) return void toast.error(`${f.name} is over 2 GB. Choose a smaller file.`);
+  }
+  if (!data.unlimited && total > left) return void toast.error(`Not enough storage: ${bytes(total)} needed, ${bytes(Math.max(0, left))} left.`);
+  busy = true;
+  uploading = { name: files.length > 1 ? `${files.length} files` : files[0].name, files: files.length, loaded: 0, total, startedAt: performance.now() };
+  const loaded = files.map(() => 0), bad: string[] = [];
+  const told = (i: number, n: number) => { loaded[i] = n; if (uploading) uploading.loaded = loaded.reduce((a, b) => a + b, 0); };
+  // Four files at a time; uploadFile keeps the parts of all of them to four requests together.
+  let next = 0;
+  const worker = async () => {
+   for (let i = next++; i < files.length; i = next++) {
+    try { await uploadFile(files[i], { parentId: anywhere ? '' : parentId, replace: on?.id }, n => told(i, n)); told(i, files[i].size); }
+    catch (err) { bad.push(`${files[i].name}: ${(err as Error).message}`); }
+   }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, files.length) }, worker));
+  uploading = null; busy = false;
+  const good = files.length - bad.length;
+  if (good) toast.success(on ? 'The new file is in place' : good > 1 ? `${good} files uploaded` : 'File uploaded');
+  for (const b of bad.slice(0, 3)) toast.error(b);
+  await load();
+ }
+ const speed = $derived.by(() => { const u = uploading; if (!u?.loaded) return ''; const s = (performance.now() - u.startedAt) / 1000; return s > 1 ? ` · ${bytes(Math.round(u.loaded / s))}/s` : ''; });
+
+ // ----- preview -----
  function pickBySpeed(item: StorageItem, mbps: number): { quality: VideoQuality; chunk: number } {
   const q = item.qualities ?? ['original'];
   const conn = (navigator as unknown as { connection?: { saveData?: boolean } }).connection;
@@ -83,11 +174,10 @@
   preview = item;
   imageQuality = 'original';
   measuredMbps = null;
-  if (!isVideo(item.mime)) {
-   probingSpeed = false;
-   videoQuality = 'original';
-   return;
-  }
+  probingSpeed = false;
+  videoQuality = 'original';
+  // What may not be downloaded does not open either; its details still show.
+  if (!isVideo(item.mime) || !item.canDownload || item.oneTime) return;
   videoQuality = detectConnectionQuality(item);
   videoChunk = videoQuality === 'low' ? 256 * 1024 : videoQuality === 'medium' ? 768 * 1024 : 2 * 1024 * 1024;
   probingSpeed = true;
@@ -104,7 +194,7 @@
    const q = current.qualities ?? ['original'];
    const probeQuality: VideoQuality = q.includes('low') ? 'low' : q.includes('medium') ? 'medium' : 'original';
    const t0 = performance.now();
-   const r = await fetch(fileUrl(current.id, true, probeQuality), { headers: { Range: 'bytes=0-262143' }, credentials: 'same-origin' });
+   const r = await fetch(fileUrl(current, { inline: true, quality: probeQuality }), { headers: { Range: 'bytes=0-262143' }, credentials: 'same-origin', cache: 'no-store' });
    if (r.ok || r.status === 206) {
     const buf = await r.arrayBuffer();
     const sec = Math.max(0.01, (performance.now() - t0) / 1000);
@@ -138,247 +228,6 @@
    void poll();
   }
  }
-
- async function makeLowImage(file: File): Promise<Blob | null> {
-  try {
-   const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
-   try {
-    const scale = Math.min(1, 480 / Math.max(bmp.width, bmp.height));
-    const w = Math.max(1, Math.round(bmp.width * scale)), h = Math.max(1, Math.round(bmp.height * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = w; canvas.height = h;
-    const g = canvas.getContext('2d');
-    if (!g) return null;
-    g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
-    g.drawImage(bmp, 0, 0, w, h);
-    for (const q of [0.68, 0.5, 0.35]) {
-     const b = await new Promise<Blob | null>(done => canvas.toBlob(done, 'image/jpeg', q));
-     if (b && b.size < 400_000) return b;
-    }
-   } finally { bmp.close(); }
-  } catch { /* ignore unsupported image formats */ }
-  return null;
- }
-
- async function load(pid = parentId) {
-  loading = true;
-  try {
-   const qs = new URLSearchParams();
-   if (pid) qs.set('parent', pid);
-   if (q.trim()) qs.set('q', q.trim());
-   data = (await api<Reply<StorageList>>(`/storage?${qs.toString()}`)).data;
-  } catch (e) {
-   toast.error((e as Error).message);
-  } finally {
-   loading = false;
-  }
- }
-
- onMount(() => { void load(''); });
-
- function openFolder(id: string) {
-  parentId = id;
-  q = '';
-  void load(id);
- }
-
- async function makeFolder(e: SubmitEvent) {
-  e.preventDefault();
-  if (!folderName.trim()) return;
-  busy = true;
-  try {
-   await api('/storage/folders', 'POST', { parentId, name: folderName.trim() });
-   folderName = '';
-   folderOpen = false;
-   toast.success('Folder created');
-   await load();
-  } catch (err) {
-   toast.error((err as Error).message);
-  } finally {
-   busy = false;
-  }
- }
-
- const storageChunk = 8 * 1024 * 1024;
- const maxStorageFileBytes = 2 * 1024 ** 3;
-
- async function uploadInParts(file: File, thumb: Blob | null, index: number, totalFiles: number) {
-  const start = await api<Reply<{ id: string; chunk: number }>>('/storage/uploads', 'POST', {
-   name: file.name,
-   size: file.size,
-   mime: file.type,
-   parentId
-  });
-  const { id, chunk } = start.data;
-  const partSize = chunk || storageChunk;
-  let at = 0, tries = 0;
-  while (at < file.size) {
-   const end = Math.min(file.size, at + partSize);
-   try {
-    const r = await sendPart(`/storage/uploads/${id}?offset=${at}`, file.slice(at, end), loaded => {
-     uploadProgress = { name: file.name, index, total: totalFiles, percent: Math.min(99, Math.round(((at + loaded) * 100) / file.size)) };
-    });
-    at = r.status === 409 ? r.received : end;
-    tries = 0;
-    uploadProgress = { name: file.name, index, total: totalFiles, percent: Math.min(99, Math.round((at * 100) / file.size)) };
-   } catch (e) {
-    const status = (e as { status?: number }).status;
-    if (++tries > 4 || (status && status < 500 && status !== 408 && status !== 429)) {
-     void api(`/storage/uploads/${id}`, 'DELETE').catch(() => {});
-     throw e;
-    }
-    await new Promise(r => setTimeout(r, 1000 * 2 ** tries));
-   }
-  }
-  const fd = new FormData();
-  if (thumb) fd.append('thumb', thumb, 'thumb.jpg');
-  uploadProgress = { name: file.name, index, total: totalFiles, percent: 100 };
-  await sendFile(`/storage/uploads/${id}/finish`, fd, () => {});
- }
-
- async function uploadFiles(e: Event) {
-  const files = (e.currentTarget as HTMLInputElement).files;
-  if (!files?.length) return;
-  let projected = data.usedBytes;
-  for (let i = 0; i < files.length; i++) {
-   const f = files[i];
-   if (f.size <= 0) {
-    toast.error(`${f.name} is empty.`);
-    if (fileInput) fileInput.value = '';
-    return;
-   }
-   if (f.size > maxStorageFileBytes) {
-    toast.error(`${f.name} is over 2 GB. Choose a smaller file.`);
-    if (fileInput) fileInput.value = '';
-    return;
-   }
-   if (!data.unlimited && projected + f.size > data.limitBytes) {
-    const left = Math.max(0, data.limitBytes - projected);
-    toast.error(`Not enough storage for ${f.name} (${fmtBytes(f.size)} needed, ${fmtBytes(left)} left).`);
-    if (fileInput) fileInput.value = '';
-    return;
-   }
-   projected += f.size;
-  }
-  busy = true;
-  try {
-   for (let i = 0; i < files.length; i++) {
-    const file = files[i];
-    uploadProgress = { name: file.name, index: i + 1, total: files.length, percent: 0 };
-    const thumb = file.type.startsWith('image/') ? await makeLowImage(file) : null;
-    if (file.size > storageChunk) {
-     await uploadInParts(file, thumb, i + 1, files.length);
-    } else {
-     const fd = new FormData();
-     fd.append('file', file);
-     if (parentId) fd.append('parentId', parentId);
-     if (thumb) fd.append('thumb', thumb, 'thumb.jpg');
-     await sendFile('/storage/files', fd, p => {
-      uploadProgress = { name: file.name, index: i + 1, total: files.length, percent: p };
-     });
-    }
-   }
-   toast.success(files.length > 1 ? `${files.length} files uploaded` : 'File uploaded');
-   await load();
-  } catch (err) {
-   toast.error((err as Error).message);
-  } finally {
-   uploadProgress = null;
-   busy = false;
-   if (fileInput) fileInput.value = '';
-  }
- }
-
- async function downloadFile(item: StorageItem, quality?: string) {
-  downloadProgress = { name: item.name, loaded: 0, total: item.size || 0, percent: 0 };
-  try {
-   const res = await fetch(fileUrl(item.id, false, quality), { credentials: 'same-origin' });
-   if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || 'Download failed');
-   }
-   const total = Number(res.headers.get('Content-Length')) || item.size || 0;
-   const reader = res.body?.getReader();
-   const chunks: BlobPart[] = [];
-   let loaded = 0;
-   if (reader) {
-    while (true) {
-     const { done, value } = await reader.read();
-     if (done) break;
-     if (value) {
-      chunks.push(value);
-      loaded += value.byteLength;
-      downloadProgress = { name: item.name, loaded, total, percent: total > 0 ? Math.min(100, Math.round((loaded * 100) / total)) : 0 };
-     }
-    }
-   }
-   const blob = chunks.length ? new Blob(chunks, { type: item.mime || 'application/octet-stream' }) : await res.blob();
-   const url = URL.createObjectURL(blob);
-   const a = document.createElement('a');
-   a.href = url;
-   a.download = item.name;
-   document.body.appendChild(a);
-   a.click();
-   a.remove();
-   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  } catch (err) {
-   toast.error((err as Error).message);
-  } finally {
-   downloadProgress = null;
-  }
- }
-
- async function saveRename(e: SubmitEvent) {
-  e.preventDefault();
-  if (!renaming || !renameText.trim()) return;
-  busy = true;
-  try {
-   await api(`/storage/${renaming.id}`, 'PATCH', { name: renameText.trim() });
-   renaming = null;
-   toast.success('Renamed');
-   await load();
-  } catch (err) {
-   toast.error((err as Error).message);
-  } finally {
-   busy = false;
-  }
- }
-
- async function remove(item: StorageItem) {
-  busy = true;
-  try {
-   await api(`/storage/${item.id}`, 'DELETE');
-   toast.success('Deleted');
-   await load();
-  } catch (err) {
-   toast.error((err as Error).message);
-  } finally {
-   busy = false;
-  }
- }
-
- async function toggleShare(item: StorageItem, enabled: boolean) {
-  busy = true;
-  try {
-   const r = await api<Reply<StorageItem>>(`/storage/${item.id}/share`, 'POST', { enabled });
-   sharing = r.data;
-   toast.success(r.message);
-   await load();
-  } catch (err) {
-   toast.error((err as Error).message);
-  } finally {
-   busy = false;
-  }
- }
-
- async function copyLink(tok: string) {
-  try {
-   await navigator.clipboard.writeText(shareUrl(tok));
-   toast.success('Share link copied');
-  } catch {
-   toast.error('Could not copy link');
-  }
- }
 </script>
 
 <div class="grid gap-4">
@@ -387,119 +236,119 @@
    <span class="grid size-10 place-items-center rounded-lg bg-black text-white"><HardDrive class="size-5"/></span>
    <div>
     <h2 class="text-lg font-semibold">Storage</h2>
-    <p class="label">
-     {fmtBytes(data.usedBytes)} used of {data.unlimited ? 'Unlimited' : fmtBytes(data.limitBytes)}
-    </p>
+    <p class="label">{bytes(data.usedBytes)} used of {data.unlimited ? 'Unlimited' : bytes(data.limitBytes)}</p>
    </div>
   </div>
-  <div class="flex flex-wrap items-center gap-2">
+  {#if data.canAdd}<div class="flex flex-wrap items-center gap-2">
    <Button variant="outline" size="sm" disabled={busy} onclick={() => { folderName = ''; folderOpen = true; }}><FolderPlus data-icon="inline-start"/>New folder</Button>
-   <Button size="sm" disabled={busy} onclick={() => fileInput?.click()}><Upload data-icon="inline-start"/>Upload files / videos</Button>
-   <input bind:this={fileInput} type="file" multiple class="hidden" onchange={uploadFiles}/>
-  </div>
-  {#if !data.unlimited}
-   <div class="w-full">
-    <div class="h-2 w-full overflow-hidden rounded-full bg-muted">
-     <div class={['h-full transition-all', pct >= 90 ? 'bg-destructive' : 'bg-black']} style={`width:${pct}%`}></div>
-    </div>
-   </div>
-  {/if}
+   <Button variant="outline" size="sm" disabled={busy} onclick={() => detailing = 'new'}><FilePlus2 data-icon="inline-start"/>Upload with details</Button>
+   <Button size="sm" disabled={busy} onclick={() => fileInput?.click()}><Upload data-icon="inline-start"/>Upload files</Button>
+  </div>{/if}
+  <input bind:this={fileInput} type="file" multiple class="hidden" aria-hidden="true" tabindex="-1" onchange={uploadFiles}/>
+  <input bind:this={replaceInput} type="file" class="hidden" aria-hidden="true" tabindex="-1" onchange={uploadFiles}/>
+  {#if !data.unlimited}<Progress value={pct} class="w-full"/>{/if}
  </div>
 
- {#if uploadProgress}
-  <div class="grid gap-1.5 rounded-lg border bg-muted/30 p-3">
-   <div class="flex items-center justify-between text-sm">
-    <span class="truncate font-medium">Uploading {uploadProgress.name}{uploadProgress.total > 1 ? ` (${uploadProgress.index}/${uploadProgress.total})` : ''}</span>
-    <span class="tabular-nums text-muted-foreground">{uploadProgress.percent}%</span>
+ {#if uploading}
+  {@const p = Math.min(99, Math.floor(uploading.loaded * 100 / uploading.total))}
+  <div class="grid gap-1.5 rounded-lg border bg-muted/30 p-3" role="status">
+   <div class="flex items-center justify-between gap-3 text-sm">
+    <span class="truncate font-medium">Uploading {uploading.name}</span>
+    <span class="shrink-0 tabular-nums text-muted-foreground">{bytes(uploading.loaded)} / {bytes(uploading.total)}{speed} · {p}%</span>
    </div>
-   <div class="h-2 w-full overflow-hidden rounded-full bg-muted">
-    <div class="h-full bg-black transition-all" style={`width:${uploadProgress.percent}%`}></div>
-   </div>
-  </div>
- {/if}
-
- {#if downloadProgress}
-  <div class="grid gap-1.5 rounded-lg border bg-muted/30 p-3">
-   <div class="flex items-center justify-between text-sm">
-    <span class="truncate font-medium">Downloading {downloadProgress.name}</span>
-    <span class="tabular-nums text-muted-foreground">{downloadProgress.total > 0 ? `${fmtBytes(downloadProgress.loaded)} / ${fmtBytes(downloadProgress.total)} · ${downloadProgress.percent}%` : fmtBytes(downloadProgress.loaded)}</span>
-   </div>
-   <div class="h-2 w-full overflow-hidden rounded-full bg-muted">
-    <div class="h-full bg-black transition-all" style={`width:${downloadProgress.percent}%`}></div>
-   </div>
+   <Progress value={p}/>
   </div>
  {/if}
 
  <div class="flex flex-wrap items-center justify-between gap-2">
-  <div class="flex flex-wrap items-center gap-1 text-sm">
+  <div class="flex min-w-0 flex-wrap items-center gap-1 text-sm">
    <Button variant="ghost" size="sm" onclick={() => openFolder('')}>Home</Button>
-   {#each data.breadcrumbs as b (b.id)}
+   {#each anywhere ? [] : data.breadcrumbs as b (b.id)}
     <span class="text-muted-foreground">/</span>
-    <Button variant="ghost" size="sm" onclick={() => openFolder(b.id)}>{b.name}</Button>
+    <Button variant="ghost" size="sm" class="max-w-48 truncate" onclick={() => openFolder(b.id)}>{b.name}</Button>
    {/each}
   </div>
-  <label class="relative w-full sm:w-64">
-   <Search class="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/>
-   <Input class="pl-8" placeholder="Search files and folders" bind:value={q} oninput={() => void load()}/>
-  </label>
+  <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+   {#if data.categories.length || taken}
+    <Tabs.Root bind:value={taken}><Tabs.List><Tabs.Trigger value="">All</Tabs.Trigger><Tabs.Trigger value="new">New{#if data.waiting}<Badge class="ml-1.5">{data.waiting}</Badge>{/if}</Tabs.Trigger><Tabs.Trigger value="done">Downloaded</Tabs.Trigger></Tabs.List></Tabs.Root>
+   {/if}
+   {#if data.categories.length}
+    <NativeSelect class="w-40" aria-label="Category" bind:value={category}><option value="">Every category</option>{#each data.categories as c (c.name)}<option value={c.name}>{c.name} ({c.count})</option>{/each}</NativeSelect>
+   {/if}
+   <label class="relative min-w-0 flex-1 basis-48 sm:w-64 sm:flex-none">
+    <Search class="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/>
+    <Input class="pl-8" type="search" placeholder="Search files and folders" aria-label="Search files and folders" bind:value={q}/>
+   </label>
+  </div>
  </div>
 
- {#if loading}
+ {#if failed}
+  <div class="grid justify-items-center gap-2 rounded-lg border py-10 text-center"><p>{failed}</p><Button size="sm" variant="outline" onclick={() => load()}>Try again</Button></div>
+ {:else if loading}
   <p class="label py-12 text-center">Loading storage…</p>
  {:else if !data.items.length}
-  <div class="grid justify-items-center gap-2 rounded-lg border border-dashed py-14 text-center">
+  <div class="grid justify-items-center gap-2 rounded-lg border border-dashed px-4 py-14 text-center">
    <HardDrive class="text-muted-foreground size-8"/>
-   <p class="font-medium">No files or folders here yet</p>
-   <p class="label">Upload files, photos or videos, or create a folder to organize them.</p>
+   <p class="font-medium">{anywhere ? taken === 'new' && !q && !category ? 'Nothing new' : 'Nothing matches' : 'No files or folders here yet'}</p>
+   {#if !anywhere}<p class="label">{data.canAdd ? 'Upload files, photos, videos or CAD designs, or create a folder to organize them.' : 'What is shared with you shows here.'}</p>{/if}
   </div>
  {:else}
   <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
    {#each data.items as item (item.id)}
-    <div class="flex flex-col justify-between gap-3 rounded-lg border p-3">
+    {@const s = item.specs}
+    <article class="flex min-w-0 flex-col gap-3 rounded-lg border p-3">
+     {#if s?.images?.length}<button type="button" class="relative block overflow-hidden rounded-md border" aria-label={`Pictures of ${item.name}`} onclick={() => viewImages(s.images!, 0, item.name)}><img src={imageSrc(s.images[0], true)} alt="" loading="lazy" decoding="async" class="aspect-[4/3] w-full object-cover"/>{#if s.images.length > 1}<Badge variant="secondary" class="absolute right-2 bottom-2">{s.images.length} pictures</Badge>{/if}</button>{/if}
      <div class="flex items-start gap-2.5">
       {#if item.type === 'folder'}
-       <button type="button" class="grid size-10 shrink-0 place-items-center rounded-md bg-muted hover:bg-muted/80" onclick={() => openFolder(item.id)}>
-        <Folder class="size-5"/>
-       </button>
+       <button type="button" aria-label={`Open ${item.name}`} class="grid size-10 shrink-0 place-items-center rounded-md bg-muted hover:bg-muted/80" onclick={() => openFolder(item.id)}><Folder class="size-5"/></button>
       {:else}
-       <button type="button" class="grid size-10 shrink-0 place-items-center overflow-hidden rounded-md bg-muted hover:bg-muted/80" onclick={() => openPreview(item)}>
-        {#if isImage(item.mime)}<img src={fileUrl(item.id, true, item.hasThumb ? 'low' : undefined)} alt={item.name} loading="lazy" class="size-full object-cover"/>
+       <button type="button" aria-label={`Open ${item.name}`} class="grid size-10 shrink-0 place-items-center overflow-hidden rounded-md bg-muted hover:bg-muted/80" onclick={() => openPreview(item)}>
+        {#if isImage(item.mime) && item.hasThumb && item.canDownload && !item.oneTime}<img src={fileUrl(item, { inline: true, quality: 'low' })} alt="" loading="lazy" decoding="async" class="size-full object-cover"/>
         {:else if isVideo(item.mime)}<Film class="size-5"/>
+        {:else if s}<FileBox class="size-5"/>
         {:else}<FileIcon class="size-5"/>{/if}
        </button>
       {/if}
       <div class="min-w-0 flex-1">
-       {#if item.type === 'folder'}
-        <button type="button" class="block max-w-full truncate text-left font-medium hover:underline" onclick={() => openFolder(item.id)}>{item.name}</button>
-       {:else}
-        <button type="button" class="block max-w-full truncate text-left font-medium hover:underline" onclick={() => openPreview(item)}>{item.name}</button>
-       {/if}
-       <p class="label truncate">
-        {item.type === 'folder' ? 'Folder' : fmtBytes(item.size)} · {dateLabel(item.updatedAt)}
-       </p>
-       {#if item.shareToken}<Badge variant="outline" class="mt-1">Shared</Badge>{/if}
+       <button type="button" class="block max-w-full truncate text-left font-medium hover:underline" title={item.name} translate="no" onclick={() => item.type === 'folder' ? openFolder(item.id) : openPreview(item)}>{item.name}</button>
+       <p class="label truncate">{item.type === 'folder' ? 'Folder' : bytes(item.size)} · {dateLabel(item.updatedAt)}{item.createdByName ? ` · ${item.createdByName}` : ''}</p>
+       {#if s}<p class="label truncate">{[s.code, s.category, s.weightMg ? grams(s.weightMg) : '', stonesTotal(s)].filter(Boolean).join(' · ')}</p>{/if}
+       <div class="mt-1 flex flex-wrap gap-1 empty:hidden">{#if s}<Badge variant={item.downloadedAt ? 'outline' : 'default'} title={item.downloadedAt ? `${item.downloadedBy} · ${dateLabel(item.downloadedAt)}` : undefined}>{item.downloadedAt ? 'Downloaded' : 'New'}</Badge>{/if}{#if item.private}<Badge variant="outline"><Lock/>Private</Badge>{/if}{#if item.shareToken}<Badge variant="outline">{item.shareOnce ? 'One-time link' : 'Shared link'}</Badge>{/if}{#if item.access?.length}<Badge variant="outline">{item.access.length} {item.access.length === 1 ? 'person' : 'people'}</Badge>{/if}{#if item.oneTime}<Badge variant="secondary">Download once</Badge>{/if}</div>
       </div>
+      {#if item.canChange || data.canManage}<DropdownMenu.Root>
+       <DropdownMenu.Trigger class="hover:bg-muted -mt-1 -mr-1 grid size-8 shrink-0 place-items-center rounded-md pointer-coarse:size-11" aria-label={`More for ${item.name}`}><Ellipsis class="size-4"/></DropdownMenu.Trigger>
+       <DropdownMenu.Content align="end" class="min-w-48">
+        {#if data.canManage}<DropdownMenu.Item class="justify-start" onSelect={() => allowing = item}><UserRoundCheck/>Who can see it</DropdownMenu.Item>{/if}
+        {#if item.canChange}
+         {#if item.type === 'file'}<DropdownMenu.Item class="justify-start" onSelect={() => detailing = item}><Tags/>Details</DropdownMenu.Item>
+          <DropdownMenu.Item class="justify-start" onSelect={() => { replacing = item; replaceInput?.click(); }}><RefreshCw/>Put a new file in its place</DropdownMenu.Item>{/if}
+         {#if s && item.downloadedAt}<DropdownMenu.Item class="justify-start" onSelect={() => run(() => api(`/storage/${item.id}`, 'PATCH', { fresh: true }))}><RotateCcw/>Back to new</DropdownMenu.Item>{/if}
+         {#if item.canDownload && !item.oneTime}<DropdownMenu.Item class="justify-start" onSelect={() => { shareOnce = !!item.shareOnce; sharing = item; }}><Share2/>Share link</DropdownMenu.Item>{/if}
+         <DropdownMenu.Item class="justify-start" onSelect={() => { renaming = item; renameText = item.name; }}><Pencil/>Rename</DropdownMenu.Item>
+         <DropdownMenu.Separator/>
+         <DropdownMenu.Item class="justify-start" variant="destructive" onSelect={() => deleting = item}><Trash2/>Delete</DropdownMenu.Item>
+        {/if}
+       </DropdownMenu.Content>
+      </DropdownMenu.Root>{/if}
      </div>
-     <div class="flex flex-wrap items-center justify-end gap-1 border-t pt-2">
-      {#if item.type === 'file'}
-       <Button variant="ghost" size="icon-sm" title="Preview" onclick={() => openPreview(item)}><Eye class="size-4"/></Button>
-       <Button variant="ghost" size="icon-sm" title="Download" disabled={!!downloadProgress} onclick={() => downloadFile(item)}><Download class="size-4"/></Button>
-      {/if}
-      <Button variant="ghost" size="icon-sm" title="Share" onclick={() => sharing = item}><Share2 class="size-4"/></Button>
-      <Button variant="ghost" size="icon-sm" title="Rename" onclick={() => { renaming = item; renameText = item.name; }}><Pencil class="size-4"/></Button>
-      <Button variant="ghost" size="icon-sm" title="Delete" disabled={busy} onclick={() => remove(item)}><Trash2 class="size-4"/></Button>
-     </div>
-    </div>
+     {#if item.type === 'file'}<div class="mt-auto flex gap-1.5 border-t pt-2">
+      <Button variant="ghost" size="sm" class="flex-1" onclick={() => openPreview(item)}><Eye data-icon="inline-start"/>Open</Button>
+      {#if item.canDownload}<Button variant={s && !item.downloadedAt && !item.canChange ? 'default' : 'outline'} size="sm" class="flex-1" onclick={() => take(item)}><Download data-icon="inline-start"/>Download</Button>{/if}
+     </div>{/if}
+    </article>
    {/each}
   </div>
  {/if}
 </div>
 
+{#if detailing}<StorageDetails {store} item={detailing === 'new' ? null : detailing} parentId={anywhere ? '' : parentId} categories={data.categories.map(c => c.name)} onclose={() => detailing = null} onsaved={() => void load()}/>{/if}
+{#if allowing}<StorageAccess item={allowing} onclose={() => allowing = null} onsaved={() => void load()}/>{/if}
+
 <Dialog.Root open={folderOpen} onOpenChange={o => folderOpen = o}>
  <Dialog.Content class="sm:max-w-sm">
   <Dialog.Header><Dialog.Title>New folder</Dialog.Title></Dialog.Header>
   <form class="grid gap-3" onsubmit={makeFolder}>
-   <Input bind:value={folderName} placeholder="Folder name" required maxlength={120}/>
+   <Input bind:value={folderName} placeholder="Folder name" aria-label="Folder name" required maxlength={120}/>
    <div class="flex justify-end gap-2">
     <Button type="button" variant="outline" onclick={() => folderOpen = false}>Cancel</Button>
     <Button type="submit" disabled={busy || !folderName.trim()}>Create</Button>
@@ -512,7 +361,7 @@
  <Dialog.Content class="sm:max-w-sm">
   <Dialog.Header><Dialog.Title>Rename</Dialog.Title></Dialog.Header>
   <form class="grid gap-3" onsubmit={saveRename}>
-   <Input bind:value={renameText} required maxlength={200}/>
+   <Input bind:value={renameText} aria-label="Name" required maxlength={200}/>
    <div class="flex justify-end gap-2">
     <Button type="button" variant="outline" onclick={() => renaming = null}>Cancel</Button>
     <Button type="submit" disabled={busy || !renameText.trim()}>Save</Button>
@@ -521,43 +370,56 @@
  </Dialog.Content>
 </Dialog.Root>
 
+<Dialog.Root open={!!deleting} onOpenChange={o => { if (!o) deleting = null; }}>
+ <Dialog.Content class="sm:max-w-md">
+  <Dialog.Header><Dialog.Title class="break-words">Delete {deleting?.name}?</Dialog.Title><Dialog.Description>{deleting?.type === 'folder' ? 'The folder and everything in it are removed from the server for good.' : 'The file is removed from the server for good.'}</Dialog.Description></Dialog.Header>
+  <div class="flex justify-end gap-2"><Button variant="outline" onclick={() => deleting = null}>Cancel</Button><Button variant="destructive" disabled={busy} onclick={remove}>Delete</Button></div>
+ </Dialog.Content>
+</Dialog.Root>
+
 <Dialog.Root open={!!sharing} onOpenChange={o => { if (!o) sharing = null; }}>
  <Dialog.Content class="sm:max-w-md">
   {#if sharing}
    {@const s = sharing}
    <Dialog.Header>
-    <Dialog.Title>Share {s.name}</Dialog.Title>
-    <Dialog.Description>Anyone with this link can view and download {s.type === 'folder' ? 'the files in this folder' : 'this file'}.</Dialog.Description>
+    <Dialog.Title class="break-words">Share {s.name}</Dialog.Title>
+    <Dialog.Description>{s.shareToken && s.shareOnce ? 'The first person to open this link downloads it, and then the link ends.' : `Anyone with this link can view and download ${s.type === 'folder' ? 'the files in this folder' : 'this file'}.`}</Dialog.Description>
    </Dialog.Header>
    <div class="grid gap-3">
     {#if s.shareToken}
      <div class="flex gap-2">
-      <Input readonly value={shareUrl(s.shareToken)}/>
+      <Input readonly aria-label="Share link" value={shareUrl(s.shareToken)}/>
       <Button variant="outline" onclick={() => copyLink(s.shareToken!)}><Copy data-icon="inline-start"/>Copy</Button>
      </div>
      <div class="flex justify-between">
-      <Button variant="destructive" size="sm" disabled={busy} onclick={() => toggleShare(s, false)}>Turn off sharing</Button>
+      <Button variant="destructive" size="sm" disabled={busy} onclick={() => share(s, false)}>Turn off sharing</Button>
       <Button variant="outline" size="sm" onclick={() => sharing = null}>Done</Button>
      </div>
     {:else}
-     <Button disabled={busy} onclick={() => toggleShare(s, true)}><Share2 data-icon="inline-start"/>Create share link</Button>
+     {#if s.type === 'file'}<SettingToggle bind:checked={shareOnce} hint="The link ends after the first download.">One-time download</SettingToggle>{/if}
+     <Button disabled={busy} onclick={() => share(s, true)}><Share2 data-icon="inline-start"/>Create share link</Button>
     {/if}
    </div>
   {/if}
  </Dialog.Content>
 </Dialog.Root>
 
-<Dialog.Root open={!!preview} onOpenChange={o => { if (!o) preview = null; }}>
+<Dialog.Root open={!!preview} onOpenChange={o => { if (!o) { preview = null; previewToken++; } }}>
  <Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
   {#if preview}
    {@const p = preview}
+   {@const s = p.specs}
    <Dialog.Header>
-    <Dialog.Title>{p.name}</Dialog.Title>
-    <Dialog.Description>{fmtBytes(p.size)} · {p.mime || 'File'}</Dialog.Description>
+    <Dialog.Title class="break-words" translate="no">{p.name}</Dialog.Title>
+    <Dialog.Description>{bytes(p.size)} · {p.mime || 'File'}</Dialog.Description>
    </Dialog.Header>
    <div class="grid gap-3">
-    {#if isImage(p.mime)}
-     <img src={fileUrl(p.id, true, imageQuality === 'low' && p.hasThumb ? 'low' : undefined)} alt={p.name} class="max-h-[70vh] w-full rounded-md object-contain bg-muted/40"/>
+    {#if !p.canDownload}
+     <p class="label rounded-md border border-dashed py-6 text-center">You can see this file’s details; its download is not open to you.</p>
+    {:else if p.oneTime}
+     <p class="label rounded-md border border-dashed py-6 text-center">You can download this file once.</p>
+    {:else if isImage(p.mime)}
+     <img src={fileUrl(p, { inline: true, quality: imageQuality === 'low' && p.hasThumb ? 'low' : undefined })} alt={p.name} class="max-h-[70vh] w-full rounded-md object-contain bg-muted/40"/>
      {#if p.hasThumb}
       <div class="flex items-center gap-1.5 text-xs">
        <span class="label">Quality:</span>
@@ -570,7 +432,7 @@
       <div class="flex h-48 items-center justify-center rounded-md bg-black/90 text-sm text-white/80">Loading initial chunk &amp; checking internet speed…</div>
      {:else}
       {#key `${videoQuality}:${videoChunk}`}
-       <video src={fileUrl(p.id, true, videoQuality, videoChunk)} controls class="max-h-[70vh] w-full rounded-md bg-black"><track kind="captions"/></video>
+       <video src={fileUrl(p, { inline: true, quality: videoQuality, chunk: videoChunk })} controls class="max-h-[70vh] w-full rounded-md bg-black"><track kind="captions"/></video>
       {/key}
      {/if}
      <div class="flex flex-wrap items-center gap-1.5 text-xs">
@@ -580,15 +442,22 @@
       {/each}
      </div>
     {:else if isAudio(p.mime)}
-     <audio src={fileUrl(p.id, true)} controls class="w-full"></audio>
+     <audio src={fileUrl(p, { inline: true })} controls class="w-full"></audio>
     {:else if isPdf(p.mime)}
-     <iframe src={fileUrl(p.id, true)} title={p.name} class="h-[70vh] w-full rounded-md border"></iframe>
-    {:else}
+     <iframe src={fileUrl(p, { inline: true })} title={p.name} class="h-[70vh] w-full rounded-md border"></iframe>
+    {:else if !s}
      <p class="label py-8 text-center">Preview is not available for this file type.</p>
     {/if}
-    <div class="flex justify-end gap-2">
-     <Button variant="outline" disabled={!!downloadProgress} onclick={() => downloadFile(p)}><Download data-icon="inline-start"/>Download</Button>
-    </div>
+    {#if s}
+     <div class="grid gap-3 rounded-md border p-3 text-sm">
+      {#if s.images?.length}<div class="flex flex-wrap gap-2">{#each s.images as id, i (id)}<button type="button" class="size-20 overflow-hidden rounded-md border" aria-label={`Picture ${i + 1} full size`} onclick={() => viewImages(s.images!, i, p.name)}><img src={imageSrc(id, true)} alt="" loading="lazy" class="size-full object-cover"/></button>{/each}</div>{/if}
+      <p>{[s.code, s.category, s.weightMg ? grams(s.weightMg) : ''].filter(Boolean).join(' · ')}</p>
+      {#if s.stones?.length}<div><p class="font-medium">{stonesTotal(s)}</p><ul class="label">{#each stonesText(s) as t, i (i)}<li>{t}</li>{/each}</ul></div>{/if}
+      {#if s.notes}<p class="whitespace-pre-line">{s.notes}</p>{/if}
+      {#if p.downloadedAt}<p class="label">Downloaded by {p.downloadedBy} · {dateLabel(p.downloadedAt)}</p>{/if}
+     </div>
+    {/if}
+    {#if p.canDownload}<div class="flex justify-end"><Button variant="outline" onclick={() => { take(p); if (p.oneTime) preview = null; }}><Download data-icon="inline-start"/>{p.oneTime ? 'Download once' : 'Download'}</Button></div>{/if}
    </div>
   {/if}
  </Dialog.Content>

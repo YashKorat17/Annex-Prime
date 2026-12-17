@@ -1,5 +1,5 @@
-import { ChartSpline, Calculator, ScrollText, Sparkles, LayoutDashboard, Building, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, Workflow, Flame, BellRing, Crown, CalendarRange, BadgeIndianRupee, MonitorCog, HardDrive, BadgePlus, TrendingUp, PencilRuler, Layers, Braces } from '@lucide/svelte';
-import { canLiveRate, canWrite, fullAi, hasFeature, pageOpens, type User } from './types';
+import { Calculator, ScrollText, Sparkles, LayoutDashboard, Building, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, Workflow, Flame, BellRing, Crown, CalendarRange, BadgeIndianRupee, MonitorCog, HardDrive, BadgePlus, TrendingUp, Braces } from '@lucide/svelte';
+import { canLiveRate, canRead, canWrite, fullAi, hasFeature, pageOpens, type User } from './types';
 import { masterUrl } from './site';
 import { desktop } from './desktop';
 import { pageArea, pageOpensFor } from './roles';
@@ -20,14 +20,14 @@ const industryOff = (href: string) => href === '/processes' && !!gates.industry 
 const productIcon = () => gates.industry ? industryIcons[gates.industry] : Gem;
 const allowed = (user: User, sections: MenuSection[]) => sections.map(s => ({ ...s, items: s.items.filter(i => pageOpensFor(user.role, i.href) && pageOpens(i.href) && !gatedOff(i.href) && !industryOff(i.href)) })).filter(s => s.items.length);
 export const moreApps: MenuItem = { href: '/apps', label: 'More apps', icon: BadgePlus };
-// The Design pages stand in More apps for the owner and admins; a designer or the Wax Department, who work there, has them in the sidebar.
-const design: MenuSection = { title: 'Design', items: [{ href: '/cad', label: 'CAD designs', icon: PencilRuler, about: 'Designs with their CAD files, pictures and diamonds' }, { href: '/wax', label: 'Wax Department', icon: Layers, about: 'New designs to print in wax, until their file is downloaded' }] };
-const designFirst = (user: User) => !['owner', 'admin'].includes(user.role);
+// Storage stands in More apps; a role of the company's own that opens it (a CAD designer, the Wax Department) has it in the sidebar.
+const storage: MenuItem = { href: '/storage', label: 'Storage', icon: HardDrive, about: 'Files, videos and CAD designs in folders, shared with whom you choose' };
+const storageFirst = (user: User) => user.role.includes('{') && canRead(user.role, 'storage');
 export const menu = (user: User): MenuSection[] => allowed(user, [
  { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, moreApps] },
  { title: 'Sales', items: [{ href: '/customers', label: 'Customers', icon: Users },{ href: '/invoices', label: 'Invoices', icon: ReceiptText }, { href: '/retail', label: 'Retail invoices', icon: Store }, { href: '/estimates', label: 'Estimates', icon: FileText }, { href: '/payments', label: 'Payments', icon: Wallet }] },
  { title: 'Inventory', items: [{ href: '/products', label: 'Products', icon: productIcon() }, { href: '/processes', label: 'Processes', icon: Workflow }, { href: '/melting', label: 'Melting Process', icon: Flame }, { href: '/metal-stock', label: 'Metal stock', icon: Coins }] },
- ...(designFirst(user) ? [design] : []),
+ ...(storageFirst(user) ? [{ title: 'Files', items: [storage] }] : []),
  { title: 'Finance', items: [{ href: '/expenses', label: 'Expenses & Incomes', icon: ArrowDownLeft }] },
  { title: 'Annex Ecosystem', items: [{ href: '/aes', label: 'AES invoices', icon: Network }] },
  { title: 'Workspace', items: [{ href: '/settings', label: 'Settings', icon: Settings }] },
@@ -36,15 +36,14 @@ export const menu = (user: User): MenuSection[] => allowed(user, [
 export const apps = (user: User): MenuSection[] => {
  const admin = ['owner', 'admin'].includes(user.role);
  return allowed(user, [
-  { title: 'Insights', items: [fullAi(user) ? { href: '/ai', label: 'AI insights', icon: Sparkles, about: 'Statistics, profit, forecasts, patterns and what to buy' } : { href: '/ai', label: 'Statistics', icon: Sparkles, about: 'Sales, profit, demand and customers' }, ...(fullAi(user) ? [{ href: '/predictions', label: 'Predictions', icon: ChartSpline, about: 'Sales and MCX price ahead, and what the price does to your sales' }] : []), ...(canLiveRate(user) ? [{ href: '/liverates', label: 'Live rates', icon: TrendingUp, about: 'Live bullion and MCX rates' }] : []), { href: '/scanner', label: 'Scanner', icon: ScanLine, about: 'Scan products with this phone' }] },
+  { title: 'Insights', items: [fullAi(user) ? { href: '/ai', label: 'AI insights', icon: Sparkles, about: 'Statistics, profit, forecasts, patterns and what to buy' } : { href: '/ai', label: 'Statistics', icon: Sparkles, about: 'Sales, profit, demand and customers' }, ...(canLiveRate(user) ? [{ href: '/liverates', label: 'Live rates', icon: TrendingUp, about: 'Live bullion and MCX rates' }] : []), { href: '/scanner', label: 'Scanner', icon: ScanLine, about: 'Scan products with this phone' }] },
   { title: 'Sales', items: [{ href: '/orders', label: 'Orders', icon: ShoppingBag, about: 'Customer orders to make or deliver' }] },
   { title: 'Inventory', items: [{ href: '/racks', label: 'Racks', icon: Warehouse, about: 'What sits on each rack' }] },
-  ...(designFirst(user) ? [] : [design]),
   { title: 'Finance', items: [{ href: '/reminders', label: 'Annex Reminder', icon: BellRing, about: 'Salaries, vendor bills, orders and milestones due' }] },
   { title: 'Planning', items: [{ href: '/planner', label: 'Planner', icon: CalendarRange, about: 'Plans with milestones and due dates, reminded in Annex Reminder' }] },
   { title: 'Work', items: [{ href: '/employees', label: 'Employees', icon: HardHat, about: 'Workers, affiliate partners and their balances' }, { href: '/works', label: 'Works', icon: Hammer, about: 'Work given out and its templates' }, { href: '/wages', label: 'Work payments', icon: HandCoins, about: 'Money paid to workers' }] },
   { title: 'Online', items: [{ href: '/care', label: 'Customer care', icon: LifeBuoy, about: canWrite(user.role, 'customers') && hasFeature('care') ? 'Reports from your customers, and problems to AnnexOne' : 'Report a problem to AnnexOne' }] },
-  { title: 'Files', items: [{ href: '/storage', label: 'Storage', icon: HardDrive, about: 'Store files, videos and folders, and share them with others' }] },
+  ...(storageFirst(user) ? [] : [{ title: 'Files', items: [storage] }]),
   // In AnnexOne Desktop its own Settings window (desktop.ts), in a browser the app's download page.
   { title: 'Workspace', items: [desktop ? { href: '/desktop', label: 'Desktop settings', icon: MonitorCog, about: 'This computer: print queue, layouts, printers, scale and updates' } : { href: '/downloads', label: 'AnnexOne Desktop', icon: Printer, about: 'AnnexOne as a Windows app, with instant printing and scales: download and set up' }, ...(canWrite(user.role, 'printing') ? [{ href: '/apis', label: 'Label APIs', icon: Braces, about: 'Your own data for the labels and layouts AnnexOne Desktop prints' }] : []), { href: '/plans', label: 'Plans', icon: BadgeIndianRupee, about: 'What each plan opens, and your own' }, { href: '/changelog', label: 'Changelog', icon: ScrollText, about: 'Every version and what it changed' }, ...(admin ? [{ href: '/team', label: 'Team', icon: ShieldCheck, about: 'Who can sign in and what they do' }, { href: '/activity', label: 'Activity log', icon: History, about: 'Every change, by whom and when' }] : [])] },
   // The root account alone: every user, plans and subscriptions, problem reports and blocked devices. The API checks it again.
@@ -61,10 +60,11 @@ export const tabBar = (user: User): MenuItem[] => [
  { href: '/payments', label: 'Payments', icon: Wallet },
 ].filter(i => pageOpensFor(user.role, i.href) && pageOpens(i.href));
 // Where signing in lands when the role does not open the overview: the first page it was given and may change, else the first it was
-// given to look at (the Wax Department lands on its own page, not on CAD designs), else its account. Everybody's pages do not count.
+// given to look at, else its account. Everybody's pages do not count, Storage only when the role opens it.
 export const firstPage = (user: User) => {
- const given = [...menu(user), ...apps(user)].flatMap(s => s.items).filter(i => pageArea(i.href));
- return (given.find(i => canWrite(user.role, pageArea(i.href))) ?? given[0])?.href ?? '/settings?tab=account';
+ const area = (href: string) => href === '/storage' && canRead(user.role, 'storage') ? 'storage' : pageArea(href);
+ const given = [...menu(user), ...apps(user)].flatMap(s => s.items).filter(i => area(i.href));
+ return (given.find(i => canWrite(user.role, area(i.href))) ?? given[0])?.href ?? '/settings?tab=account';
 };
 // Pages global search finds that neither the sidebar nor More apps lists.
 export const searchPages: (MenuItem & { section: string })[] = [{ href: '/marginer', label: 'Cost marginer', icon: Calculator, section: 'Inventory' }];

@@ -5,12 +5,12 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { buildMetalStatement } from '$lib/statement';
- import { dateLabel, today, grams, type Company, type ERPRecord, type Metal } from '$lib/types';
+ import { dateLabel, forPDF, today, grams, type Company, type ERPRecord, type Metal } from '$lib/types';
  // The metal stock ledger of the metal the app works in: every entry with the running balance.
  let {company, records, metal}:{company:Company;records:ERPRecord[];metal:Metal}=$props();
  let from=$state('');let to=$state(today());let busy=$state(false);let exportError=$state('');
  let result=$derived.by(()=>{try{return {statement:buildMetalStatement(records,metal,{from,to}),error:''}}catch(e){return {statement:null,error:(e as Error).message}}});
- async function download(){busy=true;exportError='';try{const {buildMetalStatementPDF}=await import('$lib/pdf');const r=await buildMetalStatementPDF(company,records,metal,{from,to});r.document.save(r.filename)}catch(e){exportError=(e as Error).message}finally{busy=false}}
+ async function download(){busy=true;exportError='';try{const {buildMetalStatementPDF}=await import('$lib/pdf');const r=await buildMetalStatementPDF(forPDF(company),records,metal,{from,to});r.document.save(r.filename)}catch(e){exportError=(e as Error).message}finally{busy=false}}
 </script>
 <div class="grid gap-4">
  <div class="flex flex-wrap items-end gap-3">

@@ -4,8 +4,9 @@
 //!
 //! Each company's lists are held in RAM (TENANTS): read whole from Scylla the first time, then kept current with what
 //! changed since (the tid_1_u_at_1 index, as the app's own delta loads), checked when the company's list version
-//! (Redis lver, moved by every save in this server) changes or every 5 seconds. A list is read whole
-//! again every 15 minutes, and the companies used least recently leave RAM past MAX_DOCS documents. Rows answer as the
+//! (Redis lver, moved by every save in this server) changes or every 5 seconds. A request waits only for the lists it
+//! needs, read side by side. A list is read whole again every 6 hours; a company nobody uses leaves RAM (ram.rs), and
+//! the ones used least recently do past MAX_DOCS documents. Rows answer as the
 //! records API's JSON (rowjson.rs) plus what the app worked out from other lists: an invoice's paid state (settle.rs), a
 //! customer's credit score, a product's low flag and the racks holding it.
 
@@ -33,6 +34,9 @@ use crate::general::settle::{self, Settled};
 
 /// The lists a page can ask for (the app's record kinds).
 const KINDS: [&str; 13] = ["customers", "products", "racks", "invoices", "retail", "estimates", "orders", "payments", "expenses", "commodities", "employees", "works", "wages"];
+/// Every save stamps u_at, deletes and settlements too, so catching up misses nothing; this is only for a change made in
+/// the database by hand.
+const WHOLE_AGAIN: Duration = Duration::from_secs(6 * 3600);
 /// The documents RAM holds for all companies together before the least recently used companies leave.
 const MAX_DOCS: usize = 400_000;
 
@@ -43,13 +47,13 @@ pub(crate) struct Table {
     dirty: bool,
     synced_ms: i64,
     full_at: Option<Instant>,
+    lver: Option<String>,
+    checked: Option<Instant>,
 }
 
 #[derive(Default)]
 pub(crate) struct Tenant {
     tables: FxHashMap<&'static str, Table>,
-    lver: Option<String>,
-    checked: Option<Instant>,
     used: Option<Instant>,
     ver: u64,
     held: usize,
@@ -71,7 +75,7 @@ async fn read_whole(state: &AppState, tid: &str, kind: &str) -> anyhow::Result<T
     let started = chrono::Utc::now().timestamp_millis();
     let rows = state.db.find_docs_by_tid(&state.db.main_ks, kind, tid).await?;
     let docs = rows.into_iter().filter(|(d, _)| live(d, tid)).map(|(d, _)| (gstr(&d, "_id"), Arc::new(d))).collect();
-    Ok(Table { docs, sorted: Vec::new(), dirty: true, synced_ms: started, full_at: Some(Instant::now()) })
+    Ok(Table { docs, sorted: Vec::new(), dirty: true, synced_ms: started, full_at: Some(Instant::now()), ..Default::default() })
 }
 
 /// What changed in a list since it was last read, 30 seconds back so a save that committed late still comes in.
@@ -101,39 +105,45 @@ async fn catch_up(state: &AppState, tid: &str, kind: &str, t: &mut Table) -> any
     Ok(changed)
 }
 
+/// current is a list as of the list version lver: as held, caught up, or read whole. Says whether it changed, and
+/// whether it was read whole.
+async fn current(state: &AppState, tid: &str, kind: &'static str, held: Option<Table>, lver: &Option<String>) -> anyhow::Result<(&'static str, Table, bool, bool)> {
+    let held = held.filter(|t| t.full_at.is_some_and(|f| f.elapsed() < WHOLE_AGAIN));
+    let whole = held.is_none();
+    let mut changed = whole;
+    let mut t = match held {
+        Some(t) => t,
+        None => read_whole(state, tid, kind).await?,
+    };
+    if !whole {
+        if (lver.is_none() || *lver == t.lver) && t.checked.is_some_and(|c| c.elapsed() < Duration::from_secs(5)) {
+            return Ok((kind, t, false, false));
+        }
+        changed = catch_up(state, tid, kind, &mut t).await?;
+    }
+    t.lver.clone_from(lver);
+    t.checked = Some(Instant::now());
+    Ok((kind, t, changed, whole))
+}
+
 /// The company's lists in RAM, current, with those `need` names loaded; locked while the request reads them.
 pub(crate) async fn tenant(state: &AppState, tid: &str, need: &[&'static str]) -> anyhow::Result<OwnedMutexGuard<Tenant>> {
+    super::ram::touch(tid);
     let slot = TENANTS.entry(tid.to_string()).or_default().value().clone();
     let mut t = slot.lock_owned().await;
     let lver = state.redis.list_version(tid).await;
-    let stale = (lver.is_some() && lver != t.lver) || t.checked.is_none_or(|c| c.elapsed() > Duration::from_secs(5));
-    let mut changed = false;
-    let mut read = false;
-    let held: Vec<&'static str> = t.tables.keys().copied().collect();
-    for k in held {
-        let Some(tb) = t.tables.get_mut(k) else { continue };
-        if tb.full_at.is_none_or(|f| f.elapsed() > Duration::from_secs(900)) {
-            *tb = read_whole(state, tid, k).await?;
-            changed = true;
-            read = true;
-        } else if stale {
-            changed |= catch_up(state, tid, k, tb).await?;
-        }
-    }
+    let mut reads = Vec::with_capacity(need.len());
     for k in need {
-        if !t.tables.contains_key(k) {
-            let tb = read_whole(state, tid, k).await?;
-            t.tables.insert(k, tb);
-            changed = true;
-            read = true;
-        }
+        let held = t.tables.remove(k);
+        reads.push(current(state, tid, k, held, &lver));
     }
-    if stale {
-        t.lver = lver;
-        t.checked = Some(Instant::now());
-    }
-    if changed {
-        t.ver += 1;
+    let mut read = false;
+    for done in futures::future::join_all(reads).await {
+        // A list that could not be read is out of RAM, and read whole when next asked for.
+        let (k, tb, changed, whole) = done?;
+        t.tables.insert(k, tb);
+        t.ver += u64::from(changed);
+        read |= whole;
     }
     t.used = Some(Instant::now());
     t.held = t.tables.values().map(|x| x.docs.len()).sum();
@@ -141,6 +151,38 @@ pub(crate) async fn tenant(state: &AppState, tid: &str, need: &[&'static str]) -
         evict();
     }
     Ok(t)
+}
+
+/// held is the company's lists in RAM, current, of those kinds that are there already; None when none is. It reads no
+/// list whole: for names, which are read one by one otherwise.
+pub(crate) async fn held(state: &AppState, tid: &str, kinds: &[&'static str]) -> Option<OwnedMutexGuard<Tenant>> {
+    let slot = TENANTS.get(tid).map(|e| e.value().clone())?;
+    let have: Vec<&'static str> = {
+        let t = slot.lock().await;
+        kinds.iter().copied().filter(|k| t.tables.contains_key(k)).collect()
+    };
+    if have.is_empty() { None } else { tenant(state, tid, &have).await.ok() }
+}
+
+impl Tenant {
+    /// doc is one live record of a list in RAM.
+    pub(crate) fn doc(&self, kind: &str, id: &str) -> Option<&Arc<Document>> {
+        self.tables.get(kind).and_then(|t| t.docs.get(id))
+    }
+}
+
+/// list is every live record of one kind, newest first, as the records API sorts them.
+pub(crate) async fn list(state: &AppState, tid: &str, kind: &'static str) -> anyhow::Result<Vec<Arc<Document>>> {
+    Ok(list_of(&mut *tenant(state, tid, &[kind]).await?, kind))
+}
+
+/// forget lets go of a company's lists, or with no company of all of them.
+pub(crate) fn forget(tid: &str) {
+    if tid.is_empty() {
+        TENANTS.clear();
+    } else {
+        TENANTS.remove(tid);
+    }
 }
 
 /// docs_of hands another module (desktopdata.rs, AnnexOne Desktop's data) a company's live records of some kinds as this

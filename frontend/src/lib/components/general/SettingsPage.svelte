@@ -17,8 +17,8 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { route, go } from '$lib/router.svelte';
  import { settingsTabsFor } from '$lib/menu';
- import { printPages, statementSheet, printPartsFor, pageCopies, pageTerms, logoOf, stateOf, printRoutesOf, type PagePrint, type PrintDoc, type PrintLayout, type PrintPage } from '$lib/types';
- import { getPrintLayouts } from '$lib/api';
+ import { printPages, statementSheet, printPartsFor, pageCopies, pageTerms, logoOf, stateOf, printRoutesOf, canWrite, forPDF, pageParts, type Company, type FinePrint, type PagePrint, type PrintDoc, type PrintLayout, type PrintPage, type PrintSettings, type StatementPrint } from '$lib/types';
+ import { api, getPrintLayouts, type Reply } from '$lib/api';
  import { printing } from '$lib/printready.svelte';
  import { desktop } from '$lib/desktop';
  import { untrack } from 'svelte';
@@ -118,8 +118,18 @@
  // Print settings belong to the company: everyone's printouts and PDFs follow them. Two copies a page are always landscape.
  // Statements have their own sheet (statement), A4 portrait unless changed: the bills' sheet never turns them.
  // pages: each print page's own settings (Settings → Printing's sidebar), every page present so the form can bind to it.
- let ps=$state((()=>{const p=printOf(store.company);return {...p,orientation:(p.perPage===2?'landscape':p.orientation??'') as ''|'landscape',accent:p.accent??'',textSize:p.textSize??'',margin:p.margin??'',terms:p.terms??'',footer:p.footer??'',statement:statementPrintOf(store.company),codes:{...p.codes} as CodeLook,
-  pages:Object.fromEntries(printPages.map(x=>[x.key,{...structuredClone($state.snapshot(p.pages?.[x.key]??{}))}])) as Record<PrintPage,PagePrint>}})());
+ // Printouts and PDF files are two sets of the same settings (v1.74): ps is what prints, ps.pdf what a PDF that is downloaded or
+ // sent looks like, when it has settings of its own (pdf.own; until then PDFs follow the printouts). pset is the one on screen.
+ type FullPage=PagePrint&{fine:FinePrint};
+ type PrintSet=Omit<PrintSettings,'pdf'|'page'|'pages'|'codes'|'fine'|'statement'|'orientation'>&{own?:boolean;orientation:''|'landscape';statement:StatementPrint;codes:CodeLook;fine:FinePrint;pages:Record<PrintPage,FullPage>};
+ const printSet=(co:Company):PrintSet=>{const {page:_,pdf:__,...p}=$state.snapshot(printOf(co)) as PrintSettings;return {...p,orientation:p.perPage===2?'landscape':p.orientation??'',accent:p.accent??'',textSize:p.textSize??'',margin:p.margin??'',terms:p.terms??'',footer:p.footer??'',statement:statementPrintOf(co),codes:{...p.codes},fine:{...p.fine},
+  pages:Object.fromEntries(printPages.map(x=>{const pg=p.pages?.[x.key]??{};return [x.key,{...pg,fine:{...pg.fine}}]})) as Record<PrintPage,FullPage>}};
+ let ps=$state((()=>{const own=store.company.print?.pdf;return {...printSet(store.company),pdf:{...printSet(own?{...store.company,print:{...printOf(store.company),...own}}:store.company),own:!!own?.own}}})());
+ // Printouts or PDF files (?for=pdf, beside the page's own name, so both survive a reload).
+ let way=$derived<'print'|'pdf'>(route.query.get('for')==='pdf'?'pdf':'print');
+ let pset=$derived<PrintSet>(way==='pdf'?ps.pdf:ps);
+ // PDFs of their own start as a copy of the printouts as they are now.
+ function setPdfOwn(on:boolean){if(on&&!c.print?.pdf){const {pdf:_,...now}=$state.snapshot(ps);ps.pdf={...now,own:true}}else ps.pdf.own=on;queuePrint()}
  // The print page open in Settings → Printing (?page=, so it survives a reload): General or one of printPages.
  const pageMenu:[string,string,string][]=[['general','General','What every page follows until it has its own settings'],...printPages.map(x=>[x.key,x.label,x.note] as [string,string,string])];
  // Barcodes and QR codes (Settings → Printing → General): each choice and its values; a sample of both drawn in the draft look.
@@ -134,26 +144,36 @@
   ['quiet','Clear edge around codes',[['0','None'],['1','Small'],['2','Normal'],['4','Wide']]],
  ];
  let barSample=$state('');
- $effect(()=>{const l=$state.snapshot(ps.codes);void barsOf('PRD-0007',undefined,l).then(b=>barSample=b?barSvg(b,l):'')});
+ $effect(()=>{const l=$state.snapshot(pset.codes);void barsOf('PRD-0007',undefined,l).then(b=>barSample=b?barSvg(b,l):'')});
  // The shortcut being set (Print shortcuts): the next key press with Ctrl or Alt, or a function key, becomes it.
  let keyFor=$state<''|'print'|'direct'>('');
  function takeKey(e:KeyboardEvent){if(!keyFor)return;e.preventDefault();e.stopPropagation();if(e.key==='Escape'){keyFor='';return}const name=keyName(e);if(!name)return;
   if(!usableKey(name)){toast.error('Use Ctrl or Alt with a key, or a function key (F1–F12), so typing never prints.');return}
   const other=keyFor==='print'?printKeys.direct:printKeys.print;if(name===other){toast.error(`${name} is already the other print shortcut.`);return}
   setPrintKey(keyFor,name);keyFor='';toast.success(`${name} saved for this computer`)}
- let printPage=$derived(pageMenu.some(([k])=>k===route.query.get('page'))?route.query.get('page')!:'general');
- const openPage=(key:string)=>go(`/settings?tab=printing${key==='general'?'':`&page=${key}`}`,true);
+ // Labels (racks, products) are printed, never sent as a document: the PDFs' list leaves them out.
+ let pagesShown=$derived(way==='pdf'?pageMenu.filter(([k])=>!printPages.find(x=>x.key===k)?.onLabel):pageMenu);
+ let printPage=$derived(pagesShown.some(([k])=>k===route.query.get('page'))?route.query.get('page')!:'general');
+ const openPage=(key:string,to=way)=>go(`/settings?tab=printing${to==='pdf'?'&for=pdf':''}${key==='general'?'':`&page=${key}`}`,true);
  // The look a page or General prints with (the look snippet binds to either).
  // The logo is not one of them: it is the business's own (Business), the same on every page.
- type LookFields=Pick<PagePrint,'pageSize'|'orientation'|'perPage'|'margin'|'textSize'|'copies'|'show'|'accent'|'signImage'|'signLabel'|'terms'|'footer'>;
+ type LookFields=Pick<PagePrint,'pageSize'|'orientation'|'perPage'|'margin'|'textSize'|'copies'|'show'|'accent'|'signImage'|'signLabel'|'terms'|'footer'>&{fine:FinePrint};
  // Its own settings start as a copy of what the page printed with until now: General, on the statements' sheet for a statement.
- function setOwn(key:PrintPage,on:boolean){const pg=ps.pages[key];
-  if(on&&!pg.own){const co={...c,print:{...printInput(),pages:undefined}};const eff=printPages.find(x=>x.key===key)?.statement?statementSheet(co).print!:printOf(co);
-   Object.assign(pg,{pageSize:eff.pageSize,orientation:eff.perPage===2?'landscape':eff.orientation??'',perPage:eff.perPage,margin:eff.margin??'',textSize:eff.textSize??'',copies:[...eff.copies],show:key==='delivery'?[...new Set([...eff.show,...slipDefaults])]:[...eff.show],accent:eff.accent??'',signImage:eff.signImage??'',signLabel:eff.signLabel??'',terms:eff.terms??'',footer:eff.footer??''})}
+ function setOwn(key:PrintPage,on:boolean){const pg=pset.pages[key];
+  if(on&&!pg.own){const co={...c,print:{...(way==='pdf'?printInput().pdf:printInput()),pages:undefined,pdf:undefined} as PrintSettings};const eff=printPages.find(x=>x.key===key)?.statement?statementSheet(co).print!:printOf(co);
+   Object.assign(pg,{pageSize:eff.pageSize,orientation:eff.perPage===2?'landscape':eff.orientation??'',perPage:eff.perPage,margin:eff.margin??'',textSize:eff.textSize??'',copies:[...eff.copies],show:key==='delivery'?[...new Set([...eff.show,...slipDefaults])]:[...eff.show],accent:eff.accent??'',signImage:eff.signImage??'',signLabel:eff.signLabel??'',terms:eff.terms??'',footer:eff.footer??'',fine:{...eff.fine}})}
   pg.own=on;queuePrint()}
  // Layouts AnnexOne Desktop made (and the built-in labels), for a page's Instant Print; they reload when the company's printing changes.
  let layouts=$state<PrintLayout[]>([]);let layoutsLoaded=$state(false);
  $effect(()=>{void store.changes.printing;if(tab!=='printing'||!hasFeature('printing'))return;untrack(()=>void getPrintLayouts().then(r=>{layouts=r.data??[];layoutsLoaded=true}).catch(()=>{layoutsLoaded=true}))});
+ // The company's label APIs (/apis), to attach one to a page: those on the module the page prints. apiPick: the one chosen on screen
+ // before it has a layout; once a layout is chosen, its own type names the API.
+ let labelApis=$state<{name:string;slug:string;kind:string}[]>([]);let apiPick=$state<Partial<Record<PrintPage,string>>>({});
+ $effect(()=>{void store.changes.apis;if(tab!=='printing'||!hasFeature('layouts')||!canWrite(store.user?.role??'','printing'))return;untrack(()=>void api<Reply<typeof labelApis>>('/apis').then(r=>labelApis=r.data??[]).catch(()=>{}))});
+ const pageKinds:Record<PrintPage,string>={'invoice-tax':'invoices',invoice:'invoices',retail:'retail',delivery:'invoices',estimates:'estimates',orders:'orders',payments:'payments',works:'works',racks:'racks',products:'products',statement:'customers',employee:'employees'};
+ const apisFor=(key:PrintPage)=>labelApis.filter(x=>x.kind===pageKinds[key]);
+ const layoutType=(id?:string)=>layouts.find(l=>l.id===id)?.type??'';
+ const apiOf=(pg:PagePrint,key:PrintPage)=>{const t=layoutType(pg.layoutId);return t.startsWith('api:')?t:apiPick[key]??''};
  // The kind of printer a page's Instant Print goes to (label, receipt or document, as AnnexOne Desktop reports it): the page's own
  // computer and printer, else its document's route (Printing & I/O Devices), else the default computer's default printer. A label or
  // receipt printer takes no sheet, so the page's paper, orientation, margins and text size are not offered for it.
@@ -166,8 +186,10 @@
  let previewing=$state(false);
  const ordered=(list?:string[])=>copyNames.filter(x=>(list??[]).includes(x));
  // The logo is saved with the business details, never with the print settings.
- const printInput=()=>{const {logoImage:_,...snap}=$state.snapshot(ps);return {...snap,copies:ordered(snap.copies),pages:Object.fromEntries(Object.entries(snap.pages).map(([k,{logoImage:__,...p}])=>[k,{...p,copies:p.own?ordered(p.copies):undefined,prints:p.prints?Math.round(p.prints):undefined}]))}};
- async function preview(page:PrintPage|'general'='general'){const tab=window.open('','_blank');previewing=true;printError='';try{const {previewPrintPDF}=await import('$lib/pdf');await previewPrintPDF({...c,print:printInput()},store.metal,tab,page)}catch(err){tab?.close();printError=(err as Error).message}finally{previewing=false}}
+ const setInput=<T extends PrintSet>({logoImage:_,...snap}:T)=>({...snap,copies:ordered(snap.copies),pages:Object.fromEntries(Object.entries(snap.pages).map(([k,{logoImage:__,...p}])=>[k,{...p,copies:p.own?ordered(p.copies):undefined,prints:p.prints?Math.round(p.prints):undefined}]))});
+ // The PDFs' settings are sent once they were given some: until then there is nothing of theirs to keep.
+ const printInput=()=>{const {pdf,...snap}=$state.snapshot(ps);return {...setInput(snap),...(pdf.own||c.print?.pdf?{pdf:setInput(pdf)}:{})}};
+ async function preview(page:PrintPage|'general'='general'){const tab=window.open('','_blank');previewing=true;printError='';try{const {previewPrintPDF}=await import('$lib/pdf');const draft={...c,print:printInput() as PrintSettings};await previewPrintPDF(way==='pdf'?forPDF(draft):draft,store.metal,tab,page)}catch(err){tab?.close();printError=(err as Error).message}finally{previewing=false}}
  const accents=Object.entries(printAccents) as [PrintAccent,{label:string;rgb:[number,number,number]}][];
  // Working settings (metal, weight decimals, low-stock emails, rack auto-remove) also belong to the company.
  const saved=(()=>store.settings)();
@@ -223,18 +245,23 @@
  async function setLogo(id:string,fit?:LogoFit){logoBusy=true;logoError='';try{toast.success((await store.updateLogo(id,fit)).message)}catch(err){logoError=failed((err as Error).message)}finally{logoBusy=false}}
  async function uploadLogo(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;logoBusy=true;logoError='';try{await setLogo(await store.addImage(file,'logos'));logoNew=!logoError}catch(err){logoError=failed((err as Error).message)}finally{logoBusy=false;input.value=''}}
  // A sample invoice with the logo framed as it is being set, before it is saved.
- function previewLogo(fit?:LogoFit){const tab=window.open('','_blank');previewing=true;printError='';import('$lib/pdf').then(({previewPrintPDF})=>previewPrintPDF({...c,print:printInput(),logoFit:fit},store.metal,tab,'general')).catch(err=>{tab?.close();logoError=failed((err as Error).message)}).finally(()=>previewing=false)}
+ function previewLogo(fit?:LogoFit){const tab=window.open('','_blank');previewing=true;printError='';import('$lib/pdf').then(({previewPrintPDF})=>previewPrintPDF({...c,print:printInput() as PrintSettings,logoFit:fit},store.metal,tab,'general')).catch(err=>{tab?.close();logoError=failed((err as Error).message)}).finally(()=>previewing=false)}
  const logoDetails=$derived([c.address,[c.city,c.state].filter(Boolean).join(', '),c.phone?`Phone ${c.phone}`:'',c.gstin?`GSTIN ${c.gstin}`:''].filter(x=>x?.trim()).join(' · '));
  // A signature drawn on the pad is stored like an uploaded one and goes on documents at once.
  // padFor: whose pad is open, General's or a page's.
  let padFor=$state('');let mySignPad=$state(false);
  async function drawnSign(file:File,p:LookFields){p.signImage=await store.addImage(file,'signatures');padFor='';queuePrint()}
- async function savePrint(){printError='';printSaved=false;if(!ps.copies.length){printError=failed('Choose at least one copy to print.');return}
-  const bare=printPages.find(x=>ps.pages[x.key].own&&!ps.pages[x.key].copies?.length);if(bare){printError=failed(`${bare.label}: choose at least one copy to print.`);return}
-  const many=printPages.find(x=>{const n=ps.pages[x.key].prints;return n!=null&&String(n)!==''&&!(Number.isInteger(n)&&n>=1&&n<=99)});if(many){printError=failed(`${many.label}: prints each time are 1 to 99.`);return}
-  if(ps.perPage===2)ps.orientation='landscape';if(ps.statement.perPage===2)ps.statement.orientation='landscape';
-  for(const x of printPages)if(ps.pages[x.key].perPage===2)ps.pages[x.key].orientation='landscape';
-  printBusy=true;try{await store.updatePrint(printInput());printSaved=true}catch(err){printError=failed((err as Error).message)}finally{printBusy=false}}
+ async function savePrint(){printError='';printSaved=false;
+  for(const [set,where] of [[ps,''],...(ps.pdf.own?[[ps.pdf,'PDF files · ']]:[])] as [PrintSet,string][]){
+   if(!set.copies.length){printError=failed(`${where}Choose at least one copy to print.`);return}
+   const bare=printPages.find(x=>set.pages[x.key].own&&!set.pages[x.key].copies?.length);if(bare){printError=failed(`${where}${bare.label}: choose at least one copy to print.`);return}
+   const many=printPages.find(x=>{const n=set.pages[x.key].prints;return n!=null&&String(n)!==''&&!(Number.isInteger(n)&&n>=1&&n<=99)});if(many){printError=failed(`${where}${many.label}: prints each time are 1 to 99.`);return}
+   const odd=[set,...printPages.filter(x=>set.pages[x.key].own).map(x=>set.pages[x.key])].find(x=>x.pageSize==='Custom'&&!(Number(x.fine.widthMm)>=50&&Number(x.fine.widthMm)<=900&&Number(x.fine.heightMm)>=50&&Number(x.fine.heightMm)<=1500));
+   if(odd){printError=failed(`${where}A custom page is 50 to 900 mm wide and 50 to 1500 mm high.`);return}
+   if(set.perPage===2)set.orientation='landscape';if(set.statement.perPage===2)set.statement.orientation='landscape';
+   for(const x of printPages)if(set.pages[x.key].perPage===2)set.pages[x.key].orientation='landscape';
+  }
+  printBusy=true;try{await store.updatePrint(printInput() as PrintSettings);printSaved=true}catch(err){printError=failed((err as Error).message)}finally{printBusy=false}}
  const queuePrint=autosave(savePrint);
  let setSaved=$state(false);
  async function saveSettings(){setError='';setSaved=false;const emails=mailTo.split(',').map(x=>x.trim()).filter(Boolean);
@@ -283,7 +310,8 @@
    {:else}<SettingsCard>
     {@render head(general?'Paper and layout':'Paper and layout of this page',general?'The sheet, which way it lies, how many copies share it, the room around the edges and the size of the text. Every page without its own settings follows it; statements lie on their own sheet below.':'The sheet of this page alone, which way it lies, how many copies share it, the margins and the size of the text.')}
     <div class="grid gap-4 sm:grid-cols-2">
-     <label class="grid gap-1.5"><span class="label">Page size</span><NativeSelect class="w-full" bind:value={p.pageSize}>{#each pageSizes as s}<option value={s}>{s}{s==='A4'?' (210 × 297 mm)':s==='A5'?' (148 × 210 mm)':s==='Letter'?' (8.5 × 11 in)':' (8.5 × 14 in)'}</option>{/each}</NativeSelect></label>
+     <label class="grid gap-1.5"><span class="label">Page size</span><NativeSelect class="w-full" bind:value={p.pageSize}>{#each pageSizes as s}<option value={s}>{s}{s==='A4'?' (210 × 297 mm)':s==='A5'?' (148 × 210 mm)':s==='Letter'?' (8.5 × 11 in)':' (8.5 × 14 in)'}</option>{/each}<option value="Custom">Custom size</option></NativeSelect></label>
+     {#if p.pageSize==='Custom'}<div class="grid grid-cols-2 gap-2"><label class="grid gap-1.5"><span class="label">Width (mm)</span><Input type="number" min="50" max="900" step="0.1" bind:value={p.fine.widthMm}/></label><label class="grid gap-1.5"><span class="label">Height (mm)</span><Input type="number" min="50" max="1500" step="0.1" bind:value={p.fine.heightMm}/></label></div>{/if}
      <div class="grid gap-1.5"><span class="label">Copies on one page</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={String(p.perPage)} onValueChange={v=>{if(!v)return;const n=Number(v) as 1|2;p.perPage=n;if(n===2)p.orientation='landscape';queuePrint()}} aria-label={`${key} copies on one page`}>{#each [[1,'One a page'],[2,'Two side by side (landscape)']] as [n,label] (n)}<ToggleGroup.Item value={String(n)}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
      <!-- Two copies a page lie side by side, so the page is landscape; one a page lies either way. -->
      <div class="grid gap-1.5"><span class="label">Page orientation</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={p.orientation??''} onValueChange={v=>{p.orientation=v as ''|'landscape';queuePrint()}} aria-label={`${key} page orientation`}>{#each [['','Portrait'],['landscape','Landscape']] as [value,label] (value)}<ToggleGroup.Item {value} disabled={p.perPage===2&&value===''} title={p.perPage===2&&value===''?'Two copies on one page always print landscape':undefined}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>{#if p.perPage===2}<span class="label">Two copies on one page always print landscape. A bill with too many lines for half a page prints one a page, portrait, using the full page.</span>{/if}</div>
@@ -294,11 +322,11 @@
    {#if general}   <SettingsCard>
     {@render head('Statements','Customer, employee, settled and metal stock statements, and reports such as low stock, print on their own sheet: A4 portrait unless changed here, whatever invoices and payments use. Their details, colour and signature are the ones below; the logo is the business’s. Instant Print of a statement opens on this sheet.')}
     <div class="grid gap-4 sm:grid-cols-2">
-     <label class="grid gap-1.5"><span class="label">Page size</span><NativeSelect class="w-full" bind:value={ps.statement.pageSize}>{#each pageSizes as s}<option value={s}>{s}{s==='A4'?' (210 × 297 mm)':s==='A5'?' (148 × 210 mm)':s==='Letter'?' (8.5 × 11 in)':' (8.5 × 14 in)'}</option>{/each}</NativeSelect></label>
-     <div class="grid gap-1.5"><span class="label">Copies on one page</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={String(ps.statement.perPage)} onValueChange={v=>{if(!v)return;ps.statement.perPage=Number(v) as 1|2;ps.statement.orientation=v==='2'?'landscape':'';queuePrint()}} aria-label="Statement copies on one page">{#each [[1,'One a page'],[2,'Two side by side (landscape)']] as [n,label] (n)}<ToggleGroup.Item value={String(n)}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
-     <div class="grid gap-1.5"><span class="label">Page orientation</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={ps.statement.orientation??''} onValueChange={v=>{ps.statement.orientation=v as ''|'landscape';queuePrint()}} aria-label="Statement page orientation">{#each [['','Portrait'],['landscape','Landscape']] as [value,label] (value)}<ToggleGroup.Item {value} disabled={ps.statement.perPage===2&&value===''} title={ps.statement.perPage===2&&value===''?'Two copies on one page always print landscape':undefined}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>{#if ps.statement.orientation==='landscape'&&ps.statement.perPage===1}<span class="label text-amber-700">A statement is made for portrait; landscape stretches its columns across the sheet.</span>{/if}</div>
-     <div class="grid gap-1.5"><span class="label">Margins</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={ps.statement.margin??''} onValueChange={v=>{ps.statement.margin=v as ''|'narrow'|'wide';queuePrint()}} aria-label="Statement margins">{#each [['narrow','Narrow'],['','Normal'],['wide','Wide']] as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
-     <div class="grid gap-1.5 sm:col-span-2"><span class="label">Text size</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={ps.statement.textSize??''} onValueChange={v=>{ps.statement.textSize=v as typeof ps.statement.textSize;queuePrint()}} aria-label="Statement text size"><ToggleGroup.Item value="">As invoices</ToggleGroup.Item>{#each textSizes as [value,label,scale] (value)}<ToggleGroup.Item value={value||'normal'}><span style={`font-size: ${scale*0.875}rem`}>{label}</span></ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
+     <label class="grid gap-1.5"><span class="label">Page size</span><NativeSelect class="w-full" bind:value={pset.statement.pageSize}>{#each pageSizes as s}<option value={s}>{s}{s==='A4'?' (210 × 297 mm)':s==='A5'?' (148 × 210 mm)':s==='Letter'?' (8.5 × 11 in)':' (8.5 × 14 in)'}</option>{/each}</NativeSelect></label>
+     <div class="grid gap-1.5"><span class="label">Copies on one page</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={String(pset.statement.perPage)} onValueChange={v=>{if(!v)return;pset.statement.perPage=Number(v) as 1|2;pset.statement.orientation=v==='2'?'landscape':'';queuePrint()}} aria-label="Statement copies on one page">{#each [[1,'One a page'],[2,'Two side by side (landscape)']] as [n,label] (n)}<ToggleGroup.Item value={String(n)}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
+     <div class="grid gap-1.5"><span class="label">Page orientation</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={pset.statement.orientation??''} onValueChange={v=>{pset.statement.orientation=v as ''|'landscape';queuePrint()}} aria-label="Statement page orientation">{#each [['','Portrait'],['landscape','Landscape']] as [value,label] (value)}<ToggleGroup.Item {value} disabled={pset.statement.perPage===2&&value===''} title={pset.statement.perPage===2&&value===''?'Two copies on one page always print landscape':undefined}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>{#if pset.statement.orientation==='landscape'&&pset.statement.perPage===1}<span class="label text-amber-700">A statement is made for portrait; landscape stretches its columns across the sheet.</span>{/if}</div>
+     <div class="grid gap-1.5"><span class="label">Margins</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={pset.statement.margin??''} onValueChange={v=>{pset.statement.margin=v as ''|'narrow'|'wide';queuePrint()}} aria-label="Statement margins">{#each [['narrow','Narrow'],['','Normal'],['wide','Wide']] as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
+     <div class="grid gap-1.5 sm:col-span-2"><span class="label">Text size</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={pset.statement.textSize??''} onValueChange={v=>{pset.statement.textSize=v as typeof pset.statement.textSize;queuePrint()}} aria-label="Statement text size"><ToggleGroup.Item value="">As invoices</ToggleGroup.Item>{#each textSizes as [value,label,scale] (value)}<ToggleGroup.Item value={value||'normal'}><span style={`font-size: ${scale*0.875}rem`}>{label}</span></ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
     </div>
    </SettingsCard>
    {/if}
@@ -328,6 +356,25 @@
     {@render head(pageTerms(key as PrintPage|'general')?'Terms and footer':'Footer',pageTerms(key as PrintPage|'general')?'Terms print under the totals of sales bills, retail bills, estimates and orders; the footer line prints at the foot of every page of every document.':'The footer line prints at the foot of every page.')}
     {#if pageTerms(key as PrintPage|'general')}<label class="grid gap-1.5"><span class="label">Terms and conditions (up to 16 lines)</span><Textarea bind:value={p.terms} maxlength={1500} rows={4} placeholder={'Goods once sold will not be taken back.\nSubject to local jurisdiction.'}/></label>{/if}
     <label class="grid gap-1.5"><span class="label">Footer line</span><Input bind:value={p.footer} maxlength={150} placeholder="Thank you for your business"/></label>
+   </SettingsCard>
+   <SettingsCard>
+    {@render head('Fine settings','Small changes in millimetres and per cent. A box left empty follows the choices above.')}
+    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+     {#if printer!=='label'&&printer!=='receipt'}
+      {#each [['topMm','Top margin (mm)'],['bottomMm','Bottom margin (mm)'],['leftMm','Left margin (mm)'],['rightMm','Right margin (mm)']] as [k,label] (k)}<label class="grid gap-1.5"><span class="label">{label}</span><Input type="number" min="0" max="80" step="0.5" placeholder="As Margins" bind:value={(p.fine as Record<string,number|undefined>)[k]}/></label>{/each}
+      <label class="grid gap-1.5"><span class="label">Text (% of the chosen size)</span><Input type="number" min="60" max="160" step="1" placeholder="100" bind:value={p.fine.textPct}/></label>
+      <label class="grid gap-1.5"><span class="label">Row height (%)</span><Input type="number" min="30" max="250" step="5" placeholder="100" bind:value={p.fine.rowPct}/></label>
+      <label class="grid gap-1.5"><span class="label">Room for a printed letterhead (mm)</span><Input type="number" min="0" max="120" step="1" placeholder="None" bind:value={p.fine.letterheadMm}/></label>
+     {/if}
+     <label class="grid gap-1.5"><span class="label">Signature height (mm)</span><Input type="number" min="6" max="50" step="1" placeholder="15" bind:value={p.fine.signMm}/></label>
+     {#if general||pageParts[key as PrintPage]?.includes('upiQr')}<label class="grid gap-1.5"><span class="label">UPI QR code (mm)</span><Input type="number" min="12" max="70" step="1" placeholder="As its column" bind:value={p.fine.qrMm}/></label>{/if}
+     <label class="grid gap-1.5"><span class="label">Your own colour</span><span class="flex items-center gap-2"><input type="color" class="h-9 w-12 cursor-pointer rounded border bg-white" aria-label="Your own colour" value={p.fine.colour||`#${printAccents[p.accent??''].rgb.map(n=>n.toString(16).padStart(2,'0')).join('')}`} onchange={e=>p.fine.colour=e.currentTarget.value}/>{#if p.fine.colour}<Button type="button" variant="ghost" size="sm" onclick={()=>{p.fine.colour='';queuePrint()}}>Use the colour above</Button>{/if}</span></label>
+    </div>
+    {#if p.fine.letterheadMm}<p class="label">The business’s name, details and logo are not printed: your paper has them at the top.</p>{/if}
+    <div class="grid gap-4 sm:grid-cols-2">
+     <div class="grid gap-1.5"><span class="label">Table lines</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={p.fine.lines??''} onValueChange={v=>{p.fine.lines=v as FinePrint['lines'];queuePrint()}} aria-label={`${key} table lines`}>{#each [['','Thin'],['bold','Bold'],['grid','Boxes'],['none','None']] as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
+     <div class="grid content-start gap-2"><SettingToggle box checked={p.fine.stamp!=='hide'} onCheckedChange={on=>p.fine.stamp=on?'':'hide'}>“Generated on” line in the footer</SettingToggle><SettingToggle box checked={p.fine.pageNo!=='hide'} onCheckedChange={on=>p.fine.pageNo=on?'':'hide'}>Page numbers</SettingToggle></div>
+    </div>
    </SettingsCard>
 {/snippet}
 {#snippet onlyAdmins(what:string)}<p class="label">Only the owner and administrators can change {what}.</p>{/snippet}
@@ -627,25 +674,35 @@
 
  <Tabs.Content value="printing" class="grid min-w-0 gap-4">
   {@render top('Printing','Each kind of printout has its page here. General is what every page follows until it is given its own settings: paper, copies, colour, what shows, signature, terms and footer; each page lists only the details it prints. The logo is under Business. On any page, Instant Print can print with a layout AnnexOne Desktop made for it, on its own computer and printer. Changes save by themselves, for everyone in the business.')}
+  <!-- What prints and what is saved or sent as a PDF, each with every setting below. -->
+  <SettingsCard>
+   <div class="flex flex-wrap items-center justify-between gap-3">
+    <ToggleGroup.Root type="single" variant="outline" value={way} onValueChange={v=>{if(v)openPage(printPage,v as 'print'|'pdf')}} aria-label="Settings for">{#each [['print','Printouts'],['pdf','PDF files']] as [value,label] (value)}<ToggleGroup.Item {value} class="px-4">{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
+    <p class="label min-w-0 flex-1 basis-64">{way==='pdf'?'PDFs you download, email or send. They look like the printouts until they are given their own settings.':'What Print and Instant Print put on paper.'}</p>
+   </div>
+   {#if way==='pdf'}<fieldset disabled={!canEdit}><ToggleGroup.Root type="single" variant="outline" size="sm" value={String(!!ps.pdf.own)} onValueChange={v=>{if(v)setPdfOwn(v==='true')}} aria-label="PDF files: settings">{#each [['false','Same as printouts'],['true','Their own settings']] as [on,label] (on)}<ToggleGroup.Item value={on}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></fieldset>{/if}
+  </SettingsCard>
+  {#if way==='print'||ps.pdf.own}
   <div class="grid min-w-0 items-start gap-4 lg:grid-cols-[13rem_minmax(0,1fr)]">
    <nav class="no-scrollbar flex min-w-0 gap-1 overflow-x-auto rounded-lg border bg-white p-1 lg:sticky lg:top-4 lg:flex-col lg:overflow-visible" aria-label="Print pages">
-    {#each pageMenu as [key,label,note] (key)}{@const own=key!=='general'&&!!(ps.pages[key as PrintPage]?.own||ps.pages[key as PrintPage]?.layoutId)}<button type="button" class={['flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium whitespace-nowrap',printPage===key?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} aria-current={printPage===key?'page':undefined} title={note} onclick={()=>openPage(key)}>{#if key==='general'}<Printer class="size-4"/>{/if}{label}{#if own}<span class={['ml-auto size-1.5 shrink-0 rounded-full',printPage===key?'bg-white':'bg-black']} title="Has its own settings"></span>{/if}</button>{/each}
+    {#each pagesShown as [key,label,note] (key)}{@const own=key!=='general'&&!!(pset.pages[key as PrintPage]?.own||pset.pages[key as PrintPage]?.layoutId)}<button type="button" class={['flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium whitespace-nowrap',printPage===key?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} aria-current={printPage===key?'page':undefined} title={note} onclick={()=>openPage(key)}>{#if key==='general'}<Printer class="size-4"/>{/if}{label}{#if own}<span class={['ml-auto size-1.5 shrink-0 rounded-full',printPage===key?'bg-white':'bg-black']} title="Has its own settings"></span>{/if}</button>{/each}
    </nav>
    <div class="grid min-w-0 gap-4">
     {#if printPage==='general'}
-     <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queuePrint}>{@render look(ps,'general',true)}
+     <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queuePrint}>{@render look(pset,'general',true)}
       <!-- Every barcode and QR code the business prints or shows (lib/codes.ts), drawn as shapes so they print sharp. -->
       <SettingsCard>
        {@render head('Barcodes and QR codes','How every barcode and QR code prints and shows: labels, bills, PDFs, downloads and the screen. A label layout made in AnnexOne Desktop can give a code its own type, colour and edge.')}
-       <div class="flex flex-wrap items-end gap-6"><img src={qrUrl('PRD-0007',ps.codes)} alt="Sample QR code" class="size-28 rounded border bg-white"/><div class="h-24 w-64 rounded border bg-white p-1 [&_svg]:size-full" aria-label="Sample barcode">{@html barSample}</div></div>
+       <div class="flex flex-wrap items-end gap-6"><img src={qrUrl('PRD-0007',pset.codes)} alt="Sample QR code" class="size-28 rounded border bg-white"/><div class="h-24 w-64 rounded border bg-white p-1 [&_svg]:size-full" aria-label="Sample barcode">{@html barSample}</div></div>
        <div class="grid gap-4 sm:grid-cols-2">
-        {#each codeChoices as [k,label,opts] (k)}<div class={['grid gap-1.5',k==='barFormat'||k==='qrLevel'?'sm:col-span-2':'']}><span class="label">{label}</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={ps.codes[k]??codeDefaults[k]} onValueChange={v=>{if(!v)return;(ps.codes as Record<string,string>)[k]=v;queuePrint()}} aria-label={label}>{#each opts as [value,text] (value)}<ToggleGroup.Item {value}>{text}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>{/each}
-        <label class="flex items-center gap-2"><input type="color" class="h-9 w-12 cursor-pointer rounded border bg-white" value={ps.codes.dark||codeDefaults.dark} onchange={e=>ps.codes.dark=e.currentTarget.value}/><span class="label">Code colour (dark enough to scan)</span></label>
-        <label class="flex items-center gap-2"><input type="color" class="h-9 w-12 cursor-pointer rounded border bg-white" value={ps.codes.light||codeDefaults.light} onchange={e=>ps.codes.light=e.currentTarget.value}/><span class="label">Background</span></label>
+        {#each codeChoices as [k,label,opts] (k)}<div class={['grid gap-1.5',k==='barFormat'||k==='qrLevel'?'sm:col-span-2':'']}><span class="label">{label}</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={pset.codes[k]??codeDefaults[k]} onValueChange={v=>{if(!v)return;(pset.codes as Record<string,string>)[k]=v;queuePrint()}} aria-label={label}>{#each opts as [value,text] (value)}<ToggleGroup.Item {value}>{text}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>{/each}
+        <label class="flex items-center gap-2"><input type="color" class="h-9 w-12 cursor-pointer rounded border bg-white" value={pset.codes.dark||codeDefaults.dark} onchange={e=>pset.codes.dark=e.currentTarget.value}/><span class="label">Code colour (dark enough to scan)</span></label>
+        <label class="flex items-center gap-2"><input type="color" class="h-9 w-12 cursor-pointer rounded border bg-white" value={pset.codes.light||codeDefaults.light} onchange={e=>pset.codes.light=e.currentTarget.value}/><span class="label">Background</span></label>
        </div>
-       <Button type="button" variant="ghost" size="sm" class="justify-self-start" onclick={()=>{ps.codes={};queuePrint()}}>Back to AnnexOne’s look</Button>
+       <Button type="button" variant="ghost" size="sm" class="justify-self-start" onclick={()=>{pset.codes={};queuePrint()}}>Back to AnnexOne’s look</Button>
       </SettingsCard>
      </fieldset>
+     {#if way==='print'}
      <!-- The two print shortcuts are this computer's own (lib/printkeys.svelte.ts), so they sit outside the business's settings. -->
      <SettingsCard>
       {@render head('Print shortcuts (this computer)','Two keys on every page that prints: Print opens the print window for the document itself, and Direct print sends it straight to its printer through AnnexOne Desktop, with no window. Click one, then press the keys you want.')}
@@ -656,8 +713,9 @@
       </div>
       {#if printKeys.print!==printKeyDefaults.print||printKeys.direct!==printKeyDefaults.direct}<Button type="button" variant="ghost" size="sm" class="justify-self-start" onclick={()=>{setPrintKey('print',printKeyDefaults.print);setPrintKey('direct',printKeyDefaults.direct)}}>Back to Ctrl+P and Ctrl+Shift+P</Button>{/if}
      </SettingsCard>
+     {/if}
      <div class="flex flex-wrap gap-2"><Button variant="outline" class="max-sm:w-full" onclick={()=>preview('general')} disabled={previewing}><Eye data-icon="inline-start"/>{previewing?'Making the preview…':'Preview a sample invoice'}</Button></div>
-    {:else}{@const meta=printPages.find(x=>x.key===printPage)!}{@const pg=ps.pages[meta.key]!}{@const kind=printerKind(meta.key)}{@const paper=meta.onLabel||kind==='label'?'label':kind==='receipt'?'roll':''}{@const choices=[...layouts].filter(l=>!l.hidden&&(!paper||l.paper===paper)).sort((a,b)=>Number(a.type!==meta.layout)-Number(b.type!==meta.layout)||Number(!!a.preset)-Number(!!b.preset))}
+    {:else}{@const meta=printPages.find(x=>x.key===printPage)!}{@const pg=pset.pages[meta.key]}{@const kind=way==='pdf'?'':printerKind(meta.key)}{@const paper=meta.onLabel||kind==='label'?'label':kind==='receipt'?'roll':''}{@const api=apiOf(pg,meta.key)}{@const choices=[...layouts].filter(l=>!l.hidden&&(!paper||l.paper===paper)&&(api?l.type===api:!l.type.startsWith('api:')||l.id===pg.layoutId)).sort((a,b)=>Number(a.type!==meta.layout)-Number(b.type!==meta.layout)||Number(!!a.preset)-Number(!!b.preset))}
      <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queuePrint}>
       {#if meta.onLabel}
        <!-- A label page prints labels, never a sheet: no paper, orientation or text size, only the label's size. -->
@@ -674,24 +732,28 @@
       </SettingsCard>
       {#if pg.own}{@render look(pg,meta.key,false,kind)}{/if}
       {/if}
-      <SettingsCard>
-       {@render head('Instant Print','How this page prints at once on AnnexOne Desktop. Print and PDF always use the design above.')}
+      {#if way==='print'}<SettingsCard>
+       {@render head('Instant Print','How this page prints at once on AnnexOne Desktop. Print always uses the design above. A label API fills a layout with your own choice of data.')}
        {#if hasFeature('printing')}
         <div class="grid gap-4 sm:grid-cols-2">
+         {#if apisFor(meta.key).length}<label class="grid gap-1.5 sm:col-span-2"><span class="label">Label API</span><NativeSelect class="w-full" value={apiOf(pg,meta.key)} onchange={e=>{const v=e.currentTarget.value;apiPick[meta.key]=v;if((layoutType(pg.layoutId).startsWith('api:')?layoutType(pg.layoutId):'')!==v)pg.layoutId=v?layouts.find(l=>l.type===v&&!l.hidden&&(!paper||l.paper===paper))?.id??'':''}}><option value="">None: AnnexOne’s own data</option>{#each apisFor(meta.key) as x (x.slug)}<option value={`api:${x.slug}`}>{x.name}</option>{/each}</NativeSelect>
+          <span class="label">Attach one of your label APIs and the page prints with a layout made on it, filled with the fields you chose. <a class="underline underline-offset-2" href="/apis">Label APIs</a></span></label>
+         {:else if canWrite(store.user?.role??'','printing')}<p class="label sm:col-span-2">To print this page with your own choice of data, make a label API for it under <a class="underline underline-offset-2" href="/apis">Label APIs</a>; it can be attached here.</p>{/if}
          <label class="grid gap-1.5 sm:col-span-2"><span class="label">Layout</span><NativeSelect class="w-full" bind:value={pg.layoutId}><option value="">{meta.key==='products'?'AnnexOne’s QR label, or your layout for products (Instant print barcode always prints AnnexOne’s barcode label)':meta.onLabel?'AnnexOne’s rack label':'The design above (its PDF)'}</option>{#each choices as l (l.id)}<option value={l.id}>{l.name}{l.type&&l.type!==meta.layout?` · ${l.type}`:''}{l.widthMm?` · ${l.widthMm} × ${l.heightMm||'auto'} mm`:''}</option>{/each}{#if pg.layoutId&&!choices.some(l=>l.id===pg.layoutId)}<option value={pg.layoutId}>{layoutsLoaded?'A layout no longer there':'Loading…'}</option>{/if}</NativeSelect>
-          <span class="label">{choices.length?`${choices.length} ${paper==='label'?'label ':paper==='roll'?'receipt ':''}layout${choices.length===1?'':'s'} available. A layout chosen here prints with this page’s figures${meta.onLabel?'':' in place of the PDF'}.`:`No ${paper==='label'?'label ':paper==='roll'?'receipt ':''}layouts yet. Make one in AnnexOne Desktop (Layouts); it shows here at once.`}</span></label>
+          <span class="label">{choices.length?`${choices.length} ${paper==='label'?'label ':paper==='roll'?'receipt ':''}layout${choices.length===1?'':'s'} available. A layout chosen here prints with this page’s figures${meta.onLabel?'':' in place of the PDF'}.`:`No ${paper==='label'?'label ':paper==='roll'?'receipt ':''}layouts ${api?'on this label API ':''}yet. Make one in AnnexOne Desktop (Layouts${api?' → Label APIs':''}); it shows here at once.`}</span></label>
          {#if desktop}<Button type="button" variant="outline" size="sm" class="justify-self-start sm:col-span-2" onclick={()=>desktop?.settings('layouts')}><Printer data-icon="inline-start"/>Open AnnexOne Desktop layouts</Button>{/if}
          <label class="grid gap-1.5"><span class="label">Computer</span><NativeSelect class="w-full" bind:value={pg.deviceId} onchange={()=>pg.printer=''}><option value="">As Printing &amp; I/O Devices says</option>{#each printing.devices.filter(d=>d.connected||d.id===pg.deviceId) as d (d.id)}<option value={d.id}>{d.name}{d.online?'':' (offline)'}</option>{/each}</NativeSelect></label>
          <label class="grid gap-1.5"><span class="label">Printer</span><NativeSelect class="w-full" bind:value={pg.printer} disabled={!pg.deviceId}><option value="">{pg.deviceId?'Its default printer':'As Printing & I/O Devices says'}</option>{#each printing.devices.find(d=>d.id===pg.deviceId)?.printers??[] as x (x.name)}<option value={x.name}>{x.name}{x.isDefault?' (default)':''}</option>{/each}</NativeSelect></label>
          <label class="grid gap-1.5"><span class="label">Prints each time (1–99){meta.statement?'; the Instant Print window starts with it':''}</span><Input type="number" min="1" max="99" step="1" placeholder="1" bind:value={pg.prints}/></label>
         </div>
-       {:else}<p class="label">AnnexOne Desktop is not in your plan: Print and PDF use the design above.</p>{/if}
-      </SettingsCard>
+       {:else}<p class="label">AnnexOne Desktop is not in your plan: Print uses the design above.</p>{/if}
+      </SettingsCard>{/if}
      </fieldset>
      {#if ['invoice-tax','invoice','retail','delivery','estimates','orders','payments','statement','employee'].includes(meta.key)}<div class="flex flex-wrap gap-2"><Button variant="outline" class="max-sm:w-full" onclick={()=>preview(meta.key)} disabled={previewing}><Eye data-icon="inline-start"/>{previewing?'Making the preview…':`Preview a sample ${meta.label.toLowerCase()}`}</Button></div>{/if}
     {/if}
    </div>
   </div>
+  {/if}
   {@render saveState(printBusy,printError,printSaved,'print settings')}
  </Tabs.Content>
 

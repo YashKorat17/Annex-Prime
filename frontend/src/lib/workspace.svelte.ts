@@ -53,7 +53,7 @@ export class WorkspaceStore {
  weightFormat = $derived.by(() => { const m = metalSetting(this.settings, this.metal); return `${m.decimals}${m.unit}`; });
  // Every company the API returns passes here, so its weight decimals and metal apply at once.
  // A saved choice of a metal that was since removed falls back to the company's.
- private setCompany(c: Company) { this.company = c; setCodeLook(c.print?.codes); const s = settingsOf(c), saved = savedMetal(); this.metal = !s.oneMetal && saved && s.metals.some(m => m.name === saved) ? saved : s.metal; setWeightFormat(metalSetting(s, this.metal)); setFineSteps(s); }
+ private setCompany(c: Company) { this.company = c; setCodeLook(c.print?.codes, c.print?.pdf?.own ? c.print.pdf.codes : undefined); const s = settingsOf(c), saved = savedMetal(); this.metal = !s.oneMetal && saved && s.metals.some(m => m.name === saved) ? saved : s.metal; setWeightFormat(metalSetting(s, this.metal)); setFineSteps(s); }
  devices = $state<Devices | null>(null);
  printingDevices = $state<PrintingDevice[]>([]);
  backups = $state<Backup[]>([]);

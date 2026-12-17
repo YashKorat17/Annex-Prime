@@ -24,7 +24,7 @@ pub type Feature = (&'static str, &'static str, &'static str, &'static str);
 
 /// FEATURES is every feature a plan can open, in the order the root console lists them. Customers, products, metal
 /// stock, settlements, settings, devices, search and the account itself are in every plan.
-pub const FEATURES: [Feature; 23] = [
+pub const FEATURES: [Feature; 22] = [
     ("invoices", "Invoices", "Sales", "Wholesale invoices, issuing them and turning estimates into them"),
     ("retail", "Retail invoices", "Sales", "Counter bills and the payments taken on them"),
     ("estimates", "Estimates", "Sales", "Quotes that become invoices"),
@@ -36,7 +36,6 @@ pub const FEATURES: [Feature; 23] = [
     ("expenses", "Expenses & Incomes", "Finance", "What the business spends and takes in"),
     ("reminders", "Annex Reminder", "Finance", "Salaries, vendor bills and payments due"),
     ("work", "Employees and works", "Work", "Workers, work given out and work payments"),
-    ("cad", "CAD and Wax Department", "Work", "CAD designs with their files and stones, and the Wax Department's list of new ones"),
     ("aes", "Annex Ecosystem", "Online", "Invoices between companies on AnnexOne"),
     ("care", "Customer care", "Online", "Reports from customers and the safety report"),
     ("ai", "AI insights", "Insights", "Forecasts, reorders and customer scores"),
@@ -307,7 +306,7 @@ pub fn kind_feature(kind: &str) -> &'static str {
 
 /// ROUTE_FEATURES: the feature a route needs, by its path; the first that matches says. exact matches that route
 /// alone, else every route under it; method blank is any.
-const ROUTE_FEATURES: [(&str, &str, &str, bool); 21] = [
+const ROUTE_FEATURES: [(&str, &str, &str, bool); 19] = [
     ("", "/api/reminders", "reminders", false),
     ("", "/api/planner", "reminders", false),
     ("", "/api/aes", "aes", false),
@@ -327,8 +326,6 @@ const ROUTE_FEATURES: [(&str, &str, &str, bool); 21] = [
     ("", "/api/desktop/", "printing", false),
     ("POST", "/api/team", "team", true),
     ("POST", "/api/roles", "team", true),
-    ("", "/api/cad", "cad", false),
-    ("", "/api/wax", "cad", false),
     ("POST", "/api/firms", "firms", true),
 ];
 

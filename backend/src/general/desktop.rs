@@ -73,6 +73,8 @@ fn printer_co_json(c: &Document) -> Value {
     json!({
         "id": gstr(c, "_id"), "name": gstr(c, "name"),
         "username": gstr(c, "uname"), "city": gstr(c, "city"),
+        // How the company's barcodes and QR codes look (Settings → Printing): the start of every code drawn in a layout.
+        "codes": super::settings::print_codes_json(c),
     })
 }
 
@@ -209,6 +211,7 @@ fn layout_doc_to_json(d: &Document, preset: bool) -> Value {
     }
     if let Ok(fs) = d.get_array("fonts") { mo.insert("fonts".into(), Value::Array(fs.iter().map(bson_val_to_json).collect())); }
     if let Ok(lp) = d.get_document("lp") { mo.insert("labelProps".into(), bson_doc_to_json(lp)); }
+    if let Ok(vs) = d.get_array("vars") { mo.insert("variables".into(), Value::Array(vs.iter().map(bson_val_to_json).collect())); }
     if let Some(ca) = bson_dt_rfc(d, "c_at") { mo.insert("createdAt".into(), json!(ca)); }
     if let Some(ua) = bson_dt_rfc(d, "u_at") { mo.insert("updatedAt".into(), json!(ua)); }
     m
@@ -867,6 +870,8 @@ pub async fn printer_save_layout(State(state): State<Arc<AppState>>, headers: He
     if let Some(els) = body.get("elements") { d.insert("elements", json_to_bson(els)); }
     if let Some(fs) = body.get("fonts") { d.insert("fonts", json_to_bson(fs)); }
     if let Some(lp) = body.get("labelProps") { d.insert("lp", json_to_bson(lp)); }
+    // Variables made for this layout alone (a label made before any API): their names, labels and sample values.
+    if let Some(vs) = body.get("variables").and_then(Value::as_array) { d.insert("vars", vs.iter().take(80).map(json_to_bson).collect::<Vec<_>>()); }
     if id.is_empty() {
         if let Err(e) = state.db.insert_doc(&state.db.main_ks, "printing_layouts", &lid, &d).await {
             return AppErr::from(e).into_response("printer_save_layout");

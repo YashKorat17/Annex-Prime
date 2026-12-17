@@ -5,6 +5,30 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.74', date: '2026-12-17',
+  changes: [
+   'CAD designs are in Storage now. Upload a file and give it a category, code, notes, pictures and the stones it takes; the CAD designs and Wax Department pages open Storage.',
+   'Storage has rights of its own for a role: see the files, upload and change them, download them. A CAD role can do all three, a wax role can see and download only. The New tab lists the CAD files nobody has downloaded yet.',
+   'A private file or folder shows to the business owner and the root account only, and to the people given it by name.',
+   'The owner can give one person a file or a folder of their own choosing: to see, to download, or to download once. A share link can also be for one download.',
+   'A share link from Storage opens its file or folder; it opened Not found or the sign-in page before.',
+   'Uploads are much faster: a file goes up in several pieces at the same time, and a piece that fails is sent again by itself. Downloads start at once in the browser\'s own download list instead of loading the whole file in the page first.',
+   'Predictions, racks, Overview and the lists answer much faster: the data you work with is kept in the server\'s memory, only what changed is read again, and it is let go two minutes after you sign out or after 20 minutes without use.',
+   'Settings → Printing has two sets of settings: Printouts, and PDF files you download, email or send. PDFs look like the printouts until you give them their own settings.',
+   'Fine settings for every page: a custom page size, each margin in millimetres, text size and row height in per cent, room for paper with your heading already printed, signature and UPI QR code size, table lines, any colour, and the made-on line and page numbers on or off.',
+   'A page\'s Instant Print can use one of your label APIs: pick the API and it prints with the label made on it.',
+   'The Predictions button is gone from More apps.',
+  ],
+  desktop: { version: '1.16.0', changes: [
+   'Label APIs have a tab of their own in Labels & layouts: each API with its data, the labels made on it, and Make a label.',
+   'Make a label first: New label starts blank, and what it prints can be picked now or later in the designer.',
+   'The designer\'s side panels can be dragged wider, and stay that way.',
+   'Barcodes and QR codes in your labels follow the look set in AnnexOne (Settings → Printing), and print in the shape, edge and colour the designer shows; they printed as plain squares before.',
+   'The top of a label is no longer cut: its print is kept 2 mm clear of the edge, where label printers start a little early or late. Printers → Label settings sets that space, moves the print up or down, and has Calibrate for a new roll.',
+   'Variables you add to a layout are saved with it.',
+  ] },
+ },
+ {
   version: '1.73', date: '2026-12-17',
   changes: [
    'Make your own roles: Team → Roles lists each part of AnnexOne, and a role sees or changes only the parts you tick. Add a member with a username and password, change their role, or give them a new password; each of these is in the activity log.',

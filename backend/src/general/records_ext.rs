@@ -237,9 +237,10 @@ pub async fn batch_names(state: &AppState, tid: &str, col: &str, ids: FxHashSet<
     out
 }
 
-pub async fn load_name_maps(state: &AppState, tid: &str, docs: &[Document]) -> NameMaps {
+pub async fn load_name_maps<D: std::borrow::Borrow<Document>>(state: &AppState, tid: &str, docs: &[D]) -> NameMaps {
     let (mut c_ids, mut p_ids, mut r_ids, mut e_ids) = (FxHashSet::default(), FxHashSet::default(), FxHashSet::default(), FxHashSet::default());
     for d in docs {
+        let d: &Document = d.borrow();
         let cid = gstr(d, "cus_id");
         if !cid.is_empty() { c_ids.insert(cid.clone()); e_ids.insert(cid); }
         if let Ok(arr) = d.get_array("r_items") {
@@ -257,12 +258,35 @@ pub async fn load_name_maps(state: &AppState, tid: &str, docs: &[Document]) -> N
             }
         }
     }
-    let (customers, products, racks, employees) = tokio::join!(
+    // From the lists in RAM first, when they are there; settled and deleted records, which RAM leaves out, and lists
+    // nobody opened are read by ID.
+    let mut ram = NameMaps::default();
+    if let Some(t) = super::pages::held(state, tid, &["customers", "products", "racks", "employees"]).await {
+        for (kind, ids, out) in [
+            ("customers", &mut c_ids, &mut ram.customers),
+            ("products", &mut p_ids, &mut ram.products),
+            ("racks", &mut r_ids, &mut ram.racks),
+            ("employees", &mut e_ids, &mut ram.employees),
+        ] {
+            ids.retain(|id| match t.doc(kind, id) {
+                Some(d) => {
+                    out.insert(id.clone(), gstr(d, "name"));
+                    false
+                }
+                None => true,
+            });
+        }
+    }
+    let (mut customers, mut products, mut racks, mut employees) = tokio::join!(
         batch_names(state, tid, "customers", c_ids),
         batch_names(state, tid, "products", p_ids),
         batch_names(state, tid, "racks", r_ids),
         batch_names(state, tid, "employees", e_ids),
     );
+    customers.extend(ram.customers);
+    products.extend(ram.products);
+    racks.extend(ram.racks);
+    employees.extend(ram.employees);
     NameMaps { customers, products, racks, employees }
 }
 
@@ -552,7 +576,7 @@ pub(crate) async fn auth_kind(state: &AppState, method: &Method, headers: &Heade
     Ok(actor)
 }
 
-async fn list_kind_impl(state: &AppState, headers: &HeaderMap, kind: &str, q: ListQuery) -> Response {
+async fn list_kind_impl(state: &AppState, headers: &HeaderMap, kind: &'static str, q: ListQuery) -> Response {
     let actor = match auth_kind(state, &Method::GET, headers, kind, false).await { Ok(a) => a, Err(r) => return r };
     let tid = &actor.tenant_id;
     let search = q.q.as_deref().unwrap_or("").trim().to_string();
@@ -589,45 +613,28 @@ async fn list_kind_impl(state: &AppState, headers: &HeaderMap, kind: &str, q: Li
             return fail_resp(400, &format!("Limit must be 1–{MAX_KEYSET_PAGE}"));
         }
         let cursor = sync_cursor();
-        let all_docs = if search.is_empty() {
-            let c_lo = if !after.is_empty() {
-                if let Some((Some(ms), id)) = parse_cursor(after) {
-                    let mut b = crate::docdb::invert_bytes(&encode_datetime_key(BsonDateTime::from_millis(ms)));
-                    b.extend_from_slice(&encode_str_key(id));
-                    Some(b)
-                } else { None }
-            } else { None };
-            match state.db.query_idx_docs(&state.db.main_ks, kind, "live_1", encode_str_key(tid), c_lo, None, !after.is_empty(), false, Some((limit + 1) as i32)).await {
-                Ok(r) => r.into_iter().map(|(d, _)| d).filter(is_live).collect::<Vec<_>>(),
-                Err(e) => return AppErr::Internal(e).into_response("list_after"),
-            }
-        } else {
-            let rows = match state.db.find_docs_by_tid(&state.db.main_ks, kind, tid).await {
-                Ok(r) => r,
-                Err(e) => return AppErr::Internal(e).into_response("list_after_search"),
-            };
-            let mut docs: Vec<Document> = rows.into_iter().map(|(d, _)| d).filter(is_live).collect();
-            docs.sort_by(|a, b| gdt_ms(b, "c_at").cmp(&gdt_ms(a, "c_at")).then_with(|| gstr(a, "_id").cmp(&gstr(b, "_id"))));
-            docs
+        // The list in RAM, in the same order as the database's: newest saved first, then by ID.
+        let all = match super::pages::list(state, tid, kind).await {
+            Ok(v) => v,
+            Err(e) => return AppErr::Internal(e).into_response("list_after"),
         };
-        let names = load_name_maps(state, tid, &all_docs).await;
-        let q_low = search.to_ascii_lowercase();
-        let mut filtered: Vec<&Document> = all_docs
-            .iter()
-            .filter(|d| q_low.is_empty() || match_text(d, &q_low, &names))
-            .collect();
-        if !search.is_empty() && !after.is_empty() {
-            if let Some((ms_opt, aid)) = parse_cursor(after) {
-                let ams = ms_opt.unwrap_or(0);
-                filtered.retain(|d| {
-                    let dm = gdt_ms(d, "c_at");
-                    dm < ams || (dm == ams && gstr(d, "_id").as_str() > aid)
-                });
-            }
-        }
-        let has_more = filtered.len() > limit as usize;
-        let slice = &filtered[..filtered.len().min(limit as usize)];
-        let next = if has_more { slice.last().map(|d| page_cursor(d)).unwrap_or_default() } else { String::new() };
+        let place = parse_cursor(after).map(|(ms, id)| (ms.unwrap_or(0), id));
+        let mut rest = all.into_iter().skip_while(|d| place.is_some_and(|(ms, id)| {
+            let at = gdt_ms(d, "c_at").max(0);
+            at > ms || (at == ms && gstr(d, "_id").as_str() <= id)
+        }));
+        let want = limit as usize + 1;
+        let picked: Vec<_> = if search.is_empty() {
+            rest.take(want).collect()
+        } else {
+            let found: Vec<_> = rest.by_ref().collect();
+            let names = load_name_maps(state, tid, &found).await;
+            let q_low = search.to_ascii_lowercase();
+            found.into_iter().filter(|d| match_text(d, &q_low, &names)).take(want).collect()
+        };
+        let slice = &picked[..picked.len().min(limit as usize)];
+        let names = load_name_maps(state, tid, slice).await;
+        let next = if picked.len() >= want { slice.last().map(|d| page_cursor(d)).unwrap_or_default() } else { String::new() };
         let data: Vec<Value> = slice.iter().map(|d| record_to_json(kind, d, &names)).collect();
         return (StatusCode::OK, Json(json!({ "message": format!("{} {kind} found", data.len()), "data": data, "next": next, "limit": limit, "cursor": cursor }))).into_response();
     }
@@ -638,11 +645,10 @@ async fn list_kind_impl(state: &AppState, headers: &HeaderMap, kind: &str, q: Li
     if !(1..=500).contains(&page) || !(1..=200).contains(&limit) {
         return fail_resp(400, "Page must be 1–500 and limit 1–200");
     }
-    let rows = match state.db.query_idx_docs(&state.db.main_ks, kind, "live_1", encode_str_key(tid), None, None, false, false, None).await {
-        Ok(r) => r,
+    let mut docs = match super::pages::list(state, tid, kind).await {
+        Ok(v) => v,
         Err(e) => return AppErr::Internal(e).into_response("list_paged"),
     };
-    let mut docs: Vec<Document> = rows.into_iter().map(|(d, _)| d).filter(is_live).collect();
     if !search.is_empty() {
         let names = load_name_maps(state, tid, &docs).await;
         let q_low = search.to_ascii_lowercase();
@@ -1998,12 +2004,12 @@ pub struct RefillQuery {
 pub async fn rack_refills(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<RefillQuery>) -> Response {
     let actor = match auth_kind(&state, &Method::GET, &headers, "racks", false).await { Ok(a) => a, Err(r) => return r };
     let tid = &actor.tenant_id;
-    let racks: Vec<Document> = match state.db.find_docs_by_tid(&state.db.main_ks, "racks", tid).await {
-        Ok(v) => v.into_iter().map(|x| x.0).filter(is_live).collect(),
+    let racks = match super::pages::list(&state, tid, "racks").await {
+        Ok(v) => v,
         Err(e) => return AppErr::Internal(e).into_response("rack_refills"),
     };
     let want = q.metal.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(metal_to_bson).map(String::from);
-    let racks: Vec<&Document> = racks.iter().filter(|r| want.as_deref().is_none_or(|m| gstr(r, "c") == m)).collect();
+    let racks: Vec<&Document> = racks.iter().map(|r| r.as_ref()).filter(|r| want.as_deref().is_none_or(|m| gstr(r, "c") == m)).collect();
     let held = |r: &Document, pid: &str, touch: i64| -> (i64, i64) {
         r.get_array("r_items").ok().and_then(|a| a.iter().filter_map(Bson::as_document).find(|it| gstr(it, "pro_id") == pid && gi64(it, "touch") == touch)).map(|it| (gi64(it, "wt"), gi64(it, "pcs"))).unwrap_or((0, 0))
     };
@@ -2038,11 +2044,12 @@ pub async fn rack_refills(State(state): State<Arc<AppState>>, headers: HeaderMap
             }));
         }
     }
-    let prods = records_by_id_map(&state, tid, "products", &pids.into_iter().collect::<Vec<_>>()).await;
+    // With nothing to refill, which is most of the time, the products are left alone.
+    let prods = if pids.is_empty() { None } else { super::pages::tenant(&state, tid, &["products"]).await.ok() };
     for v in &mut out {
-        if let Some(p) = v["productId"].as_str().and_then(|id| prods.get(id)) {
-            v["productName"] = json!(gstr(p, "name"));
-            v["productCode"] = json!(gstr(p, "code"));
+        if let Some(p) = v["productId"].as_str().and_then(|id| prods.as_ref()?.doc("products", id)).cloned() {
+            v["productName"] = json!(gstr(&p, "name"));
+            v["productCode"] = json!(gstr(&p, "code"));
         }
     }
     out.sort_by_key(|v| std::cmp::Reverse(v["shortWeightMg"].as_i64().unwrap_or(0)));

@@ -1,7 +1,8 @@
 // Every barcode and QR code the app prints or shows, in the company's look (Settings → Printing → Barcodes and QR codes; the
 // API's CodeLook). They are drawn as shapes, never as pictures: a PDF, a browser print and a label printer get sharp edges at
 // any size, where a small picture blurs and a QR code stops scanning. A label layout made in AnnexOne Desktop draws its codes
-// with each element's own type, colour, edge, error correction and shape, as Desktop prints them (layoutlabel.ts lookOf).
+// with each element's own type, colour, edge, error correction and shape, and the company's where it sets none, as Desktop prints
+// them (layoutlabel.ts lookOf).
 import QRCode from 'qrcode';
 import type { jsPDF } from 'jspdf';
 import type { CodeLook } from './types';
@@ -10,7 +11,13 @@ export type Look = Required<CodeLook>;
 export const codeDefaults: Look = { barFormat: 'CODE128', barText: 'show', barHeight: 'normal', barWidth: 'normal', qrLevel: 'M', qrStyle: 'square', qrText: 'hide', quiet: '1', dark: '#000000', light: '#ffffff' };
 let look: Look = codeDefaults;
 // The workspace sets the company's look each time the company loads or changes (setCompany); Settings' preview passes its draft.
-export function setCodeLook(l?: CodeLook) { look = { ...codeDefaults, ...l }; }
+// pdf: the look of PDFs that have their own (Settings → Printing → PDF files), for labels saved as a PDF.
+export function setCodeLook(l?: CodeLook, pdf?: CodeLook) { look = { ...codeDefaults, ...l }; chosen = l ?? {}; pdfLook = pdf; }
+let pdfLook: CodeLook | undefined;
+// What the company chose itself, without the defaults: a Desktop layout's codes follow it where they set nothing of their own.
+let chosen: CodeLook = {};
+export const companyLook = () => chosen;
+export const pdfCodeLook = () => pdfLook;
 export const codeLook = (over?: CodeLook): Look => over ? { ...look, ...Object.fromEntries(Object.entries(over).filter(([, v]) => v !== undefined && v !== '')) } : look;
 
 // A QR code's dark modules as runs along each row ([column, row, length], in modules, the quiet edge included) and its side.

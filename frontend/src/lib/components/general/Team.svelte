@@ -74,7 +74,7 @@
   </tbody></Table.Root></TableMenu>
  </Tabs.Content>
  <Tabs.Content value="roles" class="mt-3 grid gap-3">
-  <p class="label">A role of your own opens only what you tick: a Wax Department with the Wax page alone, a CAD designer who uploads designs, a cashier with retail bills. Give it to a member under Members.</p>
+  <p class="label">A role of your own opens only what you tick: a CAD designer who uploads to Storage, a Wax Department that sees and downloads there, a cashier with retail bills. Give it to a member under Members.</p>
   {#if roles.length}<div class="grid gap-3 md:grid-cols-2">{#each roles as r (r.id)}
    <div class="grid content-start gap-2 rounded-lg border bg-white p-4">
     <div class="flex items-start justify-between gap-2"><div class="min-w-0"><p class="truncate font-medium" translate="no">{r.name}</p><p class="label">{members(r)===1?'1 member':`${members(r)} members`}</p></div>

@@ -4,10 +4,10 @@
 
 use axum::http::Method;
 
-use super::guard::{G, OWN_CAD, OWN_PAYLINK, OWN_RECORD, OWN_SETTLE};
+use super::guard::{G, OWN_PAYLINK, OWN_RECORD, OWN_SETTLE};
 use crate::commodities::market;
 use super::web::{by_part, h, part, Routes};
-use super::{aes_pages, ai, apis, auth, backup, block, cad, chat, follows, payments, posts, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
+use super::{aes_pages, ai, apis, auth, backup, block, chat, follows, payments, posts, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
 
 /// auth_limit is the sign-in page's limit: every call that tries a password, code or M-Pin counts on it.
 fn auth_limit() -> G {
@@ -52,19 +52,6 @@ pub fn router(a: &A) -> axum::Router {
     r.api(patch.clone(), "/api/roles/:id", vec![], h(roles::save_role));
     r.api(delete.clone(), "/api/roles/:id", vec![], h(roles::delete_role));
     r.api(post.clone(), "/api/team/:id/password", vec![G::Rate("member-password", 20, 3600)], h(roles::reset_member_password));
-
-    // CAD designs and the Wax Department (cad.rs). A file goes up as it arrives, never whole in memory.
-    let design = || vec![G::Permit("cad"), G::Own(OWN_CAD)];
-    let wax = || vec![G::Permit("wax"), G::Own(OWN_CAD)];
-    r.api(get.clone(), "/api/cad", vec![G::Permit("cad")], h(cad::list_cad));
-    r.api_stream(post.clone(), "/api/cad", vec![G::Permit("cad"), G::Rate("cad-upload", 120, 3600)], h(cad::add_cad));
-    r.api(patch.clone(), "/api/cad/:id", design(), h(cad::edit_cad));
-    r.api(delete.clone(), "/api/cad/:id", design(), h(cad::delete_cad));
-    r.api(get.clone(), "/api/cad/:id/file", design(), h(cad::cad_file));
-    r.api_stream(put.clone(), "/api/cad/:id/file", design(), h(cad::replace_file));
-    r.api(get.clone(), "/api/wax", vec![G::Permit("wax")], h(cad::list_wax));
-    r.api(get.clone(), "/api/wax/:id/file", wax(), h(cad::wax_file));
-    r.api(post.clone(), "/api/wax/:id/new", wax(), h(cad::wax_again));
 
     // Label APIs (apis.rs): what AnnexOne Desktop's layouts can print besides the built-in types.
     let portal = || vec![G::Permit("printing")];

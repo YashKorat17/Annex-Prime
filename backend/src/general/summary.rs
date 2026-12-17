@@ -571,7 +571,7 @@ pub fn build_statistics_summary(book: &AiBook, params: &SummaryParams) -> Statis
         params.profit_kind.as_str()
     };
 
-    let live_products: Vec<&Record> = book.products.iter().filter(|p| !p.is_settle).collect();
+    let live_products: Vec<&Record> = book.products.iter().map(|p| p.as_ref()).filter(|p| !p.is_settle).collect();
 
     let in_range = |r: &Record| -> bool {
         let ge_from = from.is_empty()

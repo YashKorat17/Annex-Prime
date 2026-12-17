@@ -128,6 +128,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/storage/{id}", get(storage::get_storage_item).patch(storage::update_storage_item).delete(storage::delete_storage_item))
         .route("/api/storage/{id}/file", get(storage::download_storage_file))
         .route("/api/storage/{id}/share", post(storage::share_storage_item))
+        .route("/api/storage/{id}/access", put(storage::storage_access))
         .route("/api/public/storage/{token}", get(storage::public_storage))
         .route("/api/public/storage/{token}/file", get(storage::public_storage_file))
         // Planner

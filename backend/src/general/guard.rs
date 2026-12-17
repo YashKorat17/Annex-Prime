@@ -87,7 +87,6 @@ const fn owner(coll: &'static str) -> Owner {
 pub const OWN_RECORD: Owner = owner("");
 pub const OWN_SETTLE: Owner = owner("settlements");
 pub const OWN_PAYLINK: Owner = owner("pay_links");
-pub const OWN_CAD: Owner = owner("cads");
 
 /// KINDS are the record modules and their code prefixes.
 pub const KINDS: [(&str, &str); 13] = [
@@ -172,10 +171,6 @@ fn limits(method: &Method, p: &str) -> (usize, Duration) {
         (MAX_IMAGE + (1 << 20), mins(10))
     } else if p.starts_with("/api/backups") {
         (1 << 30, mins(10))
-    } else if p.starts_with("/api/cad") && (m(&Method::POST) || m(&Method::PUT)) {
-        (super::cad::MAX_CAD as usize + (1 << 20), mins(30))
-    } else if (p.starts_with("/api/cad/") || p.starts_with("/api/wax/")) && p.ends_with("/file") {
-        (SMALL_BODY, mins(30))
     } else if p.starts_with("/api/root/downloads") || p.starts_with("/api/public/downloads") {
         (MAX_INSTALLER, mins(10))
     } else if p == "/api/posts" && m(&Method::POST) {

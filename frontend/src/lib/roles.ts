@@ -5,8 +5,6 @@ export type RoleLevel = '' | 'r' | 'w';
 export interface Role { id: string; name: string; about?: string; perms: string[] }
 export interface Area { key: string; label: string; about: string; group: string; readOnly?: boolean }
 export const areas: Area[] = [
- { key: 'cad', label: 'CAD designs', about: 'Design files, pictures, stones; change uploads them', group: 'Design' },
- { key: 'wax', label: 'Wax Department', about: 'New designs to print in wax; change puts one back to new', group: 'Design' },
  { key: 'customers', label: 'Customers', about: 'Customers, suppliers, balances and customer care', group: 'Sales' },
  { key: 'invoices', label: 'Invoices', about: 'Sales, purchases, returns and Annex Ecosystem', group: 'Sales' },
  { key: 'retail', label: 'Retail invoices', about: 'Counter bills and their payments', group: 'Sales' },
@@ -23,17 +21,19 @@ export const areas: Area[] = [
  { key: 'overview', label: 'Overview', about: 'The home page: the business’s totals', group: 'Business', readOnly: true },
  { key: 'statistics', label: 'Statistics', about: 'Sales, profit, demand and customers', group: 'Business', readOnly: true },
  { key: 'planner', label: 'Planner', about: 'Plans with milestones', group: 'Business' },
- { key: 'storage', label: 'Storage', about: 'The company’s files and folders', group: 'Business' },
+ { key: 'storage', label: 'Storage', about: 'Files, folders and CAD designs; change uploads and edits them', group: 'Business' },
+ { key: 'downloads', label: 'Download files', about: 'Take the files Storage shows; closed, they are only seen', group: 'Business', readOnly: true },
  { key: 'printing', label: 'Printing', about: 'AnnexOne Desktop, its printers and label APIs', group: 'Business' },
 ];
 // What a form cannot do without: ticking one opens these to look at (they can be closed again).
 export const areaNeeds: Record<string, string[]> = { invoices: ['customers', 'products'], retail: ['customers', 'products'], estimates: ['customers', 'products'], orders: ['customers', 'products'], payments: ['customers', 'invoices'], racks: ['products'], works: ['employees', 'products'], wages: ['employees'] };
 // The area of each page that is not a module's records; a page named in neither (settings, downloads, plans…) is everybody's.
-const pageAreas: Record<string, string> = { '/': 'overview', '/metal-stock': 'commodities', '/melting': 'commodities', '/processes': 'products', '/marginer': 'products', '/scanner': 'products', '/aes': 'invoices', '/reminders': 'expenses', '/ai': 'statistics', '/predictions': 'statistics', '/apis': 'printing' };
+// So is Storage: a person without its right still has the files given to them by name there.
+const pageAreas: Record<string, string> = { '/': 'overview', '/metal-stock': 'commodities', '/melting': 'commodities', '/processes': 'products', '/marginer': 'products', '/scanner': 'products', '/aes': 'invoices', '/reminders': 'expenses', '/ai': 'statistics', '/predictions': 'statistics', '/apis': 'printing', '/storage': '', '/downloads': '' };
 /** The area a page belongs to, by its address ("/customers", "/aes"); '' is everybody's. */
 export const pageArea = (href: string) => pageAreas[href] ?? (areas.some(a => '/' + a.key === href) ? href.slice(1) : '');
 /** Whether a role opens a page. */
 export const pageOpensFor = (role: string, href: string) => { const area = pageArea(href); return !area || canRead(role, area); };
 export const levelOf = (perms: string[], key: string) => (perms.find(p => p.startsWith(key + ':'))?.slice(key.length + 1) ?? '') as RoleLevel;
-/** "CAD designs, Wax Department (look)": what a role opens, in words. */
+/** "Storage, Products (look)": what a role opens, in words. */
 export const permsText = (perms: string[]) => areas.map(a => ({ a, v: levelOf(perms, a.key) })).filter(x => x.v).map(({ a, v }) => a.label + (v === 'r' && !a.readOnly ? ' (look)' : '')).join(', ');

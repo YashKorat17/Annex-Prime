@@ -1,8 +1,8 @@
 import { preparing } from './waiting.svelte';
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
-import { drawQr as drawQR } from './codes';
-import { wageNote, wageWeight, forPage, logoOf, pageOfRecord, billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fineOf, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
+import { drawQr as drawQR, pdfCodeLook } from './codes';
+import { wageNote, wageWeight, forPage, forPDF, logoOf, pageOfRecord, billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fineOf, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type CodeLook, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
 import { byNeed, lowNeed, lowTree, needWords, type LowGroup, type LowRow } from './lowstock.ts';
@@ -133,9 +133,11 @@ async function render(company: Company, title: string, reference: string, status
   const settings = printOf(company);
   const show = new Set(settings.show);
   const logoFit = fitOf(company.logoFit);
-  const [pw, ph] = sheets[settings.pageSize] ?? sheets.A4;
+  // The small settings (Settings → Printing → Fine settings): each one left out follows the usual look.
+  const fine = settings.fine ?? {};
+  const [pw, ph] = settings.pageSize === 'Custom' && fine.widthMm && fine.heightMm ? [fine.widthMm, fine.heightMm] : sheets[settings.pageSize] ?? sheets.A4;
   // The fonts and images load together (each only once a page load); the document is then drawn in one go, without waiting.
-  const [face, sign, logo] = await Promise.all([fonts || loadFonts(), imageData(settings.show.includes('signature') ? settings.signImage : ''), imageData(logoOf(company), logoFit)]);
+  const [face, sign, logo] = await Promise.all([fonts || loadFonts(), imageData(settings.show.includes('signature') ? settings.signImage : ''), imageData(fine.letterheadMm ? '' : logoOf(company), logoFit)]);
   if (settings.perPage === 2) { const two = draw(2, ph, pw, false, false)!; return (two.pages === 2 && draw(2, ph, pw, true, true)?.doc) || two.doc; }
   const [W1, H1] = landscapeOf(settings) ? [ph, pw] : [pw, ph];
   const loose = draw(1, W1, H1, false, false)!;
@@ -152,12 +154,14 @@ async function render(company: Company, title: string, reference: string, status
     const c = tight || fw < 200 ? 0.6 : 1;
     // Margins and text size from the print settings; the accent colours the title, the rule under the header and the table heads.
     const m = fw * (({ narrow: 0.05, wide: 0.1 } as Record<string, number>)[settings.margin ?? ''] ?? 0.075);
-    const width = fw - 2 * m;
-    const size = textScale(settings.textSize);
+    const ml = fine.leftMm ?? m, mr = fine.rightMm ?? m;
+    const width = Math.max(30, fw - ml - mr);
+    const size = textScale(settings.textSize) * (fine.textPct ?? 100) / 100;
     const f = (pt: number) => pt * s * size;
-    const accent = printAccents[settings.accent ?? '']?.rgb ?? printAccents[''].rgb;
-    const tint: Color = settings.accent ? accent.map(v => Math.round(v + (255 - v) * 0.9)) as [number, number, number] : 242;
-    const gap = (mm: number) => mm * s * c;
+    const own = /^#[0-9a-f]{6}$/i.test(fine.colour ?? '') ? [1, 3, 5].map(i => parseInt(fine.colour!.slice(i, i + 2), 16)) as [number, number, number] : null;
+    const accent = own ?? printAccents[settings.accent ?? '']?.rgb ?? printAccents[''].rgb, coloured = !!(own || settings.accent);
+    const tint: Color = coloured ? accent.map(v => Math.round(v + (255 - v) * 0.9)) as [number, number, number] : 242;
+    const gap = (mm: number) => mm * s * c * (fine.rowPct ?? 100) / 100;
     const w = (mm: number) => mm * width / 176;
     const lineMm = (pt: number, factor: number) => pt * 0.3528 * factor;
     const details = [show.has('businessType') ? company.businessType : '',
@@ -168,7 +172,7 @@ async function render(company: Company, title: string, reference: string, status
       gstOf(company).scheme === 'composition' ? 'Composition taxable person, not eligible to collect tax on supplies' : ''].filter(Boolean).map(safeText);
 
     let fx = 0, copy = '', pages = new Set<number>();
-    const left = () => fx + m, right = () => fx + fw - m;
+    const left = () => fx + ml, right = () => fx + fw - mr;
     // The logo sits at the top left, as high as Settings → Business sets it (20 mm on A4 unless changed) and at most 1.7 times
     // as wide, and the business name and details beside it.
     const logoSize = logo ? logoBox(logoFit, logo.width / logo.height, s) : [0, 0];
@@ -176,23 +180,25 @@ async function render(company: Company, title: string, reference: string, status
     const textWidth = width * 0.6 - (logoSize[0] ? logoSize[0] + 4 * s : 0);
     // The header's height depends on the business details shown, not on the page, so it is measured once.
     doc.setFont('Inter', 'bold'); doc.setFontSize(f(15));
-    const nameLines: string[] = doc.splitTextToSize(safeText(company.name), textWidth);
+    // Paper with the business's heading already printed on it: that room stays clear, and its name and details are not printed again.
+    const nameLines: string[] = fine.letterheadMm ? [] : doc.splitTextToSize(safeText(company.name), textWidth);
     doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.8));
-    const detailLines: string[] = (details ?? []).flatMap(d => doc.splitTextToSize(d, textWidth));
+    const detailLines: string[] = (fine.letterheadMm ? [] : details ?? []).flatMap(d => doc.splitTextToSize(d, textWidth));
     const textHeight = lineMm(f(15), 1.15) * nameLines.length + 1.5 + lineMm(f(7.8), 1.35) * detailLines.length;
-    const headerHeight = Math.max(textHeight, 20 * s, logoSize[1]);
+    const headerHeight = Math.max(textHeight, (fine.letterheadMm ? 17 : 20) * s, logoSize[1]);
     // A logo shorter than the name and details is centred beside them, neither up nor down.
     const logoTop = Math.max(0, (Math.max(textHeight, logoSize[1]) - logoSize[1]) / 2);
-    const pad = m * 0.75;
+    const pad = fine.letterheadMm || (fine.topMm ?? m * 0.75);
     const contentTop = pad + headerHeight + 7 * s;
-    const footerLine = H - m * 0.9;
+    // The footer's text stands 5 mm under its line, inside the bottom margin.
+    const footerLine = fine.bottomMm === undefined ? H - m * 0.9 : H - fine.bottomMm - 6 * s;
 
     const header = () => {
       pages.add(doc.getCurrentPageInfo().pageNumber);
       const y = pad + lineMm(f(15), 0.8);
       if (logo) doc.addImage(logo.data, 'JPEG', left(), pad + logoTop, logoSize[0], logoSize[1], logo.alias);
       doc.setTextColor(23); doc.setFont('Inter', 'bold'); doc.setFontSize(f(15));
-      doc.text(nameLines, textLeft(), y, { lineHeightFactor: 1.15 });
+      if (nameLines.length) doc.text(nameLines, textLeft(), y, { lineHeightFactor: 1.15 });
       doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.8)); doc.setTextColor(80);
       if (detailLines.length) doc.text(detailLines, textLeft(), y + lineMm(f(15), 1.15) * (nameLines.length - 1) + 1.5 + lineMm(f(7.8), 1.25), { lineHeightFactor: 1.35 });
       doc.setTextColor(...accent); doc.setFont('Inter', 'bold'); doc.setFontSize(f(10.5));
@@ -202,14 +208,16 @@ async function render(company: Company, title: string, reference: string, status
       if (copy) { doc.setFont('Inter', 'bold'); doc.setTextColor(23); doc.text(safeText(copy.toUpperCase()), right(), y + 11 * s, { align: 'right' }); doc.setFont('Inter', 'normal'); doc.setTextColor(90); }
       doc.setFontSize(f(7.5));
       doc.text(safeText(status.replaceAll('_', ' ').toUpperCase()), right(), y + (copy ? 15.5 : 11) * s, { align: 'right' });
-      doc.setDrawColor(...accent); doc.setLineWidth(settings.accent ? .6 : .4); doc.line(left(), pad + headerHeight + 2.5 * s, right(), pad + headerHeight + 2.5 * s);
+      doc.setDrawColor(...accent); doc.setLineWidth(coloured ? .6 : .4); doc.line(left(), pad + headerHeight + 2.5 * s, right(), pad + headerHeight + 2.5 * s);
     };
+    // The lines of every table: a thin one under each row unless chosen otherwise.
+    const rules = fine.lines === 'none' ? { lineWidth: 0 } : fine.lines === 'grid' ? { lineColor: 190, lineWidth: .15 } : fine.lines === 'bold' ? { lineColor: 120, lineWidth: { bottom: .35 } } : { lineColor: 225, lineWidth: { bottom: .15 } };
     const table = (options: UserOptions) => {
       autoTable(doc, {
         theme: 'plain', rowPageBreak: 'avoid', showHead: 'everyPage', willDrawPage: header, ...options,
         margin: { left: left(), right: W - right(), top: contentTop, bottom: H - footerLine + 4, ...(options.margin as object) },
-        styles: { font: 'Inter', fontStyle: 'normal', fontSize: f(9), textColor: 45, cellPadding: { top: gap(3.2), right: 2.5 * s, bottom: gap(3.2), left: 2.5 * s }, overflow: 'linebreak', lineColor: 225, lineWidth: { bottom: .15 }, valign: 'top', ...options.styles },
-        headStyles: { fillColor: tint, textColor: settings.accent ? accent : 25, font: 'Inter', fontStyle: 'bold', fontSize: f(8.3), lineWidth: { top: .2, bottom: .2 }, lineColor: 210, ...options.headStyles },
+        styles: { font: 'Inter', fontStyle: 'normal', fontSize: f(9), textColor: 45, cellPadding: { top: gap(3.2), right: 2.5 * s, bottom: gap(3.2), left: 2.5 * s }, overflow: 'linebreak', ...rules, valign: 'top', ...options.styles },
+        headStyles: { fillColor: tint, textColor: coloured ? accent : 25, font: 'Inter', fontStyle: 'bold', fontSize: f(8.3), lineWidth: { top: .2, bottom: .2 }, lineColor: 210, ...options.headStyles },
       });
       return (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
     };
@@ -217,7 +225,7 @@ async function render(company: Company, title: string, reference: string, status
     const signature = (y: number) => !show.has('signature') ? y : table({ startY: y + gap(8), pageBreak: 'avoid', tableWidth: w(70), margin: { left: right() - w(70) },
       body: [[`For ${safeText(company.name)}`], [''], [safeText(settings.signLabel || 'Authorised Signatory')]],
       styles: { halign: 'center', fontSize: f(8.5), cellPadding: 1.5 * s, lineWidth: 0 },
-      didParseCell: ({ row, cell }) => { if (row.index === 1) cell.styles.minCellHeight = 15 * s; if (row.index === 2) { cell.styles.lineWidth = { top: .3 }; cell.styles.lineColor = 60; } if (row.index === 0) cell.styles.fontStyle = 'bold'; },
+      didParseCell: ({ row, cell }) => { if (row.index === 1) cell.styles.minCellHeight = fine.signMm ?? 15 * s; if (row.index === 2) { cell.styles.lineWidth = { top: .3 }; cell.styles.lineColor = 60; } if (row.index === 0) cell.styles.fontStyle = 'bold'; },
       didDrawCell: ({ row, cell }) => {
         if (row.index !== 1 || !sign) return;
         const h = cell.height - 2, wd = Math.min(cell.width - 4, h * sign.width / sign.height);
@@ -240,12 +248,12 @@ async function render(company: Company, title: string, reference: string, status
       if (fit && pages.size > 1) return null;
       most = Math.max(most, pages.size);
       // Each copy's footer numbers its own pages.
-      const own = [...pages].sort((a, b) => a - b);
-      for (const [k, page] of own.entries()) {
+      const sheetsUsed = [...pages].sort((a, b) => a - b);
+      for (const [k, page] of sheetsUsed.entries()) {
         doc.setPage(page); doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.5)); doc.setTextColor(110);
         doc.setDrawColor(225); doc.setLineWidth(.15); doc.line(left(), footerLine, right(), footerLine);
-        doc.text(demo ? 'SAMPLE DATA - DEMONSTRATION ONLY' : [settings.footer ? safeText(settings.footer) : '', `Generated ${date(businessToday())} - Amounts in INR`].filter(Boolean).join('  ·  '), left(), footerLine + 5 * s, { maxWidth: width * 0.75 });
-        doc.text([copy, own.length > 1 ? `${k + 1} / ${own.length}` : ''].filter(Boolean).join('  ·  '), right(), footerLine + 5 * s, { align: 'right' });
+        doc.text(demo ? 'SAMPLE DATA - DEMONSTRATION ONLY' : [settings.footer ? safeText(settings.footer) : '', fine.stamp === 'hide' ? '' : `Generated ${date(businessToday())} - Amounts in INR`].filter(Boolean).join('  ·  '), left(), footerLine + 5 * s, { maxWidth: width * 0.75 });
+        doc.text([copy, sheetsUsed.length > 1 && fine.pageNo !== 'hide' ? `${k + 1} / ${sheetsUsed.length}` : ''].filter(Boolean).join('  ·  '), right(), footerLine + 5 * s, { align: 'right' });
       }
       doc.setPage(doc.getNumberOfPages());
     }
@@ -373,10 +381,12 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
       // Pay to: the bank account and the UPI ID, with the QR code that pays what is due beside them.
       if (bankLines.length || upi) {
         const lines = [...bankLines, ...(company.upi && billed ? [`UPI: ${company.upi}`] : []),...(upi ? [`Scan to pay ${amount(payDue)} INR with any UPI app`] : [])].map(safeText);
+        // Its size is set under Fine settings; else it takes its column.
+        const qr = settings.fine?.qrMm ? Math.min(settings.fine.qrMm, w(100)) + 2 : 0;
         y = table({ startY: y + gap(6), head: [[upi ? { content: 'PAY TO', colSpan: 2 } : 'PAY TO']], body: [upi ? [lines.join('\n'), ''] : [lines.join('\n')]], pageBreak: 'avoid',
-          columnStyles: upi ? { 0: { cellWidth: w(140) }, 1: { cellWidth: w(36), minCellHeight: w(34) } } : { 0: { cellWidth: w(176) } },
+          columnStyles: upi ? { 0: { cellWidth: w(176) - (qr || w(36)) }, 1: { cellWidth: qr || w(36), minCellHeight: qr || w(34) } } : { 0: { cellWidth: w(176) } },
           styles: { fontSize: f(8.3), lineWidth: 0 },
-          didDrawCell: ({ section, column, cell }) => { if (section === 'body' && column.index === 1 && upiQr) { const side = Math.min(cell.width, cell.height) - 2; drawQR(doc, upiQr, cell.x + cell.width - side - 1, cell.y + 1, side); } } });
+          didDrawCell: ({ section, column, cell }) => { if (section === 'body' && column.index === 1 && upiQr) { const side = Math.min(cell.width, cell.height) - 2; drawQR(doc, upiQr, cell.x + cell.width - side - 1, cell.y + 1, side, settings.codes); } } });
       }
       if (billed && settings.terms) y = table({ startY: y + gap(6), head: [['TERMS AND CONDITIONS']], body: [[safeText(settings.terms)]], pageBreak: 'avoid', styles: { fontSize: f(7.8), textColor: 70, lineWidth: 0 } });
       if (record.kind === 'estimates' || record.status === 'draft') y = table({ startY: y + gap(5), body: [[record.kind === 'estimates' ? 'This estimate is a quotation and does not record a sale or payment.' : 'DRAFT - This invoice has not been issued and has not deducted stock.']], styles: { textColor: 85, cellPadding: gap(3), fillColor: 247, lineWidth: 0 }, pageBreak: 'avoid' });
@@ -447,7 +457,7 @@ export async function previewPrintPDF(company: Company, metal: Metal, tab: Windo
 }
 
 export async function exportRecordPDF(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold', demo = false) {
-  const result = await buildRecordPDF(record, company, records, metal, demo);
+  const result = await buildRecordPDF(record, forPDF(company), records, metal, demo);
   result.document.save(result.filename);
 }
 
@@ -487,12 +497,12 @@ export async function instantCustomerStatement(customer: ERPRecord, company: Com
 
 // A small rack label: the QR code and the name side by side (one above the other on a tall label),
 // the name as large as it fits without breaking a word.
-function smallRackLabel(doc: jsPDF, qr: string, name: string, { w, h, m }: LabelSize) {
+function smallRackLabel(doc: jsPDF, qr: string, name: string, { w, h, m }: LabelSize, codes?: CodeLook) {
   const wide = w >= h;
   const side = wide ? Math.min(h - 2 * m, (w - 3 * m) * 0.55) : Math.min(w - 2 * m, (h - 3 * m) * 0.6);
   const [x, y] = wide ? [2 * m + side, m] : [m, 2 * m + side];
   const [boxW, boxH] = [w - m - x, h - m - y];
-  drawQR(doc, qr, wide ? m : (w - side) / 2, wide ? (h - side) / 2 : m, side);
+  drawQR(doc, qr, wide ? m : (w - side) / 2, wide ? (h - side) / 2 : m, side, codes);
   doc.setFont('Inter', 'bold'); doc.setTextColor(0);
   const words = name.split(/\s+/);
   let pt = 61, lines: string[];
@@ -543,7 +553,7 @@ async function drawProductLabelsPDFPages(labels: ProductLabelSpec[], label: Labe
 
 /** Rack labels at the size in Settings, one rack per page like the printed ones. A big label (4 × 6 inch, 101.6 × 152.4 mm,
  * by default) has the name large, its QR code, and every product on it with its touches and weight; a small one has the QR code and the name. */
-async function drawRackSheetsPDFPages(racks: ERPRecord[], records: ERPRecord[], fonts?: PDFFonts, label: LabelSize = { w: 101.6, h: 152.4, m: 6 }) {
+async function drawRackSheetsPDFPages(racks: ERPRecord[], records: ERPRecord[], fonts?: PDFFonts, label: LabelSize = { w: 101.6, h: 152.4, m: 6 }, codes?: CodeLook) {
   const size: [number, number] = [label.w, label.h];
   const pad = label.m;
   const orientation = label.w > label.h ? 'landscape' : 'portrait';
@@ -554,7 +564,7 @@ async function drawRackSheetsPDFPages(racks: ERPRecord[], records: ERPRecord[], 
   for (const [i, r] of racks.entries()) {
     if (i) doc.addPage(size, orientation);
     const qr = r.qrCode || r.code;
-    if (!fullRackLabel(label)) { smallRackLabel(doc, qr, safeText(r.name), label); continue; }
+    if (!fullRackLabel(label)) { smallRackLabel(doc, qr, safeText(r.name), label, codes); continue; }
     // An imitation metal's lines have no touch (0): they list their pieces instead.
     const byProduct = new Map<string, { name: string; touches: string[]; weight: number; pieces: number }>();
     for (const item of r.rackItems) {
@@ -569,7 +579,7 @@ async function drawRackSheetsPDFPages(racks: ERPRecord[], records: ERPRecord[], 
     doc.text(name.slice(0, 3), size[0] / 2, pad + fontSize * 0.3, { align: 'center', lineHeightFactor: 1.05 });
     let y = pad + fontSize * 0.36 * Math.min(name.length, 3) + 3;
     const qrSide = byProduct.size > 8 ? 42 : 54;
-    drawQR(doc, qr, (size[0] - qrSide) / 2, y, qrSide);
+    drawQR(doc, qr, (size[0] - qrSide) / 2, y, qrSide, codes);
     y += qrSide + 4.5;
     doc.setFontSize(11); doc.text(safeText(r.qrCode || r.code), size[0] / 2, y, { align: 'center' });
     y += 4;
@@ -593,7 +603,7 @@ async function drawRackSheetsPDFPages(racks: ERPRecord[], records: ERPRecord[], 
 
 export async function exportRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[], label: LabelSize) {
   if (!racks.length) return;
-  const result = await buildRackSheetsPDF(racks, records, undefined, label);
+  const result = await buildRackSheetsPDF(racks, records, undefined, label, pdfCodeLook());
   result.document.save(result.filename);
 }
 
@@ -645,7 +655,7 @@ async function drawCustomerStatementPDFPages(customer: ERPRecord, company: Compa
 }
 
 export async function exportCustomerStatementPDF(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false) {
-  const result = await buildCustomerStatementPDF(customer, company, records, range, metal, demo);
+  const result = await buildCustomerStatementPDF(customer, forPDF(company), records, range, metal, demo);
   result.document.save(result.filename);
 }
 
@@ -710,7 +720,7 @@ async function drawEmployeeStatementPDFPages(employee: ERPRecord, company: Compa
 }
 
 export async function exportEmployeeStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}) {
-  const result = await buildEmployeeStatementPDF(employee, company, records, range);
+  const result = await buildEmployeeStatementPDF(employee, forPDF(company), records, range);
   result.document.save(result.filename);
 }
 
@@ -735,7 +745,7 @@ export async function instantSettlement(s: Settlement, party: ERPRecord, docs: E
 }
 
 export async function exportSettlementPDF(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold') {
-  const result = await buildSettlementPDF(s, party, docs, company, metal);
+  const result = await buildSettlementPDF(s, party, docs, forPDF(company), metal);
   result.document.save(result.filename);
 }
 
@@ -836,7 +846,7 @@ async function drawLowStockPDFPages(company: Company, records: ERPRecord[], meta
 }
 
 export async function exportLowStockPDF(company: Company, records: ERPRecord[], metal: Metal, plan?: ReorderPlan | null) {
-  const result = await buildLowStockPDF(company, records, metal, plan);
+  const result = await buildLowStockPDF(forPDF(company), records, metal, plan);
   result.document.save(result.filename);
 }
 
@@ -874,7 +884,7 @@ async function drawOrderSlipPDFPages(order: ERPRecord, company: Company, records
 }
 
 export async function exportOrderSlipPDF(order: ERPRecord, company: Company, records: ERPRecord[]) {
-  const result = await buildOrderSlipPDF(order, company, records);
+  const result = await buildOrderSlipPDF(order, forPDF(company), records);
   result.document.save(result.filename);
 }
 
@@ -950,7 +960,7 @@ async function drawDeliverySlipPDFPages(record: ERPRecord, company: Company, rec
 }
 
 export async function exportDeliverySlipPDF(record: ERPRecord, company: Company, records: ERPRecord[]) {
-  const result = await buildDeliverySlipPDF(record, company, records);
+  const result = await buildDeliverySlipPDF(record, forPDF(company), records);
   result.document.save(result.filename);
 }
 
@@ -1056,7 +1066,7 @@ async function drawMarginerPDFPages(product: ERPRecord, versions: Marginer[], co
 }
 
 export async function exportMarginerPDF(product: ERPRecord, versions: Marginer[], company: Company) {
-  const result = await buildMarginerPDF(product, versions, company);
+  const result = await buildMarginerPDF(product, versions, forPDF(company));
   result.document.save(result.filename);
 }
 

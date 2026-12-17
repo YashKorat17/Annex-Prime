@@ -601,6 +601,9 @@ pub async fn restore_backup(a: A, c: Ctx) -> Res {
     if holds_files(&m) {
         return ok(200, "The uploaded files are back", &counts);
     }
+    // Nothing RAM held before is right any more; Storage takes in the designs a backup from before v1.74 keeps apart.
+    super::ram::forget("");
+    super::storage::bring_cads(&a).await;
     // Records from before phone keys come back without theirs (and the mark that all have them may come back too).
     a.phone_keys_ready.store(false, std::sync::atomic::Ordering::Relaxed);
     if a.db.collection("meta").delete_one(doc! {"_id": "phone-keys-v1"}).await.is_ok() {

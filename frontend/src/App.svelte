@@ -68,7 +68,6 @@
  // The AI page is one live board (AiBoard); the Predictions page is now its Predictions tab, and old links go there.
  const AiBoardView = lazy(() => import('$lib/components/general/AiBoard.svelte'));
  const ChangelogPageView = lazy(() => import('$lib/components/general/ChangelogPage.svelte'));
- const CadDesignsView = lazy(() => import('$lib/components/general/CadDesigns.svelte'));
  const LabelApisView = lazy(() => import('$lib/components/general/LabelApis.svelte'));
  const ReportProblemView = lazy(() => import('$lib/components/general/ReportProblem.svelte'));
  const SiteView = lazy(() => import('$lib/components/site/Site.svelte'));
@@ -101,7 +100,7 @@
  // The lists a page works from in memory: store.need loads each once (then it stays current), and the page shows Loading
  // until they are in. The overview, the list pages and the AI page ask the server for what they show, so they need none;
  // every other page reads every list, as before (v1.68).
- const lightPages=['overview','list','ai','predictions','changelog','cad','wax','apis','team'];
+ const lightPages=['overview','list','ai','predictions','changelog','storage','apis','team'];
  // v1.69: a record's page reads the record and what it shows besides it from the server (/related): kept in the store
  // (absorb) and fetched again after every catch-up, instead of whole lists. A product's page also lists its range groups,
  // so it loads products whole. Other record pages and forms load only the lists they read; any other page loads every
@@ -330,7 +329,7 @@
   {:else if view.page==='profile'||view.page==='tag'||view.page==='reels'||view.page==='chat'}<div class="mx-auto grid max-w-md justify-items-center gap-3 rounded-xl border bg-white px-6 py-14 text-center"><p class="text-lg font-semibold">AnnexMart is currently unavailable</p><p class="label text-sm">This feature is temporarily disabled while we upgrade the platform. Your data is safe.</p><Button variant="outline" href="/">Go to overview</Button></div>
   {:else if view.page==='aes'}{#if AesView.current}{@const C=AesView.current}<C {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>{/if}
   {:else if view.page==='care'}{#if CareDeskView.current}{@const C=CareDeskView.current}<C {store}/>{/if}
-  {:else if view.page==='storage'}{#if StoragePageView.current}{@const C=StoragePageView.current}<C/>{/if}
+  {:else if view.page==='storage'}{#if StoragePageView.current}{@const C=StoragePageView.current}<C {store}/>{/if}
   {:else if view.page==='ai'}{#if AiBoardView.current}{@const C=AiBoardView.current}{#key `${store.company.id}/${store.metal}`}<C {store}/>{/key}{/if}
   {:else if view.page==='predictions'}<p class="label rounded-lg border px-4 py-10 text-center">Predictions are now on the AI page…</p>
   {:else if view.page==='liverates'}{#if canLiveRate(user)}{#if LiveRatesView.current}{@const C=LiveRatesView.current}<C/>{/if}{:else}<p class="label rounded-lg border px-4 py-10 text-center">Live rates are for the root account and the people it lets in.</p>{/if}
@@ -348,7 +347,6 @@
   {:else if view.page==='team'}{#if isAdmin}{#if TeamView.current}{@const C=TeamView.current}<C {store} current={user}/>{/if}{:else}<p>Ask your company owner to manage team access.</p>{/if}
   {:else if view.page==='activity'}{#if ActivityLogView.current}{@const C=ActivityLogView.current}<C canRead={isAdmin}/>{/if}
   {:else if view.page==='settings'}{#if SettingsPageView.current}{@const C=SettingsPageView.current}<C {store} canEdit={isAdmin} {logout}/>{/if}
-  {:else if view.page==='cad'||view.page==='wax'}{#if CadDesignsView.current}{@const C=CadDesignsView.current}{#key view.page}<C {store} wax={view.page==='wax'} writable={canWrite(user.role,view.page)}/>{/key}{/if}
   {:else if view.page==='apis'}{#if LabelApisView.current}{@const C=LabelApisView.current}<C {store} writable={canWrite(user.role,'printing')}/>{/if}
   {:else if view.page==='changelog'}{#if ChangelogPageView.current}{@const C=ChangelogPageView.current}<C/>{/if}
   {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="text-4xl font-semibold">404</p><p>This page does not exist.</p><Button href="/">Go to overview</Button></div>{/if}

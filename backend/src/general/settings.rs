@@ -674,11 +674,37 @@ const CODE_LOOK: [(&str, &str, &[&str]); 10] = [
     ("light", "light", &[]),
 ];
 
-/// code_look_doc keeps the choices of a sent code look that are one of their values.
-fn code_look_doc(v: &Value) -> Document {
+/// FINE are the small settings of a printout (Settings → Printing → Fine settings, v1.74), for the general settings, each
+/// page and the PDF's own: the API's name, the stored name and the least and most each takes. Paper, margins, the room left
+/// for a printed letterhead, the signature and the UPI QR code are in millimetres; text and rows in per cent.
+const FINE: [(&str, &str, f64, f64); 11] = [
+    ("widthMm", "w", 50.0, 900.0),
+    ("heightMm", "h", 50.0, 1500.0),
+    ("topMm", "t", 0.0, 80.0),
+    ("rightMm", "r", 0.0, 80.0),
+    ("bottomMm", "b", 0.0, 80.0),
+    ("leftMm", "l", 0.0, 80.0),
+    ("textPct", "txt", 60.0, 160.0),
+    ("rowPct", "row", 30.0, 250.0),
+    ("letterheadMm", "lh", 0.0, 120.0),
+    ("signMm", "sign", 6.0, 50.0),
+    ("qrMm", "qr", 12.0, 70.0),
+];
+
+/// FINE_PICKS are the small settings chosen from a list: the table lines, the line saying when it was made, the page
+/// numbers, and a colour of the company's own in place of the named ones.
+const FINE_PICKS: [(&str, &str, &[&str]); 4] = [
+    ("lines", "ln", &["none", "grid", "bold"]),
+    ("stamp", "st", &["hide"]),
+    ("pageNo", "pn", &["hide"]),
+    ("colour", "clr", &[]),
+];
+
+/// picked keeps the choices that are one of their values (a table as CODE_LOOK's).
+fn picked(table: &[(&str, &str, &[&str])], v: &Value) -> Document {
     let mut d = Document::new();
     let colour = |s: &str| s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit());
-    for (jk, bk, ok) in CODE_LOOK.iter() {
+    for (jk, bk, ok) in table {
         let s = v.get(jk).and_then(Value::as_str).unwrap_or("").trim();
         if ok.is_empty() {
             if colour(s) { d.insert(*bk, s.to_ascii_lowercase()); }
@@ -689,19 +715,121 @@ fn code_look_doc(v: &Value) -> Document {
     d
 }
 
-fn code_look_json(d: &Document) -> Value {
-    let mut m = Map::new();
-    for (jk, bk, _) in CODE_LOOK.iter() {
-        let s = gstr(d, bk);
-        if !s.is_empty() { m.insert(jk.to_string(), json!(s)); }
+fn picked_json(table: &[(&str, &str, &[&str])], d: &Document) -> Map<String, Value> {
+    table.iter().filter(|(_, bk, _)| !gstr(d, bk).is_empty()).map(|(jk, bk, _)| (jk.to_string(), json!(gstr(d, bk)))).collect()
+}
+
+/// fine_doc keeps the small settings, each brought within its limits; one left out follows the rest of the settings.
+fn fine_doc(v: &Value) -> Document {
+    let mut d = picked(&FINE_PICKS, v);
+    for (jk, bk, min, max) in FINE {
+        if let Some(n) = v.get(jk).and_then(Value::as_f64).filter(|n| *n > 0.0 || (*n == 0.0 && min == 0.0)) {
+            d.insert(bk, (n.clamp(min, max) * 10.0).round() / 10.0);
+        }
+    }
+    d
+}
+
+fn fine_json(d: &Document) -> Value {
+    let mut m = picked_json(&FINE_PICKS, d);
+    for (jk, bk, ..) in FINE {
+        if let Ok(n) = d.get_f64(bk) { m.insert(jk.into(), json!(n)); }
     }
     Value::Object(m)
+}
+
+/// LOOK are a page's own settings that are words: the API's name, the stored one and how long it may be.
+const LOOK: [(&str, &str, usize); 12] = [
+    ("pageSize", "size", 20), ("orientation", "orient", 20), ("signImage", "sign_img", 80), ("signLabel", "sign_l", 60), ("accent", "accent", 20), ("textSize", "txt", 20),
+    ("margin", "mrg", 20), ("terms", "terms", 1500), ("footer", "foot", 150), ("layoutId", "layout", 80), ("deviceId", "dev", 80), ("printer", "printer", 200),
+];
+
+/// look_doc is how one page prints (or the PDF's general settings): only what was chosen is kept.
+fn look_doc(v: &Value) -> Document {
+    let mut one = Document::new();
+    if v.get("own").and_then(Value::as_bool).unwrap_or(false) { one.insert("own", true); }
+    for (jk, bk, most) in LOOK {
+        let s: String = v.get(jk).and_then(Value::as_str).unwrap_or("").trim().chars().take(most).collect();
+        if !s.is_empty() { one.insert(bk, s); }
+    }
+    for (jk, bk) in [("perPage", "per_pg"), ("prints", "n")] {
+        let n = v.get(jk).and_then(Value::as_i64).unwrap_or(0);
+        if n > 0 { one.insert(bk, n); }
+    }
+    for k in ["copies", "show"] {
+        if let Some(c) = v.get(k).and_then(Value::as_array) { one.insert(k, c.iter().filter_map(Value::as_str).collect::<Vec<_>>()); }
+    }
+    if let Some(f) = v.get("fine") {
+        let f = fine_doc(f);
+        if !f.is_empty() { one.insert("fine", f); }
+    }
+    one
+}
+
+fn look_json(d: &Document) -> Map<String, Value> {
+    let mut m = Map::new();
+    if gbool(d, "own") { m.insert("own".into(), json!(true)); }
+    for (jk, bk, _) in LOOK {
+        let s = gstr(d, bk);
+        if !s.is_empty() { m.insert(jk.into(), json!(s)); }
+    }
+    for (jk, bk) in [("perPage", "per_pg"), ("prints", "n")] {
+        if gi64(d, bk) != 0 { m.insert(jk.into(), json!(gi64(d, bk))); }
+    }
+    for k in ["copies", "show"] {
+        if let Ok(c) = d.get_array(k) { m.insert(k.into(), json!(c.iter().filter_map(Bson::as_str).collect::<Vec<_>>())); }
+    }
+    if let Ok(f) = d.get_document("fine") { m.insert("fine".into(), fine_json(f)); }
+    m
+}
+
+/// parts_doc adds what both the printouts and the PDFs hold beside their general look: the statements' sheet, each page's
+/// own settings and the look of barcodes and QR codes. What was not sent is not touched here.
+fn parts_doc(d: &mut Document, v: &Value) {
+    if let Some(st) = v.get("statement").and_then(Value::as_object) {
+        let mut sd = Document::new();
+        for (jk, bk) in [("pageSize", "size"), ("orientation", "orient"), ("margin", "mrg"), ("textSize", "txt")] {
+            let s = st.get(jk).and_then(Value::as_str).unwrap_or("");
+            // The statements' text size "normal" is a choice: it stays normal whatever the invoices use.
+            if !s.is_empty() && s != "portrait" && (s != "normal" || bk == "txt") { sd.insert(bk, s); }
+        }
+        let sp = st.get("perPage").and_then(Value::as_i64).unwrap_or(0);
+        if sp > 0 { sd.insert("per_pg", sp); }
+        if !sd.is_empty() { d.insert("stmt", sd); }
+    }
+    if let Some(pgs) = v.get("pages").and_then(Value::as_object) {
+        let pd: Document = pgs.iter().filter(|(k, _)| k.len() <= 20).take(40).map(|(k, v)| (k.clone(), look_doc(v))).filter(|(_, one)| !one.is_empty()).map(|(k, one)| (k, Bson::Document(one))).collect();
+        if !pd.is_empty() { d.insert("pages", pd); }
+    }
+    if let Some(cv) = v.get("codes").filter(|v| v.is_object()) {
+        let cd = picked(&CODE_LOOK, cv);
+        if !cd.is_empty() { d.insert("codes", cd); }
+    }
+}
+
+fn parts_json(m: &mut Map<String, Value>, d: &Document) {
+    if let Ok(cd) = d.get_document("codes") { m.insert("codes".into(), Value::Object(picked_json(&CODE_LOOK, cd))); }
+    if let Ok(st) = d.get_document("stmt") {
+        m.insert("statement".into(), json!({
+            "pageSize": gstr(st, "size"), "orientation": gstr(st, "orient"),
+            "margin": gstr(st, "mrg"), "perPage": gi64(st, "per_pg"), "textSize": gstr(st, "txt"),
+        }));
+    }
+    if let Ok(pgs) = d.get_document("pages") {
+        let pm: Map<String, Value> = pgs.iter().filter_map(|(k, v)| Some((k.clone(), Value::Object(look_json(v.as_document()?))))).collect();
+        if !pm.is_empty() { m.insert("pages".into(), Value::Object(pm)); }
+    }
+}
+
+/// print_codes_json is the company's look of barcodes and QR codes, for AnnexOne Desktop (a company's stored document).
+pub fn print_codes_json(company: &Document) -> Value {
+    Value::Object(company.get_document("print").and_then(|p| p.get_document("codes")).map(|d| picked_json(&CODE_LOOK, d)).unwrap_or_default())
 }
 
 fn print_doc_to_json(d: &Document) -> Value {
     let copies: Vec<String> = d.get_array("copies").ok().map(|a| a.iter().filter_map(Bson::as_str).map(String::from).collect()).unwrap_or_default();
     let show: Vec<String> = d.get_array("show").ok().map(|a| a.iter().filter_map(Bson::as_str).map(String::from).collect()).unwrap_or_default();
-    let mut m = json!({
+    let mut v = json!({
         "pageSize": gstr(d, "size"),
         "orientation": gstr(d, "orient"),
         "perPage": gi64(d, "per_pg"),
@@ -715,35 +843,16 @@ fn print_doc_to_json(d: &Document) -> Value {
         "terms": gstr(d, "terms"),
         "footer": gstr(d, "foot"),
     });
-    if let Ok(cd) = d.get_document("codes") {
-        m.as_object_mut().unwrap().insert("codes".into(), code_look_json(cd));
+    let m = v.as_object_mut().unwrap();
+    if let Ok(f) = d.get_document("fine") { m.insert("fine".into(), fine_json(f)); }
+    parts_json(m, d);
+    // The PDF's own settings: its general look, statements' sheet, pages and codes.
+    if let Ok(p) = d.get_document("pdf") {
+        let mut pm = look_json(p);
+        parts_json(&mut pm, p);
+        m.insert("pdf".into(), Value::Object(pm));
     }
-    if let Ok(st) = d.get_document("stmt") {
-        m.as_object_mut().unwrap().insert("statement".into(), json!({
-            "pageSize": gstr(st, "size"), "orientation": gstr(st, "orient"),
-            "margin": gstr(st, "mrg"), "perPage": gi64(st, "per_pg"), "textSize": gstr(st, "txt"),
-        }));
-    }
-    if let Ok(pgs) = d.get_document("pages") {
-        let mut pm = Map::new();
-        for (k, v) in pgs {
-            if let Some(pd) = v.as_document() {
-                let mut pj = Map::new();
-                if gbool(pd, "own") { pj.insert("own".into(), json!(true)); }
-                for (jk, bk) in [("pageSize", "size"), ("orientation", "orient"), ("signImage", "sign_img"), ("signLabel", "sign_l"), ("accent", "accent"), ("textSize", "txt"), ("margin", "mrg"), ("terms", "terms"), ("footer", "foot"), ("layoutId", "layout"), ("deviceId", "dev"), ("printer", "printer")] {
-                    let s = gstr(pd, bk);
-                    if !s.is_empty() { pj.insert(jk.into(), json!(s)); }
-                }
-                if gi64(pd, "per_pg") != 0 { pj.insert("perPage".into(), json!(gi64(pd, "per_pg"))); }
-                if gi64(pd, "n") != 0 { pj.insert("prints".into(), json!(gi64(pd, "n"))); }
-                if let Ok(c) = pd.get_array("copies") { pj.insert("copies".into(), json!(c.iter().filter_map(Bson::as_str).collect::<Vec<_>>())); }
-                if let Ok(sh) = pd.get_array("show") { pj.insert("show".into(), json!(sh.iter().filter_map(Bson::as_str).collect::<Vec<_>>())); }
-                pm.insert(k.clone(), Value::Object(pj));
-            }
-        }
-        if !pm.is_empty() { m.as_object_mut().unwrap().insert("pages".into(), Value::Object(pm)); }
-    }
-    m
+    v
 }
 
 fn settings_doc_to_json(d: &Document) -> Value {
@@ -1131,7 +1240,7 @@ pub async fn update_company_print(state: &AppState, actor: &AuthedActor, in_v: &
     if per_page == 2 { orient = "landscape".into(); }
     let copies: Vec<String> = in_v.get("copies").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
     let show: Vec<String> = in_v.get("show").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
-    if !matches!(page_size, "A4" | "A5" | "Letter" | "Legal") || !(per_page == 1 || per_page == 2) || copies.is_empty() {
+    if !matches!(page_size, "A4" | "A5" | "Letter" | "Legal" | "Custom") || !(per_page == 1 || per_page == 2) || copies.is_empty() {
         return fail_resp(400, "Choose a page size, portrait or landscape, 1 or 2 copies a sheet, at least one copy and a signature label of up to 60 characters");
     }
     let sign_img = in_v.get("signImage").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1155,44 +1264,23 @@ pub async fn update_company_print(state: &AppState, actor: &AuthedActor, in_v: &
     if mrg != "normal" { set_s(&mut pr_doc, "mrg", mrg); }
     set_s(&mut pr_doc, "terms", in_v.get("terms").and_then(Value::as_str).unwrap_or("").trim());
     set_s(&mut pr_doc, "foot", in_v.get("footer").and_then(Value::as_str).unwrap_or("").trim());
-    if let Some(st) = in_v.get("statement").and_then(Value::as_object) {
-        let mut sd = Document::new();
-        for (jk, bk) in [("pageSize", "size"), ("orientation", "orient"), ("margin", "mrg"), ("textSize", "txt")] {
-            let s = st.get(jk).and_then(Value::as_str).unwrap_or("");
-            if !s.is_empty() && s != "portrait" && s != "normal" { sd.insert(bk, s); }
-        }
-        let sp = st.get("perPage").and_then(Value::as_i64).unwrap_or(0);
-        if sp > 0 { sd.insert("per_pg", sp); }
-        if !sd.is_empty() { pr_doc.insert("stmt", sd); }
+    if let Some(f) = in_v.get("fine") {
+        let f = fine_doc(f);
+        if !f.is_empty() { pr_doc.insert("fine", f); }
     }
-    if let Some(pgs) = in_v.get("pages").and_then(Value::as_object) {
-        let mut pd = Document::new();
-        for (k, v) in pgs {
-            if let Some(po) = v.as_object() {
-                let mut one = Document::new();
-                if po.get("own").and_then(Value::as_bool).unwrap_or(false) { one.insert("own", true); }
-                for (jk, bk) in [("pageSize", "size"), ("orientation", "orient"), ("signImage", "sign_img"), ("signLabel", "sign_l"), ("accent", "accent"), ("textSize", "txt"), ("margin", "mrg"), ("terms", "terms"), ("footer", "foot"), ("layoutId", "layout"), ("deviceId", "dev"), ("printer", "printer")] {
-                    let s = po.get(jk).and_then(Value::as_str).unwrap_or("").trim();
-                    if !s.is_empty() { one.insert(bk, s); }
-                }
-                for (jk, bk) in [("perPage", "per_pg"), ("prints", "n")] {
-                    let n = po.get(jk).and_then(Value::as_i64).unwrap_or(0);
-                    if n > 0 { one.insert(bk, n); }
-                }
-                if let Some(c) = po.get("copies").and_then(Value::as_array) {
-                    one.insert("copies", c.iter().filter_map(Value::as_str).collect::<Vec<_>>());
-                }
-                if let Some(s) = po.get("show").and_then(Value::as_array) {
-                    one.insert("show", s.iter().filter_map(Value::as_str).collect::<Vec<_>>());
-                }
-                if !one.is_empty() { pd.insert(k.clone(), one); }
+    parts_doc(&mut pr_doc, in_v);
+    // The PDFs' own settings (v1.74), apart from what prints: kept whole even while the PDFs follow the print settings.
+    let pdf_sent = in_v.get("pdf").is_some();
+    if let Some(v) = in_v.get("pdf").filter(|v| v.is_object()) {
+        let mut pd = look_doc(v);
+        parts_doc(&mut pd, v);
+        let sign = gstr(&pd, "sign_img");
+        if !sign.is_empty() && sign != sign_img {
+            if let Err(e) = valid_images(state, tid, std::slice::from_ref(&sign)).await {
+                return e.into_response("update_print_sign");
             }
         }
-        if !pd.is_empty() { pr_doc.insert("pages", pd); }
-    }
-    if let Some(cv) = in_v.get("codes").filter(|v| v.is_object()) {
-        let cd = code_look_doc(cv);
-        if !cd.is_empty() { pr_doc.insert("codes", cd); }
+        if !pd.is_empty() { pr_doc.insert("pdf", pd); }
     }
 
     let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
@@ -1202,6 +1290,7 @@ pub async fn update_company_print(state: &AppState, actor: &AuthedActor, in_v: &
             if !stmt_sent { if let Ok(s) = old_p.get_document("stmt") { p.insert("stmt", s.clone()); } }
             if !pages_sent { if let Ok(pg) = old_p.get_document("pages") { p.insert("pages", pg.clone()); } }
             if !codes_sent { if let Ok(cd) = old_p.get_document("codes") { p.insert("codes", cd.clone()); } }
+            if !pdf_sent { if let Ok(pd) = old_p.get_document("pdf") { p.insert("pdf", pd.clone()); } }
         }
         d.insert("print", p);
         Ok(Some((d, ())))
@@ -1211,6 +1300,8 @@ pub async fn update_company_print(state: &AppState, actor: &AuthedActor, in_v: &
     };
     state.auth.hot_companies.remove(tid);
     state.redis.publish_changed(tid, "company", "", false);
+    // AnnexOne Desktop's labels follow the company's look of barcodes and QR codes: its computers read it again.
+    if codes_sent { super::desktop::to_printer(state, tid, "", "layouts", json!({})).await; }
     ok_val(StatusCode::OK, "Print settings saved", company_doc_to_json(&after))
 }
 

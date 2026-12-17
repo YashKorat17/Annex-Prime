@@ -3,7 +3,7 @@
 // way. A layout places elements in millimetres from its top left corner (backend desktop.rs LayoutElement): text with {{key}}
 // variables, a field (label, value, suffix), a QR code, a barcode (CODE128 and the like, JsBarcode), a line, a box or an image.
 import type { jsPDF } from 'jspdf';
-import { barSvg, barsOf, drawBarcode, drawQr, qrSvg } from './codes';
+import { barSvg, barsOf, drawBarcode, drawQr, qrSvg, companyLook } from './codes';
 import type { CodeLook } from './types';
 
 export interface LayoutElement { id: string; type: string; field?: string; label?: string; value?: string; suffix?: string; x: number; y: number; width: number; height: number; fontSize?: number; fontWeight?: string; align?: string; rotate?: number; stroke?: number; upper?: boolean; barcodeType?: string; showValue?: boolean;
@@ -24,9 +24,10 @@ export function elementText(e: LayoutElement, vars: LabelVars): string {
 /** The text a QR code or barcode holds: its variable, or its value with {{key}}. */
 export const codeText = (e: LayoutElement, vars: LabelVars) => e.field ? vars[e.field] ?? '' : fill(e.value ?? '', vars);
 const height = (l: LabelLayout) => l.heightMm || 25;
-// An element's own code look, as AnnexOne Desktop draws it (its layout.js drawCodes), so the preview here is what it prints:
-// a layout is designed there, so the company's look (Settings → Printing) does not change it.
-const lookOf = (e: LayoutElement): CodeLook => ({ qrLevel: (e.ecc || 'M') as CodeLook['qrLevel'], dark: e.color || '#000000', light: e.fill || '#ffffff', quiet: String(e.quiet ?? 0) as CodeLook['quiet'], qrStyle: (e.codeStyle || 'square') as CodeLook['qrStyle'], barWidth: 'normal' });
+// An element's own code look, as AnnexOne Desktop draws it (its layout.js withLook), so the preview here is what it prints: what
+// the designer set on the element wins, and the rest follows the company's look (Settings → Printing).
+const lookOf = (e: LayoutElement): CodeLook => { const c = companyLook(); return { qrLevel: (e.ecc || c.qrLevel || 'M') as CodeLook['qrLevel'], dark: e.color || c.dark || '#000000', light: e.fill || c.light || '#ffffff', quiet: String(e.quiet ?? c.quiet ?? 0) as CodeLook['quiet'], qrStyle: (e.codeStyle || c.qrStyle || 'square') as CodeLook['qrStyle'], barWidth: 'normal' }; };
+const showText = (e: LayoutElement) => e.showValue ?? companyLook().barText === 'show';
 // An SVG drawing placed in the label's box, kept a vector.
 const place = (svg: string, x: number, y: number, w: number, h: number, turn: string) => `<g${turn}>${svg.replace('<svg ', `<svg x="${x}" y="${y}" width="${w}" height="${h}" `)}</g>`;
 
@@ -49,8 +50,8 @@ export async function layoutSvg(l: LabelLayout, vars: LabelVars): Promise<string
    const side = Math.min(box.w, box.h);
    parts.push(place(qrSvg(t, lookOf(e)), box.x + (box.w - side) / 2, box.y + (box.h - side) / 2, side, side, turn));
   } else if (e.type === 'barcode') {
-   const b = await barsOf(codeText(e, vars), e.barcodeType, lookOf(e));
-   if (b) parts.push(place(barSvg(b, lookOf(e), box, !!e.showValue), box.x, box.y, box.w, box.h, turn));
+   const b = await barsOf(codeText(e, vars), e.barcodeType || companyLook().barFormat, lookOf(e));
+   if (b) parts.push(place(barSvg(b, lookOf(e), box, showText(e)), box.x, box.y, box.w, box.h, turn));
   } else if (e.type === 'line') {
    const s = e.stroke || 0.3;
    parts.push(box.w >= box.h ? `<line x1="${box.x}" y1="${box.y + box.h / 2}" x2="${box.x + box.w}" y2="${box.y + box.h / 2}" stroke="#000" stroke-width="${s}"/>` : `<line x1="${box.x + box.w / 2}" y1="${box.y}" x2="${box.x + box.w / 2}" y2="${box.y + box.h}" stroke="#000" stroke-width="${s}"/>`);
@@ -84,8 +85,8 @@ export async function layoutLabelsPDF(l: LabelLayout, labels: { vars: LabelVars;
      const side = Math.min(box.w, box.h);
      drawQr(doc, t, box.x + (box.w - side) / 2, box.y + (box.h - side) / 2, side, lookOf(e));
     } else if (e.type === 'barcode') {
-     const b = await barsOf(codeText(e, vars), e.barcodeType, lookOf(e));
-     if (b) drawBarcode(doc, b, box.x, box.y, box.w, box.h, lookOf(e), !!e.showValue);
+     const b = await barsOf(codeText(e, vars), e.barcodeType || companyLook().barFormat, lookOf(e));
+     if (b) drawBarcode(doc, b, box.x, box.y, box.w, box.h, lookOf(e), showText(e));
     } else if (e.type === 'line') {
      doc.setLineWidth(e.stroke || 0.3);
      if (box.w >= box.h) doc.line(box.x, box.y + box.h / 2, box.x + box.w, box.y + box.h / 2); else doc.line(box.x + box.w / 2, box.y, box.x + box.w / 2, box.y + box.h);

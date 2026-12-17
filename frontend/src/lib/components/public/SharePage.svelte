@@ -4,15 +4,17 @@
  import { Button } from '$lib/components/ui/button';
  import { api, type Reply } from '$lib/api';
 
- interface SharedItem { id: string; type: 'folder'|'file'; name: string; mime?: string; size: number }
+ interface SharedItem { id: string; type: 'folder'|'file'; name: string; mime?: string; size: number; shareOnce?: boolean }
  interface SharedView { item: SharedItem; children?: SharedItem[]; owner?: string }
 
  let { token }: { token: string } = $props();
  let data = $state<SharedView | null>(null);
  let error = $state('');
  let loading = $state(true);
+ // A link for one download: its first download ends it, so the file is not shown here, and the button goes once it is used.
+ let used = $state(false);
 
- const fmtBytes = (b: number) => b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1048576).toFixed(1)} MB`;
+ const fmtBytes = (b: number) => b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(1)} KB` : b < 1073741824 ? `${(b / 1048576).toFixed(1)} MB` : `${(b / 1073741824).toFixed(2)} GB`;
  const fileUrl = (itemId?: string, inline = false) => `/api/public/storage/${encodeURIComponent(token)}/file?${new URLSearchParams({ ...(itemId ? { item: itemId } : {}), ...(inline ? { inline: '1' } : {}) }).toString()}`;
 
  onMount(() => {
@@ -44,12 +46,15 @@
     </div>
    </div>
    {#if item.type === 'file'}
-    <Button href={fileUrl()} download={item.name}><Download data-icon="inline-start"/>Download</Button>
+    {#if used}<p class="label">Download started. This link has been used.</p>{:else}<Button href={fileUrl()} download={item.name} onclick={() => { if (item.shareOnce) setTimeout(() => used = true); }}><Download data-icon="inline-start"/>Download</Button>{/if}
    {/if}
   </div>
+  {#if item.shareOnce && !used}<p class="label">This link is for one download: it stops working once {item.type === 'file' ? 'the file' : 'one file'} is downloaded.</p>{/if}
 
   {#if item.type === 'file'}
-   {#if item.mime?.startsWith('image/')}
+   {#if item.shareOnce}
+    <p class="label py-8 text-center">No preview: opening it here would use the link.</p>
+   {:else if item.mime?.startsWith('image/')}
     <img src={fileUrl(undefined, true)} alt={item.name} class="max-h-[75vh] w-full rounded-lg border object-contain bg-muted/30"/>
    {:else if item.mime?.startsWith('video/')}
     <video src={fileUrl(undefined, true)} controls class="max-h-[75vh] w-full rounded-lg bg-black"><track kind="captions"/></video>
@@ -66,7 +71,7 @@
        {#if child.type === 'file'}<span class="label shrink-0">{fmtBytes(child.size)}</span>{/if}
       </div>
       {#if child.type === 'file'}
-       <Button variant="outline" size="sm" href={fileUrl(child.id)} download={child.name}><Download data-icon="inline-start"/>Download</Button>
+       <Button variant="outline" size="sm" disabled={used} href={fileUrl(child.id)} download={child.name} onclick={() => { if (item.shareOnce) setTimeout(() => used = true); }}><Download data-icon="inline-start"/>Download</Button>
       {/if}
      </div>
     {:else}

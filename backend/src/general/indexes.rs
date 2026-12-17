@@ -98,8 +98,8 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
     put("users", vec![m(key(&[("email", 1)])).unique(), once("email"), once("uname"), m(one("root")).unique().partial(doc! {"root": true}), m(one("firms")), m(one("del_at")), filled(key(&[("role_id", 1)]), "role_id")]);
     // A company's own roles, and the people who have each.
     put("roles", vec![m(key(&[("name", 1)]))]);
-    // CAD designs newest first, all of them (the CAD page) or the new and the taken ones apart (the Wax page).
-    put("cads", vec![m(key(&[("c_at", -1)])), m(key(&[("status", 1), ("c_at", -1)]))]);
+    // v1.73's CAD designs, until storage.rs moves them into Storage (a backup from then brings them back).
+    put("cads", vec![m(key(&[("c_at", -1)]))]);
     // The company's own label APIs, by the slug layouts name them with.
     put("apis", vec![m(key(&[("slug", 1)])).unique()]);
     put("images", vec![m(key(&[("use", 1), ("c_at", -1)]))]);

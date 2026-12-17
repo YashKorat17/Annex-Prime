@@ -67,6 +67,7 @@ pub fn rev_of(id: &str, updated_at_ms: i64) -> String {
 #[derive(Debug)]
 pub enum AppErr {
     Bad(String),
+    Forbidden(String),
     NotFound(String),
     Conflict(String),
     TooLarge(String),
@@ -91,6 +92,7 @@ impl AppErr {
     pub fn into_response(self, label: &str) -> Response {
         let (code, msg) = match self {
             AppErr::Bad(m) => (StatusCode::BAD_REQUEST, m),
+            AppErr::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             AppErr::NotFound(m) => (StatusCode::NOT_FOUND, m),
             AppErr::Conflict(m) => (StatusCode::CONFLICT, m),
             AppErr::TooLarge(m) => (StatusCode::PAYLOAD_TOO_LARGE, m),

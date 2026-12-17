@@ -900,6 +900,7 @@ pub async fn logout(a: A, c: Ctx) -> Res {
     let (before, after) = (json!({"signedIn": true}), json!({"signedIn": false}));
     audit::change(&a, &c, "signed out", "users", &u.id, &format!("{} signed out", u.name), Some(&before), Some(&after)).await.map_err(|e| db_error(&e))?;
     c.set_cookie(SESSION_COOKIE, "", -1, a.cfg.secure_cookies);
+    super::ram::leave(c.tenant());
     done(200, "Signed out")
 }
 

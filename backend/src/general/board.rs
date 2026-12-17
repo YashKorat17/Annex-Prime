@@ -2,8 +2,9 @@
 //! prediction is the same wherever it shows.
 //!
 //! Live data: the company's book (bills, purchases, products, customers) stays in RAM, keyed by the Redis list version
-//! that every save bumps. A call whose version matches reuses the book; any save since
-//! loads it again. Every call then works its figures out from that book, so nothing shown is older than the last save.
+//! that every save bumps. A call whose version matches reuses the book, and an answer worked out in the last minute
+//! with it; after a save only the records it changed are read, and the book is built again from what RAM holds. So
+//! nothing shown is older than the last save.
 //!
 //! Gold and silver are counted in fine (pure metal), not money:
 //!   - Invoice profit (wholesale) = fine sold − fine it cost, a line at a time:
@@ -30,50 +31,106 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::response::Response;
 use dashmap::DashMap;
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::sync::Mutex;
 
 use crate::auth::{authenticate_actor, enforce_plan, enforce_rate_limit, fail_resp, load_company, require_read};
-use crate::general::book::{day_number, day_string, first_nonzero, rate_milli_of, sale_sign, today_number, AiBook};
-use crate::general::handlers::AppState;
+use crate::general::book::{day_number, day_string, first_nonzero, rate_milli_of, sale_sign, today_number, AiBook, BookRows, Rows};
+use crate::general::handlers::{json_ok_envelope, AppState};
 use crate::commodities::metalrates;
 use crate::models::{Line, RangeGroup, Record};
-use crate::ops::ok_val;
+use crate::general::workdue::DueBook;
 
-/// A loaded book, the list version it was loaded at, the IST day and when.
-struct Held {
-    ver: String,
+/// Live is a company's book for a metal as of its last save, with the answers worked out from it already: by the days
+/// asked for and whether predictions were wanted, each kept a minute (the market's rates move without a save).
+pub struct Live {
+    pub book: AiBook,
+    pub ver: String,
     today: i32,
     at: Instant,
-    book: Arc<AiBook>,
+    answers: std::sync::Mutex<Vec<(AnswerKey, Instant, bytes::Bytes)>>,
 }
 
-/// Books in RAM by (company, metal). Bounded: past 128 the oldest goes.
-static BOOKS: LazyLock<DashMap<(String, String), Held>> = LazyLock::new(DashMap::new);
+type AnswerKey = (i32, i32, bool);
+const ANSWER_LIFE: Duration = Duration::from_secs(60);
 
-/// The company's book for a metal, as of its last save. Without Redis (no list version) a book lives 15 seconds.
-async fn live_book(state: &AppState, tid: &str, metal: &str, imitation: bool) -> anyhow::Result<(Arc<AiBook>, String)> {
-    let ver = state.redis.list_version(tid).await.unwrap_or_default();
-    let today = today_number();
-    let key = (tid.to_string(), metal.to_string());
-    if let Some(h) = BOOKS.get(&key) {
-        let max_age = if ver.is_empty() { Duration::from_secs(15) } else { Duration::from_secs(1800) };
-        if h.ver == ver && h.today == today && h.at.elapsed() < max_age {
-            return Ok((h.book.clone(), ver));
-        }
+impl Live {
+    fn answer(&self, key: AnswerKey) -> Option<bytes::Bytes> {
+        let held = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+        held.iter().find(|(k, at, _)| *k == key && at.elapsed() < ANSWER_LIFE).map(|x| x.2.clone())
     }
-    let book = Arc::new(AiBook::load(&state.db, &state.auth, tid, metal, imitation).await?);
-    if BOOKS.len() >= 128 {
-        if let Some(old) = BOOKS.iter().min_by_key(|e| e.at).map(|e| e.key().clone()) {
+
+    fn keep(&self, key: AnswerKey, answer: bytes::Bytes) {
+        let mut held = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+        held.retain(|(k, at, _)| *k != key && at.elapsed() < ANSWER_LIFE);
+        held.push((key, Instant::now(), answer));
+    }
+}
+
+/// Shelf is what RAM holds for one company and metal: the records the book is made from, and the book.
+#[derive(Default)]
+struct Shelf {
+    rows: Option<BookRows>,
+    live: Option<Arc<Live>>,
+}
+
+/// Books in RAM by (company, metal). Bounded: past 128 the oldest goes, and one nobody uses leaves (ram.rs).
+static BOOKS: LazyLock<DashMap<(String, String), Arc<Mutex<Shelf>>>> = LazyLock::new(DashMap::new);
+
+/// live_book is the company's book for a metal, as of its last save. A save since the last one is caught up with by
+/// reading what it changed; several people asking together wait for one read. Without Redis (no list version) a book
+/// lives 15 seconds.
+pub async fn live_book(state: &AppState, tid: &str, metal: &str, imitation: bool) -> anyhow::Result<Arc<Live>> {
+    super::ram::touch(tid);
+    let key = (tid.to_string(), metal.to_string());
+    if !BOOKS.contains_key(&key) && BOOKS.len() >= 128 {
+        let oldest = BOOKS.iter().filter_map(|e| e.value().try_lock().ok().map(|s| (s.live.as_ref().map(|l| l.at), e.key().clone()))).min_by_key(|x| x.0).map(|x| x.1);
+        if let Some(old) = oldest {
             BOOKS.remove(&old);
         }
     }
-    BOOKS.insert(key, Held { ver: ver.clone(), today, at: Instant::now(), book: book.clone() });
-    Ok((book, ver))
+    let slot = BOOKS.entry(key).or_default().value().clone();
+    let mut held = slot.lock().await;
+    let ver = state.redis.list_version(tid).await.unwrap_or_default();
+    let today = today_number();
+    let max_age = if ver.is_empty() { Duration::from_secs(15) } else { Duration::from_secs(1800) };
+    if let Some(l) = held.live.as_ref().filter(|l| l.ver == ver && l.today == today && l.at.elapsed() < max_age) {
+        return Ok(l.clone());
+    }
+    // Out of the slot while it is read: a read that fails half-way starts over next time.
+    let mut rows = held.rows.take().unwrap_or_else(|| BookRows::new(metal));
+    let (synced, company) = tokio::join!(rows.sync(&state.db, tid, metal), load_company(&state.db, &state.auth, tid));
+    synced?;
+    let live = Arc::new(Live { book: AiBook::build(&rows, company?, metal, imitation), ver, today, at: Instant::now(), answers: Default::default() });
+    *held = Shelf { rows: Some(rows), live: Some(live.clone()) };
+    Ok(live)
+}
+
+/// Works in RAM by company, every metal's, for when each should be finished (workdue.rs).
+static WORKS: LazyLock<DashMap<String, Arc<Mutex<Option<Rows>>>>> = LazyLock::new(DashMap::new);
+
+/// due_book is when each of a company's works should be finished, as of now.
+pub async fn due_book(state: &AppState, tid: &str) -> anyhow::Result<DueBook> {
+    super::ram::touch(tid);
+    let slot = WORKS.entry(tid.to_string()).or_default().value().clone();
+    let mut held = slot.lock().await;
+    let mut rows = held.take().unwrap_or_else(|| Rows::new("works", None));
+    let (synced, company) = tokio::join!(rows.sync(&state.db, tid), load_company(&state.db, &state.auth, tid));
+    synced?;
+    let out = DueBook::build(company?, &rows);
+    *held = Some(rows);
+    Ok(out)
+}
+
+/// forget lets go of a company's books and works, or with no company of all of them.
+pub fn forget(tid: &str) {
+    BOOKS.retain(|k, _| !tid.is_empty() && k.0 != tid);
+    WORKS.retain(|k, _| !tid.is_empty() && k != tid);
 }
 
 /// One line's profit: fine (wholesale), money (retail and labour), and what it was worked from.
@@ -508,7 +565,7 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
         return fail_resp(422, "Choose a metal from Settings → Metal and weights");
     }
     let imitation = company.is_imitation(&metal);
-    let (book, ver) = match live_book(&state, &tid, &metal, imitation).await {
+    let live = match live_book(&state, &tid, &metal, imitation).await {
         Ok(v) => v,
         Err(e) => {
             tracing::error!("ai board for {tid}: {e:#}");
@@ -525,6 +582,11 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
     let from = q.from.as_deref().and_then(day_number).unwrap_or_else(|| day_number(&fy).unwrap_or(today - 365));
     let to = q.to.as_deref().and_then(day_number).unwrap_or(today).max(from);
     let full = actor.root || actor.ai_full;
+    let asked = (from, to, full);
+    if let Some(raw) = live.answer(asked) {
+        return json_ok_envelope("AI insights", &raw);
+    }
+    let (book, ver) = (&live.book, &live.ver);
 
     let mut sales = Tot::default();
     let mut returns = Tot::default();
@@ -556,7 +618,7 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
         // or of one product counts once in that row's bills.
         let (mut seen_g, mut seen_p): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
         for l in &r.lines {
-            let lp = line_profit(&book, is_retail, l);
+            let lp = line_profit(book, is_retail, l);
             bill_fine += s * l.fine_mg_eff();
             bill_profit += if imitation { (s * (lp.labour_paise + lp.retail_paise)) as f64 } else { (s * (lp.fine + lp.retail_fine)) as f64 };
             if !in_period {
@@ -675,9 +737,11 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
     });
 
     if full {
-        out["predictions"] = predictions(&state, &book, &metal, imitation, &hist, today).await;
+        out["predictions"] = predictions(&state, book, &metal, imitation, &hist, today).await;
     }
-    ok_val(StatusCode::OK, "AI insights", out)
+    let Ok(raw) = serde_json::to_vec(&out).map(bytes::Bytes::from) else { return fail_resp(500, "Something went wrong") };
+    live.keep(asked, raw.clone());
+    json_ok_envelope("AI insights", &raw)
 }
 
 /// The predictions part: sales and profit forecasts from one model, nudged by the metal price's measured effect, and

@@ -917,22 +917,14 @@ async fn load_suggestions_cached(state: &AppState, tid: &str, metal: &str) -> Re
             false,
             Some(500),
         ),
-        state.db.find_docs_by_tid(&state.db.main_ks, "products", tid),
+        crate::general::pages::list(state, tid, "products"),
     )?;
 
     let m_bson = metal_to_bson(metal);
     let mut products: Vec<ProductChoice> = prod_docs
         .into_iter()
-        .filter(|(d, _)| {
-            if d.get_bool("is_delete").unwrap_or(false) || d.get_bool("is_settle").unwrap_or(false) {
-                return false;
-            }
-            match d.get_str("c") {
-                Ok(c) => c == m_bson || metal_from_bson(c).eq_ignore_ascii_case(metal),
-                Err(_) => false,
-            }
-        })
-        .map(|(d, _)| ProductChoice {
+        .filter(|d| d.get_str("c").is_ok_and(|c| c == m_bson || metal_from_bson(c).eq_ignore_ascii_case(metal)))
+        .map(|d| ProductChoice {
             id: d.get_str("_id").unwrap_or_default().into(),
             name: d.get_str("name").unwrap_or_default().into(),
             code: d.get_str("code").unwrap_or_default().into(),

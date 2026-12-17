@@ -242,6 +242,53 @@ model! {
         statement: Option<StatementPrint> => "stmt" o, "statement" o;
         pages: BTreeMap<String, Option<PagePrint>> => "pages" o, "pages" o;
         codes: Option<CodeLook> => "codes" o, "codes" o;
+        fine: Option<PrintFine> => "fine" o, "fine" o;
+        pdf: Option<PdfPrint> => "pdf" o, "pdf" o;
+    }
+}
+
+model! {
+    /// PdfPrint is how PDFs look when they have settings of their own (own): the printouts' settings over again, for a file
+    /// that is downloaded or sent instead of printed.
+    pub struct PdfPrint {
+        own: bool => "own" o, "own" o;
+        page_size: String => "size" o, "pageSize" o;
+        orientation: String => "orient" o, "orientation" o;
+        per_page: i64 => "per_pg" o, "perPage" o;
+        copies: Vec<String> => "copies" o, "copies" o;
+        show: Vec<String> => "show" o, "show" o;
+        sign_image: String => "sign_img" o, "signImage" o;
+        sign_label: String => "sign_l" o, "signLabel" o;
+        accent: String => "accent" o, "accent" o;
+        text_size: String => "txt" o, "textSize" o;
+        margin: String => "mrg" o, "margin" o;
+        terms: String => "terms" o, "terms" o;
+        footer: String => "foot" o, "footer" o;
+        fine: Option<PrintFine> => "fine" o, "fine" o;
+        statement: Option<StatementPrint> => "stmt" o, "statement" o;
+        pages: BTreeMap<String, Option<PagePrint>> => "pages" o, "pages" o;
+        codes: Option<CodeLook> => "codes" o, "codes" o;
+    }
+}
+
+model! {
+    /// PrintFine are a printout's small settings (settings.rs FINE and FINE_PICKS say what each takes); none follows the rest.
+    pub struct PrintFine {
+        width_mm: Option<f64> => "w" o, "widthMm" o;
+        height_mm: Option<f64> => "h" o, "heightMm" o;
+        top_mm: Option<f64> => "t" o, "topMm" o;
+        right_mm: Option<f64> => "r" o, "rightMm" o;
+        bottom_mm: Option<f64> => "b" o, "bottomMm" o;
+        left_mm: Option<f64> => "l" o, "leftMm" o;
+        text_pct: Option<f64> => "txt" o, "textPct" o;
+        row_pct: Option<f64> => "row" o, "rowPct" o;
+        letterhead_mm: Option<f64> => "lh" o, "letterheadMm" o;
+        sign_mm: Option<f64> => "sign" o, "signMm" o;
+        qr_mm: Option<f64> => "qr" o, "qrMm" o;
+        lines: String => "ln" o, "lines" o;
+        stamp: String => "st" o, "stamp" o;
+        page_no: String => "pn" o, "pageNo" o;
+        colour: String => "clr" o, "colour" o;
     }
 }
 
@@ -1218,6 +1265,7 @@ model! {
         device_id: String => "dev" o, "deviceId" o;
         printer: String => "printer" o, "printer" o;
         prints: i64 => "n" o, "prints" o;
+        fine: Option<PrintFine> => "fine" o, "fine" o;
     }
 }
 

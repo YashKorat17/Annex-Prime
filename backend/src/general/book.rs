@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use anyhow::Result;
 use bson::raw::{RawBsonRef, RawDocument};
@@ -6,8 +7,7 @@ use bson::spec::ElementType;
 use chrono::Utc;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
-use crate::auth::{load_company, AuthState};
-use crate::docdb::{raw_dt, raw_i64, DocDb, DocRow};
+use crate::docdb::{encode_datetime_key, encode_str_key, raw_dt, raw_i64, DocDb, DocRow};
 use crate::models::{
     metal_from_bson, metal_to_bson, BookActualsPayload, Company, Line, MetalSetting, PayPart,
     ProcessStep, RangeGroup, Record, Stock, WorkPiece,
@@ -184,15 +184,15 @@ pub struct AiBook {
     pub today: i32,
     pub company: Company,
     pub metal_def: MetalSetting,
-    pub bills: Vec<Record>,
-    pub purchases: Vec<Record>,
-    pub products: Vec<Record>,
-    pub works: Vec<Record>,
-    pub payments: Vec<Record>,
-    pub orders: Vec<Record>,
-    pub racks: Vec<Record>,
-    pub aes_bills: Vec<Record>,
-    pub customers: FxHashMap<String, Record>,
+    pub bills: Vec<Arc<Record>>,
+    pub purchases: Vec<Arc<Record>>,
+    pub products: Vec<Arc<Record>>,
+    pub works: Vec<Arc<Record>>,
+    pub payments: Vec<Arc<Record>>,
+    pub orders: Vec<Arc<Record>>,
+    pub racks: Vec<Arc<Record>>,
+    pub aes_bills: Vec<Arc<Record>>,
+    pub customers: FxHashMap<String, Arc<Record>>,
     pub by_product: FxHashMap<String, usize>,
     pub phone_customer: FxHashMap<String, String>,
     pub invoice_on: FxHashMap<String, i32>,
@@ -200,37 +200,118 @@ pub struct AiBook {
     pub fine_rate: i64,
 }
 
-fn decode_rows(kind: &str, rows: Vec<DocRow>, filter_m: Option<&str>) -> Vec<Record> {
-    let mut out = Vec::with_capacity(rows.len());
-    for (_, raw, _) in rows {
-        if let Ok(r) = decode_record_bson(kind, &raw, filter_m) {
-            if !r.is_delete {
-                out.push(r);
+/// Rows is one collection of a company as records, of one metal or of all, in order of their IDs. Read whole once, it
+/// keeps current with what changed since: every save stamps u_at, deletes too.
+pub struct Rows {
+    kind: &'static str,
+    metal: Option<String>,
+    synced_ms: i64,
+    rows: BTreeMap<String, Arc<Record>>,
+}
+
+/// More changed records than this since the last look, and the collection is read whole.
+const MAX_CHANGED: i32 = 2000;
+
+impl Rows {
+    pub fn new(kind: &'static str, metal: Option<&str>) -> Rows {
+        Rows { kind, metal: metal.map(String::from), synced_ms: 0, rows: BTreeMap::new() }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<Record>> {
+        self.rows.values()
+    }
+
+    fn take(&mut self, rows: Vec<DocRow>) {
+        for (_, raw, _) in rows {
+            match decode_record_bson(self.kind, &raw, self.metal.as_deref()) {
+                Ok(r) if !r.is_delete => {
+                    self.rows.insert(r.id.clone(), Arc::new(r));
+                }
+                // Deleted, or of another metal now.
+                _ => {
+                    if let Some(id) = RawDocument::from_bytes(&raw).ok().and_then(|d| d.get_str("_id").ok()) {
+                        self.rows.remove(id);
+                    }
+                }
             }
         }
     }
-    out
+
+    /// sync reads the collection the first time, then what changed, from 30 seconds back for a save that committed late.
+    pub async fn sync(&mut self, db: &DocDb, tid: &str) -> Result<()> {
+        let (ks, started) = (&db.main_ks, Utc::now().timestamp_millis());
+        if self.synced_ms > 0 {
+            let since = encode_datetime_key(bson::DateTime::from_millis(self.synced_ms - 30_000));
+            let ids = db.query_idx_ids(ks, self.kind, "tid_1_u_at_1", encode_str_key(tid), Some(since), None, false, false, Some(MAX_CHANGED + 1)).await?;
+            if ids.len() <= MAX_CHANGED as usize {
+                let rows = db.batch_get_docs(ks, self.kind, &ids).await?;
+                self.take(rows);
+                self.synced_ms = started;
+                return Ok(());
+            }
+        }
+        let rows = db.find_by_tid(ks, self.kind, tid).await?;
+        self.rows.clear();
+        self.take(rows);
+        self.synced_ms = started;
+        Ok(())
+    }
+}
+
+/// BookRows is everything a book is made from, kept between saves so the next book reads only what changed.
+pub struct BookRows {
+    invoices: Rows,
+    retail: Rows,
+    products: Rows,
+    works: Rows,
+    customers: Rows,
+    orders: Rows,
+    payments: Rows,
+    racks: Rows,
+    /// Bills other companies sent this one, which are theirs: read again each time (a few).
+    aes_bills: Vec<Arc<Record>>,
+}
+
+impl BookRows {
+    pub fn new(metal: &str) -> BookRows {
+        let m = Some(metal_to_bson(metal));
+        BookRows {
+            invoices: Rows::new("invoices", m),
+            retail: Rows::new("retail", m),
+            products: Rows::new("products", m),
+            works: Rows::new("works", m),
+            customers: Rows::new("customers", None),
+            orders: Rows::new("orders", m),
+            payments: Rows::new("payments", m),
+            racks: Rows::new("racks", m),
+            aes_bills: Vec::new(),
+        }
+    }
+
+    /// sync brings every collection up to now, side by side.
+    pub async fn sync(&mut self, db: &DocDb, tid: &str, metal: &str) -> Result<()> {
+        let m = metal_to_bson(metal);
+        let (_, _, _, _, _, _, _, _, sent) = tokio::try_join!(
+            self.invoices.sync(db, tid),
+            self.retail.sync(db, tid),
+            self.products.sync(db, tid),
+            self.works.sync(db, tid),
+            self.customers.sync(db, tid),
+            self.orders.sync(db, tid),
+            self.payments.sync(db, tid),
+            self.racks.sync(db, tid),
+            db.find_aes_invoices_to(tid),
+        )?;
+        self.aes_bills = sent.iter().filter_map(|(_, raw, _)| decode_record_bson("invoices", raw, Some(m)).ok()).filter(|r| !r.is_delete).map(Arc::new).collect();
+        Ok(())
+    }
 }
 
 impl AiBook {
-    pub async fn load(db: &DocDb, auth: &AuthState, tid: &str, metal: &str, imitation: bool) -> Result<Self> {
-        let m_bson = metal_to_bson(metal);
-        let ks = &db.main_ks;
-
-        // Decode each collection concurrently as soon as its Scylla query resolves.
-        let (inv_recs, ret_recs, prod_recs, work_recs, cust_recs, ord_recs, pay_recs, rack_recs, aes_bills, company) =
-            tokio::try_join!(
-                async { Ok::<_, anyhow::Error>(decode_rows("invoices", db.find_by_tid(ks, "invoices", tid).await?, Some(m_bson))) },
-                async { Ok::<_, anyhow::Error>(decode_rows("retail", db.find_by_tid(ks, "retail", tid).await?, Some(m_bson))) },
-                async { Ok::<_, anyhow::Error>(decode_rows("products", db.find_by_tid(ks, "products", tid).await?, Some(m_bson))) },
-                async { Ok::<_, anyhow::Error>(decode_rows("works", db.find_by_tid(ks, "works", tid).await?, Some(m_bson))) },
-                async { Ok::<_, anyhow::Error>(decode_rows("customers", db.find_by_tid(ks, "customers", tid).await?, None)) },
-                async { Ok::<_, anyhow::Error>(decode_rows("orders", db.find_by_tid(ks, "orders", tid).await?, Some(m_bson))) },
-                async { Ok::<_, anyhow::Error>(decode_rows("payments", db.find_by_tid(ks, "payments", tid).await?, Some(m_bson))) },
-                async { Ok::<_, anyhow::Error>(decode_rows("racks", db.find_by_tid(ks, "racks", tid).await?, Some(m_bson))) },
-                async { Ok::<_, anyhow::Error>(decode_rows("invoices", db.find_aes_invoices_to(tid).await?, Some(m_bson))) },
-                load_company(db, auth, tid),
-            )?;
+    /// build works a book out from a company's records as they are now.
+    pub fn build(from: &BookRows, company: Company, metal: &str, imitation: bool) -> Self {
+        let all = |r: &Rows| r.iter().cloned().collect::<Vec<_>>();
+        let (inv_recs, ret_recs, prod_recs, cust_recs, pay_recs) = (all(&from.invoices), all(&from.retail), all(&from.products), all(&from.customers), all(&from.payments));
 
         let mut bills = Vec::with_capacity(inv_recs.len() + ret_recs.len());
         let mut purchases = Vec::new();
@@ -298,7 +379,7 @@ impl AiBook {
         let metal_def = company.metal_def(metal).unwrap_or_default();
         let group_of = product_group_names(&company);
 
-        Ok(Self {
+        Self {
             metal: metal.to_string(),
             imitation,
             today: today_number(),
@@ -307,18 +388,18 @@ impl AiBook {
             bills,
             purchases,
             products: prod_recs,
-            works: work_recs,
+            works: all(&from.works),
             payments: pay_recs,
-            orders: ord_recs,
-            racks: rack_recs,
-            aes_bills,
+            orders: all(&from.orders),
+            racks: all(&from.racks),
+            aes_bills: from.aes_bills.clone(),
             customers,
             by_product,
             phone_customer,
             invoice_on,
             group_of,
             fine_rate,
-        })
+        }
     }
 
     pub fn data_start(&self) -> i32 {

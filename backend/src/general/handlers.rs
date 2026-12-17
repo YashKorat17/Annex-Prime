@@ -10,7 +10,7 @@ use crate::auth::{
     authenticate_actor, enforce_plan, enforce_rate_limit, fail_resp, load_company, require_full_ai,
     require_read, AuthState, AuthedActor,
 };
-use crate::general::book::{day_string, decode_record_bson, AiBook};
+use crate::general::book::{day_string, Rows};
 use crate::cache::{ai_slot, RedisCache};
 use crate::config::Config;
 use crate::docdb::DocDb;
@@ -20,6 +20,7 @@ use crate::general::intel::build_intel_report;
 use crate::models::Company;
 use crate::general::stats::evaluate_past_predictions;
 use crate::general::summary::{build_statistics_summary, SummaryParams};
+use crate::general::board::{due_book, live_book};
 use crate::general::workdue::DueBook;
 
 pub struct AppState {
@@ -63,7 +64,7 @@ pub struct SummaryQuery {
     pub missing_scope: Option<String>,
 }
 
-fn json_ok_envelope(message: &str, data_raw: &[u8]) -> Response {
+pub fn json_ok_envelope(message: &str, data_raw: &[u8]) -> Response {
     let mut body = Vec::with_capacity(data_raw.len() + message.len() + 32);
     let msg_json = serde_json::to_string(message).unwrap_or_else(|_| "\"OK\"".to_string());
     body.extend_from_slice(br#"{"message":"#);
@@ -157,8 +158,9 @@ pub async fn get_ai_insights(
     match state
         .redis
         .live_cached_raw("ins", tid, &metal, fresh, |_ver, _today| async {
-            let book = AiBook::load(&state.db, &state.auth, tid, &metal, imitation).await?;
-            Ok(compute_insights(&state.db, tid, &book, &unit).await)
+            let live = live_book(&state, tid, &metal, imitation).await?;
+            let book = &live.book;
+            Ok(compute_insights(&state.db, tid, book, &unit).await)
         })
         .await
     {
@@ -196,11 +198,12 @@ pub async fn get_ai_reorder(
     match state
         .redis
         .live_cached_raw(&cache_kind, tid, &metal, fresh, |_ver, _today| async {
-            let book = AiBook::load(&state.db, &state.auth, tid, &metal, imitation).await?;
+            let live = live_book(&state, tid, &metal, imitation).await?;
+            let book = &live.book;
             Ok(compute_reorder(
                 &state.db,
                 tid,
-                &book,
+                book,
                 &unit,
                 ReorderOpts {
                     service,
@@ -235,7 +238,8 @@ pub async fn get_ai_statistics(
     match state
         .redis
         .live_cached_raw("stat", tid, &metal, fresh, |_ver, _today| async {
-            let book = AiBook::load(&state.db, &state.auth, tid, &metal, imitation).await?;
+            let live = live_book(&state, tid, &metal, imitation).await?;
+            let book = &live.book;
             let (_cal, rep) =
                 evaluate_past_predictions(&state.db, tid, &metal, book.today, || {
                     book.build_actual_lookup()
@@ -285,8 +289,8 @@ pub async fn get_ai_statistics_summary(
     match state
         .redis
         .live_cached_raw(&cache_kind, tid, &metal, fresh, |_ver, _today| async {
-            let book = AiBook::load(&state.db, &state.auth, tid, &metal, imitation).await?;
-            let rep = tokio::task::spawn_blocking(move || build_statistics_summary(&book, &params))
+            let live = live_book(&state, tid, &metal, imitation).await?;
+            let rep = tokio::task::spawn_blocking(move || build_statistics_summary(&live.book, &params))
                 .await
                 .map_err(|e| anyhow::anyhow!("summary join: {e}"))?;
             Ok(rep)
@@ -315,8 +319,9 @@ pub async fn get_ai_forecast(
     match state
         .redis
         .live_cached_raw(&cache_kind, tid, &metal, fresh, |_ver, _today| async {
-            let book = AiBook::load(&state.db, &state.auth, tid, &metal, imitation).await?;
-            Ok(compute_forecast(&state.db, &state.http, tid, &book).await)
+            let live = live_book(&state, tid, &metal, imitation).await?;
+            let book = &live.book;
+            Ok(compute_forecast(&state.db, &state.http, tid, book).await)
         })
         .await
     {
@@ -341,11 +346,11 @@ pub async fn get_ai_models(
     match state
         .redis
         .live_cached_raw("rep", tid, &metal, fresh, |_ver, _today| async {
-            let book = AiBook::load(&state.db, &state.auth, tid, &metal, imitation).await?;
+            let live = live_book(&state, tid, &metal, imitation).await?;
             let (slot, _) = ai_slot();
-            let today_str = day_string(book.today);
+            let today_str = day_string(live.book.today);
             let rep = tokio::task::spawn_blocking(move || {
-                build_intel_report(&book, &slot, &today_str, false)
+                build_intel_report(&live.book, &slot, &today_str, false)
             })
             .await
             .map_err(|e| anyhow::anyhow!("intel join: {e}"))?;
@@ -386,7 +391,7 @@ pub async fn get_ai_works(
         Ok(a) => a,
         Err(r) => return r,
     };
-    match DueBook::load(&state.db, &state.auth, &actor.tenant_id).await {
+    match due_book(&state, &actor.tenant_id).await {
         Ok(dbk) => match serde_json::to_vec(&dbk.open_report()) {
             Ok(raw) => json_ok_envelope("Work due dates", &raw),
             Err(_) => fail_resp(500, "Something went wrong"),
@@ -398,24 +403,17 @@ pub async fn get_ai_works(
 /// works_due_report is a company's unfinished works past the days they should take, with the line a notice says of
 /// each (app/loops.rs).
 pub async fn works_due_report(state: &AppState, tid: &str) -> Option<crate::general::workdue::InternalWorksDueResponse> {
-    let (dbk_res, cust_res) = tokio::join!(DueBook::load(&state.db, &state.auth, tid), state.db.find_by_tid(&state.db.main_ks, "customers", tid));
-    let dbk = match dbk_res {
-        Ok(b) => b,
+    // Asked for every company in turn, so it reads for itself and keeps nothing in RAM.
+    let (mut works, mut customers) = (Rows::new("works", None), Rows::new("customers", None));
+    let (company, works_read, _) = tokio::join!(load_company(&state.db, &state.auth, tid), works.sync(&state.db, tid), customers.sync(&state.db, tid));
+    let dbk = match works_read.and(company) {
+        Ok(company) => DueBook::build(company, &works),
         Err(err) => {
             tracing::error!("works due: loading the works of {tid} failed: {err:#}");
             return None;
         }
     };
-    let mut customers = FxHashMap::default();
-    if let Ok(rows) = cust_res {
-        for (_, raw, _) in rows {
-            if let Ok(r) = decode_record_bson("customers", &raw, None) {
-                if !r.is_delete && !r.name.is_empty() {
-                    customers.insert(r.id, r.name);
-                }
-            }
-        }
-    }
+    let customers: FxHashMap<String, String> = customers.iter().filter(|r| !r.name.is_empty()).map(|r| (r.id.clone(), r.name.clone())).collect();
     Some(dbk.late_notice_items(&customers))
 }
 

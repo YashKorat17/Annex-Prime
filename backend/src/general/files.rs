@@ -13,6 +13,7 @@ use tokio_util::io::ReaderStream;
 
 use super::audit;
 use super::guard::require_write;
+use super::shelf::{self, Who};
 use super::store::col;
 use super::util::{new_id, now};
 use super::web::{fail, ok, Ctx, Res, E};
@@ -153,13 +154,14 @@ pub async fn serve_content(c: &Ctx, path: &Path, kind: &str, modified: Option<Ti
 }
 
 /// image_use is what an image is for, and the module whose write access uploading one needs (signatures and logos
-/// belong to print settings, which administrators change; banners top a shared link).
+/// belong to print settings, which administrators change; banners top a shared link). A picture on a file's details in
+/// Storage (cad) is for whoever adds files there.
 fn image_use(u: &str) -> Option<&'static str> {
     match u {
         "products" => Some("products"),
         "signatures" | "logos" => Some("team"),
         "banners" => Some("links"),
-        "cad" => Some("cad"),
+        "cad" => Some("storage"),
         _ => None,
     }
 }
@@ -168,8 +170,11 @@ fn image_use(u: &str) -> Option<&'static str> {
 pub async fn upload_image(a: A, c: Ctx) -> Res {
     let form = c.form().await;
     let used_for = if form.fields.iter().any(|(k, _)| k == "use") { form.value("use").to_string() } else { "products".to_string() };
-    let Some(module) = image_use(&used_for) else { return Err(fail(400, "Images are for products, CAD designs, signatures, logos or link banners")) };
-    require_write(&c, module)?;
+    let Some(module) = image_use(&used_for) else { return Err(fail(400, "Images are for products, files in Storage, signatures, logos or link banners")) };
+    let who = Who::new(&c.actor().id, &c.actor().role, c.actor().root);
+    if module != "storage" || !shelf::adds(&a.old, c.tenant(), &who).await {
+        require_write(&c, module)?;
+    }
     let read = |field: &str, limit: usize| form.file(field).filter(|f| !f.data.is_empty() && f.data.len() <= limit).and_then(|f| sniff_image(&f.data).map(|(k, e)| (f, k, e)));
     let Some((file, kind, ext)) = read("file", MAX_IMAGE_BYTES) else { return Err(fail(400, "Upload a JPEG, PNG or WebP image under 5 MB")) };
     // A small copy (thumb) is optional: lists and a shop's front show it, so they load quickly on a phone.

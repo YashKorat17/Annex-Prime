@@ -1,8 +1,8 @@
 //! Custom roles (v1.73): a company's own roles beside the built-in ones (owner, admin, manager, accountant, staff,
-//! viewer), each a name and what it may look at or change, area by area: a Wax Department that opens only the Wax
-//! page, a CAD designer who uploads designs, a cashier with retail bills alone.
+//! viewer), each a name and what it may look at or change, area by area: a CAD designer who adds files to Storage, a
+//! Wax Department that only sees and downloads them, a cashier with retail bills alone.
 //!
-//! A member's role is kept on their own document, written out whole: `Wax Department{cad:r,wax:w}` (r looks, w also
+//! A member's role is kept on their own document, written out whole: `Wax Department{storage:r,downloads:r}` (r looks, w also
 //! changes), so every permission check reads it from the signed-in person with nothing more to load. role_id names the
 //! role it came from; changing a role writes it again on everyone who has it.
 //!
@@ -24,9 +24,9 @@ use crate::model;
 use crate::mdl::User;
 
 /// AREAS are what a custom role can open, in the order the app lists them (frontend lib/roles.ts names them).
-pub const AREAS: [&str; 21] = [
+pub const AREAS: [&str; 20] = [
     "overview", "customers", "products", "racks", "invoices", "retail", "estimates", "orders", "payments", "commodities", "expenses",
-    "employees", "works", "wages", "planner", "statistics", "storage", "posts", "printing", "cad", "wax",
+    "employees", "works", "wages", "planner", "statistics", "storage", "downloads", "posts", "printing",
 ];
 
 /// BUILT_IN are the roles every company can give; owner is nobody's to give.
@@ -86,6 +86,8 @@ fn need(method: &Method, path: &str) -> Need {
         // settlements ask for the right of each kind they read; plans and companies are the owner's.
         "auth" | "live" | "notices" | "account" | "devices" | "firms" | "privacy" | "problems" | "plans" | "categories" | "scan" | "search" | "settlements" | "images" | "mcx" => return Need::Open,
         "company" if reads && second.is_empty() => return Need::Open,
+        // Storage shows a person at least the files they are named on; it asks for the role's right itself (shelf.rs).
+        "storage" => return Need::Open,
         "records" | "page" | "related" => match AREAS.iter().find(|a| **a == second) {
             Some(a) => a,
             None => return Need::Closed,
@@ -101,10 +103,7 @@ fn need(method: &Method, path: &str) -> Need {
         "care" => "customers",
         "reminders" => "expenses",
         "planner" => "planner",
-        "storage" => "storage",
         "posts" | "chat" => "posts",
-        "cad" => "cad",
-        "wax" => "wax",
         // Printing what one may see is open; computers, ports and label APIs are not.
         "printing" if reads || second == "jobs" || second == "input" => return Need::Open,
         "printing" | "apis" => "printing",
@@ -182,7 +181,7 @@ pub async fn list_roles(a: A, c: Ctx) -> Res {
     ok(200, &format!("{} roles", rows.len()), &rows)
 }
 
-/// save_role: POST /api/roles {name, about, perms: ["cad:w", "products:r"]} makes a role, PATCH /api/roles/:id changes
+/// save_role: POST /api/roles {name, about, perms: ["storage:w", "products:r"]} makes a role, PATCH /api/roles/:id changes
 /// one, with everyone who has it: their open pages start again with what it opens now.
 pub async fn save_role(a: A, c: Ctx) -> Res {
     require_write(&c, "team")?;
