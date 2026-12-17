@@ -8,11 +8,17 @@
 [CmdletBinding()]
 param([string]$AppDir, [string]$To, [switch]$NoBuild, [switch]$Prune)
 $ErrorActionPreference = 'Stop'
-. "$PSScriptRoot\Common.ps1"
 
-$settings = Sync-Env
 $project = Split-Path $PSScriptRoot -Parent
-if (-not $AppDir) { $AppDir = $settings.PRINTER_APP_DIR }
+# The settings this script reads from .env: PRINTER_APP_DIR and DOWNLOAD_DIR.
+$settings = @{}
+$envFile = Join-Path $project '.env'
+if (Test-Path $envFile) {
+    foreach ($line in Get-Content $envFile) {
+        if ($line -match '^\s*(PRINTER_APP_DIR|DOWNLOAD_DIR)\s*=\s*(.*?)\s*$') { $settings[$Matches[1]] = $Matches[2].Trim('"', "'") }
+    }
+}
+if (-not $AppDir) { $AppDir = if ($settings.PRINTER_APP_DIR) { $settings.PRINTER_APP_DIR } else { 'F:\Project\AnnexPrime Printing' } }
 if (-not $AppDir -or -not (Test-Path (Join-Path $AppDir 'src-tauri\tauri.conf.json'))) {
     throw "AnnexOne Desktop was not found at '$AppDir'. Set PRINTER_APP_DIR in .env, or pass -AppDir <folder>."
 }

@@ -1,45 +1,17 @@
 mod algorithms;
-mod app;
 mod auth;
-mod board;
-mod book;
 mod cache;
-mod care;
+mod commodities;
 mod config;
 mod db;
-mod desktop;
-mod desktopdata;
 mod docdb;
 mod docidx;
-mod forecast;
-mod goj;
-mod goj_fields;
-mod handlers;
-mod insights;
-mod intel;
+mod general;
 mod kv;
-mod labels;
 mod m;
 mod mdl;
-mod mcx;
-mod melting;
-mod metalrates;
 mod models;
 mod ops;
-mod pages;
-mod patterns;
-mod planner;
-mod productclear;
-mod records_ext;
-mod reminders;
-mod scanner;
-mod settings;
-mod settle;
-mod stats;
-mod storage;
-mod summary;
-mod workdue;
-mod workforce;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -57,7 +29,9 @@ use crate::auth::AuthState;
 use crate::cache::RedisCache;
 use crate::config::Config;
 use crate::docdb::DocDb;
-use crate::handlers::{
+use crate::commodities::{melting, metalrates};
+use crate::general::{board, care, desktop, labels, pages, planner, productclear, records_ext, reminders, scanner, settings, storage, workforce};
+use crate::general::handlers::{
     get_ai_forecast, get_ai_insights, get_ai_models, get_ai_reorder, get_ai_statistics,
     get_ai_statistics_summary, get_ai_works, AppState,
 };
@@ -104,7 +78,7 @@ async fn main() -> anyhow::Result<()> {
         version_hdr,
     });
 
-    // Background cleaners and reminder schedulers (moved from Go).
+    // Background cleaners and reminder schedulers.
     storage::spawn_upload_cleaner(state.clone());
     reminders::spawn_reminder_loops(state.clone());
     // Metal rates from Aadinath, Pritam and Moneycontrol every five minutes (metalrates.rs).
@@ -282,41 +256,42 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/printing/input/stream", get(desktop::device_input_stream))
         .route("/api/printing/input", post(desktop::send_device_input))
         .route("/api/printing/layouts", get(desktop::list_web_layouts))
+        .route("/api/printing/labels", get(desktop::list_api_labels))
         .merge(upload_routes)
         .merge(print_large_routes)
         .with_state(state.clone());
 
     // The new server's parts share the older modules' databases and caches; its routes join theirs, and every
     // request passes the same outer guards. A path no route has is the web app's (its files, or index.html).
-    let a = app::App::new(state).await?;
-    app::start(&a).await?;
+    let a = general::App::new(state).await?;
+    general::start(&a).await?;
     let fa = a.clone();
     let fallback = move |req: Request<axum::body::Body>| {
         let a = fa.clone();
         async move {
             let (p, _) = req.into_parts();
-            app::statics::serve(a, p.method, p.uri.path().to_string(), p.headers).await
+            general::statics::serve(a, p.method, p.uri.path().to_string(), p.headers).await
         }
     };
     let app = app
-        .merge(app::routes::router(&a))
+        .merge(general::routes::router(&a))
         .method_not_allowed_fallback(fallback.clone())
         .fallback(fallback)
-        .layer(middleware::from_fn_with_state(a.clone(), app::guard::global))
+        .layer(middleware::from_fn_with_state(a.clone(), general::guard::global))
         .layer(CompressionLayer::new().gzip(true).quality(CompressionLevel::Fastest).compress_when(
             // Replies under 1 KB go out as they are: gzip makes them no smaller and costs a compressor's start each time.
-            SizeAbove::new(1024).and(NotForContentType::GRPC).and(NotForContentType::IMAGES).and(NotForContentType::SSE).and(app::guard::compress_when),
+            SizeAbove::new(1024).and(NotForContentType::GRPC).and(NotForContentType::IMAGES).and(NotForContentType::SSE).and(general::guard::compress_when),
         ));
 
     let listener = tokio::net::TcpListener::bind(&cfg.addr).await?;
     axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
         .with_graceful_shutdown(shutdown_signal(a.clone()))
         .await?;
-    app::stop(&a).await;
+    general::stop(&a).await;
     Ok(())
 }
 
-async fn shutdown_signal(a: app::A) {
+async fn shutdown_signal(a: general::A) {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };

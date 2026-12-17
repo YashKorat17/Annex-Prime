@@ -1,6 +1,6 @@
 import { BookOpen, Car, ChefHat, Footprints, Gem, Package, Pill, Shirt, ShoppingBasket, Smartphone, Sofa, Sparkles, Tv, UtensilsCrossed, Wrench } from '@lucide/svelte';
 import type { Company, GSTSetup, Line, PriceSlab } from './types';
-// A company's industry and its GST setup. Mirrors the API's industry.go: the same industries, slabs, HSN and SAC codes, rates and
+// A company's industry and its GST setup. Mirrors the API's industry.rs: the same industries, slabs, HSN and SAC codes, rates and
 // rules (clothing and footwear taxed by the value of a piece; restaurants and caterers 5% without input tax credit, 18% with).
 // The rates are the common ones under GST 2.0 (from 22 September 2025); each product keeps its own slab.
 export type IndustryKey = 'jewellery'|'clothing'|'footwear'|'catering'|'restaurant'|'grocery'|'electronics'|'mobile'|'pharmacy'|'cosmetics'|'hardware'|'furniture'|'stationery'|'automobile'|'other';

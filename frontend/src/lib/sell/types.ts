@@ -1,4 +1,4 @@
-// A product's page on a shopping link (backend sellparts.go): its description in parts and its variants. Weights are milligrams,
+// A product's page on a shopping link (backend records.rs): its description in parts and its variants. Weights are milligrams,
 // money paise, touch and wastage hundredths of a percent (9250 = 92.50%).
 // A rate is for a gram ('g', also ''), a kilogram or a piece; a piece's rate is its price whatever it weighs, so its weight may be left out.
 export type RateUnit = '' | 'g' | 'kg' | 'pc';

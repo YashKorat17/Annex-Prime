@@ -1,7 +1,8 @@
 <script lang="ts">
  import * as Table from '$lib/components/ui/table';
  import { onMount } from 'svelte';
- import { Check, CircleCheck, CircleX, Clock, LoaderCircle, Minus, Wallet } from '@lucide/svelte';
+ import { Check, CircleCheck, CircleX, Clock, Minus, Wallet } from '@lucide/svelte';
+ import { Spinner } from '$lib/components/ui/spinner';
  import { Button } from '$lib/components/ui/button';
  import * as Dialog from '$lib/components/ui/dialog';
  import PlanCheckout, { type PayInfo, type PlanOrder } from './PlanCheckout.svelte';
@@ -104,7 +105,7 @@
  <Dialog.Content class="sm:max-w-sm">
   <div class="grid justify-items-center gap-3 py-2 text-center">
    {#if orderError}<CircleX class="size-12 text-red-600"/><Dialog.Title>{orderError}</Dialog.Title>
-   {:else if !order || order.state === 'pending'}<LoaderCircle class="size-12 animate-spin text-[#5f259f]"/><Dialog.Title>Confirming your payment…</Dialog.Title><Dialog.Description>PhonePe is telling AnnexOne how it went. This takes a few seconds.</Dialog.Description>
+   {:else if !order || order.state === 'pending'}<Spinner class="size-12 text-[#5f259f]"/><Dialog.Title>Confirming your payment…</Dialog.Title><Dialog.Description>PhonePe is telling AnnexOne how it went. This takes a few seconds.</Dialog.Description>
    {:else if order.state === 'paid'}<span class="grid size-16 place-items-center rounded-full bg-emerald-600 text-white"><CircleCheck class="size-9"/></span><Dialog.Title class="text-xl">You’re on {order.planName}</Dialog.Title><Dialog.Description>Payment of {money(order.amountPaise)} received{order.endsAt ? `. Your plan runs until ${day(order.endsAt)}` : ''}. Every company on your account has it now.</Dialog.Description>
    {:else if order.state === 'claimed'}<Clock class="size-12 text-amber-600"/><Dialog.Title>AnnexOne is checking your transfer</Dialog.Title>
    {:else}<CircleX class="size-12 text-red-600"/><Dialog.Title>The payment did not go through</Dialog.Title><Dialog.Description>No money was taken for {order.planName}, or PhonePe gives it back. Try again, or choose another way to pay.</Dialog.Description>{/if}

@@ -1,7 +1,7 @@
 //! docdb: AnnexOne's documents in ScyllaDB, answering the calls the app made of MongoDB — find, find_one, count,
 //! distinct, aggregate, insert, update, replace, delete, find_one_and_update, bulk writes, indexes and transactions —
 //! with the same filters, updates and pipelines, the same results and the same errors (no document, duplicate key
-//! 11000). It is a port of the Go docdb, reading and writing the same tables with the same bytes.
+//! 11000). Its tables and the bytes in them never change shape, so data written by any version reads back.
 //!
 //! Storage. Each database is a keyspace and each collection three tables:
 //!

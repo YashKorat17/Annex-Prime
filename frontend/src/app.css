@@ -517,3 +517,41 @@ html.desktop-frame {
 		break-inside: avoid;
 	}
 }
+/* The Apple-style spinner: eight spokes, turned one spoke at a time. A button with a request under way
+ * (waiting.svelte.ts sets data-loading) shows it in place of its words and icon, in their colour and at their size, so
+ * the button stays as wide as it was. */
+@keyframes apple-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+.apple-spin,
+[data-loading]::after {
+	animation: apple-spin 0.9s steps(8) infinite;
+}
+@layer base {
+	[data-loading] {
+		position: relative;
+	}
+}
+[data-loading] {
+	/* Buttons animate every property: without this the words would fade slowly under the spinner. */
+	transition: none;
+	-webkit-text-fill-color: transparent;
+	pointer-events: none;
+}
+[data-loading] > :not(.sr-only) {
+	opacity: 0;
+}
+[data-loading]::after {
+	--spokes: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='%23000' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M12 2.4v4.8'/%3E%3Cpath d='M12 2.4v4.8' opacity='.82' transform='rotate(-45 12 12)'/%3E%3Cpath d='M12 2.4v4.8' opacity='.66' transform='rotate(-90 12 12)'/%3E%3Cpath d='M12 2.4v4.8' opacity='.52' transform='rotate(-135 12 12)'/%3E%3Cpath d='M12 2.4v4.8' opacity='.4' transform='rotate(180 12 12)'/%3E%3Cpath d='M12 2.4v4.8' opacity='.3' transform='rotate(135 12 12)'/%3E%3Cpath d='M12 2.4v4.8' opacity='.24' transform='rotate(90 12 12)'/%3E%3Cpath d='M12 2.4v4.8' opacity='.2' transform='rotate(45 12 12)'/%3E%3C/svg%3E");
+	content: "";
+	position: absolute;
+	inset: 0;
+	margin: auto;
+	width: 1.15rem;
+	height: 1.15rem;
+	background: currentColor;
+	-webkit-mask: var(--spokes) center / contain no-repeat;
+	mask: var(--spokes) center / contain no-repeat;
+}

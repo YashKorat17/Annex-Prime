@@ -13,7 +13,7 @@
  import { getReels, mediaSrc, ago, captionParts, markSeen, watched, follow, followLabel, toggleLike, discover, trending, type Post, type BusinessCard, type TagCount } from '$lib/posts.svelte';
  import { route, go } from '$lib/router.svelte';
  import { tick } from 'svelte';
- // Reels, one a screen as on Instagram, ranked for this business (backend reels.go): the businesses it follows and its customers
+ // Reels, one a screen as on Instagram, ranked for this business (backend posts.rs): the businesses it follows and its customers
  // and suppliers first, then reels of its state and city, what its people love to watch, what is trending and watched whole.
  // A few load first (the API sends six) and the next ones as the person nears the end. The reel in view plays, muted until sound
  // is turned on; a tap pauses or plays it. Leaving a reel tells the API how long it was watched, which ranks it and teaches the

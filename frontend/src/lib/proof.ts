@@ -1,4 +1,4 @@
-// The sign-in risk check's proof of work (the API's risk.go): a nonce whose SHA-256 of salt + nonce starts with `bits` zero bits.
+// The sign-in risk check's proof of work (the API's risk.rs): a nonce whose SHA-256 of salt + nonce starts with `bits` zero bits.
 // salt + nonce fit in one SHA-256 block and only the hash's first word is needed (bits stays under 32), so a phone finds one in a
 // fraction of a second; the loop yields now and then so the page stays responsive meanwhile.
 const K = new Uint32Array([

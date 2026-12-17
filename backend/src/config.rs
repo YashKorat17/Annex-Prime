@@ -35,6 +35,13 @@ pub struct Config {
     pub root_email: String,
     pub domain: String,
     pub backup_dir: String,
+    /// The S3 bucket the database backups go to (general/s3.rs), in production with both keys; a blank bucket name
+    /// makes one of this account's own, and s3_endpoint is for a store other than Amazon's.
+    pub aws_key: String,
+    pub aws_secret: String,
+    pub aws_region: String,
+    pub s3_bucket: String,
+    pub s3_endpoint: String,
     /// log_dir keeps a copy of every activity-log entry of every company, a file per day.
     pub log_dir: String,
     /// static_dir is the built frontend the server hands out in production.
@@ -113,6 +120,12 @@ impl Config {
             root_email: env_str("ROOT_EMAIL", "yashkorat17@gmail.com").trim().to_lowercase(),
             domain: env_str("DOMAIN", "").trim().trim_matches('.').to_lowercase(),
             backup_dir,
+            // Development never reads the keys: its backups would push the business's own out of the newest five.
+            aws_key: if prod { env_str("AWS_ACCESS_KEY_ID", "") } else { String::new() },
+            aws_secret: if prod { env_str("AWS_SECRET_ACCESS_KEY", "") } else { String::new() },
+            aws_region: env_str("AWS_REGION", "ap-south-1"),
+            s3_bucket: env_str("S3_BUCKET", ""),
+            s3_endpoint: env_str("S3_ENDPOINT", ""),
             log_dir,
             static_dir: env_str("STATIC_DIR", ""),
             mpin_key: env_str("MPIN_KEY", ""),
@@ -149,6 +162,14 @@ impl Config {
         }
         if prod && !c.smtp_user.is_empty() && c.smtp_password.is_empty() {
             anyhow::bail!("production requires SMTP_PASSWORD with SMTP_USER; a blank one fails every email");
+        }
+        // The bucket's name is part of its address; one with dots has no valid certificate there.
+        let plain = |s: &str| s.chars().all(|r| r == '-' || r.is_ascii_lowercase() || r.is_ascii_digit());
+        if !c.s3_bucket.is_empty() && !(plain(&c.s3_bucket) && (3..=63).contains(&c.s3_bucket.len())) {
+            anyhow::bail!("S3_BUCKET must be 3 to 63 small letters, digits and -");
+        }
+        if !plain(&c.aws_region) {
+            anyhow::bail!("AWS_REGION must be a region such as ap-south-1");
         }
         Ok(c)
     }

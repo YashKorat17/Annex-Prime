@@ -1,7 +1,7 @@
-//! Models: the app's records as Rust structs. Like the Go structs they replace, each field has a stored (BSON) name
+//! Models: the app's records as Rust structs. Each field has a stored (BSON) name
 //! and an API (JSON) name, and either may be left out when empty (omitempty). model! writes the struct and its
 //! serde code; which names it uses is db::mode's switch, so one struct serves the database and the API.
-//! Decoding is forgiving as Go's was: a missing or null field is its type's zero.
+//! Decoding is forgiving: a missing or null field is its type's zero.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -13,7 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use crate::db::mode::{json_mode, with_bson, with_json};
 
-/// Zero is Go's zero value test, for omitempty.
+/// Zero says whether a value is its type's zero, for omitempty.
 pub trait Zero {
     fn is_zero(&self) -> bool;
 }
@@ -73,7 +73,7 @@ impl Zero for serde_json::Value {
     }
 }
 
-/// Nullable decodes a field that may be null as its type's zero, as Go did.
+/// Nullable decodes a field that may be null as its type's zero.
 pub struct Nullable<T>(pub T);
 
 impl<'de, T: Deserialize<'de> + Default> Deserialize<'de> for Nullable<T> {
@@ -107,22 +107,22 @@ impl<'de> Deserialize<'de> for Key<'de> {
     }
 }
 
-/// GO_ZERO_MS is Go's zero time (year 1) in Unix milliseconds.
-pub const GO_ZERO_MS: i64 = -62_135_596_800_000;
+/// ZERO_TIME_MS is the time no date was given (year 1) in Unix milliseconds.
+pub const ZERO_TIME_MS: i64 = -62_135_596_800_000;
 
-/// Time is a Go time.Time: Unix milliseconds, stored as a BSON date and sent as RFC 3339 text.
+/// Time is Unix milliseconds, stored as a BSON date and sent as RFC 3339 text.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Time(pub i64);
 
 impl Default for Time {
     fn default() -> Self {
-        Time(GO_ZERO_MS)
+        Time(ZERO_TIME_MS)
     }
 }
 
 impl Zero for Time {
     fn is_zero(&self) -> bool {
-        self.0 == GO_ZERO_MS
+        self.0 == ZERO_TIME_MS
     }
 }
 
@@ -152,11 +152,11 @@ impl Time {
         Time(self.0 + ms)
     }
     pub fn is_zero(self) -> bool {
-        self.0 == GO_ZERO_MS
+        self.0 == ZERO_TIME_MS
     }
-    /// rfc3339 writes the time as Go's encoding/json did: RFC 3339 with the fraction's trailing zeros dropped.
+    /// rfc3339 writes the time as RFC 3339 with the fraction's trailing zeros dropped.
     pub fn rfc3339(self) -> String {
-        go_rfc3339(self.0)
+        rfc3339_ms(self.0)
     }
     pub fn before(self, o: Time) -> bool {
         self.0 < o.0
@@ -178,8 +178,8 @@ impl From<bson::DateTime> for Time {
     }
 }
 
-/// go_rfc3339 is Go's time.RFC3339Nano text of Unix milliseconds in UTC.
-pub fn go_rfc3339(ms: i64) -> String {
+/// rfc3339_ms is the RFC 3339 text of Unix milliseconds in UTC.
+pub fn rfc3339_ms(ms: i64) -> String {
     let Some(t) = DateTime::from_timestamp_millis(ms) else { return "0001-01-01T00:00:00Z".into() };
     let mut s = t.to_rfc3339_opts(SecondsFormat::Millis, true);
     // "...05.120Z" → "...05.12Z", "...05.000Z" → "...05Z"
@@ -203,7 +203,7 @@ pub fn parse_time(s: &str) -> Option<Time> {
 impl Serialize for Time {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         if json_mode() {
-            s.serialize_str(&go_rfc3339(self.0))
+            s.serialize_str(&rfc3339_ms(self.0))
         } else {
             bson::DateTime::from_millis(self.0).serialize(s)
         }
@@ -325,7 +325,7 @@ pub fn json<T: Serialize>(v: &T) -> serde_json::Value {
     with_json(|| serde_json::to_value(v).unwrap_or(serde_json::Value::Null))
 }
 
-/// bson_to_json is a stored value as Go's encoding/json wrote a bson.M: dates as RFC 3339, numbers as numbers.
+/// bson_to_json is a stored value as the API answers it: dates as RFC 3339, numbers as numbers.
 pub fn bson_to_json(v: &Bson) -> serde_json::Value {
     use serde_json::Value as J;
     match v {
@@ -335,7 +335,7 @@ pub fn bson_to_json(v: &Bson) -> serde_json::Value {
         Bson::Int64(n) => J::from(*n),
         Bson::Double(f) => serde_json::Number::from_f64(*f).map_or(J::Null, J::Number),
         Bson::String(s) | Bson::Symbol(s) => J::String(s.clone()),
-        Bson::DateTime(t) => J::String(go_rfc3339(t.timestamp_millis())),
+        Bson::DateTime(t) => J::String(rfc3339_ms(t.timestamp_millis())),
         Bson::Array(a) => J::Array(a.iter().map(bson_to_json).collect()),
         Bson::Document(d) => J::Object(d.iter().map(|(k, v)| (k.clone(), bson_to_json(v))).collect()),
         Bson::ObjectId(o) => J::String(o.to_hex()),
@@ -345,7 +345,7 @@ pub fn bson_to_json(v: &Bson) -> serde_json::Value {
     }
 }
 
-/// json_to_bson is a JSON value as Go's bson encoder wrote an `any` from encoding/json: whole numbers as int64.
+/// json_to_bson is a JSON value as it is stored: whole numbers as int64.
 pub fn json_to_bson(v: &serde_json::Value) -> Bson {
     use serde_json::Value as J;
     match v {

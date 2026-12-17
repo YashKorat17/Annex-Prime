@@ -9,13 +9,13 @@
  import { api, onSignedOut, type AuthResponse } from '$lib/api';
  import { route, go } from '$lib/router.svelte';
  import { WorkspaceStore } from '$lib/workspace.svelte';
- import RootConsole from '../RootConsole.svelte';
- import ThemeSwitch from '../ThemeSwitch.svelte';
- import RootData from '../RootData.svelte';
- import Backups from '../Backups.svelte';
+ import RootConsole from '../general/RootConsole.svelte';
+ import ThemeSwitch from '../general/ThemeSwitch.svelte';
+ import RootData from '../general/RootData.svelte';
+ import Backups from '../general/Backups.svelte';
  // The master console, master.<DOMAIN>: the root account's own service. It signs in with the password and then a 10-digit code emailed to
  // the root account (no M-Pin, no main device), and its session opens this address only; the API refuses every other account here, and
- // has nothing of the workspace (backend master.go).
+ // has nothing of the workspace (backend root.rs).
  const store=new WorkspaceStore();store.master=true;
  let ready=$state(false);let startError=$state('');let busy=$state(false);let error=$state('');
  // step: the password first; once it is right the API emails a code, and the same sign-in goes again with it.

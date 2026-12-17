@@ -1,6 +1,6 @@
 import { api, type Reply } from './api';
 import type { Metal } from './types';
-// AnnexOne AI is worked out on the server (backend ai.go and aimath.go) from the company's bills of one metal: an ensemble
+// AnnexOne AI is worked out on the server (backend ai.rs and aimath.rs) from the company's bills of one metal: an ensemble
 // sales forecast, demand by product with its class, trend test and chance of a sale, customers by the BG/NBD and Gamma-Gamma
 // models, and the reorder plan. This page only shows it; it loads when the page opens and when a reorder option is changed.
 // Amounts are paise, weights and fine milligrams, dates YYYY-MM-DD.
@@ -26,7 +26,7 @@ export interface Demand {
  cover: number | null; sold30: number; sold90: number; sold365: number; returned: number; committed: number; onOrder: number; waiting: number;
  rhythm?: Rhythm;
 }
-// The analytics engine's models on the AI page's own tabs (backend aiengine.go); each is absent until its model runs.
+// The analytics engine's models on the AI page's own tabs (backend intel.rs); each is absent until its model runs.
 // rhythm: a product's weekly sold / not-sold pattern by Berlekamp–Massey (regular: complexity a quarter of the weeks or
 // less; next: a sale expected next week; hits of tested: its week-by-week calls that came true).
 export interface Rhythm { regular: boolean; complexity: number; weeks: number; next: boolean; hits: number; tested: number; pattern: string }
@@ -155,7 +155,7 @@ export const loadStatistics = async (metal: Metal) => (await api<Reply<AIStatist
 export const loadReorder = async (metal: Metal, o: ReorderOptions, every = false) => (await api<Reply<ReorderPlan>>(`/ai/reorder?metal=${encodeURIComponent(metal)}&lead=${o.lead}&cover=${o.cover}&service=${o.service}${every ? '&all=1' : ''}`)).data;
 export const sendReorder = (metal: Metal, orders: PurchaseOrder[]) => api<Reply<ReorderSent[]>>('/ai/reorder', 'POST', { metal, orders });
 
-// Unfinished works (backend workdue.go): each one's expected days from its date, learned per template from the company's finished works with a
+// Unfinished works (backend workdue.rs): each one's expected days from its date, learned per template from the company's finished works with a
 // return date (a line through days against the weight given, blended with the template's starting days, and the employee's usual pace), its due
 // date and the days it is late. learned: how many finished works taught its template (0: the starting days alone); pace: 1.2 is 20% slower.
 // A template's days are for a work of its usual weight; perTenGrams: the days each 10 g more adds.
@@ -307,7 +307,7 @@ export const loadStatisticsSummary = async (params: SummaryQueryParams): Promise
   return (await api<Reply<StatisticsSummaryReport>>(`/ai/statistics/summary?${qs.toString()}`)).data;
 };
 
-// The analytics engine (backend intel.go, intelmodels.go, package quant): every model of the business's list, matched to the
+// The analytics engine (backend intel.rs, algorithms/quant): every model of the business's list, matched to the
 // data it fits. Each runs once the books hold what it needs (its gate), waits with how far along they are, or says why it never
 // applies. Reports are worked out live and kept in Redis until the books change; a changed book is worked out again in the
 // background and the page is told (live area "intel"). fresh works it out again now. Results are in rupees and grams.

@@ -4,19 +4,18 @@ import tailwindcss from '@tailwindcss/vite'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 
-// scripts/Start.ps1 sets these so phones get HTTPS, which browsers require before allowing the camera.
-// ANNEX_API points the /api proxy at another API address; STATS_API points GET /api/ai* at the Rust stats service.
+// ANNEX_TLS_CERT and ANNEX_TLS_KEY give phones on the network HTTPS, which browsers require before allowing the camera.
+// ANNEX_API points the /api proxy at another API address.
 const {
   ANNEX_TLS_CERT: cert,
   ANNEX_TLS_KEY: key,
   ANNEX_API: apiTarget = 'http://127.0.0.1:8080',
-  STATS_API: statsTarget = 'http://127.0.0.1:8081',
 } = process.env
 // The app's version: the VERSION file at the project's root, which the API reads too.
 const version = readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim()
 
 // The master console (master.<DOMAIN>, master.localhost in development) is a page of its own, master.html: the API serves it there
-// (backend master.go) and Vite does the same here, so the two addresses are two apps on one port.
+// (backend statics.rs) and Vite does the same here, so the two addresses are two apps on one port.
 const masterPage = (): Plugin => ({
   name: 'annex-master-page',
   configureServer(server) {
@@ -49,18 +48,6 @@ export default defineConfig({
     strictPort: true,
     https: cert && key ? { cert: readFileSync(cert), key: readFileSync(key) } : undefined,
     proxy: {
-      '/api/ai/statistics': { target: statsTarget, changeOrigin: false },
-      '/api/ai/forecast': { target: statsTarget, changeOrigin: false },
-      '/api/ai/models': { target: statsTarget, changeOrigin: false },
-      '/api/ai/works': { target: statsTarget, changeOrigin: false },
-      '^/api/ai(?:\\?.*)?$': { target: statsTarget, changeOrigin: false },
-      '/api/melting': { target: statsTarget, changeOrigin: false },
-      '/api/storage': { target: statsTarget, changeOrigin: false },
-      '/api/public/storage': { target: statsTarget, changeOrigin: false },
-      '/api/planner': { target: statsTarget, changeOrigin: false },
-      '/api/reminders': { target: statsTarget, changeOrigin: false },
-      '^/api/records/(works|employees)(?:/[^/?]+)?(?:\\?.*)?$': { target: statsTarget, changeOrigin: false },
-      '^/api/records/employees/[^/]+/costs(?:\\?.*)?$': { target: statsTarget, changeOrigin: false },
       '/api': { target: apiTarget, changeOrigin: false },
     },
   },

@@ -1,6 +1,6 @@
 // Product labels drawn from a layout AnnexOne Desktop made (its Labels page; the API's PrintingLayout), in this browser: the
 // preview in Generate barcodes, and its PDF and Print. Instant Print sends the layout to AnnexOne Desktop, which draws it the same
-// way. A layout places elements in millimetres from its top left corner (backend printing.go LayoutElement): text with {{key}}
+// way. A layout places elements in millimetres from its top left corner (backend desktop.rs LayoutElement): text with {{key}}
 // variables, a field (label, value, suffix), a QR code, a barcode (CODE128 and the like, JsBarcode), a line, a box or an image.
 import type { jsPDF } from 'jspdf';
 import { barSvg, barsOf, drawBarcode, drawQr, qrSvg } from './codes';

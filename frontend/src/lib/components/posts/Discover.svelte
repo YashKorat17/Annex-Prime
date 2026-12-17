@@ -7,7 +7,7 @@
  import Verified from './Verified.svelte';
  import { MessageCircle } from '@lucide/svelte';
  import { discover, type BusinessCard } from '$lib/posts.svelte';
- // Find businesses to follow: a search by name or city, and without one, suggestions (backend follows.go discover): those that
+ // Find businesses to follow: a search by name or city, and without one, suggestions (backend follows.rs discover): those that
  // follow this business and wait for a follow back, its customers and suppliers, then businesses of its state, most followed first.
  // pick: choosing a business does that (New message opens its conversation) instead of opening its profile.
  let {close,canFollow=true,pick,title='Find businesses'}:{close:()=>void;canFollow?:boolean;pick?:(card:BusinessCard)=>void;title?:string}=$props();

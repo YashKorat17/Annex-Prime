@@ -1,16 +1,16 @@
 import { api, sendFile, sendPart, prepareImage, type Reply } from './api';
-// Business profiles, as on Instagram (backend posts.go): photo posts (up to 10 at once), reels (videos of any length) and stories
+// Business profiles, as on Instagram (backend posts.rs): photo posts (up to 10 at once), reels (videos of any length) and stories
 // (photos and videos for 24 hours; a long video becomes one-minute parts), each with a caption and hashtags. Every business on
 // AnnexOne sees a public profile; a private one shows to its network (customers and suppliers on AnnexOne) and the businesses it
-// follows (follows.go). The overview shows the stories of the network and the businesses followed as a row of rings (StoryBar),
+// follows (follows.rs). The overview shows the stories of the network and the businesses followed as a row of rings (StoryBar),
 // the customer list rings each customer whose story is live, and either opens the story viewer (StoryViewer, mounted once in
-// App) or the profile (/profile/<company>). Reels are ranked for the business (reels.go).
+// App) or the profile (/profile/<company>). Reels are ranked for the business (posts.rs).
 
 export type PostKind = 'image' | 'reel' | 'story';
 export interface PostMedia { type: string; size: number; thumb: boolean; video: boolean; length?: number }
 // A story that is a part of a longer video plays clip (seconds of the file); part counts from 1 of parts.
 export interface Post { id: string; tid: string; kind: PostKind; media: PostMedia[]; caption: string; tags: string[]; at: string; expiresAt?: string; editedAt?: string; byName?: string; views?: number; likes?: number; liked?: boolean; verified?: boolean; slug?: string; mine?: boolean; seen?: boolean; company?: string; logo?: string; city?: string; clip?: { from: number; to: number }; part?: number; parts?: number; group?: string; following?: boolean; followsYou?: boolean }
-// slug: the business's handle; verified: the badge root gives (annexmart.go).
+// slug: the business's handle; verified: the badge root gives (follows.rs).
 export interface CompanyCard { id: string; name: string; slug?: string; logo?: string; city?: string; state?: string; verified?: boolean }
 export interface Relation { following: boolean; followsYou: boolean; network: boolean }
 export interface BusinessCard extends CompanyCard, Relation { mine?: boolean; followers?: number }
@@ -78,7 +78,7 @@ export const getReels = (cursor?: string, first?: string) => {
 };
 // How long a reel was watched before it left the screen: it ranks the reel and teaches the business's taste.
 export const watched = (id: string, seconds: number, whole: boolean) => { void api(`/posts/${id}/watch`, 'POST', { seconds: Math.min(6 * 3600, Math.round(seconds * 10) / 10), whole }).catch(() => {}); };
-// Following (backend follows.go).
+// Following (backend follows.rs).
 export const follow = (tid: string) => api<Reply<Relation>>(`/posts/follow/${tid}`, 'POST');
 export const unfollow = (tid: string) => api<Reply<Relation>>(`/posts/follow/${tid}`, 'DELETE');
 export const removeFollower = (tid: string) => api<Reply>(`/posts/followers/${tid}`, 'DELETE');
@@ -117,7 +117,7 @@ export const isVideoFile = (f: File) => f.type.startsWith('video/') || /\.(mp4|m
 // How many stories a list of files makes, a long video's parts counted.
 export const storyCount = (seconds: number[]) => seconds.reduce((n, s) => n + (s > limits.storyPart + 0.5 ? Math.ceil((s - 0.5) / limits.storyPart) : 1), 0);
 
-// upload sends one file in parts (backend uploads.go): through Cloudflare a request carries at most 100 MB, and a dropped
+// upload sends one file in parts (backend posts.rs): through Cloudflare a request carries at most 100 MB, and a dropped
 // connection costs one part, tried again up to four times. progress gets the bytes sent so far. Gives the upload's ID.
 async function upload(blob: Blob, progress: (sent: number) => void): Promise<string> {
  const start = await api<Reply<{ id: string; chunk: number }>>('/posts/uploads', 'POST', { size: blob.size });
@@ -167,7 +167,7 @@ export async function publish(kind: PostKind, files: File[], caption: string, ta
  return sendFile<Reply<Post>>('/posts', form, () => {});
 }
 
-// AnnexMart (backend annexmart.go): likes, blocks, products and contact of a profile, trending hashtags, the public address.
+// AnnexMart (backend follows.rs): likes, blocks, products and contact of a profile, trending hashtags, the public address.
 export const like = (id: string, on: boolean) => api<Reply<{ liked: boolean; likes: number }>>(`/posts/${id}/like`, on ? 'POST' : 'DELETE').then(r => r.data);
 export async function toggleLike(p: Post) {
  const on = !p.liked; p.liked = on; p.likes = Math.max(0, (p.likes ?? 0) + (on ? 1 : -1));

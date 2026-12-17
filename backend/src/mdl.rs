@@ -1,4 +1,4 @@
-//! The app's records (Go models.go and the types other files declared). Stored field names are short (cus_id,
+//! The app's records (and the types other files declare). Stored field names are short (cus_id,
 //! inv_id, s_rate); JSON names stay descriptive for the browser. Nearly every stored field is left out while empty
 //! (omitempty), so a document holds only the fields that have a value (see store.rs).
 
@@ -7,85 +7,11 @@ use std::collections::BTreeMap;
 use bson::Bson;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+pub use crate::commodities::models::{metal_bson, metal_name, Metal, MetalSetting, RangeGroup, Stock, StockGroup, WeightRange};
 use crate::m::{bson_to_json, json_mode, json_to_bson, Time, Zero};
 use crate::model;
 
-/// Metal is "Gold", "Silver" or a metal the company added (Settings.Metals) in the API. Gold and Silver are stored
-/// short, as c: "G" or "S"; an added metal by its name, which is at least 2 characters.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Metal(pub String);
-
-impl Metal {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-    /// bson is how the metal is stored, for filters written by hand (Go metalBSON).
-    pub fn bson(&self) -> &str {
-        metal_bson(&self.0)
-    }
-}
-
-impl std::fmt::Display for Metal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl From<&str> for Metal {
-    fn from(s: &str) -> Metal {
-        Metal(s.to_string())
-    }
-}
-
-/// metal_bson is how a metal name is stored.
-pub fn metal_bson(m: &str) -> &str {
-    match m {
-        "Gold" => "G",
-        "Silver" => "S",
-        o => o,
-    }
-}
-
-/// metal_name is the API name of a stored metal.
-pub fn metal_name(s: &str) -> &str {
-    match s {
-        "G" => "Gold",
-        "S" => "Silver",
-        o => o,
-    }
-}
-
-impl Zero for Metal {
-    fn is_zero(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-impl Serialize for Metal {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        if json_mode() {
-            s.serialize_str(&self.0)
-        } else {
-            s.serialize_str(metal_bson(&self.0))
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for Metal {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let s = Option::<String>::deserialize(d)?.unwrap_or_default();
-        if json_mode() {
-            Ok(Metal(s))
-        } else {
-            Ok(Metal(metal_name(&s).to_string()))
-        }
-    }
-}
-
-/// Any is a Go `any` (or bson.M) field: stored as it is, sent as Go's encoding/json wrote it.
+/// Any is a field of any shape: stored as it is, sent as bson_to_json writes it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Any(pub Bson);
 
@@ -189,28 +115,6 @@ model! {
 }
 
 model! {
-    /// RangeGroup is a named touch range of one metal, such as "Chain 50–60", holding the products chosen for it.
-    pub struct RangeGroup {
-        id: String => "id" o, "id";
-        name: String => "name" o, "name";
-        metal: Metal => "c" o, "metal";
-        parent: String => "par" o, "parent" o;
-        min_touch_bps: i64 => "min_t" o, "minTouchBps";
-        max_touch_bps: i64 => "max_t" o, "maxTouchBps";
-        min_stock_mg: i64 => "min_wt" o, "minStockMg";
-        product_ids: Vec<String> => "pro_ids" o, "productIds";
-        product_mins: Mg => "p_min" o, "productMins" o;
-    }
-}
-
-impl RangeGroup {
-    /// min_of is a product's minimum in the group: its own, else the group's for each product.
-    pub fn min_of(&self, product_id: &str) -> i64 {
-        self.product_mins.get(product_id).copied().unwrap_or(self.min_stock_mg)
-    }
-}
-
-model! {
     /// WorkTemplate is a name the company gives a type of work, such as "Polish" on net weight × rate.
     pub struct WorkTemplate {
         id: String => "id" o, "id";
@@ -260,25 +164,6 @@ model! {
         work_id: String => "w_id" o, "workId" o;
         created_at: Time => "c_at" o, "createdAt" o;
         completed_at: Option<Time> => "done_at" o, "completedAt" o;
-    }
-}
-
-model! {
-    /// MetalSetting is one metal the company works in and how its weights show.
-    pub struct MetalSetting {
-        name: String => "name" o, "name";
-        kind: String => "type" o, "type";
-        unit: String => "unit" o, "unit";
-        decimals: i64 => "w_dec" o, "decimals";
-        qty: String => "qty" o, "qty" o;
-        sale_rate_paise: i64 => "s_rate" o, "saleRatePaise" o;
-        purchase_rate_paise: i64 => "p_rate" o, "purchaseRatePaise" o;
-        sale_wastage_bps: i64 => "s_wst" o, "saleWastageBps" o;
-        purchase_wastage_bps: i64 => "p_wst" o, "purchaseWastageBps" o;
-        /// Statistics' profit on a bill line whose product is not among the products: a rate a gram (paise) and a
-        /// wastage (fine, at the bill's fine rate), each the profit itself, not a sale or purchase figure.
-        profit_rate_paise: i64 => "pf_rate" o, "profitRatePaise" o;
-        profit_wastage_bps: i64 => "pf_wst" o, "profitWastageBps" o;
     }
 }
 
@@ -438,7 +323,10 @@ model! {
         username: String => "uname" o, "username";
         signature: String => "sign" o, "signature" o;
         password_hash: String => "pwd_h" o, "-";
+        /// One of the built-in roles, or a custom one written out: name{area:r,area:w} (general/roles.rs), with role_id the
+        /// role it came from.
         role: String => "role" o, "role";
+        role_id: String => "role_id" o, "roleId" o;
         active: bool => "active" o, "active";
         created_at: Time => "c_at" o, "-";
         main_device: String => "main_dev" o, "-";
@@ -568,39 +456,6 @@ model! {
         text: String => "text" o, "text";
         by: String => "by" o, "by";
         at: Time => "at" o, "at";
-    }
-}
-
-model! {
-    /// Stock is the weight a product holds at one touch.
-    pub struct Stock {
-        touch_bps: i64 => "touch", "touchBps";
-        weight_mg: i64 => "wt" o, "weightMg";
-        pieces: i64 => "pcs" o, "pieces" o;
-        added_at: Time => "at" o, "addedAt" o;
-    }
-}
-
-model! {
-    /// StockGroup was a product's own touch range until range groups replaced it on 2026-11-16.
-    pub struct StockGroup {
-        id: String => "id" o, "id";
-        name: String => "name" o, "name";
-        min_touch_bps: i64 => "min_t" o, "minTouchBps";
-        max_touch_bps: i64 => "max_t" o, "maxTouchBps";
-        min_stock_mg: i64 => "min_wt" o, "minStockMg";
-    }
-}
-
-model! {
-    /// WeightRange is an informational bracket on a product used to group generated barcode pieces.
-    pub struct WeightRange {
-        id: String => "id" o, "id";
-        name: String => "name" o, "name" o;
-        min_mg: i64 => "min_wt" o, "minMg";
-        max_mg: i64 => "max_wt" o, "maxMg";
-        size: String => "size" o, "size" o;
-        sizes: Vec<String> => "sizes" o, "sizes" o;
     }
 }
 
@@ -1211,11 +1066,15 @@ model! {
 }
 
 model! {
-    /// Backup is a zip of the whole database, or (made before) of one company's data and files.
+    /// Backup is a zip of the database or of the uploaded files, or (made before) of one company's data and files.
     pub struct Backup {
         id: String => "_id" o, "id";
         tenant_id: String => "tid" o, "-";
         whole: bool => "all" o, "whole";
+        /// part is files for the uploaded files alone; blank is the database.
+        part: String => "part" o, "part" o;
+        /// s3 is the backup's key in the S3 bucket; blank is a file on this server.
+        s3: String => "s3" o, "s3" o;
         company: String => "co_n" o, "company" o;
         status: String => "status" o, "status";
         auto: bool => "auto" o, "auto";

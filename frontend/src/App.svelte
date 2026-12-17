@@ -7,6 +7,7 @@
  import { Input } from '$lib/components/ui/input';
  import { NativeSelect } from '$lib/components/ui/native-select';
  import { Toaster } from '$lib/components/ui/sonner';
+ import PreparingPDF from '$lib/components/general/PreparingPDF.svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
  import * as Alert from '$lib/components/ui/alert';
@@ -17,9 +18,9 @@
  import { desktop } from '$lib/desktop';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
  import { industryOf } from '$lib/industry';
- import { accessLabel, featureLabels, fullAi, canLiveRate, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, settingsOf, unitOf, dateLabel, percent, invoiceTypes, kinds, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
+ import { accessLabel, roleLabel, featureLabels, fullAi, canLiveRate, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, settingsOf, unitOf, dateLabel, percent, invoiceTypes, kinds, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { gates, loadSiteFlags } from '$lib/gates.svelte';
- import { title as titleCase, patterns } from '$lib/validate';
+ import { patterns } from '$lib/validate';
  import type { AfterSave } from '$lib/rowmenu';
  import { tabBar } from '$lib/menu';
  import { outside, closeOnTabOut } from '$lib/outside';
@@ -27,45 +28,49 @@
  import { celebrate, success } from '$lib/success.svelte';
  import { printAsk } from '$lib/printoptions.svelte';
  import { imageView } from '$lib/imageview.svelte';
+ import { pageOpensFor } from '$lib/roles';
+ import { firstPage } from '$lib/menu';
  import { appVersion } from '$lib/api';
  import { masterUrl } from '$lib/site';
  // Route and modal components load dynamically on first use so the initial landing/shell chunk stays minimal.
- const SidebarView = lazy(() => import('$lib/components/Sidebar.svelte'));
- const FirmUnlockView = lazy(() => import('$lib/components/FirmUnlock.svelte'));
- const AuthPageView = lazy(() => import('$lib/components/AuthPage.svelte'));
- const DashboardView = lazy(() => import('$lib/components/Dashboard.svelte'));
- const RecordsView = lazy(() => import('$lib/components/Records.svelte'));
- const RecordFormView = lazy(() => import('$lib/components/RecordForm.svelte'));
- const RecordDetailView = lazy(() => import('$lib/components/RecordDetail.svelte'));
- const ProductLabelsView = lazy(() => import('$lib/components/ProductLabels.svelte'));
- const CustomerStatementView = lazy(() => import('$lib/components/CustomerStatement.svelte'));
- const EmployeeStatementView = lazy(() => import('$lib/components/EmployeeStatement.svelte'));
- const ActivityLogView = lazy(() => import('$lib/components/ActivityLog.svelte'));
- const TeamView = lazy(() => import('$lib/components/Team.svelte'));
- const SettingsPageView = lazy(() => import('$lib/components/SettingsPage.svelte'));
- const GlobalSearchView = lazy(() => import('$lib/components/GlobalSearch.svelte'));
- const McxRatesView = lazy(() => import('$lib/components/McxRates.svelte'));
- const RackAlertsView = lazy(() => import('$lib/components/RackAlerts.svelte'));
- const SuccessBurstView = lazy(() => import('$lib/components/SuccessBurst.svelte'));
- const PrintOptionsView = lazy(() => import('$lib/components/PrintOptionsDialog.svelte'));
- const ImageViewerView = lazy(() => import('$lib/components/ImageViewer.svelte'));
- const NoticesView = lazy(() => import('$lib/components/Notices.svelte'));
- const AesView = lazy(() => import('$lib/components/Aes.svelte'));
- const CareDeskView = lazy(() => import('$lib/components/CareDesk.svelte'));
- const StoragePageView = lazy(() => import('$lib/components/StoragePage.svelte'));
- const ScannerView = lazy(() => import('$lib/components/Scanner.svelte'));
- const MarginerPageView = lazy(() => import('$lib/components/MarginerPage.svelte'));
- const ProcessesPageView = lazy(() => import('$lib/components/ProcessesPage.svelte'));
- const ProcessPageView = lazy(() => import('$lib/components/ProcessPage.svelte'));
- const MeltingPageView = lazy(() => import('$lib/components/MeltingPage.svelte'));
- const AppsPageView = lazy(() => import('$lib/components/AppsPage.svelte'));
- const RemindersPageView = lazy(() => import('$lib/components/RemindersPage.svelte'));
- const PlannerPageView = lazy(() => import('$lib/components/PlannerPage.svelte'));
- const RetailPageView = lazy(() => import('$lib/components/RetailPage.svelte'));
+ const SidebarView = lazy(() => import('$lib/components/general/Sidebar.svelte'));
+ const FirmUnlockView = lazy(() => import('$lib/components/general/FirmUnlock.svelte'));
+ const AuthPageView = lazy(() => import('$lib/components/general/AuthPage.svelte'));
+ const DashboardView = lazy(() => import('$lib/components/general/Dashboard.svelte'));
+ const RecordsView = lazy(() => import('$lib/components/general/Records.svelte'));
+ const RecordFormView = lazy(() => import('$lib/components/general/RecordForm.svelte'));
+ const RecordDetailView = lazy(() => import('$lib/components/general/RecordDetail.svelte'));
+ const ProductLabelsView = lazy(() => import('$lib/components/general/ProductLabels.svelte'));
+ const CustomerStatementView = lazy(() => import('$lib/components/general/CustomerStatement.svelte'));
+ const EmployeeStatementView = lazy(() => import('$lib/components/general/EmployeeStatement.svelte'));
+ const ActivityLogView = lazy(() => import('$lib/components/general/ActivityLog.svelte'));
+ const TeamView = lazy(() => import('$lib/components/general/Team.svelte'));
+ const SettingsPageView = lazy(() => import('$lib/components/general/SettingsPage.svelte'));
+ const GlobalSearchView = lazy(() => import('$lib/components/general/GlobalSearch.svelte'));
+ const McxRatesView = lazy(() => import('$lib/components/commodities/McxRates.svelte'));
+ const RackAlertsView = lazy(() => import('$lib/components/general/RackAlerts.svelte'));
+ const SuccessBurstView = lazy(() => import('$lib/components/general/SuccessBurst.svelte'));
+ const PrintOptionsView = lazy(() => import('$lib/components/general/PrintOptionsDialog.svelte'));
+ const ImageViewerView = lazy(() => import('$lib/components/general/ImageViewer.svelte'));
+ const NoticesView = lazy(() => import('$lib/components/general/Notices.svelte'));
+ const AesView = lazy(() => import('$lib/components/general/Aes.svelte'));
+ const CareDeskView = lazy(() => import('$lib/components/general/CareDesk.svelte'));
+ const StoragePageView = lazy(() => import('$lib/components/general/StoragePage.svelte'));
+ const ScannerView = lazy(() => import('$lib/components/general/Scanner.svelte'));
+ const MarginerPageView = lazy(() => import('$lib/components/general/MarginerPage.svelte'));
+ const ProcessesPageView = lazy(() => import('$lib/components/general/ProcessesPage.svelte'));
+ const ProcessPageView = lazy(() => import('$lib/components/general/ProcessPage.svelte'));
+ const MeltingPageView = lazy(() => import('$lib/components/commodities/MeltingPage.svelte'));
+ const AppsPageView = lazy(() => import('$lib/components/general/AppsPage.svelte'));
+ const RemindersPageView = lazy(() => import('$lib/components/general/RemindersPage.svelte'));
+ const PlannerPageView = lazy(() => import('$lib/components/general/PlannerPage.svelte'));
+ const RetailPageView = lazy(() => import('$lib/components/general/RetailPage.svelte'));
  // The AI page is one live board (AiBoard); the Predictions page is now its Predictions tab, and old links go there.
- const AiBoardView = lazy(() => import('$lib/components/AiBoard.svelte'));
- const ChangelogPageView = lazy(() => import('$lib/components/ChangelogPage.svelte'));
- const ReportProblemView = lazy(() => import('$lib/components/ReportProblem.svelte'));
+ const AiBoardView = lazy(() => import('$lib/components/general/AiBoard.svelte'));
+ const ChangelogPageView = lazy(() => import('$lib/components/general/ChangelogPage.svelte'));
+ const CadDesignsView = lazy(() => import('$lib/components/general/CadDesigns.svelte'));
+ const LabelApisView = lazy(() => import('$lib/components/general/LabelApis.svelte'));
+ const ReportProblemView = lazy(() => import('$lib/components/general/ReportProblem.svelte'));
  const SiteView = lazy(() => import('$lib/components/site/Site.svelte'));
  const SitePlansView = lazy(() => import('$lib/components/site/Plans.svelte'));
  const SiteDownloadsView = lazy(() => import('$lib/components/site/Downloads.svelte'));
@@ -81,7 +86,7 @@
  // Phones: toasts drop from the top, clear of the tab bar and the thumb.
  const phone=new MediaQuery('(max-width: 639.98px)');
  try{collapsed=localStorage.getItem('annexprime-sidebar')==='collapsed'}catch{/* no storage */}
- let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);let ratesOpen=$state(false);let affectedPopup=$state<AffectedInvoice[]|null>(null);let affectedBlocked=$state(false);
+ let statementOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);let ratesOpen=$state(false);let affectedPopup=$state<AffectedInvoice[]|null>(null);let affectedBlocked=$state(false);
  let searchEver=$state(false);let ratesEver=$state(false);let reportEver=$state(false);
  $effect(()=>{if(searchOpen)searchEver=true});
  $effect(()=>{if(ratesOpen)ratesEver=true});
@@ -96,7 +101,7 @@
  // The lists a page works from in memory: store.need loads each once (then it stays current), and the page shows Loading
  // until they are in. The overview, the list pages and the AI page ask the server for what they show, so they need none;
  // every other page reads every list, as before (v1.68).
- const lightPages=['overview','list','ai','predictions','changelog'];
+ const lightPages=['overview','list','ai','predictions','changelog','cad','wax','apis','team'];
  // v1.69: a record's page reads the record and what it shows besides it from the server (/related): kept in the store
  // (absorb) and fetched again after every catch-up, instead of whole lists. A product's page also lists its range groups,
  // so it loads products whole. Other record pages and forms load only the lists they read; any other page loads every
@@ -132,6 +137,10 @@
  let gatedPage=$derived(('kind' in view&&view.kind==='commodities'&&!gates.metalStock)?`${store.metal} has no metal stock`:view.page==='site'&&view.site==='plans'&&gates.loaded&&!gates.plans?'Plans are not open yet':'');
  // The feature this page needs that the account's plan leaves out (root console → Plans), '' when it opens; the API refuses it anyway.
  let planLocked=$derived.by(()=>{const v=view;const f='kind' in v?kindFeatures[v.kind]??'':v.page==='process'?'processes':pageFeatures['/'+v.page]??'';return hasFeature(f)?'':f});
+ // A page the person's role does not open (roles.ts) says so; the API refuses what it reads anyway. Home is the first page
+ // it does open, for a custom role without the overview.
+ let roleClosed=$derived.by(()=>{const v=view;if(!user||v.page==='site'||v.page==='missing')return false;return !pageOpensFor(user.role,'kind' in v?`/${kindPath(v.kind)}`:v.page==='overview'?'/':v.page==='process'?'/processes':`/${v.page}`)});
+ $effect(()=>{if(user&&view.page==='overview'&&roleClosed)go(firstPage(user),true)});
  // A suspended account (root console) opens Customer care alone, to report a problem; every other page says why.
  let reporting=$state(false);
  $effect(()=>{if(reporting)reportEver=true});
@@ -179,7 +188,7 @@
    if(name&&name===printKeys.print){const ev=new CustomEvent('annex:print',{cancelable:true});window.dispatchEvent(ev);if(ev.defaultPrevented||name!=='Ctrl+P'){e.preventDefault();if(!ev.defaultPrevented)toast.info('Open a printable record, statement, or barcode page to print.')}return}
    const typing=(e.target as HTMLElement).closest?.('input,textarea,select,[contenteditable]');
    if(!typing&&!e.altKey&&!e.ctrlKey&&!e.metaKey){
-    if(e.key==='Escape'&&!e.defaultPrevented&&!searchOpen&&!keysOpen&&!ratesOpen&&!statementOpen&&!teamOpen&&!menu&&!document.querySelector('[role="dialog"],[role="alertdialog"],[data-bits-floating-content-wrapper]')&&canGoBack()){e.preventDefault();goBack('/')}
+    if(e.key==='Escape'&&!e.defaultPrevented&&!searchOpen&&!keysOpen&&!ratesOpen&&!statementOpen&&!menu&&!document.querySelector('[role="dialog"],[role="alertdialog"],[data-bits-floating-content-wrapper]')&&canGoBack()){e.preventDefault();goBack('/')}
     else if(e.key==='?'){e.preventDefault();keysOpen=true}
     else if(e.key==='/'){const box=document.querySelector<HTMLInputElement>('main input[aria-label^="Search"]');if(box){e.preventDefault();box.focus()}}
     return;
@@ -230,7 +239,6 @@
  async function logout(){try{await store.logout();toast.success('Logged out')}catch(e){toast.error((e as Error).message)}go('/login')}
  let username=$state('');let usernameError=$state('');
  async function saveUsername(e:SubmitEvent){e.preventDefault();usernameError='';busy=true;try{toast.success((await store.updateAccount(username.trim().toLowerCase())).message)}catch(err){usernameError=(err as Error).message}finally{busy=false}}
- async function addMember(e:SubmitEvent){e.preventDefault();const f=new FormData(e.currentTarget as HTMLFormElement);if(await run(()=>store.addUser({name:String(f.get('name')),email:String(f.get('email')),username:String(f.get('username')).trim().toLowerCase(),password:String(f.get('password')),role:String(f.get('role'))})).catch(()=>false))teamOpen=false}
  $effect(()=>{if(!canLiveRate(user))ratesOpen=false});
  let shortcuts=$derived<[string,[string,string][]][]>([
   ['Anywhere',[['Ctrl+K','Search'],...(desktop?[['Ctrl+,','Desktop settings (this computer)'] as [string,string]]:[]),[printKeys.print,'Print (any printable page)'],[`${printKeys.direct} Alt+Shift+I`,'Direct print (Instant Print, any printable page)'],['Esc','Go back'],...(canLiveRate(user)?[['Alt+R','Live rates (MCX and bullion feeds)'] as [string,string],['Alt+Shift+G','MCX Gold rate into the field (a g or kg)'] as [string,string],['Alt+Shift+S','MCX Silver rate into the field (a g or kg)'] as [string,string]]:[]),['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],...(gates.metalStock?[['Alt+M','Metal stock'] as [string,string]]:[]),['/','Search this list'],['?','These shortcuts']]],
@@ -243,7 +251,7 @@
  let newKind=$derived(view.page==='list'&&user&&canWrite(user.role,view.kind)?view.kind:view.page==='overview'&&user&&canWrite(user.role,'invoices')?'invoices' as Kind:undefined);
 </script>
 
-<Toaster position={phone.current?'top-center':'bottom-right'} closeButton/>
+<Toaster position={phone.current?'top-center':'bottom-right'} closeButton/><PreparingPDF/>
 <!-- The success animation after a save (celebrate in lib/success.svelte.ts). -->
 {#if success.n>0&&SuccessBurstView.current}{@const C=SuccessBurstView.current}<C/>{/if}
 <!-- A statement's Instant Print asks its page here first (askPrintOptions). -->
@@ -273,12 +281,12 @@
    {:else}<ToggleGroup.Root type="single" variant="outline" size="sm" value={store.metal} onValueChange={v=>{if(v)chooseMetal(v as Metal)}} aria-label="Commodity">{#each store.settings.metals.map(x=>x.name) as m (m)}<ToggleGroup.Item value={m} title={`Work in ${m.toLowerCase()}`} class="px-2 text-xs font-semibold sm:px-2.5 sm:text-sm"><span class={['metal-dot',m.toLowerCase()]}></span><span class="sm:hidden">{m.slice(0,1)}</span><span class="hidden sm:inline">{m}</span></ToggleGroup.Item>{/each}</ToggleGroup.Root>{/if}
    <Button variant="outline" onclick={()=>searchOpen=true} aria-label="Search"><Search data-icon="inline-start"/><span class="hidden sm:inline">Search</span><kbd class="label hidden lg:inline">Ctrl K</kbd></Button>
    {#if newKind}<Button href={`/${kindPath(newKind)}/new`} class="hidden lg:inline-flex"><Plus data-icon="inline-start"/>New {kindLabels[newKind].one.toLowerCase()}</Button>{/if}
-   {#if RackAlertsView.current}{@const C=RackAlertsView.current}<C records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,'racks')} remove={r=>action('archive',undefined,r)}/>{/if}
+   {#if canRead(user.role,'racks')&&RackAlertsView.current}{@const C=RackAlertsView.current}<C records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,'racks')} remove={r=>action('archive',undefined,r)}/>{/if}
    {#if NoticesView.current}{@const C=NoticesView.current}<C {store}/>{/if}
    <details class="relative hidden sm:block" use:outside={()=>{if(account)account.open=false}} bind:this={account} onfocusout={closeOnTabOut}>
     <summary class="grid size-9 cursor-pointer list-none place-items-center rounded-full border bg-muted text-xs font-semibold [&::-webkit-details-marker]:hidden" aria-label="Account menu">{user.name.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase()}</summary>
     <div class="absolute right-0 mt-2 w-60 rounded-md border bg-white p-1 shadow-lg">
-     <div class="border-b px-2.5 py-2"><div class="truncate font-medium">{user.name}</div><div class="label truncate">{user.email}</div><div class="label capitalize">{user.role} · {store.company.name}</div>{#if store.access}<div class="label truncate">Plan: {accessLabel(store.access)}</div>{/if}</div>
+     <div class="border-b px-2.5 py-2"><div class="truncate font-medium">{user.name}</div><div class="label truncate">{user.email}</div><div class="label capitalize">{roleLabel(user.role)} · {store.company.name}</div>{#if store.access}<div class="label truncate">Plan: {accessLabel(store.access)}</div>{/if}</div>
      <a href="/settings" class="flex items-center gap-2 rounded px-2.5 py-2 hover:bg-muted" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><SettingsIcon class="size-4"/>Settings</a>
      {#if desktop}<a href="/desktop" class="flex items-center gap-2 rounded px-2.5 py-2 hover:bg-muted" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><MonitorCog class="size-4"/>Desktop settings<kbd class="label ml-auto">Ctrl ,</kbd></a>{/if}
      <button class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left hover:bg-muted" onclick={e=>{(e.currentTarget.closest('details') as HTMLDetailsElement).open=false;keysOpen=true}}><Keyboard class="size-4"/>Keyboard shortcuts<kbd class="label ml-auto">?</kbd></button>
@@ -292,6 +300,7 @@
   {#if store.loadError}<Alert.Root variant="destructive" class="mb-4"><Alert.Title>Could not load the workspace</Alert.Title><Alert.Description><p>{store.loadError}</p><Button size="sm" variant="outline" onclick={()=>store.refresh().catch(()=>{/* the alert shows why */})}>Try again</Button></Alert.Description></Alert.Root>{/if}
   {#if store.access?.suspended&&view.page!=='care'}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">AnnexOne suspended this account</p><p>{store.access.suspended}</p><p class="label">Your data is kept. Report a problem to AnnexOne to sort it out; the answer shows under Customer care → Problems.</p><div class="flex flex-wrap justify-center gap-2"><Button onclick={()=>reporting=true}>Report a problem</Button><Button variant="outline" href="/care?tab=problems">Your reports</Button><Button variant="ghost" onclick={logout}>Log out</Button></div></div>
   {:else if planLocked}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">{featureLabels[planLocked]??planLocked} is not in your plan</p><p class="label">Your account is on {store.access?.plan??'a plan'}, which does not include it. Ask AnnexOne to change your plan; your data is kept.</p><div class="flex flex-wrap justify-center gap-2"><Button href="/">Go to overview</Button><Button variant="outline" href="/care?tab=problems">Ask AnnexOne</Button></div></div>
+  {:else if roleClosed}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">Your role does not open this page</p><p class="label">You are {roleLabel(user.role)} at {store.company.name}. Ask the owner or an administrator to change what it opens, under Team.</p><Button href={firstPage(user)}>Go to your page</Button></div>
   {:else if gatedPage}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">{gatedPage}</p><p class="label">{'kind' in view?'Metal stock keeps fine, and an imitation metal such as General has none. Its stock is the products’ own, under Products.':'AnnexOne does not take payments for plans yet. Ask AnnexOne which plan suits your business.'}</p><Button variant="outline" href="/">Go to Overview</Button></div>
   <!-- Plans, downloads and the legal pages open here too, inside the workspace, for someone signed in. -->
   {:else if view.page==='site'}<div class="mx-auto max-w-6xl">{#if view.site==='plans'}{#if SitePlansView.current}{@const C=SitePlansView.current}<C access={store.access} signedIn/>{/if}{:else if view.site==='downloads'}{#if SiteDownloadsView.current}{@const C=SiteDownloadsView.current}<C root={!!user.root}/>{/if}{:else}<div class="mx-auto max-w-3xl">{#if SiteLegalView.current}{@const C=SiteLegalView.current}<C page={view.site}/>{/if}</div>{/if}</div>
@@ -333,12 +342,14 @@
   {:else if view.page==='apps'}{#if AppsPageView.current}{@const C=AppsPageView.current}<C {user}/>{/if}
   {:else if view.page==='planner'}{#if PlannerPageView.current}{@const C=PlannerPageView.current}<C {store} writable={canWrite(user.role,'planner')}/>{/if}
   {:else if view.page==='reminders'}{#if canRead(user.role,'expenses')}{#if RemindersPageView.current}{@const C=RemindersPageView.current}<C {store} writable={canWrite(user.role,'expenses')}/>{/if}{:else}<p>Your role does not allow this.</p>{/if}
-  <!-- The root console and backups are the master console's own service (master.<DOMAIN>, backend master.go); this address has neither. -->
+  <!-- The root console and backups are the master console's own service (master.<DOMAIN>, backend root.rs); this address has neither. -->
   {:else if (view.page==='backups'||view.page==='root')&&user.root}<div class="grid max-w-xl gap-2 rounded-lg border p-5"><p class="font-medium">The root console moved to its own address</p><p class="label">The root console and backups open only on the master console, with its own sign-in.</p><div><Button size="sm" href={masterUrl}>Open the master console</Button></div></div>
   {:else if view.page==='backups'}<p>Only the root account of AnnexOne can use backups.</p>
-  {:else if view.page==='team'}{#if isAdmin}{#if TeamView.current}{@const C=TeamView.current}<C users={store.data.team} current={user} add={()=>teamOpen=true} toggle={(u:User)=>run(()=>store.toggleUser(u))} {busy}/>{/if}{:else}<p>Ask your company owner to manage team access.</p>{/if}
-  {:else if view.page==='activity'}{#if ActivityLogView.current}{@const C=ActivityLogView.current}<C events={store.data.audit} live canRead={isAdmin}/>{/if}
+  {:else if view.page==='team'}{#if isAdmin}{#if TeamView.current}{@const C=TeamView.current}<C {store} current={user}/>{/if}{:else}<p>Ask your company owner to manage team access.</p>{/if}
+  {:else if view.page==='activity'}{#if ActivityLogView.current}{@const C=ActivityLogView.current}<C canRead={isAdmin}/>{/if}
   {:else if view.page==='settings'}{#if SettingsPageView.current}{@const C=SettingsPageView.current}<C {store} canEdit={isAdmin} {logout}/>{/if}
+  {:else if view.page==='cad'||view.page==='wax'}{#if CadDesignsView.current}{@const C=CadDesignsView.current}{#key view.page}<C {store} wax={view.page==='wax'} writable={canWrite(user.role,view.page)}/>{/key}{/if}
+  {:else if view.page==='apis'}{#if LabelApisView.current}{@const C=LabelApisView.current}<C {store} writable={canWrite(user.role,'printing')}/>{/if}
   {:else if view.page==='changelog'}{#if ChangelogPageView.current}{@const C=ChangelogPageView.current}<C/>{/if}
   {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="text-4xl font-semibold">404</p><p>This page does not exist.</p><Button href="/">Go to overview</Button></div>{/if}
  </main>{/key}
@@ -358,7 +369,6 @@
 {/if}
 
 <Dialog.Root bind:open={statementOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-4xl"><Dialog.Header><Dialog.Title>Account statement</Dialog.Title><Dialog.Description>{record?.kind==='employees'?'Opening balance, works, work payments and running balance.':'Opening amount, invoices, payments and running balance.'}</Dialog.Description></Dialog.Header>{#if statementOpen&&record?.kind==='customers'&&CustomerStatementView.current}{@const C=CustomerStatementView.current}<C customer={record} company={store.company} records={store.records} metal={store.metal}/>{:else if statementOpen&&record?.kind==='employees'&&EmployeeStatementView.current}{@const C=EmployeeStatementView.current}<C employee={record} company={store.company} records={store.records} metal={store.metal}/>{/if}</Dialog.Content></Dialog.Root>
-<Dialog.Root bind:open={teamOpen}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Add team member</Dialog.Title><Dialog.Description>Share the initial password with them privately. They can change it with “Forgot password”.</Dialog.Description></Dialog.Header><form class="grid gap-4" onsubmit={addMember}><label class="grid gap-1.5"><span class="label">Full name</span><Input name="name" required minlength={2} maxlength={100} oninput={titleCase}/></label><label class="grid gap-1.5"><span class="label">Email</span><Input name="email" type="email" required maxlength={254}/></label><label class="grid gap-1.5"><span class="label">Username (they sign in with it; it cannot change later)</span><Input name="username" required pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="off" placeholder="ramesh.patel" title="3–30 letters, numbers, dots, hyphens or underscores"/></label><label class="grid gap-1.5"><span class="label">Role</span><NativeSelect class="w-full" name="role"><option value="staff">Staff: customers, estimates, orders</option><option value="accountant">Accountant: sales, finance</option><option value="manager">Manager: all business modules</option><option value="viewer">Viewer: read only</option>{#if user.role==='owner'}<option value="admin">Administrator: business and team</option>{/if}</NativeSelect></label><label class="grid gap-1.5"><span class="label">Initial password (8–72 characters)</span><Input name="password" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label><Button type="submit" disabled={busy}>{busy?'Adding…':'Add member'}</Button></form></Dialog.Content></Dialog.Root>
 <Dialog.Root bind:open={keysOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Keyboard shortcuts</Dialog.Title><Dialog.Description>Alt shortcuts work anywhere; F keys and Alt S on a form.</Dialog.Description></Dialog.Header>
  {#each shortcuts as [group,rows]}<section class="grid gap-1"><h3 class="label font-medium tracking-wide uppercase">{group}</h3><dl class="grid gap-1">{#each rows as [keys,what]}<div class="flex items-center justify-between gap-3 border-b py-1 last:border-0"><dt>{what}</dt><dd class="flex shrink-0 gap-1">{#each keys.split(' ') as k}<kbd class="rounded border bg-muted px-1.5 py-0.5 text-xs font-medium">{k.replaceAll('_',' ')}</kbd>{/each}</dd></div>{/each}</dl></section>{/each}
 </Dialog.Content></Dialog.Root>

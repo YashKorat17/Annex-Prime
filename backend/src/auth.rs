@@ -12,6 +12,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 use sha2::{Digest, Sha256};
 
 use crate::cache::RedisCache;
+use crate::general::roles;
 use crate::docdb::{encode_str_key, raw_dt, raw_i64, DocDb};
 use crate::models::{metal_from_bson, Access, Company, MetalSetting, RangeGroup, Session, User, WorkTemplate};
 
@@ -140,11 +141,21 @@ pub fn extract_token(headers: &HeaderMap) -> Option<(&str, bool)> {
     None
 }
 
+/// can_read: what a role may look at. A custom role only what it names (roles.rs). Staff and viewers cannot read what the
+/// company spends and pays its people; every other module stays readable to them, because orders and estimates need
+/// products, customers and past documents.
 pub fn can_read(role: &str, kind: &str) -> bool {
+    if let Some(n) = roles::level(role, kind) {
+        return n > 0;
+    }
     (role != "staff" && role != "viewer") || !matches!(kind, "expenses" | "employees" | "works" | "wages")
 }
 
+/// can_write: what a role may add, change and delete.
 pub fn can_write(role: &str, kind: &str) -> bool {
+    if let Some(n) = roles::level(role, kind) {
+        return n > 1;
+    }
     match role {
         "owner" | "admin" => true,
         "manager" => kind != "team",
@@ -243,7 +254,7 @@ pub async fn authenticate_actor_ex(
 ) -> Result<(AuthedActor, Session, String), Response> {
     // AnnexOne Desktop's token reads the API as the person who signed the computer in (guard.rs lets it read alone).
     if let Some(tok) = headers.get("authorization").and_then(|h| h.to_str().ok()).and_then(|a| a.get(7..).filter(|_| a[..7].eq_ignore_ascii_case("bearer "))).map(str::trim).filter(|t| t.starts_with("apt_")) {
-        let (tid, uid) = crate::desktop::desktop_owner(db, tok).await.ok_or_else(|| fail_resp(401, "This computer was signed out of AnnexOne Desktop. Sign in again."))?;
+        let (tid, uid) = crate::general::desktop::desktop_owner(db, tok).await.ok_or_else(|| fail_resp(401, "This computer was signed out of AnnexOne Desktop. Sign in again."))?;
         let user = active_user(db, redis, auth, &uid, &tid).await?;
         let now = Utc::now();
         let sess = Session { user_id: uid, tenant_id: tid, csrf: String::new(), device: String::new(), agent: "AnnexOne Desktop".into(), ip: client_ip(headers), at: now, seen: now, home: false, master: false };
@@ -251,7 +262,8 @@ pub async fn authenticate_actor_ex(
             tenant_id: sess.tenant_id.clone(), user_id: user.id, name: user.name, email: user.email, role: user.role, root: user.root,
             ai_full: user.ai_full, csrf: String::new(), bearer: true, ip: client_ip(headers), ua: "AnnexOne Desktop".into(),
         };
-        crate::app::reqlog::identify(&actor.tenant_id, &actor.user_id, &actor.name, &actor.role);
+        crate::general::reqlog::identify(&actor.tenant_id, &actor.user_id, &actor.name, &actor.role);
+        opens(&actor)?;
         return Ok((actor, sess, String::new()));
     }
     let (token, bearer) = extract_token(headers).ok_or_else(|| fail_resp(401, "Please sign in"))?;
@@ -296,8 +308,17 @@ pub async fn authenticate_actor_ex(
         ua,
     };
     // The request log names who sent this request (the older modules' routes check sign-in here).
-    crate::app::reqlog::identify(&actor.tenant_id, &actor.user_id, &actor.name, &actor.role);
+    crate::general::reqlog::identify(&actor.tenant_id, &actor.user_id, &actor.name, &actor.role);
+    opens(&actor)?;
     Ok((actor, sess, key))
+}
+
+/// opens refuses a custom role every address it does not name (roles.rs gate), here for the older modules' routes.
+fn opens(actor: &AuthedActor) -> Result<(), Response> {
+    if !actor.role.contains('{') || crate::general::reqlog::asked().is_some_and(|(m, p)| roles::gate(&actor.role, &m, &p)) {
+        return Ok(());
+    }
+    Err(fail_resp(403, roles::CLOSED))
 }
 
 pub fn user_sessions_key(user_id: &str) -> String {

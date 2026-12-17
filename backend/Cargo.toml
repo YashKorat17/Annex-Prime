@@ -7,8 +7,8 @@ description = "AnnexOne's API: the whole server (records, bills, payments, stock
 [lints.rust]
 warnings = "deny"
 
-# Handlers keep the Go API's signatures (audit::change takes the request and the change's parts, the analytics take
-# their inputs whole), and the numeric kernels index several arrays in step, as their Go originals did.
+# Handlers take what they need as arguments (audit::change takes the request and the change's parts, the analytics take
+# their inputs whole), and the numeric kernels index several arrays in step.
 [lints.clippy]
 too_many_arguments = "allow"
 type_complexity = "allow"

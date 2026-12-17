@@ -1,6 +1,6 @@
 //! The key-value store every request leans on: sessions, rate limits, codes, blocks, live versions and the pub/sub
-//! channels of live pages. Production keeps it in Redis (USE_REDIS=yes); without Redis it lives in this process, as
-//! the Go API's miniredis did, so sessions, codes and limits end with each start but everything works the same.
+//! channels of live pages. Production keeps it in Redis (USE_REDIS=yes); without Redis it lives in this process,
+//! so sessions, codes and limits end with each start but everything works the same.
 //!
 //! Callers speak in Redis terms (`Op`), one command or a whole pipeline at a time, and get `Val`s back. A pipeline
 //! runs as one MULTI/EXEC on Redis; in memory it runs under one lock, so it is just as atomic.
@@ -35,7 +35,7 @@ pub enum Op {
     LTrim(String, i64, i64),
     LRange(String, i64, i64),
     Publish(String, String),
-    /// INCRBY key n, then EXPIRE key window when it has no expiry yet (the Go API's limitScript and strikeScript).
+    /// INCRBY key n, then EXPIRE key window when it has no expiry yet.
     IncrWindow(String, i64, Duration),
     /// SET key new KEEPTTL only while it still holds old (swapScript); Int(1) when it did.
     Swap(String, Vec<u8>, Vec<u8>),
@@ -360,11 +360,11 @@ impl Mem {
     }
 }
 
-/// The Lua scripts of the Go API, for Redis: EVAL sends their source, so a Redis restarted with an empty script cache
+/// The Lua scripts for Redis: EVAL sends their source, so a Redis restarted with an empty script cache
 /// never fails a pipeline.
 pub const INCR_WINDOW_LUA: &str = "local n=redis.call('INCRBY',KEYS[1],ARGV[1]); if redis.call('TTL',KEYS[1])<0 then redis.call('EXPIRE',KEYS[1],ARGV[2]) end; return n";
 pub const SWAP_LUA: &str = "if redis.call('GET',KEYS[1])==ARGV[1] then redis.call('SET',KEYS[1],ARGV[2],'KEEPTTL') return 1 end return false";
-/// CHECK_CODE_LUA is the Go API's checkOTPScript.
+/// CHECK_CODE_LUA checks a one-time code and counts the tries.
 const CHECK_CODE_LUA: &str = r"
 local h = redis.call('HGET', KEYS[1], 'hash')
 if not h or h == '' then

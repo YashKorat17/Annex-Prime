@@ -1,4 +1,4 @@
-import { api, clearSessionHint, sendFile, setAuth, loadWorkspace, loadChanges, loadKinds, searchRecords, sessionEnded, prepareImage, tabId, getPrintingDevices, type AuthResponse, type ListCursors, type Reply } from './api';
+import { api, clearSessionHint, sendFile, setAuth, loadWorkspace, loadChanges, loadKinds, searchRecords, sessionEnded, prepareImage, tabId, getApiLabels, getPrintingDevices, type AuthResponse, type ListCursors, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
 import { setCodeLook } from './codes';
@@ -43,7 +43,7 @@ function merged(records: ERPRecord[], changed: ERPRecord[], gone: string[]): ERP
 // Everything comes from the API; each change refreshes the workspace and returns the API's message.
 // Saves and deletes show their record at once and reload the rest in the background.
 export class WorkspaceStore {
- data = $state<Workspace>({ records:[], team:[], audit:[] });
+ data = $state<Workspace>({ records:[], team:[] });
  records = $derived(this.data.records.filter(r=>!r.is_delete));
  // The metal the app works in: the company's (Settings), or the header switch's choice for this tab; lists show only its records.
  metal = $state<Metal>(savedMetal() ?? 'Gold');
@@ -57,6 +57,8 @@ export class WorkspaceStore {
  devices = $state<Devices | null>(null);
  printingDevices = $state<PrintingDevice[]>([]);
  backups = $state<Backup[]>([]);
+ // The S3 bucket the daily database backup goes to; blank keeps it on the server.
+ backupBucket = $state('');
  aes = $state<AesInvoice[]>([]);
  aesMatches = $state<AesMatch[]>([]);
  // Processes other companies on AnnexOne make for this one (it is their customer on AES): pending, in process or done, and their cost.
@@ -172,7 +174,7 @@ export class WorkspaceStore {
   this.company = { ...this.company, categoryColors: kept };
   return reply;
  }
- // Registering a company is two steps (firms.go): the details, what it works in and its password email a code; with the code they register it.
+ // Registering a company is two steps (settings.rs): the details, what it works in and its password email a code; with the code they register it.
  async addFirm(input: Record<string, string | GSTSetup>) { const reply = await api<Reply<Company | null>>('/firms', 'POST', input); if (reply.data) await this.loadFirms(); return reply; }
  // The latest decisions of the sign-in risk check on this account (Settings → Devices).
  // Live updates: the API names each list another tab, device or person changed (records, files, links…) and
@@ -207,14 +209,16 @@ export class WorkspaceStore {
   events.onmessage = e => {
    try {
     const { area, tab } = JSON.parse(e.data);
-    if (tab !== tabId) this.reload(area);
+    if (tab !== tabId) this.reload(area, area === 'all', tab);
    } catch { /* not an update */ }
   };
  }
- private reload(area: string, whole = area === 'all') {
+ private reload(area: string, whole = area === 'all', tab = '') {
   if (area === 'signed-out') return sessionEnded();
   // Root gave the account another plan, ended it or suspended it: the page starts again with what it opens now.
   if (area === 'access') { void import('svelte-sonner').then(({ toast }) => toast.info('Your AnnexOne plan changed. Reloading…')); setTimeout(() => location.reload(), 1500); return; }
+  // The person's role, or what it opens, changed (Team): the page starts again with what it opens now.
+  if (area === 'role') { if (tab && (tab === this.user?.id || tab === this.user?.roleId)) { void import('svelte-sonner').then(({ toast }) => toast.info('Your role changed. Reloading…')); setTimeout(() => location.reload(), 1500); } return; }
   this.changes[area] = (this.changes[area] ?? 0) + 1;
   const all = area === 'all', is = (...areas: string[]) => all || areas.includes(area);
   // A restore replaced everything, records with older stamps among them: the lists load whole.
@@ -230,7 +234,7 @@ export class WorkspaceStore {
   if (is('reminders', 'records', 'planner')) opened('reminders', () => this.loadReminders());
   if (is('planner', 'reminders')) opened('planners', () => this.loadPlanners());
   if (is('problems', 'notices')) opened('problems', () => this.loadProblems());
-  if (is('printing')) quiet(this.loadPrintingDevices());
+  if (is('printing')) { quiet(this.loadPrintingDevices()); quiet(this.loadLabels()); }
  }
  // One reload at a time: every save reloads the workspace, so saves in a row share the next reload.
  private loading: Promise<void> | null = null;
@@ -263,7 +267,7 @@ export class WorkspaceStore {
     const delta = whole ? null : await loadChanges(role, cursors);
     if (!this.user) return;
     if (delta) {
-     this.data = { records: merged(this.data.records, delta.changed, delta.gone), team: delta.team, audit: delta.audit };
+     this.data = { records: merged(this.data.records, delta.changed, delta.gone), team: delta.team };
      this.cursors = delta.cursors; this.firms = delta.firms; this.setCompany(delta.company);
     } else {
      const known = this.knownAuth;
@@ -280,25 +284,29 @@ export class WorkspaceStore {
     this.recordsLoaded = true;
     this.refreshed++;
     this.loadError = '';
-    if (hasFeature('printing')) quiet(this.loadPrintingDevices());
+    if (hasFeature('printing') && this.printingFor !== this.company.id) { this.printingFor = this.company.id; quiet(this.loadPrintingDevices()); quiet(this.loadLabels()); }
    } catch (e) { if (this.user) this.loadError = (e as Error).message; throw e; }
   } while (this.again);
  }
+ // The printing computers load once for the company; after that only when one of them changes (the live update 'printing').
+ private printingFor = '';
  async loadPrintingDevices() {
   if (!hasFeature('printing')) { this.printingDevices = printing.devices = []; this.watchOnline(); return; }
   try { const reply = await getPrintingDevices(); this.printingDevices = printing.devices = reply.data ?? []; }
   catch { this.printingDevices = printing.devices = []; }
   this.watchOnline();
  }
- // A computer shown online is asked about again every 30 s while this tab is in front: it can go offline with no
+ // The layouts made on the company's own APIs, for records' menus; a plan without layouts has none.
+ private async loadLabels() { printing.labels = hasFeature('printing') && hasFeature('layouts') ? (await getApiLabels().catch(() => null))?.data ?? [] : []; }
+ // A computer shown online is asked about again every 2 minutes while this tab is in front: it can go offline with no
  // announcement (a server restart ends its stream with none), so the Online badge and Instant Print would trust it.
  private onlineCheck: ReturnType<typeof setInterval> | null = null;
  private watchOnline() {
   const any = !!this.user && this.printingDevices.some(d => d.online);
-  if (any && !this.onlineCheck) this.onlineCheck = setInterval(() => { if (this.user && document.visibilityState === 'visible') void this.loadPrintingDevices(); }, 30000);
+  if (any && !this.onlineCheck) this.onlineCheck = setInterval(() => { if (this.user && document.visibilityState === 'visible') void this.loadPrintingDevices(); }, 120000);
   else if (!any && this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; }
  }
- signedOut() { this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
  // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
  // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls
@@ -321,7 +329,7 @@ export class WorkspaceStore {
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.
  private async quick<T>(call: Promise<Reply<T>>, show: (data: T) => void) { const reply = await call; show(reply.data); this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
- // A product saved with a category new to the company adds it to the list (categories.go): the list reloads.
+ // A product saved with a category new to the company adds it to the list (settings.rs): the list reloads.
  private put(r: ERPRecord) { if (r.kind === 'products' && r.category && !this.categories.includes(r.category)) quiet(this.loadCategories()); const row = normalize(r); const i = this.data.records.findIndex(x => x.id === row.id); if (i < 0) this.data.records.unshift(row); else this.data.records[i] = row; }
  private drop(id: string) { const r = this.data.records.find(x => x.id === id); if (r) r.is_delete = true; }
  create(kind: Kind, input: ERPRecord) { return this.quick<ERPRecord>(api(`/records/${kind}`, 'POST', body(input)), r => this.put(r)); }
@@ -356,7 +364,7 @@ export class WorkspaceStore {
  undoSettlement(s: Settlement) { return this.after(api(`/settlements/${s.id}`, 'DELETE')); }
  search(q: string, kind?: Kind) { return searchRecords(q, kind); }
  // Uploads one photo (product), signature, logo or banner; the API stores it under uploads/<company>/<use>/ and returns its ID.
- async addImage(file: File, use: 'products' | 'signatures' | 'logos' | 'banners' = 'products') {
+ async addImage(file: File, use: 'products' | 'signatures' | 'logos' | 'banners' | 'cad' = 'products') {
   // Product photos and banners also go up small: lists and shops show that copy (?size=thumb).
   const { full, thumb } = await prepareImage(file, use === 'products' || use === 'banners');
   const form = new FormData(); form.append('use', use); form.append('file', full, file.name.replace(/\.[^.]*$/, '') + '.jpg');
@@ -364,7 +372,8 @@ export class WorkspaceStore {
   return (await api<Reply<{ id: string }>>('/images', 'POST', form)).data.id;
  }
  addUser(input: { name: string; email: string; username: string; password: string; role: string }) { return this.after(api('/team', 'POST', input)); }
- toggleUser(u: User) { return this.after(api(`/team/${u.id}`, 'PATCH', { role: u.role, active: !u.active })); }
+ // A custom role goes by its ID (u.role is its name and what it opens, written out).
+ setUser(u: User, change: { role?: string; active?: boolean }) { return this.after(api(`/team/${u.id}`, 'PATCH', { role: u.roleId || u.role, active: u.active, ...change })); }
  async updateAccount(username: string) { const reply = await api<Reply<User>>('/account', 'PATCH', { username }); this.user = reply.data; return reply; }
  // Changing the password, one address in two steps: the passwords email a code; the passwords and code change it, which signs out
  // the account's other devices (this one stays).
@@ -380,7 +389,7 @@ export class WorkspaceStore {
  // One address: no code emails one, the code makes this device the main one.
  mainDeviceCode() { return api<Reply>('/devices/main', 'POST', {}); }
  setMainDevice(code: string) { return this.withDevices(api('/devices/main', 'POST', { code })); }
- // Companies added to this device with one M-Pin (or theirs changed), with the account's password only (mpin.go). The browser's
+ // Companies added to this device with one M-Pin (or theirs changed), with the account's password only (pins.rs). The browser's
  // device key goes with it, and a challenge signed with it shows the browser holds it.
  async setPin(companies: string[], mpin: string, password: string) {
   const pair = await deviceKey(true);
@@ -422,9 +431,10 @@ export class WorkspaceStore {
  // Fine of a metal's open bills, payments and opening fines to its decimals now (entries made before fine was kept to them).
  async roundOpenFine(metal: Metal) { const reply = await api<Reply<{ changed: number }>>('/company/fine-decimals', 'POST', { metal }); if (reply.data.changed) this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
  async updateSettings(input: Settings) { const reply = await api<Reply<Company>>('/company', 'PATCH', { settings: input }); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } this.setCompany(reply.data); this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
- // Backups hold the whole database (the root account alone): back it up now, or upload a downloaded backup, both on POST /backups.
- async loadBackups() { this.opened.add('backups'); this.backups = (await api<Reply<Backup[]>>('/backups?limit=200')).data; }
- async backupNow() { const reply = await api('/backups', 'POST'); await this.loadBackups(); return reply; }
+ // Backups hold the whole database (the root account alone): back it up now, make a zip of the database or of the uploaded files to
+ // download (make), or upload a downloaded backup, all on POST /backups.
+ async loadBackups() { this.opened.add('backups'); const reply = await api<Reply<Backup[]> & { bucket: string }>('/backups?limit=200'); this.backups = reply.data; this.backupBucket = reply.bucket; }
+ async backupNow(make: '' | 'database' | 'files' = '') { const reply = await api<Reply<Backup>>(`/backups${make ? `?make=${make}` : ''}`, 'POST'); await this.loadBackups(); return reply; }
  async uploadBackup(file: File) { const form = new FormData(); form.append('file', file); const reply = await api('/backups', 'POST', form); await this.loadBackups(); return reply; }
  async restoreBackup(b: Backup) { const reply = await api(`/backups/${b.id}/restore`, 'POST', { confirm: 'RESTORE' }); await Promise.all([this.refresh(), this.loadBackups()]); return reply; }
  async deleteBackup(b: Backup) { const reply = await api(`/backups/${b.id}`, 'DELETE'); await this.loadBackups(); return reply; }
@@ -433,9 +443,9 @@ export class WorkspaceStore {
  async findAes(q: string) { const reply = await api<Reply<ERPRecord>>(`/aes/find?q=${encodeURIComponent(q)}`); return { ...reply, data: normalize({ ...reply.data, kind: 'customers' }) }; }
  // Yes sends the customer's saved invoices to that company; no takes back any that went.
  // A received invoice or payment is in this company's own books (or not yet); until it is, a reminder comes after two days.
- // A record's PDF by email (backend sendfile.go): the app draws it as it prints; to is up to five addresses.
+ // A record's PDF by email (backend mail.rs): the app draws it as it prints; to is up to five addresses.
  emailRecord(r: ERPRecord, to: string, note: string, pdf: Blob, name: string) { const form = new FormData(); form.set('to', to); form.set('note', note); form.append('file', pdf, name); return sendFile<Reply>(`/records/${r.kind}/${r.id}/email`, form, () => {}); }
- // Accepting what arrived on AES (aesaccept.go): with a click or a signature image; taking it back takes both businesses.
+ // Accepting what arrived on AES (aes_pages.rs): with a click or a signature image; taking it back takes both businesses.
  async acceptAes(id: string, sign = '') { const reply = await api<Reply>(`/aes/accept/${id}`, 'POST', { sign }); await this.loadAes(); return reply; }
  async unacceptAes(id: string) { const reply = await api<Reply>(`/aes/unaccept/${id}`, 'POST'); await Promise.all([this.loadAes(), this.refresh()]); return reply; }
  async keepAccepted(id: string) { const reply = await api<Reply>(`/aes/unaccept/${id}`, 'DELETE'); await Promise.all([this.loadAes(), this.refresh()]); return reply; }
@@ -470,7 +480,7 @@ export class WorkspaceStore {
  savePlanner(input: PlannerInput, id = '') { return this.withPlanners(api<Reply<Planner>>(`/planner${id ? `/${id}` : ''}`, id ? 'PATCH' : 'POST', input)); }
  deletePlanner(p: Planner) { return this.withPlanners(api<Reply>(`/planner/${p.id}`, 'DELETE')); }
  tickMilestone(p: Planner, milestoneId: string, done: boolean) { return this.withPlanners(api<Reply<Planner>>(`/planner/${p.id}/milestones/${milestoneId}`, 'POST', { done })); }
- // Problem reports to AnnexOne (problems.go): the Report a problem button on Customer care, and their answers.
+ // Problem reports to AnnexOne (care.rs): the Report a problem button on Customer care, and their answers.
  async loadProblems() { this.opened.add('problems'); this.problems = (await api<Reply<Problem[]>>('/problems?limit=200')).data; }
  async reportProblem(input: { topic: string; text: string; page?: string; version?: string }) { const reply = await api<Reply<Problem>>('/problems', 'POST', input); quiet(this.loadProblems()); return reply; }
  async addToProblem(id: string, text: string) { const reply = await api<Reply<Problem>>(`/problems/${id}`, 'POST', { text }); await this.loadProblems(); return reply; }

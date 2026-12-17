@@ -1,5 +1,5 @@
 import { api, type Reply } from './api';
-// The device key behind every M-Pin (the API's mpin.go): an ECDSA P-256 key pair this browser makes once and keeps in IndexedDB,
+// The device key behind every M-Pin (the API's pins.rs): an ECDSA P-256 key pair this browser makes once and keeps in IndexedDB,
 // its private half not exportable, so no script can copy it out and no other browser has it. Each M-Pin use signs a one-time
 // challenge from the API with it, so an M-Pin, a copied cookie or a replayed request is no use anywhere else.
 const dbName = 'annexprime-device', store = 'keys', slot = 'mpin';

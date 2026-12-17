@@ -1,5 +1,5 @@
 // The books' own rules, apart from the pages that use them: each takes the data it works on as parameters and reads
-// nothing else, so one function serves every page. They mirror the API's (backend/internal/algorithms/settle.go), so
+// nothing else, so one function serves every page. They mirror the API's (settle.rs), so
 // a bill reads the same on screen, on AES and in the API's notices.
 //
 // Settling bills: which of a party's bills its payments paid. A payment may name the bill it pays (a link set by hand),

@@ -1,5 +1,5 @@
 // The values a print page's layout prints (AnnexOne Desktop's layouts for invoices, payments, works and statements; the API's
-// printvars.go names them). Instant Print of a page that names a layout sends these with the job; the API adds the business's own
+// desktopdata.rs names them). Instant Print of a page that names a layout sends these with the job; the API adds the business's own
 // and the party's. Weights are grams with 3 decimals and touch a percent with 2, as on product labels; money is rupees.
 import { amountInWords } from './pdf';
 import { buildCustomerStatement, buildEmployeeStatement, type StatementRange, type WorkRange } from './statement';
@@ -67,7 +67,7 @@ export function paymentVars(r: ERPRecord) {
 }
 
 /** A rack: its code, name, group, location, capacity, current weight, pieces and touch range. Its products (the label's
- * products table: name, code, QR code, group, touch, weight, pieces) the API fills from the rack (printvars.go), so they are
+ * products table: name, code, QR code, group, touch, weight, pieces) the API fills from the rack (desktopdata.rs), so they are
  * not sent here and the server's stay. */
 export function rackVars(r: ERPRecord) {
  const items = r.rackItems ?? [];

@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-/// Deterministic PCG32 / XSH-RR style PRNG + normal / exponential draws, mirroring Go `quant.Rng`.
+/// Deterministic PCG32 / XSH-RR style PRNG + normal / exponential draws.
 pub struct Rng {
     state: u64,
     inc: u64,

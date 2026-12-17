@@ -5,7 +5,8 @@
 <script lang="ts">
  import { untrack } from 'svelte';
  import QRCode from 'qrcode';
- import { CalendarRange, Check, CircleAlert, Copy, Landmark, LoaderCircle, Lock, ShieldCheck, Smartphone, Wallet } from '@lucide/svelte';
+ import { CalendarRange, Check, CircleAlert, Copy, Landmark, Lock, ShieldCheck, Smartphone, Wallet } from '@lucide/svelte';
+ import { Spinner } from '$lib/components/ui/spinner';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -14,7 +15,7 @@
  import { api, type Reply } from '$lib/api';
  import { planPrice, planTerm, type SitePlan } from '$lib/sitedata';
  import { money } from '$lib/types';
- // Buying a plan (backend payments.go): a summary of what it opens and until when, then how to pay. PhonePe (UPI, cards, net
+ // Buying a plan (backend payments.rs): a summary of what it opens and until when, then how to pay. PhonePe (UPI, cards, net
  // banking) opens PhonePe's own payment page and comes back to /plans?order=…, where the page asks how it went (PlanOrderStatus);
  // a bank transfer or UPI payment to AnnexOne's account takes the transfer's reference, and AnnexOne starts the plan once it has it.
  let { plan, info, features, close, renewing = false, endsAt }: { plan: SitePlan; info: PayInfo; features: number; close: () => void; renewing?: boolean; endsAt?: string } = $props();
@@ -88,7 +89,7 @@
 
     {#if !info.owner}<p class="flex items-start gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900"><CircleAlert class="mt-0.5 size-4 shrink-0"/>Only the account’s owner buys a plan; every company and team member on it share it.</p>{/if}
     <Button size="lg" class={method === 'phonepe' ? 'h-12 bg-[#5f259f] text-base hover:bg-[#4b1d7f]' : 'h-12 text-base'} disabled={busy || !info.owner || (method === 'bank' && ref.trim().length < 6)} onclick={pay}>
-     {#if busy}<LoaderCircle class="animate-spin" data-icon="inline-start"/>{method === 'phonepe' ? 'Opening PhonePe…' : 'Sending…'}{:else if method === 'phonepe'}<Lock data-icon="inline-start"/>Pay {money(plan.pricePaise)} securely{:else}I have paid {money(plan.pricePaise)}{/if}
+     {#if busy}<Spinner data-icon="inline-start"/>{method === 'phonepe' ? 'Opening PhonePe…' : 'Sending…'}{:else if method === 'phonepe'}<Lock data-icon="inline-start"/>Pay {money(plan.pricePaise)} securely{:else}I have paid {money(plan.pricePaise)}{/if}
     </Button>
     <p class="label flex items-center justify-center gap-1.5 text-center text-xs"><ShieldCheck class="size-3.5"/>{method === 'phonepe' ? 'You pay on PhonePe’s own page; AnnexOne never sees your card or UPI PIN.' : 'AnnexOne checks the transfer and starts your plan; you get a notice.'}</p>
    </div>

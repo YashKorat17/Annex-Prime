@@ -2,7 +2,7 @@
 // Printing on the company's printing computer, which prints it at once, on the computer and printer Settings → Printing & I/O
 // Devices names for the kind of document; products print their QR or barcode label there instead (Settings → Printing → Products).
 import type { jsPDF } from 'jspdf';
-import { hasFeature, pageOfRecord, pagePrintOf, printDocOf, printRoutesOf, productBarcodeLayout, type Company, type ERPRecord, type PrintPage, type PrintingDevice, type Stock } from './types.ts';
+import { hasFeature, pageOfRecord, pagePrintOf, printDocOf, printRoutesOf, productBarcodeLayout, type ApiLabel, type Company, type ERPRecord, type PrintPage, type PrintingDevice, type Stock } from './types.ts';
 import { printing } from './printready.svelte.ts';
 import { desktop } from './desktop.ts';
 import type { PrintJobPayload } from './types.ts';
@@ -104,6 +104,16 @@ export async function instantProduct(company: Company, product: ERPRecord, label
   } : undefined;
   const suffix = stock?.touchBps ? ` · ${(stock.touchBps / 100).toFixed(2)}%` : '';
   return send({ ...target(company, 'products', 'products'), ...layout, record: { kind: 'products', id: product.id }, ...(data ? { data } : {}), title: `${label === 'barcode' ? 'Barcode' : 'QR code'} · ${product.name}${suffix}`, copies: own.prints || 1 });
+}
+
+/** The layouts made on the company's own APIs (Label APIs) that print this kind of record. */
+export const apiLabels = (r: ERPRecord) => printing.labels.filter(l => l.kind === r.kind);
+
+/** Prints a record by such a layout at once: the API is read for the record as the job is made, so the label has what AnnexOne
+ * holds at that moment (a bill with its customer, say). A label goes where labels go, a sheet where its kind does. */
+export async function instantApiLabel(company: Company, r: ERPRecord, l: ApiLabel): Promise<string> {
+  instantReady();
+  return send({ ...target(company, l.paper === 'label' ? 'products' : r.kind), layoutId: l.id, record: { kind: r.kind, id: r.id }, title: `${l.name} · ${r.code || r.name}`, copies: 1 });
 }
 
 /** Instant Print of a product label drawn from a layout AnnexOne Desktop made (Generate barcodes): the API fills the product's own

@@ -15,9 +15,9 @@ services:
   redis:
     image: redis:8.10-alpine
     # Capped like production (compose.production.yaml): past 256 MB the least used expiring keys go first.
-    command: [redis-server, --appendonly, "yes", --bind, 0.0.0.0, --protected-mode, "yes", --maxmemory, 256mb, --maxmemory-policy, volatile-lru, --requirepass, "${REDIS_PASSWORD:?Run scripts/Start.ps1 first}"]
+    command: [redis-server, --appendonly, "yes", --bind, 0.0.0.0, --protected-mode, "yes", --maxmemory, 256mb, --maxmemory-policy, volatile-lru, --requirepass, "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
     environment:
-      REDISCLI_AUTH: "${REDIS_PASSWORD:?Run scripts/Start.ps1 first}"
+      REDISCLI_AUTH: "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"
     ports: ["127.0.0.1:6379:6379"]
     volumes: ["redis_data:/data"]
     healthcheck:

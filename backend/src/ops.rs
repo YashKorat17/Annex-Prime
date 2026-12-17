@@ -415,7 +415,7 @@ pub fn spawn_audit<B: Serialize, A: Serialize>(
         "actor": &actor.name,
         "act_id": &actor.user_id,
         "act_em": &actor.email,
-        "act_role": &actor.role,
+        "act_role": crate::general::roles::label(&actor.role),
         "action": action,
         "entity": entity,
         "rec_id": rec_id,
@@ -430,7 +430,7 @@ pub fn spawn_audit<B: Serialize, A: Serialize>(
         ev.insert("changes", changes);
     }
     // Its latency: how long the request that made the change had taken by now (the request log's clock).
-    if let Some(ms) = crate::app::reqlog::elapsed_ms().filter(|v| *v > 0) {
+    if let Some(ms) = crate::general::reqlog::elapsed_ms().filter(|v| *v > 0) {
         ev.insert("ms", ms);
     }
     let db = db.clone_arc_fields();
@@ -441,7 +441,7 @@ pub fn spawn_audit<B: Serialize, A: Serialize>(
     });
 }
 
-/// Inserts a topbar notification into `notices` matching Go's `a.notice`.
+/// Inserts a topbar notification into `notices`.
 pub async fn create_notice(
     db: &DocDb,
     tid: &str,

@@ -390,6 +390,7 @@ static USERS_IDX: &[IdxSpec] = &[
     sup("root_1", &[("root", false)], Partial::RootTrue),
     s("firms_1", &[("firms", false)]),
     sb("del_at_1", &[("del_at", false)]),
+    sp("tid_1_role_id_1", &[("tid", false), ("role_id", false)], Partial::Filled("role_id")),
 ];
 
 static RACKS_IDX: &[IdxSpec] = &[

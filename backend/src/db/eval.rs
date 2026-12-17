@@ -1,5 +1,5 @@
 //! Aggregation expressions, find projections, sorts and the pipeline stages AnnexOne uses ($match, $sort, $skip,
-//! $limit, $unwind, $group, $set/$addFields, $unset, $project, $facet), as the Go docdb evaluated them.
+//! $limit, $unwind, $group, $set/$addFields, $unset, $project, $facet).
 
 use std::cmp::Ordering;
 

@@ -17,4 +17,4 @@ export default Promise.all([root, startLang()]).then(([page]) => mount(page.defa
 
 // In AnnexOne Desktop 1.7 and later the window has no Windows frame: its title bar (close, minimize, maximize) is drawn over
 // whichever page is open, the workspace or a customer's link alike, so the window can always be moved and closed.
-if (desktopFrame) void import('./lib/components/DesktopFrame.svelte').then(bar => mount(bar.default, { target: document.body }))
+if (desktopFrame) void import('./lib/components/general/DesktopFrame.svelte').then(bar => mount(bar.default, { target: document.body }))

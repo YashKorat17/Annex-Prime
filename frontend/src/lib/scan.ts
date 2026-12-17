@@ -58,6 +58,8 @@ export function findLabel(code: string, records: ERPRecord[]): ({ record: ERPRec
  return record?.kind === 'products' ? { record, touchBps: l.touchBps, grossMg: l.grossMg, bagMg: l.bagMg, weightMg: l.weightMg, pieces: l.pieces, tag: l.tag, rangeId: l.rangeId } : undefined;
 }
 export const sendScan = (channel: string, scan: Partial<Scan>) => api(`/scan/${channel}`, 'POST', scan);
+// The page that showed the pairing code closed (or stopped listening): its link ends for good, and a phone still paired to it is told.
+export const endScans = (channel: string) => void api(`/scan/${channel}`, 'POST', { end: true }).catch(() => { /* the phone lets go by itself once nobody listens */ });
 // Listens until the returned function is called; the browser reconnects a dropped stream by itself.
 export function listenScans(channel: string, onscan: (s: Scan) => void, onstate: (connected: boolean) => void) {
  const events = new EventSource(`/api/scan/${channel}/events`);

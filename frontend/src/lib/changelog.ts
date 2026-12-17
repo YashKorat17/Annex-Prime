@@ -5,6 +5,27 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.73', date: '2026-12-17',
+  changes: [
+   'Make your own roles: Team → Roles lists each part of AnnexOne, and a role sees or changes only the parts you tick. Add a member with a username and password, change their role, or give them a new password; each of these is in the activity log.',
+   'CAD designs: a page for your designs, each with its CAD files (up to 200 MB a file), pictures, category, notes and the stones it takes by size.',
+   'Wax Department: shows only the CAD files nobody has downloaded yet. A downloaded one leaves the list, and a new version of a file comes back to it. Make a role that opens only this page for your wax team.',
+   'Label APIs: make the data a label needs yourself. Start from invoices, products, customers or any other list, then add fields from it, its customer and its lines: a delivery label can take the bill and the customer\'s phone and address. In AnnexOne Desktop it is one more kind of layout, and printing reads the newest data by itself.',
+   'A record\'s page and its right-click menu print your own labels by name, beside its usual prints.',
+   'Employee payments can be by weight too: type the weight and a rate and it adds to the amount, and the weight comes off what the employee holds. Tick This is fine and it comes off their fine instead.',
+   'A phone connected with the scanner\'s QR code is disconnected as soon as the page that showed the code closes.',
+   'Buttons show a spinner while they save or load, and a Preparing PDF window shows while a bill, statement or label PDF is made.',
+   'The Overview and the first load no longer wait for the activity log and your printing computers: these load when they are needed, and printing computers again only when one changes.',
+   'Backups: the daily backup is the database alone, the newest five are kept, and it can also go to your own Amazon S3. The database and the uploaded files each have their own download button.',
+   'Gold and Silver pages and the general ones are kept apart in the code, and the last of the old server\'s files are gone.',
+  ],
+  desktop: { version: '1.15.0', changes: [
+   'The label APIs you make in AnnexOne show in New layout as your own kinds of label, with their fields ready to place; the data is read fresh at each print.',
+   'The site builder and AnnexOne Cloud are removed. Sites made earlier stay as files in the app\'s data folder.',
+   'Buttons show the same spinner as the web app while they work.',
+  ] },
+ },
+ {
   version: '1.72', date: '2026-12-16',
   changes: [
    'Every request to AnnexOne is now logged, reads too, with who sent it and how long it took. Activity log → Requests lists them 50 a page, newest first, slow ones in amber and red; the last 90 days show there and the server keeps them all.',

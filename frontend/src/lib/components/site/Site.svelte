@@ -8,7 +8,7 @@
  import Plans from './Plans.svelte';
  import Downloads from './Downloads.svelte';
  import Legal from './Legal.svelte';
- import LanguageSwitch from '../LanguageSwitch.svelte';
+ import LanguageSwitch from '../general/LanguageSwitch.svelte';
  import { gates, loadSiteFlags } from '$lib/gates.svelte';
  // The public site for someone signed out: the home page, plans, downloads, privacy and terms, each at its own address
  // (routes.ts). Signed in, plans, downloads and the legal pages open inside the workspace instead (App.svelte).

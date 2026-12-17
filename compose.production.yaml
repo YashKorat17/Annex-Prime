@@ -2,7 +2,7 @@
 # Redis 8.10 (with built-in RediSearch/VectorSets/JSON replacing Qdrant) and Caddy (HTTPS for DOMAIN).
 # 1. Point DOMAIN's DNS at the server, and master.DOMAIN too (the root account's master console), and open ports 80 and 443.
 #    DOMAIN_MART is AnnexMart's old address (annexmart.anxme.in), which Caddy only sends on to DOMAIN.
-# 2. Copy the project and its .env to the server (scripts/Start.ps1 fills every setting and makes the secrets once),
+# 2. Copy the project and its .env to the server (README, Configuration, names every setting),
 #    and set DOMAIN in .env to the server's domain.
 # 3. docker compose -f compose.production.yaml up -d --build
 # Moving data: upload a backup .zip in the app's Backups page and restore it.
@@ -40,6 +40,13 @@ services:
       # The root account of this server (backups of the whole database); the scripts write it into .env.
       ROOT_EMAIL: ${ROOT_EMAIL:-yashkorat17@gmail.com}
       CARE_EMAIL: ${CARE_EMAIL:-}
+      # The daily database backup goes to this S3 bucket (made when missing; a blank name makes one of the account's own),
+      # the newest five kept. Without the keys it stays in the app_data volume.
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_REGION: ${AWS_REGION:-ap-south-1}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
       # The server key M-Pins are hashed under; blank makes one in the app_data volume instead.
       MPIN_KEY: ${MPIN_KEY:-}
     volumes: [app_data:/data]

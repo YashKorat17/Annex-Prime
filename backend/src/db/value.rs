@@ -1,5 +1,5 @@
 //! Values as the document store sees them: MongoDB's order of types and values, so filters, sorts and index keys
-//! agree with what the Go docdb (and MongoDB before it) did. A field a document lacks is `None` (missing); a filter's
+//! agree with what MongoDB does. A field a document lacks is `None` (missing); a filter's
 //! null matches it, as in MongoDB.
 
 use std::cmp::Ordering;

@@ -1,7 +1,7 @@
 import { getMCXPrices, type MCXPrices } from './api';
 import type { WeightUnit } from './types';
 
-// MCX prices arrive as rupee strings a kilogram for both metals (backend mcx.go); these show them as people read them.
+// MCX prices arrive as rupee strings a kilogram for both metals (backend mcx.rs); these show them as people read them.
 export const mcxInr = (v?: string) => { const n = Number(v); return v && Number.isFinite(n) ? `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '--'; };
 // A kilogram's price for part of it: 10 g (gold is traded a 10 grams) or 1 g.
 export const mcxPer = (v: string | undefined, g: number) => { const n = Number(v); return v && Number.isFinite(n) ? mcxInr(String(n * g / 1000)) : '--'; };

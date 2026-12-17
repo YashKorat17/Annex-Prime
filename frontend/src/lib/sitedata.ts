@@ -1,6 +1,6 @@
 import { api, sendFile, type Reply } from './api';
 import type { Feature } from './types';
-// What the public site shows from the API (site.go): the plans root left on in the root console, and the installers on this
+// What the public site shows from the API (site.rs): the plans root left on in the root console, and the installers on this
 // server. Both are open to anyone.
 
 // A plan as the Plans page shows it. days: how long one subscription runs (0: no end); maxUsers: team members besides the owner
@@ -42,6 +42,6 @@ export function planTerm(days: number) {
  if (days === 7) return 'a week';
  return `${days} days`;
 }
-// The features every plan has, whatever root chose (plans.go: they are never checked).
+// The features every plan has, whatever root chose (plans.rs: they are never checked).
 export const everyPlan = ['Customers and their ledgers', 'Products and stock by touch', 'Metal stock', 'Settlements', 'Statistics', 'Settings and devices', 'Search'];
 export const megabytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;

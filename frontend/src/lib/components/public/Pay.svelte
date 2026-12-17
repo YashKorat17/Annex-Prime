@@ -7,7 +7,7 @@
  import { Input } from '$lib/components/ui/input';
  import { api, type Reply } from '$lib/api';
   import { money } from '$lib/types';
- // /pay/<token>: a payment link (backend payments.go). The business, the amount and how to pay it: on PhonePe (UPI, cards, net banking)
+ // /pay/<token>: a payment link (backend payments.rs). The business, the amount and how to pay it: on PhonePe (UPI, cards, net banking)
  // through AnnexOne's gateway when it is on (AnnexOne pays the business its share), or straight into the business's bank account or
  // UPI ID, after which the payer sends the reference so the business can check it. Coming back from PhonePe, the page asks again.
  let { token }: { token: string } = $props();

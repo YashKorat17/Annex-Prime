@@ -12,6 +12,8 @@ import { pathKind, type Kind } from './types';
 //   /profile  /profile/<company>  /tags/<tag>   business profiles: posts, reels, stories and hashtags (lib/posts.svelte.ts)
 //   /reels                                  reels ranked for the business: who it follows, its network, its state, what it watches
 //   /chat  /chat/<company>                  messages between businesses on AnnexOne (lib/chat.svelte.ts)
+//   /cad  /wax                              CAD designs, and the new ones for the Wax Department
+//   /apis                                   the company's own data for labels (Label APIs)
 //   /settings  /team  /root …               the pages listed in appPages
 // Customers' pages (/help, /pay) are another app (main.ts → public/Public.svelte).
 
@@ -32,9 +34,9 @@ const aliases: Record<string, string> = {
 };
 
 // Pages of the workspace that are not a module's records.
-export const appPages = ['reels', 'scanner', 'backups', 'team', 'activity', 'settings', 'storage', 'care', 'marginer', 'processes', 'melting', 'apps', 'reminders', 'planner', 'ai', 'predictions', 'liverates', 'root', 'changelog'] as const;
+export const appPages = ['reels', 'scanner', 'backups', 'team', 'activity', 'settings', 'storage', 'care', 'marginer', 'processes', 'melting', 'apps', 'reminders', 'planner', 'ai', 'predictions', 'liverates', 'root', 'changelog', 'cad', 'wax', 'apis'] as const;
 export type AppPage = (typeof appPages)[number];
-export const pageTitles: Record<AppPage | 'aes' | 'chat' | 'profile' | 'tag', string> = { reels: 'Reels', profile: 'Profile', tag: 'Hashtag', chat: 'Messages', scanner: 'Scanner', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', storage: 'Storage', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', melting: 'Melting Process', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'AI insights', predictions: 'Predictions', liverates: 'Live rates', root: 'Root console', changelog: 'Changelog' };
+export const pageTitles: Record<AppPage | 'aes' | 'chat' | 'profile' | 'tag', string> = { reels: 'Reels', profile: 'Profile', tag: 'Hashtag', chat: 'Messages', scanner: 'Scanner', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', storage: 'Storage', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', melting: 'Melting Process', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'AI insights', predictions: 'Predictions', liverates: 'Live rates', root: 'Root console', changelog: 'Changelog', cad: 'CAD designs', wax: 'Wax Department', apis: 'Label APIs' };
 
 export type View =
  | { page: 'overview' | 'missing' | AppPage }

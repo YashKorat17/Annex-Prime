@@ -243,7 +243,7 @@ fn clamp_float(v: f64, lo: f64, hi: f64) -> f64 {
     v.max(lo).min(hi)
 }
 
-/// cmp_float orders floats with NaN last, as the Go ranking did.
+/// cmp_float orders floats with NaN last.
 fn cmp_float(a: f64, b: f64) -> std::cmp::Ordering {
     match (a.is_nan(), b.is_nan()) {
         (true, true) => std::cmp::Ordering::Equal,
@@ -253,7 +253,7 @@ fn cmp_float(a: f64, b: f64) -> std::cmp::Ordering {
     }
 }
 
-/// Pcg is Go's math/rand/v2 PCG (a 128-bit LCG with the DXSM output), so a ranking draws the very numbers Go drew for
+/// Pcg is PCG-DXSM (a 128-bit LCG with the DXSM output), so a ranking draws the same numbers every time for
 /// the same seeds.
 pub struct Pcg {
     state: u128,
@@ -277,7 +277,7 @@ impl Pcg {
         hi.wrapping_mul(lo | 1)
     }
 
-    /// float64 is uniform in [0, 1), as Go's Rand.Float64.
+    /// float64 is uniform in [0, 1).
     pub fn float64(&mut self) -> f64 {
         ((self.uint64() << 11) >> 11) as f64 / (1u64 << 53) as f64
     }

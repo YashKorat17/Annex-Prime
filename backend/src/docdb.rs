@@ -1043,7 +1043,7 @@ impl DocDb {
         Ok(())
     }
 
-    // ---------- Generic Go-compatible docdb CRUD & index query API ----------
+    // ---------- Generic docdb CRUD & index query API ----------
 
     pub async fn get_doc(&self, ks: &str, col: &str, id: &str) -> Result<Option<(Document, i64)>> {
         let Some((raw, ver, _)) = self.get_doc_raw(ks, col, &encode_str_key(id)).await? else {

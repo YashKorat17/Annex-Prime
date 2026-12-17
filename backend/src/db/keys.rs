@@ -3,8 +3,8 @@
 //! (a regular expression starting ^abc) by reading bytes in order. Every value's bytes start with its class, and
 //! no value's bytes are the start of another's, so a key of several fields is their bytes one after another, and one
 //! field's value can be matched by the bytes it starts with. A field sorted descending in an index is stored with
-//! every byte inverted, which reverses its order. The bytes are exactly the Go docdb's, so data written by either
-//! reads the same.
+//! every byte inverted, which reverses its order. The bytes never change shape, so data written by
+//! any version reads the same.
 
 use bson::{doc, Bson};
 

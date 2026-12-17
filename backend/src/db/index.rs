@@ -172,7 +172,7 @@ pub fn decode_stored_indexes(raw: &[u8]) -> Vec<Arc<IndexDef>> {
     out
 }
 
-/// encode_stored_indexes writes the index list as the Go docdb did: {list: [{name, keys, unique?, partial?, ttl?}]}.
+/// encode_stored_indexes writes the index list: {list: [{name, keys, unique?, partial?, ttl?}]}.
 pub fn encode_stored_indexes(defs: &[Arc<IndexDef>]) -> Vec<u8> {
     let list: Vec<Bson> = defs
         .iter()
@@ -207,7 +207,7 @@ pub static TID_INDEX: LazyLock<Arc<IndexDef>> = LazyLock::new(|| {
     })
 });
 
-/// bucket_of spreads an _id over the global range indexes' partitions (FNV-1a, as the Go docdb).
+/// bucket_of spreads an _id over the global range indexes' partitions (FNV-1a).
 pub fn bucket_of(id_key: &[u8]) -> u8 {
     let mut h: u32 = 0x811c_9dc5;
     for &b in id_key {
@@ -928,7 +928,7 @@ fn regex_literal_prefix(pattern: &str) -> Option<String> {
         b.push(ch);
         i += 1;
     }
-    // A later '|' makes the prefix unsafe. (The Go docdb looked from the prefix's length on, which this keeps.)
+    // A later '|' makes the prefix unsafe. (It is looked for from the prefix's length on.)
     let tail = rest.get(b.len()..).unwrap_or(&[]);
     if tail.contains(&b'|') {
         return None;

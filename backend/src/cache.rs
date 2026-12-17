@@ -211,7 +211,7 @@ impl RedisCache {
     /// index_record_search hands a saved record to the search index's queue (app/search.rs), or a removed or settled
     /// one to take out of it.
     pub fn index_record_search(&self, _tid: &str, kind: &str, _id: &str, doc: &bson::Document) {
-        crate::app::search::enqueue_ext(kind, doc);
+        crate::general::search::enqueue_ext(kind, doc);
     }
 
     pub async fn pubsub(&self) -> Result<redis::aio::PubSub> {
@@ -227,13 +227,13 @@ impl RedisCache {
         self.one(Op::SMembers(key.to_string())).await.map(Val::strings).unwrap_or_default()
     }
 
-    /// Announces a tenant mutation to Redis so Go's SSE live streams, list caches, and hot company caches stay in sync.
+    /// Announces a tenant mutation to Redis so the SSE live streams, list caches, and hot company caches stay in sync.
     /// publish_changed announces a change to the company's open pages (app/live.rs).
     pub fn publish_changed(&self, tid: &str, area: &str, tab: &str, bump_lver: bool) {
-        crate::app::live::changed_ext(tid, area, tab, bump_lver);
+        crate::general::live::changed_ext(tid, area, tab, bump_lver);
     }
 
-    /// The company's list version: a counter the Go app and this service bump on every save (publish_changed).
+    /// The company's list version: a counter every save bumps (publish_changed).
     /// AI insights keep a company's book in RAM while it stays the same. None without Redis.
     pub async fn list_version(&self, tid: &str) -> Option<String> {
         if !self.enabled {
@@ -247,7 +247,7 @@ impl RedisCache {
         format!("annexprime:{}:intel:{kind}:{tid}:{}:{INTEL_CODE}", self.database, urlencoding::encode(metal))
     }
 
-    /// Half-day IST slot cache + distributed lock coalescing (mirrors Go's `liveCached`),
+    /// Half-day IST slot cache + distributed lock coalescing,
     /// returning raw JSON bytes for `data` without re-parsing/re-serializing on cache hits.
     pub async fn live_cached_raw<T, F, Fut>(
         &self,

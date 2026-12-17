@@ -22,7 +22,7 @@ export interface Line { productId: string; description: string; hsn: string; met
  // tags holds multiple picked labels; rangeId and rangeRemoveCount remove labels by weight range when not scanned.
  tag?: string; tags?: string[]; rangeId?: string; rangeRemoveCount?: number }
 export interface Comment { id: string; text: string; by: string; at: string }
-// A product's retail price (backend retailprice.go): wastage on the touch, and a rate by the gram ('', labour on the metal's
+// A product's retail price (backend records.rs): wastage on the touch, and a rate by the gram ('', labour on the metal's
 // value), by the piece ('pc', labour a piece on it) or a fixed price a piece ('fixed', no metal value); variants have their own.
 export type RetailUnit = '' | 'pc' | 'fixed';
 export const retailUnits: [RetailUnit, string][] = [['', '₹ a gram'], ['pc', '₹ a piece'], ['fixed', 'Fixed price a piece']];
@@ -83,7 +83,7 @@ export interface ERPRecord {
  // Orders: the invoices that took their lines (Convert to invoice, a part at a time or all at once).
  invoiceIds?: string[];
  // A metal stock check (direction 'check') holds what was weighed in weightMg and the computer's stock that day in bookMg.
- // Products: how they show on shopping links (sell.go): a description and variants.
+ // Products: how they show on shopping links (records.rs): a description and variants.
  sell?: ProductSell;
  // Products: how they sell on retail bills (Retail price).
  retail?: RetailPrice;
@@ -112,9 +112,9 @@ export interface ERPRecord {
  // bill's value before tax unless the bill sets its own, and per work template a percent of the work's amount or a fixed amount (affWorks).
  // Bills (invoices, retail) and works: the partner (affiliateId), the percent (affiliateBps) and the commission the API worked out
  // (affiliatePaise, negative on a sales return). The commission is the partner's own work entry (type 'commission', affiliateSource its
- // bill or work), which follows its source: it is never edited by hand. Mirrors the API's affiliate.go.
+ // bill or work), which follows its source: it is never edited by hand. Mirrors the API's record_ops.rs.
  employeeType?: ''|'affiliate'|'self'; affInvoiceBps?: number; affWorks?: AffRule[];
- // Orders: remind on the due date in Annex Reminder; the order keeps that reminder in step (remindlinks.go).
+ // Orders: remind on the due date in Annex Reminder; the order keeps that reminder in step (reminders.rs).
  remind?: boolean; affiliateId?: string; affiliateBps?: number; affiliatePaise?: number; affiliateSource?: string; reminderId?: string;
  // Works: the product step the work does and its product; markDone (sent only) finishes the step, or leaves it in process for another work.
  // Products: their steps (see Process), changed only through the process calls and by works.
@@ -160,6 +160,11 @@ export const workOpen = (type: string, w: { netMg?: number; returnMg?: number; p
  return t === 'weight' ? !w.netMg : t === 'piece' ? !pcs : t === 'both' ? !w.netMg || !pcs : t === 'diff' ? !w.returnMg : false;
 };
 // customerRatePaise: what the process's customer pays a piece of this row, when the work has its own prices (processOwn).
+// A work payment's weight in words: what was given, its worth at a rate a gram (cutPaise, part of amountPaise), and whether it was
+// fine, which came off the employee's weight balance (fineMg). Entries from before weights were kept have the fine alone.
+export const wageWeight = (r: Pick<ERPRecord,'weightMg'|'fineMg'|'ratePaise'|'cutPaise'>) => r.weightMg || r.fineMg || 0;
+export const wageNote = (r: Pick<ERPRecord,'weightMg'|'fineMg'|'ratePaise'|'cutPaise'>, weight: (mg: number) => string = grams, rupees: (paise: number) => string = money) =>
+ wageWeight(r) ? `${weight(wageWeight(r))}${r.fineMg ? ' fine' : ''}${r.ratePaise ? ` × ${rupees(r.ratePaise)} = ${rupees(r.cutPaise || 0)}` : ''}` : '';
 export interface WorkPiece { name: string; pieces: number; ratePaise: number; rateMilli?: number; amountPaise: number; customerRatePaise?: number; customerRateMilli?: number }
 // productId: the product picked; blank on a product typed by name that is not in products, which never moves stock.
 export interface WorkItem { productId?: string; name: string; weightMg: number; returnMg?: number; hasReturn?: boolean; reason?: string; touchBps: number }
@@ -236,7 +241,7 @@ export const employeeTemplates = (c: Company, employee?: ERPRecord) => { const a
 // product's steps in order, each pending, in process or done, each optionally made for a customer at the customer's rate (Enterprise's
 // jobs) or for the company itself (selfCustomer), and given to an employee at the employee's rate: the difference is the company's profit
 // (customer pays ₹0.12, employee gets ₹0.10, the company keeps ₹0.02). A work naming a step (processId) finishes it, or leaves it in process
-// when markDone is false, and makes its employee the step's. Mirrors the API's process.go.
+// when markDone is false, and makes its employee the step's. Mirrors the API's process.rs.
 // Rates are in the unit of the template's work type (rateBasis): ratePaise a gram (or the whole step on no template), pieceRatePaise a
 // piece; employee… the same for the employee. A step is given to a group of employees (employeeIds; employeeId: one, saved before groups).
 export interface ProcessType { id: string; name: string; templateId: string; ratePaise: number; rateMilli?: number; employeeRatePaise?: number; employeeRateMilli?: number; pieceRatePaise?: number; pieceRateMilli?: number; employeePieceRatePaise?: number; employeePieceRateMilli?: number }
@@ -362,7 +367,7 @@ export function changeNotes(paise: number) {
 export const notesLabel = (notes: NoteCount[]) => notes.map(n => `${n.count} × ${money(n.valuePaise)}`).join(' + ');
 // root: the one root account of the whole server, for its whole life; it alone sees backups.
 // signature: the person's own saved signature (an image ID), used to accept AES invoices with a signature.
-export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; root?: boolean; signature?: string;
+export interface User { id: string; name: string; email: string; username?: string; role: string; roleId?: string; active: boolean; root?: boolean; signature?: string;
  /** Root let this person use every model of AI insights (root console); else the page is Statistics: Demand and Customers. */
  aiFull?: boolean;
  /** Root let this person see live rates (MCX and live bullion feeds); root always sees them without permission. */
@@ -371,7 +376,7 @@ export interface User { id: string; name: string; email: string; username?: stri
 export const fullAi = (user: Pick<User, 'root' | 'aiFull'> | null | undefined) => !!(user?.root || user?.aiFull);
 /** Live rates (MCX Futures, Alt+R, and /liverates): root always sees them without permission; other logged-in users need permission. */
 export const canLiveRate = (user: Pick<User, 'root' | 'liveRate'> | null | undefined) => !!(user?.root || user?.liveRate);
-// An AES acceptance (backend aesaccept.go): who accepted and when, the signature image when signed, and an open asking to take it back
+// An AES acceptance (backend aes_pages.rs): who accepted and when, the signature image when signed, and an open asking to take it back
 // (undoBy: the company that asked; the other one approves).
 export interface AesAcceptance { at: string; byName: string; sign?: string; undoBy?: string; undoByName?: string; undoAt?: string }
 // Business details from registration; goldMg and silverMg are the metal stock balances.
@@ -435,7 +440,7 @@ export interface AesJob { id: string; code: string; name: string; status: Proces
 // from whom it came or whom it is about, ref the code it names. Archived ones leave the inbox.
 export type NoticeKind = 'aes'|'match'|'process'|'order'|'payment'|'comment'|'care'|'problem'|'due'|'work-due'|'reminder'|'message'|'social'|'security'|'plan'|'account'|'payout'|'other';
 export interface Notice { id: string; kind?: NoticeKind; text: string; link: string; from?: string; ref?: string; read: boolean; archived?: boolean; at: string }
-// Mirrors the links each kind's notices open (the notice* kinds in models.go).
+// Mirrors the links each kind's notices open (the notice* kinds in mdl.rs).
 export function noticeKind(n: Pick<Notice,'kind'|'link'>): NoticeKind {
  if (n.kind) return n.kind;
  const [path, query = ''] = n.link.split('?'), tab = new URLSearchParams(query).get('tab') ?? '';
@@ -455,7 +460,7 @@ export function noticeKind(n: Pick<Notice,'kind'|'link'>): NoticeKind {
 // A page shared outside the company: a shopping link (chosen products, taking orders) or a customer link (one customer's account behind a user ID and password).
 // No expiresAt: it never ends. Products: productIds, else group, else all of its metal. show: what visitors see of a product.
 // about: the shop's About us page; showAddress puts the business address on its Contact us page. description, keywords and
-// noIndex: what search engines and shared links show of a shop (the API's shopseo.go); a shop's banner title and image are its
+// noIndex: what search engines and shared links show of a shop (the API's site.rs); a shop's banner title and image are its
 // title and picture there.
 export interface Link { id: string; type: 'shop'|'customer'; token: string; name: string; active: boolean; expiresAt?: string; bannerImage: string; bannerTitle: string; bannerText: string; about: string; showAddress: boolean; description?: string; keywords?: string[] | null; noIndex?: boolean; slug: string; metal: string; group: string; productIds: string[]|null; categories?: string[]|null; show: string[]|null; kind?: LinkKind; pay?: LinkPay; noComments?: boolean; customerId: string; customerName: string; login: string; views: number; orders: number; createdAt: string }
 // Since v1.33 a shop is a site on AnnexOne Cloud (lib/cloud.ts): no new shopping link is made, and those made before keep their
@@ -486,7 +491,7 @@ export interface TicketMessage { id: string; from: 'customer'|'team'; by: string
 export interface Ticket { id: string; code: string; track: string; topic: string; status: 'open'|'working'|'resolved'; name: string; phone: string; email: string; linkName: string; messages: TicketMessage[]; createdAt: string }
 export const careTopics: Record<string,string> = { bill:'Wrong invoice or balance', order:'A problem with an order', payment:'A problem with a payment', account:'My ID or password', fraud:'A suspicious link, call or message', privacy:'My personal data', other:'Something else' };
 export const safetyTopic = (topic: string) => topic === 'fraud' || topic === 'privacy';
-// ----- plans, problem reports and the root console (plans.go, problems.go, root.go, block.go) -----
+// ----- plans, problem reports and the root console (plans.rs, care.rs, root.rs, block.rs) -----
 // What the account may use now, from every sign-in reply. The API refuses the rest whatever the page shows; the app only
 // hides it. full: every feature; source: root, subscription, default (no live subscription) or open (no default plan yet).
 export interface Access { plan: string; planId?: string; full: boolean; features: string[] | null; maxUsers?: number; maxCompanies?: number; endsAt?: string; free?: boolean; source: 'root'|'subscription'|'default'|'open'; ended?: string; suspended?: string }
@@ -504,12 +509,12 @@ export const hasFeature = (f: string): boolean => {
 	return access.full || !!access.features?.includes(f);
 };
 // The feature each kind of record (or module) needs; customers, products and metal stock are in every plan. Mirrors the API's kindFeatures.
-export const kindFeatures: Record<string,string> = { planner:'reminders', invoices:'invoices', retail:'retail', estimates:'estimates', payments:'payments', orders:'orders', racks:'racks', expenses:'expenses', employees:'work', works:'work', wages:'work' };
+export const kindFeatures: Record<string,string> = { planner:'reminders', invoices:'invoices', retail:'retail', estimates:'estimates', payments:'payments', orders:'orders', racks:'racks', expenses:'expenses', employees:'work', works:'work', wages:'work', cad:'cad', wax:'cad' };
 // The feature each page needs, by its address.
-export const pageFeatures: Record<string,string> = { '/planner':'reminders', '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/ai':'ai', '/predictions':'ai', '/scanner':'scanner' };
+export const pageFeatures: Record<string,string> = { '/planner':'reminders', '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/ai':'ai', '/predictions':'ai', '/scanner':'scanner', '/cad':'cad', '/wax':'cad', '/apis':'layouts' };
 export const pageOpens = (href: string) => hasFeature(pageFeatures[href] ?? '');
 // The features' names, as the root console lists them (the API's featureList).
-export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses & Incomes', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Desktop', instant:'Instant Print', layouts:'Print layouts', scale:'Weighing scale', barcode:'Barcode scanner', team:'Team members', firms:'More companies' };
+export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses & Incomes', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', care:'Customer care', cad:'CAD and Wax Department', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Desktop', instant:'Instant Print', layouts:'Print layouts', scale:'Weighing scale', barcode:'Barcode scanner', team:'Team members', firms:'More companies' };
 export const accessLabel = (x: Access) => `${x.plan}${x.free ? ' · free' : ''}${x.endsAt ? ` · until ${dateLabel(new Date(new Date(x.endsAt).getTime() - 1000).toISOString())}` : ''}`;
 export interface Feature { key: string; label: string; group: string; about: string }
 export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; storageMb?: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
@@ -525,13 +530,13 @@ export interface SafetyReport { shopLinks: number; customerLinks: number; stoppe
 // A product as a visitor gets it: only the fields its link shows are there at all.
 export interface ShopProduct { id: string; name: string; code?: string; category?: string; group?: string; purity?: string; images?: string[]; available?: boolean; weightMg?: number; touches?: { touchBps: number; weightMg?: number }[]; saleRatePaise?: number; wastageBps?: number; hsn?: string; taxBps?: number; notes?: string; blocks?: SellBlock[]; variants?: SellVariant[]; pricePaise?: number; comments?: number; stars?: number; selling?: number; trending?: number }
 export interface LinkSeller { name: string; businessType: string; phone: string; email: string; city: string; state: string; gstin: string; address?: string; pincode?: string }
-// way shop: a shop account of the business (backend shoppers.go), signed in with its phone or email.
+// way shop: a shop account of the business (backend mdl.rs), signed in with its phone or email.
 export interface Visitor { way: 'shop'|'customer'|'annex'; name: string; phone?: string; email?: string; match: string; buyer: WebBuyer }
 // kind and pay: a shopping link's (pay: how a retail order can be paid now); comments: buyers may comment on products.
 export interface LinkPage { type: 'shop'|'customer'; name: string; bannerImage: string; bannerTitle: string; bannerText: string; about?: string; seller: LinkSeller; expiresAt?: string; metal?: string; show?: string[]|null; products?: ShopProduct[]; visitor?: Visitor; kind?: LinkKind; pay?: ('online'|'later')[]; comments?: boolean }
-// A buyer's comment on a product (backend linkcomments.go): stars 0 is none; the business may reply, or hide it.
+// A buyer's comment on a product (backend mdl.rs): stars 0 is none; the business may reply, or hide it.
 export interface LinkComment { id: string; linkId?: string; linkName?: string; productId: string; productName?: string; name: string; stars: number; text: string; verified: boolean; reply?: string; repliedAt?: string; hidden?: boolean; at: string }
-// A link order's web order, on its order's page (backend weborders.go).
+// A link order's web order, on its order's page (backend mdl.rs).
 export interface LinkOrderInfo { id: string; code: string; track: string; linkName: string; kind?: string; buyer: WebBuyer; note: string; match: string; annexName: string; account: boolean; totalPaise: number; paidPaise: number; createdAt: string; lines: WebLine[]; pay?: { state: string; amountPaise: number; at?: string; mode?: string; ref?: string }; payLinks?: { code: string; amountPaise: number; status: string }[] }
 // An order this company placed on another business's shopping link (Orders → Sent).
 export interface SentWebOrder { code: string; track: string; seller: string; linkName: string; kind?: string; metal: string; status: string; totalPaise: number; paidPaise: number; items: number; pieces: number; weightMg: number; createdAt: string; pay?: string }
@@ -542,7 +547,7 @@ export interface PublicTicket { code: string; topic: string; status: string; nam
 export const whenLabel = (at: string) => new Intl.DateTimeFormat('en-IN', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' }).format(new Date(at));
 // One of the businesses an owner's account runs (up to 5), each with its own GSTIN, details and books; main is the one it registered,
 // which also opens with the account's password. pin: this device keeps an M-Pin for it (Settings → Devices); every switch asks for it.
-// password: it has a password of its own (signs in straight to it); private: off the company switch, no M-Pin (privacy.go).
+// password: it has a password of its own (signs in straight to it); private: off the company switch, no M-Pin (settings.rs).
 export interface Firm { id: string; name: string; username?: string; gstin: string; city: string; main: boolean; pin: boolean; password?: boolean; private?: boolean }
 export const maxFirms = 5;
 // How documents print, shared by the company: page size and orientation (blank: portrait; two copies on one sheet are always
@@ -560,7 +565,7 @@ export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'; orientati
 // the clear edge around both in modules (quiet); the colours. A choice left out is the app's own (codes.ts codeDefaults).
 export interface CodeLook { barFormat?: 'CODE128'|'CODE39'|'EAN13'|'EAN8'|'UPC'|'ITF14'|'codabar'; barText?: 'show'|'hide'; barHeight?: 'short'|'normal'|'tall'; barWidth?: 'thin'|'normal'|'bold';
  qrLevel?: 'L'|'M'|'Q'|'H'; qrStyle?: 'square'|'rounded'|'dots'; qrText?: 'show'|'hide'; quiet?: '0'|'1'|'2'|'4'; dark?: string; light?: string }
-// Print pages (the API's printpages.go): each kind of printout has a page in Settings → Printing. A page follows the general
+// Print pages (the API's settings.rs): each kind of printout has a page in Settings → Printing. A page follows the general
 // settings until it is given its own (own): then its sheet, copies, colour, details, logo, signature, terms and footer are its
 // own. Any page may name a layout AnnexOne Desktop made for its kind (layoutId: Instant Print prints with it in place of the
 // PDF), the computer and printer Instant Print sends it to (deviceId, printer; blank: the document's route) and how many times
@@ -599,6 +604,8 @@ export function forPage(c: Company, page: PrintPage | ''): Company {
 // A page's own entry (empty: it follows the general settings and prints the PDF the usual way).
 export const pagePrintOf = (c: Company | null | undefined, page: PrintPage | ''): PagePrint => (page && c?.print?.pages?.[page]) || {};
 // A company layout AnnexOne Desktop made (the API's PrintingLayout); preset: built in (the product labels).
+// A layout made on one of the company's own APIs (Label APIs), with the kind of record it prints (GET /printing/labels).
+export interface ApiLabel { id: string; name: string; paper: string; kind: Kind }
 export interface PrintLayout { id: string; name: string; type: string; paper: string; widthMm: number; heightMm: number; preset?: boolean; hidden?: boolean; useForType?: boolean; updatedBy?: string; updatedAt?: string }
 // Statements' own sheet (Settings → Printing → Statements), apart from the bills' and payments' above; none is A4 portrait.
 // textSize: blank prints at the invoices' size; 'normal' is normal whatever they use.
@@ -675,7 +682,7 @@ export interface Device { id: string; name: string; ip: string; signedInAt: stri
 export interface PinPlace { id: string; name: string; main: boolean; pin?: DevicePin }
 export interface Devices { devices: Device[]; mainSet: boolean; thisIsMain: boolean; email: string; canPin: boolean; companies: PinPlace[] }
 
-// Printing (AnnexOne Desktop, the desktop app beside the printers; backend printing.go, printer.go, printvars.go)
+// Printing (AnnexOne Desktop, the desktop app beside the printers; backend desktop.rs, desktopdata.rs)
 export interface PrinterInfo {
   name: string;
   isDefault: boolean;
@@ -774,14 +781,15 @@ export interface PrintJobPayload {
 // expiresAt: when the M-Pin stops opening unless changed first (60 days after it was set). expired: this device's M-Pins expired.
 export interface PinCompany { id: string; name: string; main: boolean; expiresAt?: string }
 export interface PinStatus { set: boolean; name?: string; companies?: PinCompany[]; expired?: boolean }
-// A backup of the whole database (whole), or, made before backups held it all, of one company (company: its name).
-export interface Backup { id: string; whole: boolean; company?: string; status: 'running'|'ready'|'failed'; auto: boolean; size: number; counts: Record<string,number>; error?: string; createdAt: string; createdByName: string }
+// A backup of the whole database (whole), or, made before backups held it all, of one company (company: its name). part is files when it
+// holds the uploaded files alone; s3 is set when it is kept in the S3 bucket.
+export interface Backup { id: string; whole: boolean; part?: 'files'; s3?: string; company?: string; status: 'running'|'ready'|'failed'; auto: boolean; size: number; counts: Record<string,number>; error?: string; createdAt: string; createdByName: string }
 export interface Audit { id: string; actor: string; actorId?: string; actorEmail?: string; actorRole?: string; entity?: string; action: string; recordId: string; detail: string; at: string; ip?: string; changes?: { field: string; before: unknown; after: unknown }[]; master?: boolean; ms?: number; method?: string; path?: string }
 // One request to the API (the request log, v1.72): who sent it, what it asked, how it ended and how long it took (ms).
 export interface RequestLog { id: string; at: string; actor?: string; actorId?: string; actorRole?: string; method: string; path: string; route?: string; status: number; ms: number; ip?: string; userAgent?: string; requestId?: string }
 // A latency as people read it: milliseconds under a second, else seconds.
 export const latency = (ms?: number) => ms === undefined || ms === null ? '—' : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10000 ? 2 : 1)} s`;
-export interface Workspace { records: ERPRecord[]; team: User[]; audit: Audit[] }
+export interface Workspace { records: ERPRecord[]; team: User[] }
 export const businessTypes = ['Retailer','Wholesaler','Manufacturer','Refiner','Trader','Other'];
 // Who a customer record is to the business. Mirrors the API's partyTypes; the API keeps both as blank.
 export type PartyType = '' | 'customer' | 'vendor' | 'both';
@@ -891,8 +899,11 @@ const legacyParts = (r: ERPRecord): PayPart[] => r.kind !== 'payments' ? [] : [
 export const statusLabels: Record<string,string> = {paid:'Paid',partial:'Part paid',issued:'Unpaid',draft:'Pending',active:'Active',open:'Open',in_progress:'In progress',ready:'Ready',completed:'Completed',recorded:'Recorded',converted:'Converted',cancelled:'Cancelled',low:'Low stock',ok:'In stock',inactive:'Inactive',over:'Over limit',running:'Running',failed:'Failed',in:'Added',out:'Removed',check:'Stock check',new:'New',accepted:'Accepted',rejected:'Rejected',paused:'Paused',expired:'Ended',working:'In progress',resolved:'Resolved',unpaid:'Awaiting payment'};
 // What staff and viewers cannot read: what the company spends and pays its people. Mirrors the API's staffHidden.
 // Both also need the account's plan to open the kind (hasFeature), so a list, menu or button the plan leaves out never shows.
-export const canRead = (role: string, kind: string) => hasFeature(kindFeatures[kind] ?? '') && ((role !== 'staff' && role !== 'viewer') || !['expenses','employees','works','wages'].includes(kind));
-export const canWrite = (role: string, kind: string) => hasFeature(kindFeatures[kind] ?? '') && (role === 'owner' || role === 'admin' || (role === 'manager' && kind !== 'team') || (role === 'accountant' && ['customers','invoices','retail','estimates','payments','expenses','employees','works','wages'].includes(kind)) || (role === 'staff' && ['customers','estimates','orders'].includes(kind)));
+// A custom role (Team → Roles) is written out whole, "Wax Department{cad:r,wax:w}": what it names it opens (r looks, w also changes).
+const customLevel = (role: string, area: string) => { const p = role.split('{')[1]?.replace('}', '').split(',').find(x => x.split(':')[0] === area); return p ? p.endsWith(':w') ? 2 : 1 : 0; };
+export const roleLabel = (role = '') => role.split('{')[0];
+export const canRead = (role: string, kind: string) => hasFeature(kindFeatures[kind] ?? '') && (role.includes('{') ? customLevel(role, kind) > 0 : (role !== 'staff' && role !== 'viewer') || !['expenses','employees','works','wages'].includes(kind));
+export const canWrite = (role: string, kind: string) => hasFeature(kindFeatures[kind] ?? '') && (customLevel(role, kind) > 1 || role === 'owner' || role === 'admin' || (role === 'manager' && kind !== 'team') || (role === 'accountant' && ['customers','invoices','retail','estimates','payments','expenses','employees','works','wages'].includes(kind)) || (role === 'staff' && ['customers','estimates','orders'].includes(kind)));
 export const stockTotal = (p: ERPRecord) => (p?.stocks ?? []).reduce((sum, s) => sum + s.weightMg, 0);
 // Pieces held: an imitation metal's product and rack lines count them; precious ones hold none.
 export const piecesOf = (rows: { pieces?: number }[]) => rows.reduce((sum, s) => sum + (s.pieces ?? 0), 0);
@@ -1313,7 +1324,7 @@ export function creditScore(customerId: string, records: ERPRecord[], on = today
  const tone = avgDays === null && !open.length ? 'none' : worst <= creditDays.green ? 'green' : worst <= creditDays.black ? 'black' : 'red';
  return { avgDays, paid: took.length, open: open.length, oldestOpenDays, lastInvoiceDays: lastSale ? dayCount(lastSale, on) : null, tone };
 }
-// Annex Reminder (More apps, reminders.go): a payment to remember — salary, a vendor or purchase bill, rent, a loan instalment, tax, a
+// Annex Reminder (More apps, reminders.rs): a payment to remember — salary, a vendor or purchase bill, rent, a loan instalment, tax, a
 // utility bill — due on a date, once or again every week, month, quarter or year, optionally for an employee or a customer/supplier. Marking
 // it paid keeps the payment in its history and moves a repeating one to its next date; a one-time one closes. Reminders post nothing to a
 // balance: the payment itself is still entered under Payments or Work payments. remindDays: how many days before it starts reminding.
@@ -1347,7 +1358,7 @@ export const ownReminderTypes = (['salary','bill','purchase','rent','loan','tax'
 // Where a reminder that follows a record opens it.
 export const reminderSourceHref = (r: Pick<Reminder,'sourceKind'|'sourceId'>) => r.sourceKind === 'orders' ? `/orders/${r.sourceId}` : r.sourceKind === 'planners' ? `/planner?open=${(r.sourceId ?? '').split(':')[0]}` : r.sourceKind === 'works' ? `/works/${r.sourceId}` : '';
 
-// Planner (More apps → Planner, planner.go): a name, notes and milestones. A milestone with a due date that reminds keeps a reminder
+// Planner (More apps → Planner, planner.rs): a name, notes and milestones. A milestone with a due date that reminds keeps a reminder
 // in Annex Reminder (type milestone), remindDays before; ticking the milestone closes it, and marking that reminder done ticks it.
 export interface Milestone { id: string; title: string; dueDate?: string; remind: boolean; remindDays: number; done: boolean; doneOn?: string; notes?: string }
 export interface Planner { id: string; name: string; notes?: string; milestones: Milestone[]; createdAt: string; updatedAt: string }
@@ -1360,7 +1371,7 @@ export const reminderState = (r: Reminder, from = today()): ReminderState => { i
 export const reminderDue = (r: Reminder) => ['overdue','today','soon'].includes(reminderState(r));
 export const reminderWhen = (r: Reminder, from = today()) => { if (r.done) return 'Closed'; const d = daysUntil(r.dueDate, from); return d < 0 ? `${-d} day${d === -1 ? '' : 's'} overdue` : d === 0 ? 'Due today' : d === 1 ? 'Due tomorrow' : `Due in ${d} days`; };
 
-// Informational product weight/size ranges: mirrors backend/internal/app/labels.go matchWeightRangeForProduct.
+// Informational product weight/size ranges: mirrors labels.rs matchWeightRangeForProduct.
 export const rangeTypeOf = (p?: Pick<ERPRecord,'rangeType'>): RangeType => p?.rangeType === 'size_to_weights' ? 'size_to_weights' : 'weight_to_sizes';
 export const weightFitsRange = (r: Pick<WeightRange,'minMg'|'maxMg'>, netMg: number) => netMg >= r.minMg && (r.maxMg === 0 || netMg <= r.maxMg);
 export function matchWeightRange(p: Pick<ERPRecord,'rangeType'|'weightRanges'> | undefined, netMg: number, size = ''): WeightRange | undefined {

@@ -1,5 +1,6 @@
-import type { Access, Company, ERPRecord, Firm, Kind, User, Workspace, PrintingDevice, PrintJobPayload, PrintLayout, DevicePortConfig, DeviceInput } from './types';
+import type { Access, ApiLabel, Company, ERPRecord, Firm, Kind, User, Workspace, PrintingDevice, PrintJobPayload, PrintLayout, DevicePortConfig, DeviceInput } from './types';
 import { canRead, kinds, normalize } from './types';
+import { onButton } from './waiting.svelte';
 let csrf = '';
 // The firm this tab shows: a switch in another tab makes the API refuse this tab's calls (412), and it reloads.
 let firm = '';
@@ -29,32 +30,35 @@ function checkVersion(response: Response) {
  versionTold = true;
  void import('svelte-sonner').then(({ toast }) => toast.info(`AnnexOne ${server} is on the server; this page is ${appVersion}.`, { duration: Infinity, action: { label: 'Reload', onClick: () => location.reload() } }));
 }
-// A busy server answers a read 503 with Retry-After (admission, the API's admit.go): it comes back a moment later, up to six
+// A busy server answers a read 503 with Retry-After (admission, the API's guard.rs): it comes back a moment later, up to six
 // times, each wait longer and spread at random so that many tabs do not all return at once.
 const busyTries = 6;
-export async function api<T = Reply>(path: string, method = 'GET', body?: unknown, proof?: string, tries = 0): Promise<T> {
+// The button that was pressed for a call shows it is waiting until the reply is here (waiting.svelte.ts).
+export async function api<T = Reply>(path: string, method = 'GET', body?: unknown): Promise<T> { const done = onButton(method); try { return await call<T>(path, method, body); } finally { done(); } }
+// keepalive: a page that closes still gets its goodbye to the scanner's other side sent.
+async function call<T>(path: string, method: string, body?: unknown, proof?: string, tries = 0): Promise<T> {
  const form = body instanceof FormData;
- const response = await fetch(`/api${path}`, { method, credentials:'same-origin', headers: { 'X-Tab':tabId, ...(firm ? {'X-Firm':firm} : {}), ...(body !== undefined && !form ? {'Content-Type':'application/json'} : {}), ...(method !== 'GET' ? {'X-CSRF-Token':csrf} : {}), ...(proof ? {'X-Risk-Proof':proof} : {}) }, body: form ? body : body !== undefined ? JSON.stringify(body) : undefined })
+ const response = await fetch(`/api${path}`, { method, credentials:'same-origin', keepalive: path.startsWith('/scan/'), headers: { 'X-Tab':tabId, ...(firm ? {'X-Firm':firm} : {}), ...(body !== undefined && !form ? {'Content-Type':'application/json'} : {}), ...(method !== 'GET' ? {'X-CSRF-Token':csrf} : {}), ...(proof ? {'X-Risk-Proof':proof} : {}) }, body: form ? body : body !== undefined ? JSON.stringify(body) : undefined })
   .catch(() => { throw new Error('No connection to the server. Check the network and try again.'); });
  checkVersion(response);
  if (response.status === 503 && method === 'GET' && tries < busyTries && response.headers.get('Retry-After')) {
   void response.body?.cancel().catch(() => {});
   const wait = Number(response.headers.get('Retry-After')) * 1000 * (tries + 1) * (0.5 + Math.random());
   await new Promise(done => setTimeout(done, wait));
-  return api<T>(path, method, body, proof, tries + 1);
+  return call<T>(path, method, body, proof, tries + 1);
  }
  const data = await response.json().catch(() => ({}));
  // The sign-in risk check asked for its quick check (428): solved here, the call goes once more with the answer.
  if (response.status === 428 && data.challenge && !proof) {
   const { solveProof } = await import('./proof');
   const nonce = await solveProof(String(data.challenge.salt), Number(data.challenge.bits));
-  return api<T>(path, method, body, `${data.challenge.id}:${nonce}`);
+  return call<T>(path, method, body, `${data.challenge.id}:${nonce}`);
  }
  if (!response.ok) {
   if (response.status === 401 && !path.startsWith('/auth/')) signedOut();
   if (response.status === 412) setTimeout(() => location.reload(), 1500);
   // A tab left open while the account signed in again holds an old security token: it reloads with the new one instead of
-  // trying again, as every refused token counts against the device (block.go).
+  // trying again, as every refused token counts against the device (block.rs).
   if (response.status === 403 && data.error === 'Invalid security token') setTimeout(() => location.reload(), 1500);
   // A refused purchase touch change names the bills already holding its stock (affectedInvoices), for the page's list.
   throw Object.assign(failure(response.status, data.error), data.affectedInvoices ? { affectedInvoices: data.affectedInvoices as AffectedInvoice[] } : {});
@@ -62,17 +66,19 @@ export async function api<T = Reply>(path: string, method = 'GET', body?: unknow
  return data as T;
 }
 // Pages people outside the company open (links, customer care): no team session and no CSRF token. A failed call is theirs to explain, never a sign-out.
-export async function pub<T = unknown>(path: string, method = 'GET', body?: unknown): Promise<Reply<T>> {
+export async function pub<T = unknown>(path: string, method = 'GET', body?: unknown): Promise<Reply<T>> { const done = onButton(method); try { return await pubCall<T>(path, method, body); } finally { done(); } }
+async function pubCall<T>(path: string, method: string, body?: unknown): Promise<Reply<T>> {
  const response = await fetch(`/api/public${path}`, { method, credentials:'same-origin', headers: body !== undefined ? {'Content-Type':'application/json'} : {}, body: body !== undefined ? JSON.stringify(body) : undefined });
  const data = await response.json().catch(() => ({}));
  if (!response.ok) throw Object.assign(new Error(data.error || 'This page is unavailable right now. Please try again in a moment.'), { status: response.status });
  return data;
 }
 // XMLHttpRequest because fetch cannot report how much has gone, and a video can take minutes to send.
-export function sendFile<T = Reply>(path: string, form: FormData, progress: (percent: number) => void): Promise<T> {
- return new Promise((done, failed) => {
+export function sendFile<T = Reply>(path: string, form: FormData, progress: (percent: number) => void, method = 'POST'): Promise<T> {
+ const ended = onButton(method);
+ return new Promise<T>((done, failed) => {
   const request = new XMLHttpRequest();
-  request.open('POST', `/api${path}`);
+  request.open(method, `/api${path}`);
   request.responseType = 'json';
   request.setRequestHeader('X-CSRF-Token', csrf);
   request.setRequestHeader('X-Tab', tabId);
@@ -86,7 +92,7 @@ export function sendFile<T = Reply>(path: string, form: FormData, progress: (per
    failed(failure(request.status, request.response?.error));
   };
   request.send(form);
- });
+ }).finally(ended);
 }
 // sendPart PUTs one part of an upload (posts' uploads in parts) with its progress. A 409 answers where the server is
 // (received), so the caller goes on from there; anything else not 2xx fails.
@@ -119,19 +125,19 @@ export function setAuth(auth: AuthResponse) { csrf = auth.csrfToken; firm = auth
 // cursors: where each list's next delta starts (the API's cursor of its last load), by kind.
 export type ListCursors = Partial<Record<Kind, number>>;
 type ListReply = Reply<ERPRecord[]> & { cursor?: number; gone?: string[]; full?: boolean };
-// The team, the activity log and the signed-in person come with every load, alongside the lists, not after them: from far
-// away (India to a server in Europe) each wait in turn is a round trip.
-const extras = (role: string, known?: { company: Company; firms: Firm[] }) => { const admin = ['owner','admin'].includes(role); return Promise.all([admin ? api<Reply<User[]>>('/team?limit=200') : Promise.resolve({data:[] as User[]}), admin ? api<Reply<Workspace['audit']>>('/audit') : Promise.resolve({data:[] as Workspace['audit']}), known ? Promise.resolve(known as AuthResponse) : api<AuthResponse>('/auth/me')]); };
+// The team and the signed-in person come with every load, alongside the lists, not after them: from far away (India to a
+// server in Europe) each wait in turn is a round trip. The activity log does not: only its own page reads it (ActivityLog).
+const extras = (role: string, known?: { company: Company; firms: Firm[] }) => { const admin = ['owner','admin'].includes(role); return Promise.all([admin ? api<Reply<User[]>>('/team?limit=200') : Promise.resolve({data:[] as User[]}), known ? Promise.resolve(known as AuthResponse) : api<AuthResponse>('/auth/me')]); };
 // One list whole, for a page that works from it in memory: pages of 2000, each starting where the one before ended
 // (after/next), so no page re-reads the records before it and none needs a count.
 async function loadList(kind: Kind) { const rows: ERPRecord[] = []; let after = '', cursor = 0; while (true) { const result = await api<ListReply>(`/records/${kind}?limit=2000&after=${encodeURIComponent(after)}`); cursor ||= result.cursor ?? 0; rows.push(...result.data); if (!result.next || !result.data.length) break; after = result.next; } return { kind, rows, cursor }; }
-// The lists of `which` (those a page asked for: store.need) and the company, team and activity log. A list no page has asked
+// The lists of `which` (those a page asked for: store.need) and the company and team. A list no page has asked
 // for is not loaded at all: the list pages and the overview ask the server for one page at a time (/page, /overview).
 export async function loadWorkspace(role: string, known: { company: Company; firms: Firm[] } | undefined, which: Kind[]): Promise<Workspace & { company: Company; firms: Firm[]; cursors: ListCursors }> {
- const [lists, [team, audit, me]] = await Promise.all([Promise.all(which.filter(kind => canRead(role, kind)).map(loadList)), extras(role, known)]);
+ const [lists, [team, me]] = await Promise.all([Promise.all(which.filter(kind => canRead(role, kind)).map(loadList)), extras(role, known)]);
  const cursors: ListCursors = {};
  for (const l of lists) cursors[l.kind] = l.cursor || Date.now() - 30000;
- return { records:lists.flatMap(l => l.rows).map(normalize), team:team.data, audit:audit.data, company:me.company, firms:me.firms ?? [], cursors };
+ return { records:lists.flatMap(l => l.rows).map(normalize), team:team.data, company:me.company, firms:me.firms ?? [], cursors };
 }
 // Lists a page asks for after sign-in (store.need), each whole, with where its next delta starts.
 export async function loadKinds(role: string, which: Kind[]): Promise<{ records: ERPRecord[]; cursors: ListCursors }> {
@@ -145,11 +151,11 @@ export async function loadKinds(role: string, which: Kind[]): Promise<{ records:
 export async function loadChanges(role: string, cursors: ListCursors): Promise<(Omit<Workspace, 'records'> & { company: Company; firms: Firm[]; cursors: ListCursors; changed: ERPRecord[]; gone: string[] }) | null> {
  // Only the lists in memory (those with a cursor) catch up; one never loaded stays unloaded.
  const readable = kinds.filter(kind => canRead(role, kind) && cursors[kind]);
- const [lists, [team, audit, me]] = await Promise.all([Promise.all(readable.map(async kind => ({ kind, reply: await api<ListReply>(`/records/${kind}?since=${cursors[kind]}`) }))), extras(role)]);
+ const [lists, [team, me]] = await Promise.all([Promise.all(readable.map(async kind => ({ kind, reply: await api<ListReply>(`/records/${kind}?since=${cursors[kind]}`) }))), extras(role)]);
  if (lists.some(l => l.reply.full || !l.reply.cursor)) return null;
  const next: ListCursors = {};
  for (const l of lists) next[l.kind] = l.reply.cursor;
- return { changed:lists.flatMap(l => l.reply.data).map(normalize), gone:lists.flatMap(l => l.reply.gone ?? []), team:team.data, audit:audit.data, company:me.company, firms:me.firms ?? [], cursors:next };
+ return { changed:lists.flatMap(l => l.reply.data).map(normalize), gone:lists.flatMap(l => l.reply.gone ?? []), team:team.data, company:me.company, firms:me.firms ?? [], cursors:next };
 }
 // Exact code or QR first, then the closest matches from the vector index (Qdrant), in any module or one.
 export const searchRecords = async (q: string, kind?: string) => (await api<Reply<ERPRecord[]>>(`/search?q=${encodeURIComponent(q)}${kind ? `&kind=${kind}` : ''}`)).data.map(normalize);
@@ -193,9 +199,10 @@ export const setDefaultPrintingDevice = (id: string, defaultPrinter?: string) =>
 export const deletePrintingDevice = (id: string) => api<Reply>(`/printing/devices/${id}`, 'DELETE');
 export const submitPrintJob = (job: PrintJobPayload) => api<Reply<PrintJobPayload>>('/printing/jobs', 'POST', job);
 // The built-in layouts and those AnnexOne Desktop made for the company (Settings → Printing picks one for a page).
+export const getApiLabels = () => api<Reply<ApiLabel[]>>('/printing/labels');
 export const getPrintLayouts = () => api<Reply<PrintLayout[]>>('/printing/layouts');
 
-// MCX Silver and Gold live quotes of the default contract and the stored expiry dates (mcx.go). Prices are rupees a kilogram
+// MCX Silver and Gold live quotes of the default contract and the stored expiry dates (mcx.rs). Prices are rupees a kilogram
 // for both metals (priceUnit "KG"); quoteUnit is the unit MCX itself quotes in (Gold "10 g", Silver "1 kg"). The dates are the
 // same for every company and only root changes them, on the master console (root.ts); here they are read only.
 export interface MCXQuote { symbol: string; expiry: string; lastPrice: string; change: string; perChange: string; prevClose: string; priceUnit: string; quoteUnit: string; lastupdTime: string; open?: string; high?: string; low?: string }

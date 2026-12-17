@@ -1,4 +1,4 @@
-//! Which names a model uses. A model (crate::m) has two names for each field, as a Go struct has a bson and a json
+//! Which names a model uses. A model (crate::m) has two names for each field, a bson and a json
 //! tag: its short stored name and its API name. Serde gives one name a field, so a model asks this switch which to use:
 //! the API's (the default, so axum's JSON in and out needs nothing) or the stored one, which every database read and
 //! write turns on for its own synchronous encode or decode.

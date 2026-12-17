@@ -14,7 +14,6 @@ description: Design or change AnnexOne data on ScyllaDB — collections, documen
   Read the header of `db/mod.rs` before relying on how a query runs.
 - The older modules (settings, records_ext, workforce…) read and write the same tables through `docdb.rs`, whose
   index specs are in `docidx.rs`. An index a collection needs is declared in both when both write that collection.
-- The `mongo-db` branch keeps the Go API on MongoDB for local PCs; main has no MongoDB.
 
 ## Shape
 
@@ -24,19 +23,19 @@ description: Design or change AnnexOne data on ScyllaDB — collections, documen
 - Every document holds its company: `tid`. IDs are UUID strings in `_id`.
 - Short bson names, readable json names: in `model!`, `customer_id: String => "cus_id" o, "customerId";`.
   Check `mdl.rs` before naming a new field; reuse the established short names. A new or renamed `Record` field also
-  needs `python3 scripts/gen-goj.py`, so the server pages (`pages.rs`) answer it as `/api/records` does.
+  needs `python3 scripts/gen-fields.py`, so the server pages (`pages.rs`) answer it as `/api/records` does.
 - Documents hold only fields with a value (`o`, omitempty); `set_fields(doc)` (store.rs) builds `$set` + `$unset` so
   a cleared field is removed. Match an empty field with `held(v)` (`{$in: [v, null]}`).
 - References by ID, never copied names (`with_names` fills names into replies).
 - Money paise (i64), weight mg (i64), percent basis points. Times UTC, truncated to milliseconds (`util::now()`).
 - Deleted records keep `is_delete: true`, settled ones `is_settle: true` (history stays); live ones store neither.
 
-## Indexes (`backend/src/app/indexes.rs`)
+## Indexes (`backend/src/general/indexes.rs`)
 
 - Nearly every index starts with `tid` — the `key(&[("field", 1), …])` helper prefixes it; `plain` does not.
 - Cross-company lookups (AES `aes_to`, a logo by `logo_img`, phone keys `phk`) get their own index, partial where
   most documents lack the field: `filled(keys, "field")`, or `.partial(doc! {…})`.
-- Indexes build at start (`app::start`). Retired ones go in `RETIRED_INDEXES` at the top of the file so they are
+- Indexes build at start (`general::start`). Retired ones go in `RETIRED_INDEXES` at the top of the file so they are
   dropped once their replacement is built.
 - A new query needs an index that serves its filter **and** sort: one partition read in order (company first, then
   equality fields, then the sort or range), never a walk through a collection.
@@ -57,7 +56,7 @@ description: Design or change AnnexOne data on ScyllaDB — collections, documen
 
 ## Migrations
 
-Run once at start in `app::start`, guarded by a mark (like `r_pm`, `r_pg`) so the next start skips it; walk by
+Run once at start in `general::start`, guarded by a mark (like `r_pm`, `r_pg`) so the next start skips it; walk by
 `_id` batches (`scan_each`), never load a whole collection.
 
 ## Local checks

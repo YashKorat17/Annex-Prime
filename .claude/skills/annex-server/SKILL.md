@@ -7,17 +7,18 @@ description: Add or change AnnexOne API endpoints (backend/, Rust, Axum) — rou
 
 ## Layout
 
-- `backend/src/main.rs` — config (`config.rs`), the older modules' routes, `app::start` (indexes, start-up work,
-  loops), `app::routes::router`, the outer guard (`app::guard::global`), compression, then the listener.
-- `backend/src/app/routes.rs` — the routes of the `app` modules, grouped by module, with the guards each passes.
+- `backend/src/main.rs` — config (`config.rs`), the older modules' routes, `general::start` (indexes, start-up work,
+  loops), `general::routes::router`, the outer guard (`general::guard::global`), compression, then the listener.
+- `backend/src/general/routes.rs` — the routes of the newer modules, grouped by module, with the guards each passes.
   Read it first; add a route beside its module's others so it takes the same guards.
-- One file a module in `backend/src/app` (`records.rs`, `record_ops.rs`, `ledger.rs`, `payments.rs`, `aes.rs`,
+- One file a module in `backend/src/general` (what every business uses) and `backend/src/commodities` (Gold and Silver
+  alone: `metals.rs`, `market.rs`, `mcx.rs`, `metalrates.rs`, `melting.rs`, `models.rs`) (`records.rs`, `record_ops.rs`, `ledger.rs`, `payments.rs`, `aes.rs`,
   `posts.rs`, `chat.rs`…). Models in `backend/src/mdl.rs` (`model!`: field, short BSON name, JSON name, `o` for
-  omitempty), store helpers in `app/store.rs`, guards in `app/guard.rs` / `app/block.rs` / `app/risk.rs`, the request
-  context and replies in `app/web.rs`, config in `config.rs`.
+  omitempty), store helpers in `store.rs`, guards in `guard.rs` / `block.rs` / `risk.rs`, the request
+  context and replies in `web.rs`, config in `config.rs`.
 - The older modules (`settings.rs`, `records_ext.rs`, `workforce.rs`, `melting.rs`, `storage.rs`, `labels.rs`,
   `desktop.rs`, `care.rs`, `planner.rs`, `reminders.rs`, the AI and statistics files) put up their own routes in
-  `main.rs` with `{id}` paths and check sign-in themselves (`auth.rs`). A static path there wins over an `app` route
+  `main.rs` with `{id}` paths and check sign-in themselves (`auth.rs`). A static path there wins over a newer route
   with a `:param` in the same place.
 - The database layer is `backend/src/db` (documents on ScyllaDB, see `annex-database`); Redis is `backend/src/kv.rs`.
 
@@ -31,6 +32,10 @@ company's), `G::Rate(scope, n, secs)` (Redis, across servers), `G::Risk(action)`
 guards given; `r.api_stream` one whose body the handler streams. Every request first passes `guard::global` (host
 gate, lanes, body limits in `limits()`, origin check, blocked devices). Do not re-check what a guard checks; check
 write access a guard does not cover with `require_write(&c, "products")?`.
+
+A company's own roles (`roles.rs`) are closed by default: `gate` opens a path only when an area the role has lists it.
+A new route that such roles should reach goes into that table (`need`), and a new area into `AREAS` there and in
+`frontend/src/lib/roles.ts`.
 
 ## Handler pattern
 
@@ -70,9 +75,9 @@ pub async fn pay_retail(a: A, c: Ctx) -> Res {
   save helpers (`save_record`, `save_new_record`…) so `u_at` and the list version move and the cache and deltas see it.
 - The app's list pages and Overview read `GET /api/page/{kind}` and `GET /api/overview` (`pages.rs`): each company's
   lists held in RAM, caught up through `u_at` when the list version moves, rows written as `/api/records` writes them
-  by the field table in `goj_fields.rs`. After a `Record` field (or a struct it holds) changes in `mdl.rs`, run
-  `python3 scripts/gen-goj.py` to write that table again. Paid states and credit scores are in `settle.rs`.
-- Async events (`app/events.rs`) run on a bounded in-process worker pool; add an arm to its dispatch for a new one.
+  by the field table in `rowjson_fields.rs`. After a `Record` field (or a struct it holds) changes in `mdl.rs`, run
+  `python3 scripts/gen-fields.py` to write that table again. Paid states and credit scores are in `settle.rs`.
+- Async events (`events.rs`) run on a bounded in-process worker pool; add an arm to its dispatch for a new one.
 
 ## Uploads and files
 

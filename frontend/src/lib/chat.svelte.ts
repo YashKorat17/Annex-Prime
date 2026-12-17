@@ -1,6 +1,6 @@
 import { api, sendFile, prepareImage, type Reply } from './api';
 import type { BusinessCard, PostKind } from './posts.svelte';
-// Messages between businesses on AnnexOne (backend chat.go), as Instagram's direct messages: text with emoji, photos, posts and
+// Messages between businesses on AnnexOne (backend chat.rs), as Instagram's direct messages: text with emoji, photos, posts and
 // reels sent on, replies, one reaction from each side, and unsending. Both businesses' open pages hear of each change (the live
 // area "chat"), and the menu shows how many conversations wait unread.
 
@@ -27,7 +27,7 @@ export async function sendPhoto(tid: string, file: File, text: string, replyTo?:
  if (replyTo) form.set('replyTo', replyTo);
  return sendFile<Reply<Message>>(`/chat/with/${tid}/photo`, form, () => {});
 }
-// A PDF (a bill, a statement) in the conversation, with an optional message (backend sendfile.go).
+// A PDF (a bill, a statement) in the conversation, with an optional message (backend mail.rs).
 export function sendDocument(tid: string, pdf: Blob, name: string, text = '') {
  const form = new FormData();
  form.append('file', pdf, name);

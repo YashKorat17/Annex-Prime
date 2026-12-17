@@ -6,16 +6,16 @@ businesses), posts, reels and chat. Live at https://one.anxme.in; the root conso
 
 ## Stack
 
-- `backend/` — one Rust crate (since v1.68; no Go): Axum 0.8 on Tokio, ScyllaDB through its own document layer
-  (`src/db`, BSON documents with the same tables and keys the Go API wrote; the `mongo-db` branch keeps the Go API on
-  MongoDB for local PCs). Entry point `src/main.rs`; the API's modules are `src/app` (one file per module:
-  `records.rs`, `record_ops.rs`, `posts.rs`, `chat.rs`…, routes in `app/routes.rs`, guards in `app/guard.rs`) and the
-  older ones in `src/*.rs` (settings, records_ext, workforce, melting, storage, labels, desktop, AI and statistics).
-  Models in `src/mdl.rs`. Redis (sessions, rate limits, pub/sub) is optional (`USE_REDIS`); async events run
-  in-process (`app/events.rs`).
+- `backend/` — one Rust crate: Axum 0.8 on Tokio, ScyllaDB through its own document layer (`src/db`, BSON documents).
+  Entry point `src/main.rs`. The API's modules are in `src/general` (what every business uses, one file per module:
+  `records.rs`, `record_ops.rs`, `settings.rs`, `roles.rs`, `posts.rs`…, routes in `general/routes.rs`, guards in
+  `general/guard.rs`) and `src/commodities` (Gold and Silver alone: metal stock, rates, MCX, melting, with their models).
+  Other models in `src/mdl.rs`. Redis (sessions, rate limits, pub/sub) is optional (`USE_REDIS`); async events run
+  in-process (`general/events.rs`).
 - `frontend/` — Svelte 5 (runes) + Vite 8 + Tailwind CSS 4 + shadcn-svelte (bits-ui 2). Not SvelteKit: a single-page
   app with its own router (`src/lib/router.svelte.ts`, `src/lib/routes.ts`). `master.html` / `src/master.ts` is the
-  root console. Components in `src/lib/components`, shadcn kit in `src/lib/components/ui`.
+  root console. Components in `src/lib/components` (`general` and `commodities`, split as the server is), shadcn kit in
+  `src/lib/components/ui`.
 - `Dockerfile` builds one distroless image (the API binary + built app). `compose.production.yaml` runs app, scylla,
   redis and caddy (HTTPS, `Caddyfile`).
 

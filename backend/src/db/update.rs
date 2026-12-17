@@ -1,5 +1,5 @@
 //! Update documents ($set, $setOnInsert, $unset, $inc, $min, $max, $push, $addToSet, $pull, with the positional
-//! `$` and `$[ident]` array operators) and update pipelines, applied the way the Go docdb applied them.
+//! `$` and `$[ident]` array operators) and update pipelines.
 
 use std::cmp::Ordering;
 

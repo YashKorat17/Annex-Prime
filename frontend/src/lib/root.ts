@@ -1,6 +1,6 @@
 import { api, type MCXExpiryItem, type Reply } from './api';
 import type { Audit, Block, Company, Feature, Plan, Problem, RootAccount, RootOverview, Subscription } from './types';
-// The root console's calls (root.go). The API decides who opens it, never this page: only the root account, in the company it
+// The root console's calls (root.rs). The API decides who opens it, never this page: only the root account, in the company it
 // registered, signed in on the master console, with its password confirmed on this session lately. A 428 asks for the password again.
 export const rootLocked = (e: unknown) => (e as { status?: number }).status === 428;
 export interface RootLock { unlocked: boolean; until?: string }
@@ -22,7 +22,7 @@ export const setStorageLimit = (id: string, storageMb: number) => api<Reply<{ st
 export const suspendAccount = (id: string, suspend: boolean, reason = '') => api<Reply>(`/root/accounts/${id}/suspend`, 'POST', { suspend, reason });
 export interface PlanList { plans: Plan[]; accounts: Record<string, number>; features: Feature[]; maxCompanies: number }
 export const rootPlans = async () => (await api<Reply<PlanList>>('/root/plans')).data;
-// The public site's switches (site.go): plansPage shows the Plans page and its links to everyone.
+// The public site's switches (site.rs): plansPage shows the Plans page and its links to everyone.
 export const siteFlags = async () => (await api<Reply<{ plansPage: boolean }>>('/public/site')).data;
 export const saveSiteFlags = (flags: { plansPage: boolean }) => api<Reply<{ plansPage: boolean }>>('/root/site', 'PUT', flags);
 export type PlanInput = Pick<Plan, 'name' | 'about' | 'pricePaise' | 'days' | 'features' | 'maxUsers' | 'maxCompanies' | 'storageMb' | 'default' | 'active'>;
@@ -38,7 +38,7 @@ export const liftBlock = (id: string) => api<Reply>(`/root/blocks/${id}`, 'DELET
 export const keepBlock = (id: string) => api<Reply>(`/root/blocks/${id}`, 'PATCH', { forGood: true });
 // A block still running: not lifted, and no end or an end ahead.
 export const blockRunning = (b: Block) => !b.liftedAt && (!b.until || new Date(b.until).getTime() > Date.now());
-// Usage (usage.go): how each person and company used AnnexOne in the last days (1–366), and the activity logs kept on disk, a file a day.
+// Usage (root.rs): how each person and company used AnnexOne in the last days (1–366), and the activity logs kept on disk, a file a day.
 export interface UsageUser { id: string; name: string; email: string; username: string; role: string; root?: boolean; active: boolean; company: string; createdAt: string; devices: number; lastSeen?: string; actions: number; signIns: number; activeDays: number; lastAction?: string; lastAt?: string; lastIp?: string }
 export interface UsageCompany { id: string; name: string; owner: string; users: number; records: number; storage: number; actions: number; lastAt?: string }
 export interface Usage { days: number; since: string; users: UsageUser[]; companies: UsageCompany[] }
@@ -47,12 +47,12 @@ export interface LogFile { day: string; size: number; updated: string }
 // Every company's activity log in one list, newest first (the master console's Usage → Activity); each entry names its company.
 export const rootActivity = (q: string, page: number, limit: number) => api<Reply<(Audit & { company?: string })[]> & { total: number }>(`/root/activity?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`);
 export const rootLogs = async () => (await api<Reply<{ files: LogFile[]; size: number }>>('/root/logs')).data;
-// All data: one company's own records of each kind and its activity log, read only (backend rootdata.go).
+// All data: one company's own records of each kind and its activity log, read only (backend root.rs).
 export interface RootCompanyData { company: Company; counts: Record<string, number> }
 export const rootCompanyData = async (tid: string) => (await api<Reply<RootCompanyData>>(`/root/companies/${encodeURIComponent(tid)}/data`)).data;
 export const rootCompanyRows = <T = Record<string, unknown>>(tid: string, kind: string, q: string, page: number, limit: number) =>
  api<Omit<Reply<T[]>, 'total'> & { total: number; page: number; limit: number }>(`/root/companies/${encodeURIComponent(tid)}/data/${encodeURIComponent(kind)}?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`);
-// MCX expiry dates for every company (backend mcx.go): each metal's active ones (fetched or root's own, the default marked), the
+// MCX expiry dates for every company (backend mcx.rs): each metal's active ones (fetched or root's own, the default marked), the
 // ones root removed, and each contract's last kept quote (rupees a kilogram). minimum: how many each metal keeps at least.
 export interface McxKept { lastPrice: string; change: string; perChange: string; updated: string; at: string }
 export interface McxMetal { commodity: 'GOLD' | 'SILVER'; expiries: MCXExpiryItem[]; removed: string[]; default: string; shown: string; fetchedAt?: string; changedAt?: string; quotes: Record<string, McxKept>; kept: number }
@@ -63,5 +63,5 @@ export const addMcxExpiry = (commodity: string, date: string) => api<Reply<McxSt
 export const removeMcxExpiry = (commodity: string, date: string) => api<Reply<McxState>>(`/root/mcx/expiries/${commodity}/${date}`, 'DELETE');
 // A blank date follows the nearest contract.
 export const setMcxDefault = (commodity: string, date: string) => api<Reply<McxState>>('/root/mcx/default', 'PUT', { commodity, date });
-// The AnnexMart verified badge of a company (backend annexmart.go).
+// The AnnexMart verified badge of a company (backend follows.rs).
 export const setVerified = (tid: string, verified: boolean) => api<Reply<{ verified: boolean }>>(`/root/companies/${tid}/verified`, 'PUT', { verified });

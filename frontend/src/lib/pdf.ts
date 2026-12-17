@@ -1,7 +1,8 @@
+import { preparing } from './waiting.svelte';
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import { drawQr as drawQR } from './codes';
-import { forPage, logoOf, pageOfRecord, billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fineOf, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
+import { wageNote, wageWeight, forPage, logoOf, pageOfRecord, billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fineOf, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
 import { byNeed, lowNeed, lowTree, needWords, type LowGroup, type LowRow } from './lowstock.ts';
@@ -259,7 +260,7 @@ function partyLines(customer: ERPRecord | undefined, fallback: string, show: Set
 }
 
 /** Builds a downloadable document without invoking browser print. Optional fonts support repeatable server-side QA. */
-export async function buildRecordPDF(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold', demo = false, fonts?: PDFFonts) {
+async function drawRecordPDFPages(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold', demo = false, fonts?: PDFFonts) {
   if (record.kind === 'customers') return buildCustomerStatementPDF(record, company, records, {}, metal, demo, fonts);
   if (record.kind === 'employees') return buildEmployeeStatementPDF(record, company, records, {}, demo, fonts);
   // Each kind prints with its page's settings (Settings → Printing: invoices with or without tax, estimates…), else the general ones.
@@ -411,7 +412,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       ] : record.kind === 'works' ? [
         ['Template', safeText(workLabel(record, company))], ['Work type', safeText(workTypeOf(record)?.label || record.type)], ...(workTypeOf(record)?.fields ?? []).map(x => [workHead(x), safeText(workCell(record, x, workShow) || '-')]),
       ] : record.kind === 'wages' ? [
-        ['Paid (INR)', amount(record.amountPaise)], ...(record.fineMg && !imitation ? [['Weight (g)', weight(record.fineMg)]] : []), ['Payment method', safeText(record.method || '-')], ['Date', date(record.date)], ...(record.balance ? [['Balance before', owedText(record.balance.beforePaise, amount)], ['Balance after', owedText(record.balance.afterPaise, amount)], ...(!imitation && (record.fineMg || record.balance.beforeFineMg || record.balance.afterFineMg) ? [['Weight before (g)', owedText(record.balance.beforeFineMg, weight)], ['Weight after (g)', owedText(record.balance.afterFineMg, weight)]] : [])] : []),
+        ['Paid (INR)', amount(record.amountPaise)], ...(wageWeight(record) ? [[record.fineMg ? 'Fine weight (g)' : 'Weight (g)', weight(wageWeight(record))]] : []), ...(record.cutPaise ? [['Weight rate (INR a gram)', amount(record.ratePaise)], ['Weight value, in the amount (INR)', amount(record.cutPaise)]] : []), ['Payment method', safeText(record.method || '-')], ['Date', date(record.date)], ...(record.balance ? [['Balance before', owedText(record.balance.beforePaise, amount)], ['Balance after', owedText(record.balance.afterPaise, amount)], ...(!imitation && (record.fineMg || record.balance.beforeFineMg || record.balance.afterFineMg) ? [['Weight before (g)', owedText(record.balance.beforeFineMg, weight)], ['Weight after (g)', owedText(record.balance.afterFineMg, weight)]] : [])] : []),
       ] : [...(record.kind === 'expenses' ? [['Type', record.direction === 'income' ? 'Income (received)' : 'Expense (paid)']] : []), ['Description', safeText(record.name)], ['Amount (INR)', amount(record.amountPaise)], ['Category', safeText(record.category || '-')], ...(record.kind === 'expenses' ? [[record.direction === 'income' ? 'Received by' : 'Payment method', safeText(record.method || '-')]] : [])];
       y = table({ startY: y + gap(8), head: [['DETAIL', 'VALUE']], body: details, columnStyles: { 0: { cellWidth: w(85) }, 1: { cellWidth: w(91) } } });
     }
@@ -506,7 +507,7 @@ export interface ProductLabelSpec { qr: string; name: string; lines: string[]; s
 
 /** Product labels at the label size (Settings → Printing, per browser), one label a page, each as many times as its copies. On a
  * wide label the QR code sits left and the text beside it; on a tall one the QR code is on top. Text shrinks until it fits. */
-export async function buildProductLabelsPDF(labels: ProductLabelSpec[], label: LabelSize, fonts?: PDFFonts): Promise<Printable> {
+async function drawProductLabelsPDFPages(labels: ProductLabelSpec[], label: LabelSize, fonts?: PDFFonts): Promise<Printable> {
   const size: [number, number] = [label.w, label.h], orientation = label.w > label.h ? 'landscape' : 'portrait';
   const doc = withFonts(new jsPDF({ unit: 'mm', format: size, orientation, compress: true, putOnlyUsedFonts: true }), fonts || await loadFonts());
   doc.setProperties({ title: 'Product labels', creator: 'AnnexOne' });
@@ -542,7 +543,7 @@ export async function buildProductLabelsPDF(labels: ProductLabelSpec[], label: L
 
 /** Rack labels at the size in Settings, one rack per page like the printed ones. A big label (4 × 6 inch, 101.6 × 152.4 mm,
  * by default) has the name large, its QR code, and every product on it with its touches and weight; a small one has the QR code and the name. */
-export async function buildRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[], fonts?: PDFFonts, label: LabelSize = { w: 101.6, h: 152.4, m: 6 }) {
+async function drawRackSheetsPDFPages(racks: ERPRecord[], records: ERPRecord[], fonts?: PDFFonts, label: LabelSize = { w: 101.6, h: 152.4, m: 6 }) {
   const size: [number, number] = [label.w, label.h];
   const pad = label.m;
   const orientation = label.w > label.h ? 'landscape' : 'portrait';
@@ -604,7 +605,7 @@ const reportSheet = (company: Company): Company => { const sheet = statementShee
 
 /** A customer statement in two parts, invoices then payments, each with its totals, after the balances.
  * `settled`: the period that settlement closed (see buildSettlementPDF). */
-export async function buildCustomerStatementPDF(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts, settled?: Settlement) {
+async function drawCustomerStatementPDFPages(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts, settled?: Settlement) {
   company = statementSheet(forPage(company, 'statement'));
   const statement = buildCustomerStatement(customer.id, records, range, metal);
   const { invoices, payments } = statementParts(statement);
@@ -652,7 +653,7 @@ export async function exportCustomerStatementPDF(customer: ERPRecord, company: C
  * date order with the running balance. A work's line names its template and work and gives its figures in one line (weights, pieces
  * × rate) without its products, which can run to many lines and are on the work's own page. `settled`: the period that settlement
  * closed (see buildSettlementPDF). */
-export async function buildEmployeeStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, demo = false, fonts?: PDFFonts, settled?: Settlement) {
+async function drawEmployeeStatementPDFPages(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, demo = false, fonts?: PDFFonts, settled?: Settlement) {
   company = statementSheet(forPage(company, 'employee'));
   const s = buildEmployeeStatement(employee, records, company, range);
   const show = new Set(printOf(company).show);
@@ -690,7 +691,7 @@ export async function buildEmployeeStatementPDF(employee: ERPRecord, company: Co
     // The account: the opening, each work (what it earned) and payment with the balance after it, and the closing.
     const billed = (e: { netMg: number; weightMg: number }) => e.netMg || e.weightMg;
     const lines = s.entries.map(e => [date(e.date),
-      safeText(`${e.reference}  ${e.title}${e.name ? ` · ${e.name}` : ''}${e.open ? '  (unfinished)' : ''}${e.kind === 'work' && workDetail(e.record, workLine) ? `\n${workDetail(e.record, workLine)}` : ''}`),
+      safeText(`${e.reference}  ${e.title}${e.name ? ` · ${e.name}` : ''}${e.open ? '  (unfinished)' : ''}${e.kind === 'work' && workDetail(e.record, workLine) ? `\n${workDetail(e.record, workLine)}` : e.kind === 'wage' && wageNote(e.record) ? `\n${wageNote(e.record, v => `${weight(v)} g`, v => `INR ${amount(v)}`)}` : ''}`),
       e.kind === 'work' && billed(e) ? weight(billed(e)) : '-', e.pieces ? countFormat.format(e.pieces) : '-',
       e.kind === 'wage' ? '-' : e.open && !e.workPaise ? 'Unfinished' : amount(e.workPaise), e.kind === 'wage' ? amount(e.paidPaise) : '-', owed(e.balancePaise)]);
     const weightTotal = s.entries.reduce((t, e) => t + (e.kind === 'work' ? billed(e) : 0), 0);
@@ -723,7 +724,7 @@ export async function instantEmployeeStatement(employee: ERPRecord, company: Com
 }
 
 /** What a settlement closed: the party as it stood when the period opened, with the documents closed, as its usual statement. */
-export async function buildSettlementPDF(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts) {
+async function drawSettlementPDFPages(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts) {
   const opened = { ...party, openingPaise: s.openingPaise, openingFineGoldMg: s.openingFineGoldMg, openingFineSilverMg: s.openingFineSilverMg, openingFine: s.openingFine, openingAmounts: s.openingAmounts };
   return party.kind === 'employees' ? buildEmployeeStatementPDF(opened, company, docs, {}, demo, fonts, s) : buildCustomerStatementPDF(opened, company, [opened, ...docs], {}, metal, demo, fonts, s);
 }
@@ -739,7 +740,7 @@ export async function exportSettlementPDF(s: Settlement, party: ERPRecord, docs:
 }
 
 /** The metal stock ledger of one metal: opening balance, every entry added or removed, running and closing balance. */
-export async function buildMetalStatementPDF(company: Company, records: ERPRecord[], metal: Metal, range: StatementRange = {}, demo = false, fonts?: PDFFonts) {
+async function drawMetalStatementPDFPages(company: Company, records: ERPRecord[], metal: Metal, range: StatementRange = {}, demo = false, fonts?: PDFFonts) {
   company = statementSheet(company);
   const s = buildMetalStatement(records, metal, range);
   const period = `${range.from ? date(range.from) : 'Beginning of records'} to ${range.to ? date(range.to) : 'Latest recorded activity'}`;
@@ -767,7 +768,7 @@ export const lowStockPlan = (metal: Metal) => loadReorder(metal, { lead: 7, cove
  * at or under their own minimum. Each row has its priority badge from AnnexOne AI's demand (plan; none: by the gap), the touches it
  * counts, its minimum, what it holds, what is short, and what is already ordered: open purchase orders, tagged ORDERED until filled.
  * plan undefined: worked out here; null: not used. */
-export async function buildLowStockPDF(company: Company, records: ERPRecord[], metal: Metal, plan?: ReorderPlan | null, demo = false, fonts?: PDFFonts) {
+async function drawLowStockPDFPages(company: Company, records: ERPRecord[], metal: Metal, plan?: ReorderPlan | null, demo = false, fonts?: PDFFonts) {
   const usePlan = plan === undefined ? await lowStockPlan(metal) : plan;
   const items = new Map<string, ReorderItem>((usePlan?.items ?? []).map(i => [i.id, i]));
   const tree = lowTree(company, records, metal);
@@ -843,7 +844,7 @@ export async function exportLowStockPDF(company: Company, records: ERPRecord[], 
  * product by when changed, else the product's own with its code), the touch range asked for (gold, silver and every metal with touch),
  * the required weight, pieces (when any line or the metal counts them) and the comment for them; then the total, the notes and the
  * signature. It prints on the invoices' sheet, one a page. */
-export async function buildOrderSlipPDF(order: ERPRecord, company: Company, records: ERPRecord[], demo = false, fonts?: PDFFonts) {
+async function drawOrderSlipPDFPages(order: ERPRecord, company: Company, records: ERPRecord[], demo = false, fonts?: PDFFonts) {
   company = forPage(company, 'orders');
   const settings = printOf(company), show = new Set(settings.show);
   const party = records.find(r => r.kind === 'customers' && r.id === order.customerId);
@@ -886,7 +887,7 @@ export async function printOrderSlip(order: ERPRecord, company: Company, records
  * in Settings → Printing (Delivery slip: sheet, copies, colour, details, signature, footer), which says what it shows: each line's name
  * (HSN and bags when chosen), weight, net weight and pieces always; touch and fine (slipTouch) and rates and amounts (slipRates) only
  * when chosen; then the totals, the notes, the receiver's signature (slipReceiver) and the business's. */
-export async function buildDeliverySlipPDF(record: ERPRecord, company: Company, records: ERPRecord[], demo = false, fonts?: PDFFonts) {
+async function drawDeliverySlipPDFPages(record: ERPRecord, company: Company, records: ERPRecord[], demo = false, fonts?: PDFFonts) {
   company = forPage(company, 'delivery');
   const settings = printOf(company), show = new Set(settings.show);
   const retail = record.kind === 'retail';
@@ -972,7 +973,7 @@ type CellStyles = NonNullable<UserOptions['styles']>;
 /** A product's cost estimates (the marginer): one version, or every version after a table setting them side by side, each
  * version then on its own page. A version shows its answer, its cost group by group (each line's quantity, rate and amount),
  * then the cash and debit price worked out step by step. What is on screen prints, saved or not. */
-export async function buildMarginerPDF(product: ERPRecord, versions: Marginer[], company: Company, fonts?: PDFFonts) {
+async function drawMarginerPDFPages(product: ERPRecord, versions: Marginer[], company: Company, fonts?: PDFFonts) {
   if (!versions.length) throw new Error('There is no cost estimate to export yet.');
   company = reportSheet(company);
   const today = businessToday(), all = versions.length > 1;
@@ -1058,3 +1059,16 @@ export async function exportMarginerPDF(product: ERPRecord, versions: Marginer[]
   const result = await buildMarginerPDF(product, versions, company);
   result.document.save(result.filename);
 }
+
+// Each document as the rest of the app makes it: with the "Preparing PDF" panel over the page meanwhile (waiting.svelte.ts).
+export const buildRecordPDF = preparing(drawRecordPDFPages);
+export const buildProductLabelsPDF = preparing(drawProductLabelsPDFPages);
+export const buildRackSheetsPDF = preparing(drawRackSheetsPDFPages);
+export const buildCustomerStatementPDF = preparing(drawCustomerStatementPDFPages);
+export const buildEmployeeStatementPDF = preparing(drawEmployeeStatementPDFPages);
+export const buildSettlementPDF = preparing(drawSettlementPDFPages);
+export const buildMetalStatementPDF = preparing(drawMetalStatementPDFPages);
+export const buildLowStockPDF = preparing(drawLowStockPDFPages);
+export const buildOrderSlipPDF = preparing(drawOrderSlipPDFPages);
+export const buildDeliverySlipPDF = preparing(drawDeliverySlipPDFPages);
+export const buildMarginerPDF = preparing(drawMarginerPDFPages);

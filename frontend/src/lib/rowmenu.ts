@@ -6,7 +6,7 @@ import { Barcode, ClipboardList, Eye, FileDown, Pencil, Phone, Printer, QrCode, 
 import { toast } from 'svelte-sonner';
 import { go } from './router.svelte';
 import { downloadBarcode, downloadQr, getLabelSize, printRackSheets } from './labels';
-import { instantOff, instantProduct } from './printroute';
+import { apiLabels, instantApiLabel, instantOff, instantProduct } from './printroute';
 import { askPrintOptions } from './printoptions.svelte';
 import { deleteLock, editLock, hasDeliverySlip, kindPath, printsPDF, type Company, type ERPRecord, type Metal } from './types';
 
@@ -101,6 +101,8 @@ export function recordMenu(r: ERPRecord, c: RecordMenu, extra: MenuList = []): M
       ? [{ label: 'Download QR code', icon: QrCode, run: () => downloadQr(r).catch(fail), separator: true }, { label: 'Download barcode', icon: Barcode, run: () => downloadBarcode(r).catch(fail) }, { label: 'Instant print QR code', icon: Zap, run: () => instantRow(r, c), disabled: instant }, { label: 'Instant print barcode', icon: Zap, run: () => instantRow(r, c, 'barcode'), disabled: instant }, { label: 'Generate Barcode', icon: Tag, href: `${recordHref(r)}/generate-code` }]
       : [{ label: r.kind === 'racks' ? 'Print label' : 'Print', icon: Printer, run: () => printRow(r, c), separator: true }, { label: 'Instant Print', icon: Zap, run: () => instantRow(r, c), disabled: instant }]),
     pdf && { label: r.kind === 'racks' ? 'Label PDF' : r.kind === 'customers' || r.kind === 'employees' ? 'Statement PDF' : 'Download PDF', icon: FileDown, run: () => pdfRow(r, c) },
+    // The company's own labels for this kind (Label APIs), filled fresh from the record.
+    ...apiLabels(r).map(l => ({ label: `Print ${l.name}`, icon: Tag, run: () => instantApiLabel(c.company, r, l).then(m => toast.success(m)).catch(fail), disabled: instant })),
     // An order's slip for the party: what to make or send, without prices, with each line's name for them and comment.
     r.kind === 'orders' && { label: 'Print order slip', icon: ClipboardList, run: () => slipRow(r, c, false) },
     r.kind === 'orders' && { label: 'Order slip PDF', icon: FileDown, run: () => slipRow(r, c, true) },
