@@ -1550,7 +1550,9 @@ pub async fn rework_fine_for_metal(state: &AppState, actor: &AuthedActor, co: &C
         if dfine != 0 {
             let c_lo = encode_str_key(&id);
             let c_hi = successor(&c_lo);
-            if let Ok(entries) = state.db.query_idx_docs(&state.db.main_db, "commodities", "tid_1_pay_id_1", encode_str_key(tid), Some(c_lo), c_hi, false, false, Some(1)).await {
+            // Every stock entry of the payment is read, not the first: one deleted by an earlier edit can come first,
+            // and the live one would then be left with the old fine.
+            if let Ok(entries) = state.db.query_idx_docs(&state.db.main_db, "commodities", "tid_1_pay_id_1", encode_str_key(tid), Some(c_lo), c_hi, false, false, None).await {
                 if let Some((entry, _)) = entries.into_iter().find(|(e, _)| !gbool(e, "is_delete")) {
                     let mut n_ent = entry.clone();
                     n_ent.insert("wt", new_f.abs());

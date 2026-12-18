@@ -466,8 +466,8 @@ export interface Link { id: string; type: 'shop'|'customer'; token: string; name
 // Since v1.33 a shop is a site on AnnexOne Cloud (lib/cloud.ts): no new shopping link is made, and those made before keep their
 // orders and settings. A customer link is unchanged.
 export type LinkInput = Pick<Link,'type'|'name'|'expiresAt'|'bannerImage'|'bannerTitle'|'bannerText'|'customerId'|'login'|'slug'|'description'|'keywords'|'noIndex'> & { password: string };
-// A shopping link sells retail (a price a piece, paid online at checkout or later) or wholesale (weight, touch, wastage, variants;
-// the business confirms the price). How a retail order is paid: online only, online or later (the buyer chooses), or later.
+// A shopping link sells retail (a price a piece) or wholesale (weight, touch, wastage, variants; the business confirms the
+// price). LinkPay is how a retail order could be paid while AnnexOne took payments online (until v1.75): older links keep it.
 export type LinkKind = 'retail'|'wholesale';
 export type LinkPay = ''|'online'|'both'|'later';
 // What a shopping link can show of a product, as the API's linkFields; the category always shows, as a shop is laid out by category.
@@ -532,7 +532,7 @@ export interface ShopProduct { id: string; name: string; code?: string; category
 export interface LinkSeller { name: string; businessType: string; phone: string; email: string; city: string; state: string; gstin: string; address?: string; pincode?: string }
 // way shop: a shop account of the business (backend mdl.rs), signed in with its phone or email.
 export interface Visitor { way: 'shop'|'customer'|'annex'; name: string; phone?: string; email?: string; match: string; buyer: WebBuyer }
-// kind and pay: a shopping link's (pay: how a retail order can be paid now); comments: buyers may comment on products.
+// kind and pay: a shopping link's (pay, on older links: how a retail order was paid online, until v1.75); comments: buyers may comment on products.
 export interface LinkPage { type: 'shop'|'customer'; name: string; bannerImage: string; bannerTitle: string; bannerText: string; about?: string; seller: LinkSeller; expiresAt?: string; metal?: string; show?: string[]|null; products?: ShopProduct[]; visitor?: Visitor; kind?: LinkKind; pay?: ('online'|'later')[]; comments?: boolean }
 // A buyer's comment on a product (backend mdl.rs): stars 0 is none; the business may reply, or hide it.
 export interface LinkComment { id: string; linkId?: string; linkName?: string; productId: string; productName?: string; name: string; stars: number; text: string; verified: boolean; reply?: string; repliedAt?: string; hidden?: boolean; at: string }

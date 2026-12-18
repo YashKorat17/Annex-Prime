@@ -14,6 +14,9 @@ export const changelog: Release[] = [
    'A file with details makes a PDF sheet of its pictures, size, weight, diamonds and stones and description: PDF in its preview or its menu.',
    'A button that is waiting shows only the spinner, never its words beside it, and stays fully visible.',
    'Search finds the nearest matches too, so a name typed with a mistake still finds its record. Results 60% near or nearer show in full, the rest dimmed, and the nearest always in full; near matches show how near they are.',
+   'The Melting page loads your products again; since version 1.73 it could not list them.',
+   'AnnexOne no longer adds another Self employee each time it restarts. The extra ones are removed, and their works and wages move to the Self that stays.',
+   'Changing a metal\'s fine decimals in Settings, or rounding open entries to them, now also corrects the metal stock of a payment that was edited earlier; it used to keep the old fine.',
   ],
  },
  {

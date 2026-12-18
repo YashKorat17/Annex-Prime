@@ -136,8 +136,8 @@
    const all: ERPRecord[] = [];
    let after = '';
    for (let page = 0; page < 4; page++) {
-    const qs = new URLSearchParams({ limit: '500' });
-    if (after) qs.set('after', after);
+    // after is sent blank for the first page too: it asks for the paging that takes 500 a page (by number takes 200).
+    const qs = new URLSearchParams({ limit: '500', after });
     const res = await api<Reply<ERPRecord[]> & { next?: string }>(`/records/products?${qs}`);
     const rows = res.data ?? [];
     all.push(...rows);

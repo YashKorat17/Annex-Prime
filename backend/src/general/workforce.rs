@@ -317,7 +317,9 @@ async fn ensure_self_employee(state: &AppState, tid: &str) {
     if tid.is_empty() || SELF_EMP_SEEN.contains(tid) { return; }
     let c_lo = encode_str_key("self");
     let c_hi = successor(&c_lo);
-    if let Ok(rows) = state.db.query_idx_docs(&state.db.main_db, "employees", "tid_1_e_type_1", encode_str_key(tid), Some(c_lo.clone()), c_hi, false, false, Some(1)).await {
+    // Every Self employee of the company is read, not the first: duplicates removed at start-up stay as deleted
+    // documents, and reading only one found a deleted one first and made a new Self on every restart.
+    if let Ok(rows) = state.db.query_idx_docs(&state.db.main_db, "employees", "tid_1_e_type_1", encode_str_key(tid), Some(c_lo.clone()), c_hi, false, false, None).await {
         if rows.iter().any(|(d, _)| is_live(d)) {
             SELF_EMP_SEEN.insert(tid.to_string());
             return;

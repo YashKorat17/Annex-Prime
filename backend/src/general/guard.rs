@@ -151,7 +151,7 @@ pub fn desktop_token(h: &HeaderMap) -> &str {
 /// list or record and what it relates to. Changes, and the account's own security (sign-in, devices, firms, backups,
 /// root, private messages, live streams), stay with the app.
 fn desktop_reads(method: &Method, p: &str) -> bool {
-    const CLOSED: [&str; 12] = ["/api/root", "/api/backups", "/api/devices", "/api/account", "/api/firms", "/api/privacy", "/api/payouts", "/api/live", "/api/scan", "/api/chat", "/api/pins", "/api/mpin"];
+    const CLOSED: [&str; 11] = ["/api/root", "/api/backups", "/api/devices", "/api/account", "/api/firms", "/api/privacy", "/api/live", "/api/scan", "/api/chat", "/api/pins", "/api/mpin"];
     (method == Method::GET || method == Method::HEAD)
         && !(p.starts_with("/api/auth/") && p != "/api/auth/me")
         && !CLOSED.iter().any(|x| p == *x || p.strip_prefix(x).is_some_and(|r| r.starts_with('/')))

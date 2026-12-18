@@ -15,7 +15,7 @@ export const levels: [AccessLevel, string][] = [['see', 'See only'], ['load', 'S
 export const stonesText = (s?: Specs) => (s?.stones ?? []).map(r => [r.shape, r.size, `× ${r.pieces ?? 0}`, r.caratMilli ? `(${r.caratMilli / 1000} ct)` : ''].filter(Boolean).join(' '));
 // A design's size in mm: the X, Y and Z that were given ("X 12.5 × Z 3.2 mm"), else ''.
 export const sizeText = (s?: Specs) => { const given = ([['X', s?.xUm], ['Y', s?.yUm], ['Z', s?.zUm]] as const).filter(([, v]) => v).map(([k, v]) => `${k} ${+((v ?? 0) / 1000).toFixed(3)}`); return given.length ? `${given.join(' × ')} mm` : ''; };
-export const stonesTotal = (s?: Specs) => { const pcs = (s?.stones ?? []).reduce((n, r) => n + (r.pieces ?? 0), 0), ct = (s?.stones ?? []).reduce((n, r) => n + (r.caratMilli ?? 0), 0); return pcs ? `${pcs} stones${ct ? ` · ${ct / 1000} ct` : ''}` : ''; };
+export const stonesTotal = (s?: Specs) => { const pcs = (s?.stones ?? []).reduce((n, r) => n + (r.pieces ?? 0), 0), ct = (s?.stones ?? []).reduce((n, r) => n + (r.caratMilli ?? 0), 0); return pcs ? `${pcs} ${pcs === 1 ? 'stone' : 'stones'}${ct ? ` · ${ct / 1000} ct` : ''}` : ''; };
 // A file's address. Shown in the page it carries the file's version, so the browser keeps what it got until the file changes.
 export function fileUrl(item: StorageItem, o: { inline?: boolean; quality?: string; chunk?: number } = {}) {
  const p = new URLSearchParams();

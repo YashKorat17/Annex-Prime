@@ -357,6 +357,10 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
     );
     // A settlement's party is in cus_id, the first field after the company here.
     put("settlements", vec![m(key(&[("cus_id", 1), ("c_at", -1)]))]);
+    // Shopping links and the orders made on them are read by company (settings.rs, whether a metal is still in use),
+    // so the company's documents are found without reading every company's.
+    put("links", vec![m(one("tid"))]);
+    put("web_orders", vec![m(one("tid"))]);
     ix
 }
 

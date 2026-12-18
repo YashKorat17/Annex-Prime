@@ -412,7 +412,7 @@ impl Collection {
                 let mut s = tx.session.lock().await;
                 let mut cur = f.session(&mut *s).await.map_err(map_err)?;
                 let mut out = Vec::new();
-                while let Some(r) = cur.next(&mut *s).await {
+                while let Some(r) = cur.next(&mut s).await {
                     out.push(r.map_err(map_err)?);
                 }
                 out
@@ -491,7 +491,7 @@ impl Collection {
                 let mut s = tx.session.lock().await;
                 let mut cur = agg.session(&mut *s).await.map_err(map_err)?;
                 let mut out = Vec::new();
-                while let Some(d) = cur.next(&mut *s).await {
+                while let Some(d) = cur.next(&mut s).await {
                     out.push(d.map_err(map_err)?);
                 }
                 Ok(out)
