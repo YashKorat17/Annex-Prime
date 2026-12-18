@@ -336,7 +336,7 @@ pub async fn active_user_public(
 }
 
 pub fn forget_user_cache(auth: &AuthState, redis: &RedisCache, db: &DocDb, id: &str) {
-    let rkey = format!("annexprime:{}:user:{id}", db.main_ks);
+    let rkey = format!("annexprime:{}:user:{id}", db.main_db);
     auth.hot_users.remove(&rkey);
     let r = redis.clone();
     tokio::spawn(async move {
@@ -452,7 +452,7 @@ pub async fn enforce_plan(
 }
 
 pub async fn access_for(db: &DocDb, redis: &RedisCache, auth: &AuthState, tid: &str) -> anyhow::Result<Access> {
-    let key = format!("annexprime:{}:access:{tid}", db.main_ks);
+    let key = format!("annexprime:{}:access:{tid}", db.main_db);
     let now = Utc::now();
     if let Some(entry) = auth.hot_access.get(&key) {
         if entry.0.elapsed() < Duration::from_secs(10) && entry.1.ends_at.is_none_or(|e| e > now) {
@@ -487,14 +487,14 @@ async fn read_access(db: &DocDb, auth: &AuthState, tid: &str) -> anyhow::Result<
     let owner_id = owner_of(db, tid).await?;
     let mut owner = User::default();
     if !owner_id.is_empty() {
-        if let Some((raw, _, _)) = db.get_doc_raw(&db.main_ks, "users", &encode_str_key(&owner_id)).await? {
+        if let Some((raw, _, _)) = db.get_doc_raw(&db.main_db, "users", &encode_str_key(&owner_id)).await? {
             owner = decode_user_bson(&raw)?;
         }
     }
     let mut sub: Option<SubRec> = None;
     let mut plan: Option<PlanRec> = None;
     if !owner_id.is_empty() && !owner.root {
-        if let Some((raw, _, _)) = db.get_doc_raw(&db.main_ks, "subscriptions", &encode_str_key(&owner_id)).await? {
+        if let Some((raw, _, _)) = db.get_doc_raw(&db.main_db, "subscriptions", &encode_str_key(&owner_id)).await? {
             let rd = RawDocument::from_bytes(&raw)?;
             let mut s = SubRec { plan: String::new(), full: false, free: false, ends_at: None };
             for elem in rd.iter_elements() {
@@ -508,7 +508,7 @@ async fn read_access(db: &DocDb, auth: &AuthState, tid: &str) -> anyhow::Result<
                 }
             }
             if !s.plan.is_empty() {
-                if let Some((praw, _, _)) = db.get_doc_raw(&db.main_ks, "plans", &encode_str_key(&s.plan)).await? {
+                if let Some((praw, _, _)) = db.get_doc_raw(&db.main_db, "plans", &encode_str_key(&s.plan)).await? {
                     plan = Some(decode_plan_bson(&praw)?);
                 }
             }
@@ -520,7 +520,7 @@ async fn read_access(db: &DocDb, auth: &AuthState, tid: &str) -> anyhow::Result<
 }
 
 async fn owner_of(db: &DocDb, tid: &str) -> anyhow::Result<String> {
-    if let Some((raw, _, _)) = db.get_doc_raw(&db.main_ks, "companies", &encode_str_key(tid)).await? {
+    if let Some((raw, _, _)) = db.get_doc_raw(&db.main_db, "companies", &encode_str_key(tid)).await? {
         if let Ok(rd) = RawDocument::from_bytes(&raw) {
             if let Ok(own) = rd.get_str("own") {
                 if !own.is_empty() {
@@ -529,7 +529,7 @@ async fn owner_of(db: &DocDb, tid: &str) -> anyhow::Result<String> {
             }
         }
     }
-    for (_k, raw, _v) in db.find_by_tid(&db.main_ks, "users", tid).await? {
+    for (_k, raw, _v) in db.find_by_tid(&db.main_db, "users", tid).await? {
         if let Ok(rd) = RawDocument::from_bytes(&raw) {
             if rd.get_str("role").ok() == Some("owner") {
                 return Ok(rd.get_str("_id").unwrap_or_default().to_string());
@@ -647,7 +647,7 @@ async fn load_session_redis(key: &str, redis: &RedisCache, auth: &AuthState) -> 
 }
 
 async fn active_user(db: &DocDb, redis: &RedisCache, auth: &AuthState, id: &str, tid: &str) -> Result<User, Response> {
-    let rkey = format!("annexprime:{}:user:{id}", db.main_ks);
+    let rkey = format!("annexprime:{}:user:{id}", db.main_db);
     let mut loaded: Option<User> = auth
         .hot_users
         .get(&rkey)
@@ -666,7 +666,7 @@ async fn active_user(db: &DocDb, redis: &RedisCache, auth: &AuthState, id: &str,
     }
 
     if loaded.is_none() {
-        match db.get_doc_raw(&db.main_ks, "users", &encode_str_key(id)).await {
+        match db.get_doc_raw(&db.main_db, "users", &encode_str_key(id)).await {
             Ok(Some((raw, _, _))) => match decode_user_bson(&raw) {
                 Ok(u) => {
                     let _ = redis.set_bytes_ex(&rkey, &raw, 20).await;
@@ -693,7 +693,7 @@ pub async fn load_company(db: &DocDb, auth: &AuthState, tid: &str) -> anyhow::Re
             return Ok(entry.1.clone());
         }
     }
-    let Some((raw, _, _)) = db.get_doc_raw(&db.main_ks, "companies", &encode_str_key(tid)).await? else {
+    let Some((raw, _, _)) = db.get_doc_raw(&db.main_db, "companies", &encode_str_key(tid)).await? else {
         anyhow::bail!("company not found");
     };
     let co = decode_company_bson(&raw)?;
@@ -702,7 +702,7 @@ pub async fn load_company(db: &DocDb, auth: &AuthState, tid: &str) -> anyhow::Re
 }
 
 pub async fn load_company_fresh(db: &DocDb, auth: &AuthState, tid: &str) -> anyhow::Result<Company> {
-    let Some((raw, _, _)) = db.get_doc_raw(&db.main_ks, "companies", &encode_str_key(tid)).await? else {
+    let Some((raw, _, _)) = db.get_doc_raw(&db.main_db, "companies", &encode_str_key(tid)).await? else {
         anyhow::bail!("company not found");
     };
     let co = decode_company_bson(&raw)?;
@@ -711,11 +711,11 @@ pub async fn load_company_fresh(db: &DocDb, auth: &AuthState, tid: &str) -> anyh
 }
 
 pub async fn storage_owner(db: &DocDb, tid: &str) -> anyhow::Result<User> {
-    if let Some((raw, _, _)) = db.get_doc_raw(&db.main_ks, "companies", &encode_str_key(tid)).await? {
+    if let Some((raw, _, _)) = db.get_doc_raw(&db.main_db, "companies", &encode_str_key(tid)).await? {
         if let Ok(rd) = RawDocument::from_bytes(&raw) {
             if let Ok(own) = rd.get_str("own") {
                 if !own.is_empty() {
-                    if let Some((uraw, _, _)) = db.get_doc_raw(&db.main_ks, "users", &encode_str_key(own)).await? {
+                    if let Some((uraw, _, _)) = db.get_doc_raw(&db.main_db, "users", &encode_str_key(own)).await? {
                         return decode_user_bson(&uraw);
                     }
                     anyhow::bail!("owner not found");
@@ -723,7 +723,7 @@ pub async fn storage_owner(db: &DocDb, tid: &str) -> anyhow::Result<User> {
             }
         }
     }
-    for (_k, raw, _v) in db.find_by_tid(&db.main_ks, "users", tid).await? {
+    for (_k, raw, _v) in db.find_by_tid(&db.main_db, "users", tid).await? {
         if let Ok(u) = decode_user_bson(&raw) {
             if u.role == "owner" {
                 return Ok(u);

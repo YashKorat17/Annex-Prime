@@ -437,7 +437,7 @@ pub fn spawn_audit<B: Serialize, A: Serialize>(
     }
     let db = db.clone_arc_fields();
     tokio::spawn(async move {
-        if let Err(e) = db.insert_doc(&db.main_ks, "audit", &id, &ev).await {
+        if let Err(e) = db.insert_doc(&db.main_db, "audit", &id, &ev).await {
             tracing::warn!("audit write failed: {e:#}");
         }
     });
@@ -464,7 +464,7 @@ pub async fn create_notice(
     };
     set_opt_str(&mut d, "from", from);
     set_opt_str(&mut d, "ref", ref_code);
-    if let Err(e) = db.insert_doc(&db.main_ks, "notices", &id, &d).await {
+    if let Err(e) = db.insert_doc(&db.main_db, "notices", &id, &d).await {
         tracing::warn!("notice insert failed for {tid}: {e:#}");
     }
 }

@@ -2,7 +2,7 @@
 //! an export, at most 5000) with its total and the counts its tabs show, filtered, searched and sorted here, so the
 //! app no longer downloads every record of a list (pages of 2000) to page it itself.
 //!
-//! Each company's lists are held in RAM (TENANTS): read whole from Scylla the first time, then kept current with what
+//! Each company's lists are held in RAM (TENANTS): read whole from MongoDB the first time, then kept current with what
 //! changed since (the tid_1_u_at_1 index, as the app's own delta loads), checked when the company's list version
 //! (Redis lver, moved by every save in this server) changes or every 5 seconds. A request waits only for the lists it
 //! needs, read side by side. A list is read whole again every 6 hours; a company nobody uses leaves RAM (ram.rs), and
@@ -73,7 +73,7 @@ fn c_at(d: &Document) -> i64 {
 
 async fn read_whole(state: &AppState, tid: &str, kind: &str) -> anyhow::Result<Table> {
     let started = chrono::Utc::now().timestamp_millis();
-    let rows = state.db.find_docs_by_tid(&state.db.main_ks, kind, tid).await?;
+    let rows = state.db.find_docs_by_tid(&state.db.main_db, kind, tid).await?;
     let docs = rows.into_iter().filter(|(d, _)| live(d, tid)).map(|(d, _)| (gstr(&d, "_id"), Arc::new(d))).collect();
     Ok(Table { docs, sorted: Vec::new(), dirty: true, synced_ms: started, full_at: Some(Instant::now()), ..Default::default() })
 }
@@ -82,7 +82,7 @@ async fn read_whole(state: &AppState, tid: &str, kind: &str) -> anyhow::Result<T
 async fn catch_up(state: &AppState, tid: &str, kind: &str, t: &mut Table) -> anyhow::Result<bool> {
     let started = chrono::Utc::now().timestamp_millis();
     let since = encode_datetime_key(BsonDateTime::from_millis(t.synced_ms - 30_000));
-    let rows = state.db.query_idx_docs(&state.db.main_ks, kind, "tid_1_u_at_1", encode_str_key(tid), Some(since), None, false, false, Some(2001)).await?;
+    let rows = state.db.query_idx_docs(&state.db.main_db, kind, "tid_1_u_at_1", encode_str_key(tid), Some(since), None, false, false, Some(2001)).await?;
     if rows.len() > 2000 {
         *t = read_whole(state, tid, kind).await?;
         return Ok(true);
@@ -559,7 +559,7 @@ async fn company_names(state: &AppState, docs: &[Document]) -> FxHashMap<String,
     if ids.is_empty() {
         return out;
     }
-    if let Ok(rows) = state.db.batch_get_docs(&state.db.main_ks, "companies", &ids).await {
+    if let Ok(rows) = state.db.batch_get_docs(&state.db.main_db, "companies", &ids).await {
         for (_, raw, _) in rows {
             if let Ok(d) = bson::from_slice::<Document>(&raw) {
                 out.insert(gstr(&d, "_id"), gstr(&d, "name"));

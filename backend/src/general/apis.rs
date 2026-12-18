@@ -166,7 +166,7 @@ impl LabelApi {
 
 /// apis_of are the company's APIs, for the Desktop's types and print jobs (the older modules' side of the database).
 pub async fn apis_of(state: &AppState, tid: &str) -> Vec<LabelApi> {
-    let rows = state.db.find_docs_by_tid(&state.db.main_ks, "apis", tid).await.unwrap_or_default();
+    let rows = state.db.find_docs_by_tid(&state.db.main_db, "apis", tid).await.unwrap_or_default();
     let mut out: Vec<LabelApi> = rows.into_iter().filter_map(|(d, _)| crate::m::from_doc(d).ok()).collect();
     out.sort_by_key(|a| a.name.to_lowercase());
     out

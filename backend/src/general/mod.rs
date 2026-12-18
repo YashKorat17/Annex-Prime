@@ -37,7 +37,6 @@ pub mod mail;
 pub mod notify;
 pub mod pages;
 pub mod patterns;
-pub mod payments;
 pub mod pins;
 pub mod planner;
 pub mod plans;
@@ -150,8 +149,8 @@ pub struct App {
     pub lanes: Arc<Semaphore>,
     pub write_lanes: Arc<Semaphore>,
     pub searches: Arc<Semaphore>,
-    /// tenant_locks serialize one company's write transactions, record_locks one record's changes, so ScyllaDB's
-    /// lightweight transactions never contend with each other here.
+    /// tenant_locks serialize one company's write transactions, record_locks one record's changes, so MongoDB's
+    /// transactions seldom meet each other's writes and run again.
     pub tenant_locks: Vec<tokio::sync::Mutex<()>>,
     pub record_locks: Vec<tokio::sync::Mutex<()>>,
     /// dflt is the default plan as last read, and when.
@@ -173,8 +172,8 @@ impl App {
     /// new connects the new server's parts onto the state the older modules already opened.
     pub async fn new(old: Arc<AppState>) -> anyhow::Result<A> {
         let cfg = old.cfg.clone();
-        let keyspaces = [cfg.database.as_str(), cfg.mart_database.as_str(), cfg.files_database.as_str(), cfg.stats_database.as_str()];
-        let dbc = Client::from_session(old.db.session.clone(), cfg.scylla_rf, &cfg.database, &keyspaces).await?;
+        // One MongoDB client serves both layers: the document store's pool is the books' too.
+        let dbc = Client::new(old.db.mongo.clone(), &cfg.database);
         let (pin_secret, pin_secret_id) = crate::general::settings::load_pin_secret(&old)?;
         let (live_tx, live_rx) = mpsc::channel(16384);
         let (audit_tx, audit_rx) = mpsc::channel(16384);

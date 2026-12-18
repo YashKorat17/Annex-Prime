@@ -622,7 +622,7 @@ pub async fn record_data(state: &AppState, actor: &AuthedActor, type_key: &str, 
 pub async fn base_data(state: &AppState, actor: &AuthedActor, type_key: &str, kind: &str, id: &str, with: &[String]) -> Result<(Map<String, Value>, Vec<Value>), AppErr> {
     let Some(kind) = SOURCES.iter().map(|s| s.0).find(|k| *k == kind) else { return Err(AppErr::NotFound("Layouts do not print this module".into())) };
     let tid = &actor.tenant_id;
-    let Some((co_doc, _)) = state.db.get_doc(&state.db.main_ks, "companies", tid).await? else { return Err(AppErr::NotFound("Company not found".into())) };
+    let Some((co_doc, _)) = state.db.get_doc(&state.db.main_db, "companies", tid).await? else { return Err(AppErr::NotFound("Company not found".into())) };
     let co: Company = crate::m::from_doc(co_doc).unwrap_or_default();
     let recs = Records::load(state, tid, &kinds_for(kind)).await.map_err(AppErr::Internal)?;
     let Some(doc) = recs.doc(kind, id).cloned() else { return Err(AppErr::NotFound("Record not found".into())) };

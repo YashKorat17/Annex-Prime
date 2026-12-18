@@ -99,7 +99,6 @@ fn need(method: &Method, path: &str) -> Need {
         "melting" => "commodities",
         "labels" => "products",
         "aes" => "invoices",
-        "paylinks" | "payouts" => "payments",
         "care" => "customers",
         "reminders" => "expenses",
         "planner" => "planner",

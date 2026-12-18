@@ -225,7 +225,7 @@ pub async fn batch_names(state: &AppState, tid: &str, col: &str, ids: FxHashSet<
     let mut out = FxHashMap::default();
     if ids.is_empty() { return out; }
     let keys: Vec<Vec<u8>> = ids.into_iter().map(|id| encode_str_key(&id)).collect();
-    if let Ok(rows) = state.db.batch_get_docs(&state.db.main_ks, col, &keys).await {
+    if let Ok(rows) = state.db.batch_get_docs(&state.db.main_db, col, &keys).await {
         for (_, raw, _) in rows {
             if let Ok(d) = bson::from_slice::<Document>(&raw) {
                 if d.get_str("tid").ok() == Some(tid) {
@@ -519,7 +519,7 @@ pub fn record_to_json(kind: &str, d: &Document, names: &NameMaps) -> Value {
 }
 
 pub async fn get_live_doc(state: &AppState, tid: &str, col: &str, id: &str) -> Result<Option<Document>, AppErr> {
-    let Some((d, _)) = state.db.get_doc(&state.db.main_ks, col, id).await? else { return Ok(None) };
+    let Some((d, _)) = state.db.get_doc(&state.db.main_db, col, id).await? else { return Ok(None) };
     if d.get_str("tid").ok() != Some(tid) || !is_live(&d) { return Ok(None); }
     Ok(Some(d))
 }
@@ -529,7 +529,7 @@ async fn records_by_id_map(state: &AppState, tid: &str, col: &str, ids: &[String
     if ids.is_empty() { return out; }
     let mut seen = FxHashSet::default();
     let keys: Vec<Vec<u8>> = ids.iter().filter(|id| !id.is_empty() && seen.insert((*id).clone())).map(|id| encode_str_key(id)).collect();
-    if let Ok(rows) = state.db.batch_get_docs(&state.db.main_ks, col, &keys).await {
+    if let Ok(rows) = state.db.batch_get_docs(&state.db.main_db, col, &keys).await {
         for (_, raw, _) in rows {
             if let Ok(d) = bson::from_slice::<Document>(&raw) {
                 if d.get_str("tid").ok() == Some(tid) && is_live(&d) {
@@ -589,7 +589,7 @@ async fn list_kind_impl(state: &AppState, headers: &HeaderMap, kind: &'static st
             if ms <= 0 { return fail_resp(400, "This list position is not valid; reload the page"); }
             let cursor = sync_cursor();
             let c_lo = encode_datetime_key(BsonDateTime::from_millis(ms));
-            let rows = match state.db.query_idx_docs(&state.db.main_ks, kind, "tid_1_u_at_1", encode_str_key(tid), Some(c_lo), None, false, false, Some((MAX_DELTA + 1) as i32)).await {
+            let rows = match state.db.query_idx_docs(&state.db.main_db, kind, "tid_1_u_at_1", encode_str_key(tid), Some(c_lo), None, false, false, Some((MAX_DELTA + 1) as i32)).await {
                 Ok(r) => r,
                 Err(e) => return AppErr::Internal(e).into_response("list_since"),
             };
@@ -727,7 +727,7 @@ async fn move_stock(
     let mut short = false;
     let res = state
         .db
-        .update_doc_with(&state.db.main_ks, "products", product_id, |old| {
+        .update_doc_with(&state.db.main_db, "products", product_id, |old| {
             if old.get_str("tid").ok() != Some(tid) || !is_live(old) {
                 return Ok(None);
             }
@@ -782,7 +782,7 @@ pub(crate) async fn rack_lines_for(state: &AppState, tid: &str, product_id: &str
     let c_hi = successor(&c_lo);
     let rows = state
         .db
-        .query_idx_docs(&state.db.main_ks, "racks", "tid_1_r_items.pro_id_1", encode_str_key(tid), Some(c_lo), c_hi, false, false, None)
+        .query_idx_docs(&state.db.main_db, "racks", "tid_1_r_items.pro_id_1", encode_str_key(tid), Some(c_lo), c_hi, false, false, None)
         .await
         .unwrap_or_default();
     let mut lines = Vec::new();
@@ -894,7 +894,7 @@ pub(crate) async fn move_rack(
     let mut err_msg: Option<String> = None;
     let res = state
         .db
-        .update_doc_with(&state.db.main_ks, "racks", rack_id, |old| {
+        .update_doc_with(&state.db.main_db, "racks", rack_id, |old| {
             if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) {
                 err_msg = Some("A selected rack is unavailable".into());
                 return Ok(None);
@@ -1152,7 +1152,7 @@ pub async fn create_expense(State(state): State<Arc<AppState>>, headers: HeaderM
     set_s(&mut doc, "method", &method);
     set_s(&mut doc, "notes", &notes);
     if dir == "income" { doc.insert("dir", "income"); }
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "expenses", &id, &doc).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "expenses", &id, &doc).await {
         return AppErr::from(e).into_response("create_expense");
     }
     state.redis.index_record_search(tid, "expenses", &id, &doc);
@@ -1179,7 +1179,7 @@ pub async fn update_expense(State(state): State<Arc<AppState>>, headers: HeaderM
     if !date_in.is_empty() && !valid_day(&date_in) { return fail_resp(422, "Dates must use YYYY-MM-DD"); }
 
     let now = bson_now_ms();
-    let res = state.db.update_doc_with(&state.db.main_ks, "expenses", &id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "expenses", &id, |old| {
         if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) { return Ok(None); }
         let mut d = old.clone();
         d.insert("name", &name);
@@ -1208,7 +1208,7 @@ pub async fn delete_expense(State(state): State<Arc<AppState>>, headers: HeaderM
     let actor = match auth_kind(&state, &Method::DELETE, &headers, "expenses", true).await { Ok(a) => a, Err(r) => return r };
     let tid = &actor.tenant_id;
     let now = bson_now_ms();
-    let res = state.db.update_doc_with(&state.db.main_ks, "expenses", &id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "expenses", &id, |old| {
         if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) { return Ok(None); }
         let mut d = old.clone();
         d.insert("is_delete", true);
@@ -1239,7 +1239,7 @@ async fn book_metal(state: &AppState, tid: &str, metal_b: &str, date: &str) -> R
     c_hi.extend_from_slice(&encode_str_key(date));
     let c_hi = successor(&c_hi);
     c_lo.push(0);
-    let rows = state.db.query_idx_docs(&state.db.main_ks, "commodities", "tid_1_c_1_date_1", encode_str_key(tid), Some(c_lo), c_hi, false, false, None).await?;
+    let rows = state.db.query_idx_docs(&state.db.main_db, "commodities", "tid_1_c_1_date_1", encode_str_key(tid), Some(c_lo), c_hi, false, false, None).await?;
     let mut total = 0i64;
     for (d, _) in rows {
         if !gbool(&d, "is_delete") && gstr(&d, "date").as_str() <= date {
@@ -1306,7 +1306,7 @@ pub async fn create_commodity(State(state): State<Arc<AppState>>, headers: Heade
     set_s(&mut doc, "purity", &purity);
     set_s(&mut doc, "notes", &notes);
     if dir == "check" { set_i(&mut doc, "book_wt", book_mg); }
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "commodities", &id, &doc).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "commodities", &id, &doc).await {
         if dir != "check" {
             let delta = if dir == "in" { -wt } else { wt };
             let _ = state.db.move_metal(tid, &metal, delta, &state.auth).await;
@@ -1362,7 +1362,7 @@ pub async fn update_commodity(State(state): State<Arc<AppState>>, headers: Heade
         }
     }
     let now = bson_now_ms();
-    let res = state.db.update_doc_with(&state.db.main_ks, "commodities", &id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "commodities", &id, |old| {
         if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) { return Ok(None); }
         let mut d = old.clone();
         d.insert("name", &name);
@@ -1420,7 +1420,7 @@ pub async fn delete_commodity(State(state): State<Arc<AppState>>, headers: Heade
         }
     }
     let now = bson_now_ms();
-    let res = state.db.update_doc_with(&state.db.main_ks, "commodities", &id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "commodities", &id, |old| {
         if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) { return Ok(None); }
         let mut d = old.clone();
         d.insert("is_delete", true);
@@ -1467,7 +1467,7 @@ pub async fn rework_fine_for_metal(state: &AppState, actor: &AuthedActor, co: &C
 
     let now = bson_now_ms();
     for kind in ["invoices", "estimates", "orders"] {
-        let rows = state.db.query_idx_docs(&state.db.main_ks, kind, "live_1", encode_str_key(tid), None, None, false, false, None).await?;
+        let rows = state.db.query_idx_docs(&state.db.main_db, kind, "live_1", encode_str_key(tid), None, None, false, false, None).await?;
         for (doc, _) in rows {
             if !is_live(&doc) || gstr(&doc, "c") != metal_b { continue; }
             let id = gstr(&doc, "_id");
@@ -1495,7 +1495,7 @@ pub async fn rework_fine_for_metal(state: &AppState, actor: &AuthedActor, co: &C
             }
             if !touched { continue; }
             next.insert("u_at", now);
-            let _ = state.db.update_doc_with(&state.db.main_ks, kind, &id, |_| Ok(Some((next.clone(), ())))).await?;
+            let _ = state.db.update_doc_with(&state.db.main_db, kind, &id, |_| Ok(Some((next.clone(), ())))).await?;
             changed += 1;
             if kind == "invoices" && gstr(&doc, "status") != "draft" && diff != 0 {
                 add_mv(gstr(&doc, "cus_id"), 0, invoice_sign(type_of(&gstr(&doc, "type"))) * diff);
@@ -1503,7 +1503,7 @@ pub async fn rework_fine_for_metal(state: &AppState, actor: &AuthedActor, co: &C
         }
     }
 
-    let pay_rows = state.db.query_idx_docs(&state.db.main_ks, "payments", "live_1", encode_str_key(tid), None, None, false, false, None).await?;
+    let pay_rows = state.db.query_idx_docs(&state.db.main_db, "payments", "live_1", encode_str_key(tid), None, None, false, false, None).await?;
     for (doc, _) in pay_rows {
         if !is_live(&doc) || gstr(&doc, "c") != metal_b { continue; }
         let id = gstr(&doc, "_id");
@@ -1550,7 +1550,7 @@ pub async fn rework_fine_for_metal(state: &AppState, actor: &AuthedActor, co: &C
         if dfine != 0 {
             let c_lo = encode_str_key(&id);
             let c_hi = successor(&c_lo);
-            if let Ok(entries) = state.db.query_idx_docs(&state.db.main_ks, "commodities", "tid_1_pay_id_1", encode_str_key(tid), Some(c_lo), c_hi, false, false, Some(1)).await {
+            if let Ok(entries) = state.db.query_idx_docs(&state.db.main_db, "commodities", "tid_1_pay_id_1", encode_str_key(tid), Some(c_lo), c_hi, false, false, Some(1)).await {
                 if let Some((entry, _)) = entries.into_iter().find(|(e, _)| !gbool(e, "is_delete")) {
                     let mut n_ent = entry.clone();
                     n_ent.insert("wt", new_f.abs());
@@ -1559,17 +1559,17 @@ pub async fn rework_fine_for_metal(state: &AppState, actor: &AuthedActor, co: &C
                         return Err(AppErr::Biz(format!("Rounding {}'s fine would put {metal} metal stock below zero", gstr(&doc, "code"))));
                     }
                     let eid = gstr(&entry, "_id");
-                    let _ = state.db.update_doc_with(&state.db.main_ks, "commodities", &eid, |_| Ok(Some((n_ent.clone(), ())))).await?;
+                    let _ = state.db.update_doc_with(&state.db.main_db, "commodities", &eid, |_| Ok(Some((n_ent.clone(), ())))).await?;
                 }
             }
         }
         next.insert("u_at", now);
-        let _ = state.db.update_doc_with(&state.db.main_ks, "payments", &id, |_| Ok(Some((next.clone(), ())))).await?;
+        let _ = state.db.update_doc_with(&state.db.main_db, "payments", &id, |_| Ok(Some((next.clone(), ())))).await?;
         changed += 1;
         add_mv(gstr(&doc, "cus_id"), sign * dcut_p, -sign * (dfine + dcut_f));
     }
 
-    let cust_rows = state.db.find_docs_by_tid(&state.db.main_ks, "customers", tid).await?;
+    let cust_rows = state.db.find_docs_by_tid(&state.db.main_db, "customers", tid).await?;
     for (c, _) in cust_rows {
         if gbool(&c, "is_delete") { continue; }
         let was = get_metal_i64(&c, "op_", metal);
@@ -1579,7 +1579,7 @@ pub async fn rework_fine_for_metal(state: &AppState, actor: &AuthedActor, co: &C
             let cid = gstr(&c, "_id");
             let mut n = c.clone();
             add_metal_i64(&mut n, "op_", metal, f - was);
-            let _ = state.db.update_doc_with(&state.db.main_ks, "customers", &cid, |_| Ok(Some((n.clone(), ())))).await?;
+            let _ = state.db.update_doc_with(&state.db.main_db, "customers", &cid, |_| Ok(Some((n.clone(), ())))).await?;
             add_mv(cid, 0, f - was);
         }
     }
@@ -1690,7 +1690,7 @@ pub async fn create_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
     if !items.is_empty() { doc.insert("r_items", items.into_iter().map(Bson::Document).collect::<Vec<_>>()); }
     rack_total(&mut doc);
     reset_fills(&mut doc);
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "racks", &id, &doc).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "racks", &id, &doc).await {
         return AppErr::from(e).into_response("create_rack");
     }
     state.redis.index_record_search(tid, "racks", &id, &doc);
@@ -1745,7 +1745,7 @@ pub async fn update_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
         return e.into_response("update_rack_stock");
     }
     let now = bson_now_ms();
-    let res = state.db.update_doc_with(&state.db.main_ks, "racks", &id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "racks", &id, |old| {
         if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) { return Ok(None); }
         let mut d = old.clone();
         d.insert("name", &name);
@@ -1793,7 +1793,7 @@ pub async fn bulk_update_racks(State(state): State<Arc<AppState>>, headers: Head
     let now = bson_now_ms();
     let mut saved = Vec::with_capacity(ids.len());
     for id in &ids {
-        let Some((before, after, _)) = (match state.db.update_doc_with(&state.db.main_ks, "racks", id, |old| {
+        let Some((before, after, _)) = (match state.db.update_doc_with(&state.db.main_db, "racks", id, |old| {
             if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) { return Ok(None); }
             let mut d = old.clone();
             if let Some(ref g) = grp { set_s(&mut d, "grp", g); }
@@ -1818,7 +1818,7 @@ pub async fn delete_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
     let actor = match auth_kind(&state, &Method::DELETE, &headers, "racks", true).await { Ok(a) => a, Err(r) => return r };
     let tid = &actor.tenant_id;
     let now = bson_now_ms();
-    let res = state.db.update_doc_with(&state.db.main_ks, "racks", &id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "racks", &id, |old| {
         if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) { return Ok(None); }
         let mut d = old.clone();
         d.insert("is_delete", true);
@@ -2069,7 +2069,7 @@ pub async fn refill_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
     }
     let path = format!("/api/records/racks/{id}/refill");
     if body.get("dismiss").and_then(Value::as_bool) == Some(true) {
-        let res = state.db.update_doc_with(&state.db.main_ks, "racks", &id, |old| {
+        let res = state.db.update_doc_with(&state.db.main_db, "racks", &id, |old| {
             if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) { return Ok(None); }
             let mut d = old.clone();
             let now = d.get_array("r_items").ok().and_then(|a| a.iter().filter_map(Bson::as_document).find(|it| gstr(it, "pro_id") == pid && gi64(it, "touch") == touch)).map(|it| (gi64(it, "wt"), gi64(it, "pcs"))).unwrap_or((0, 0));
@@ -2130,7 +2130,7 @@ pub async fn rack_history(State(state): State<Arc<AppState>>, headers: HeaderMap
     };
     let c_lo = encode_str_key(&id);
     let c_hi = successor(&c_lo);
-    let rows = match state.db.query_idx_docs(&state.db.main_ks, "audit", "tid_1_rec_id_1_at_-1__id_-1", encode_str_key(tid), Some(c_lo), c_hi, false, false, Some(250)).await {
+    let rows = match state.db.query_idx_docs(&state.db.main_db, "audit", "tid_1_rec_id_1_at_-1__id_-1", encode_str_key(tid), Some(c_lo), c_hi, false, false, Some(250)).await {
         Ok(r) => r,
         Err(e) => return AppErr::Internal(e).into_response("rack_history"),
     };
@@ -2286,7 +2286,7 @@ async fn price_order_or_invoice_lines(
     let imitation = co.is_imitation(metal);
     let step = co.fine_step(metal);
     let g_step = co.gram_step(metal);
-    let co_doc = state.db.get_doc(&state.db.main_ks, "companies", tid).await?.map(|(d, _)| d).unwrap_or_default();
+    let co_doc = state.db.get_doc(&state.db.main_db, "companies", tid).await?.map(|(d, _)| d).unwrap_or_default();
     let co_gstin = gstr(&co_doc, "gstin");
     let co_state = gstr(&co_doc, "state");
     let p_gstin = gstr(party, "gstin");
@@ -2478,7 +2478,7 @@ async fn price_order_or_invoice_lines(
 
 async fn party_in_metal(state: &AppState, tid: &str, party_id: &str, metal: &str) {
     let mb = metal_to_bson(metal).to_string();
-    let _ = state.db.update_doc_with(&state.db.main_ks, "customers", party_id, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "customers", party_id, |old| {
         if old.get_str("tid").ok() != Some(tid) { return Ok(None); }
         let mut d = old.clone();
         let mut cs: Vec<Bson> = d.get_array("cs").cloned().unwrap_or_default();
@@ -2501,7 +2501,7 @@ async fn post_balance(
 ) -> Result<Document, AppErr> {
     let tid = &actor.tenant_id;
     let now = bson_now_ms();
-    let res = state.db.update_doc_with(&state.db.main_ks, "customers", customer_id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "customers", customer_id, |old| {
         if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) { return Ok(None); }
         let mut d = old.clone();
         add_closing_amount_metal(&mut d, metal, paise);
@@ -2573,7 +2573,7 @@ pub async fn create_order(State(state): State<Arc<AppState>>, headers: HeaderMap
     set_s(&mut doc, "due", &due);
     set_s(&mut doc, "notes", body.get("notes").and_then(Value::as_str).unwrap_or(""));
     set_b(&mut doc, "rem", body.get("remind").and_then(Value::as_bool).unwrap_or(false));
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "orders", &id, &doc).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "orders", &id, &doc).await {
         return AppErr::from(e).into_response("create_order");
     }
     sync_order_reminder(&state, tid, &doc).await;
@@ -2650,7 +2650,7 @@ pub async fn update_order(State(state): State<Arc<AppState>>, headers: HeaderMap
         next
     };
     let after_c = after.clone();
-    if let Err(e) = state.db.update_doc_with(&state.db.main_ks, "orders", &id, |_| Ok(Some((after_c.clone(), ())))).await {
+    if let Err(e) = state.db.update_doc_with(&state.db.main_db, "orders", &id, |_| Ok(Some((after_c.clone(), ())))).await {
         return AppErr::Internal(e).into_response("update_order");
     }
     sync_order_reminder(&state, tid, &after).await;
@@ -2666,7 +2666,7 @@ pub async fn delete_order(State(state): State<Arc<AppState>>, headers: HeaderMap
     let actor = match auth_kind(&state, &Method::DELETE, &headers, "orders", true).await { Ok(a) => a, Err(r) => return r };
     let tid = &actor.tenant_id;
     let now = bson_now_ms();
-    let res = state.db.update_doc_with(&state.db.main_ks, "orders", &id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "orders", &id, |old| {
         if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) { return Ok(None); }
         let mut d = old.clone();
         d.insert("is_delete", true);
@@ -2857,7 +2857,7 @@ pub async fn convert_order_to_invoice(
     };
     set_s(&mut inv_doc, "notes", notes.trim());
     set_s(&mut inv_doc, "due", &due);
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "invoices", &inv_id, &inv_doc).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "invoices", &inv_id, &inv_doc).await {
         return AppErr::from(e).into_response("convert_order_inv");
     }
     let mut after_ord = order.clone();
@@ -2874,7 +2874,7 @@ pub async fn convert_order_to_invoice(
         after_ord.insert("conv_id", &inv_id);
     }
     after_ord.insert("u_at", now);
-    let _ = state.db.update_doc_with(&state.db.main_ks, "orders", &id, |_| Ok(Some((after_ord.clone(), ())))).await;
+    let _ = state.db.update_doc_with(&state.db.main_db, "orders", &id, |_| Ok(Some((after_ord.clone(), ())))).await;
     sync_order_reminder(&state, tid, &after_ord).await;
     state.redis.index_record_search(tid, "invoices", &inv_id, &inv_doc);
     state.redis.index_record_search(tid, "orders", &id, &after_ord);

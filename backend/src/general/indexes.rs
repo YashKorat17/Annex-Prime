@@ -8,6 +8,7 @@
 //! _id), web orders' lnk_id, files' c_by, links' cus_id.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use bson::{doc, Bson, Document};
 
@@ -65,6 +66,32 @@ fn filled(keys: Document, field: &str) -> IndexModel {
 /// once allows a value on one document across all companies; blanks do not count.
 fn once(field: &str) -> IndexModel {
     IndexModel::new(one(field)).unique().partial(doc! {field: {"$gt": ""}})
+}
+
+/// MODELS is index_models built once, for the document store's reads of an index by its name (docdb.rs).
+static MODELS: LazyLock<BTreeMap<String, Vec<IndexModel>>> = LazyLock::new(index_models);
+
+/// model is a collection's index of that name, as index_models defines it.
+pub(crate) fn model(col: &str, name: &str) -> Option<&'static IndexModel> {
+    MODELS.get(col)?.iter().find(|m| m.index_name() == name)
+}
+
+/// mongo_partial is an index's partial filter as MongoDB can keep it. Partial indexes take no negation, so a condition
+/// such as "not deleted" ($ne) is left out: the index then also holds deleted records, which the reads leave out
+/// themselves. None when nothing of the filter is left and another index already has the same keys (live_1 is
+/// tid_1_c_at_-1__id_1 without the deleted ones): that index serves its reads.
+fn mongo_partial(model: &IndexModel, all: &[IndexModel]) -> Option<Option<Document>> {
+    let Some(partial) = &model.partial else { return Some(None) };
+    let negates = |v: &Bson| matches!(v, Bson::Document(d) if d.keys().any(|k| k == "$ne" || k == "$not" || k == "$nin"));
+    let kept: Document = partial.iter().filter(|(_, v)| !negates(v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+    if kept.len() == partial.len() {
+        return Some(Some(kept));
+    }
+    if kept.is_empty() {
+        let twin = all.iter().any(|o| !std::ptr::eq(o, model) && o.keys == model.keys);
+        return if twin { None } else { Some(None) };
+    }
+    Some(Some(kept))
 }
 
 /// index_models lists every index by collection.
@@ -159,13 +186,6 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
     // M-Pins open by device and company (_id, pin key); the sign-in page reads a device's (dev); a person's devices list
     // (oldest first), password changes and removing one (by ref) read by uid, with no company.
     put("mpins", vec![m(key(&[("uid", 1), ("ref", 1)])), m(one("dev")), m(plain(&[("uid", 1), ("c_at", 1)])), m(plain(&[("ref", 1), ("uid", 1)]))]);
-    // Payment links: by their page's token and PhonePe's order ID; plan orders by account.
-    put("pay_links", vec![once("tok"), m(key(&[("c_at", -1)])), m(key(&[("ord", 1)])), m(one("ords")), m(key(&[("web_id", 1)]))]);
-    // AnnexOne's books of online payments: a business's shares newest first and those due; root's list of all, and the
-    // settlements.
-    put("pay_splits", vec![m(key(&[("at", -1)])), m(key(&[("st", 1), ("at", 1)])), m(plain(&[("st", 1), ("at", 1)])), m(plain(&[("at", -1)]))]);
-    put("pay_settlements", vec![m(key(&[("at", -1)])), m(plain(&[("at", -1)]))]);
-    put("plan_orders", vec![m(plain(&[("own", 1), ("c_at", -1)])), m(plain(&[("st", 1), ("c_at", -1)]))]);
     put("tickets", vec![m(one("trk")).unique(), m(key(&[("c_at", -1)]))]);
     put(
         "storage_items",
@@ -322,6 +342,19 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
         ],
     );
     put("wages", vec![party(), settled()]);
+    // Melting: a lot's code is unique in its company; the list reads one metal's lots by date, by last change and by
+    // status; the app's delta loads read what changed since a time.
+    put(
+        "melting",
+        vec![
+            m(key(&[("code", 1)])).unique(),
+            m(key(&[("c", 1), ("date", -1)])),
+            m(key(&[("c", 1), ("u_at", -1)])),
+            m(key(&[("c", 1), ("status", 1), ("date", -1)])),
+            m(key(&[("c_at", -1), ("_id", 1)])),
+            m(key(&[("u_at", 1)])),
+        ],
+    );
     // A settlement's party is in cus_id, the first field after the company here.
     put("settlements", vec![m(key(&[("cus_id", 1), ("c_at", -1)]))]);
     ix
@@ -333,7 +366,7 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
 /// the rest go on; only a database that cannot be reached stops the start.
 pub async fn ensure_indexes(a: &A) -> anyhow::Result<()> {
     let mut later: Vec<(String, IndexModel)> = Vec::new();
-    for (name, models) in index_models() {
+    for (name, models) in planned() {
         for model in models {
             if !model.unique {
                 later.push((name.clone(), model));
@@ -347,22 +380,68 @@ pub async fn ensure_indexes(a: &A) -> anyhow::Result<()> {
             }
         }
     }
-    // The statistics' and predictions' own indexes, in their database.
+    // The statistics' and predictions' own indexes, in their database: each read names the company and the metal (c),
+    // then its filter and order. metal_rates keeps each source's rates by day, the latest first; MongoDB drops a rate
+    // once its exp time is past (400 days on, as before).
     let stats = [
-        ("ai_patterns", doc! {"tid": 1, "c": 1}),
-        ("ai_pattern_checks", doc! {"tid": 1, "c": 1, "day": 1}),
-        ("fc_predictions", doc! {"tid": 1, "c": 1, "st": 1, "to": 1}),
-        ("fc_predictions", doc! {"tid": 1, "c": 1, "st": 1, "e_at": -1}),
-        ("fc_predictions", doc! {"tid": 1, "c": 1, "st": 1, "hit": 1}),
+        ("ai_predictions", IndexModel::new(doc! {"tid": 1, "c": 1, "status": 1, "target_day": 1})),
+        ("ai_predictions", IndexModel::new(doc! {"tid": 1, "c": 1, "eval_at": -1})),
+        ("ai_predictions", IndexModel::new(doc! {"tid": 1, "c": 1, "kind": 1, "made_day": -1})),
+        ("ai_predictions", IndexModel::new(doc! {"tid": 1, "c": 1, "c_at": -1})),
+        ("ai_snapshots", IndexModel::new(doc! {"tid": 1, "c": 1, "kind": 1, "made_day": -1})),
+        ("ai_patterns", IndexModel::new(doc! {"tid": 1, "c": 1})),
+        ("ai_pattern_checks", IndexModel::new(doc! {"tid": 1, "c": 1, "day": 1})),
+        ("fc_predictions", IndexModel::new(doc! {"tid": 1, "c": 1, "st": 1, "to": 1})),
+        ("fc_predictions", IndexModel::new(doc! {"tid": 1, "c": 1, "st": 1, "e_at": -1})),
+        ("fc_predictions", IndexModel::new(doc! {"tid": 1, "c": 1, "st": 1, "hit": 1})),
+        ("metal_rates", IndexModel::new(doc! {"src": 1, "day": 1, "at": -1})),
+        ("metal_rates", IndexModel::new(doc! {"exp": 1}).ttl(0)),
     ];
-    for (name, keys) in stats {
-        if let Err(e) = a.stats.collection(name).indexes().create_one(IndexModel::new(keys)).await {
+    for (name, model) in stats {
+        if let Err(e) = a.stats.collection(name).indexes().create_one(model).await {
             tracing::warn!("statistics indexes: {e}");
         }
     }
     let b = a.clone();
     tokio::spawn(async move { build_indexes(&b, later).await });
     Ok(())
+}
+
+/// planned is every index to build, by collection: index_models with their filters as MongoDB keeps them, and each
+/// index the document store reads by name (docidx.rs) that index_models does not already hold by name or keys.
+fn planned() -> Vec<(String, Vec<IndexModel>)> {
+    let mut out: BTreeMap<String, Vec<IndexModel>> = BTreeMap::new();
+    for (name, models) in MODELS.iter() {
+        let list = out.entry(name.clone()).or_default();
+        for model in models {
+            let Some(partial) = mongo_partial(model, models) else { continue };
+            let mut m = model.clone();
+            m.partial = partial;
+            list.push(m);
+        }
+    }
+    for (name, specs) in crate::docidx::all_specs() {
+        let list = out.entry(name.to_string()).or_default();
+        for spec in specs {
+            let mut keys = Document::new();
+            for &(f, desc) in spec.fields {
+                keys.insert(f, if desc { -1 } else { 1 });
+            }
+            if list.iter().any(|m| m.index_name() == spec.name || m.keys == keys) {
+                continue;
+            }
+            let Some(partial) = spec.partial_filter() else { continue };
+            let mut m = IndexModel::new(keys).name(spec.name);
+            if spec.unique {
+                m = m.unique();
+            }
+            if !partial.is_empty() {
+                m = m.partial(partial);
+            }
+            list.push(m);
+        }
+    }
+    out.into_iter().collect()
 }
 
 /// build_indexes builds the other indexes, then drops the retired ones of each collection that got all of its own.

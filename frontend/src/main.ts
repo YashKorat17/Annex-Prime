@@ -6,10 +6,10 @@ import { startLang } from './lib/i18n.svelte'
 import './lib/theme.svelte'
 import { desktopFrame } from './lib/desktop'
 
-// A customer opening a link loads only its pages: /c a customer link, /t an order, /help customer care, /pay a payment link, /share a file or folder from Storage.
+// A customer opening a link loads only its pages: /c a customer link, /t an order, /help customer care, /share a file or folder from Storage.
 // AnnexMart is inside the app, for businesses signed in.
 // /s and /w are old shopping links' pages, which say where shops went (AnnexOne Cloud).
-const isPublic = !!shopSlug || /^\/(s|w|c|t|help|pay|share)(\/|$)/.test(location.pathname)
+const isPublic = !!shopSlug || /^\/(s|w|c|t|help|share)(\/|$)/.test(location.pathname)
 const root: Promise<{ default: Component }> = isPublic ? import('./lib/components/public/Public.svelte') : import('./App.svelte')
 
 // Hindi or Gujarati, when this device chose one: its words load alongside the page, before the page first draws.

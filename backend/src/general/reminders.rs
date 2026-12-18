@@ -337,11 +337,11 @@ pub async fn sync_reminder(state: &AppState, tid: &str, l: ReminderLink) -> Resu
     let mut uk = encode_str_key(tid);
     uk.extend_from_slice(&encode_str_key(&l.kind));
     uk.extend_from_slice(&encode_str_key(&l.id));
-    let existing = state.db.find_one_unique(&state.db.main_ks, "reminders", "tid_1_src_k_1_src_id_1", &uk).await?;
+    let existing = state.db.find_one_unique(&state.db.main_db, "reminders", "tid_1_src_k_1_src_id_1", &uk).await?;
     if !l.want || !valid_day(&l.due) {
         let Some((d, _)) = existing else { return Ok(false); };
         let id = d.get_str("_id").unwrap_or_default();
-        let _ = state.db.delete_doc(&state.db.main_ks, "reminders", id).await?;
+        let _ = state.db.delete_doc(&state.db.main_db, "reminders", id).await?;
         return Ok(true);
     }
     let now = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap_or_else(Utc::now);
@@ -351,7 +351,7 @@ pub async fn sync_reminder(state: &AppState, tid: &str, l: ReminderLink) -> Resu
 
     let Some((old_doc, ver)) = existing else {
         if !l.open { return Ok(false); }
-        let cnt = state.db.count_idx(&state.db.main_ks, "reminders", "tid_1_due_1__id_1", encode_str_key(tid), None, None).await.unwrap_or(0);
+        let cnt = state.db.count_idx(&state.db.main_db, "reminders", "tid_1_due_1__id_1", encode_str_key(tid), None, None).await.unwrap_or(0);
         if cnt as usize >= MAX_REMINDERS { return Ok(false); }
         let r = Reminder {
             id: new_uuid(), tenant_id: tid.into(), title, r_type: l.r_type, due_date: l.due, day,
@@ -360,7 +360,7 @@ pub async fn sync_reminder(state: &AppState, tid: &str, l: ReminderLink) -> Resu
             created_at: now, updated_at: now, ..Default::default()
         };
         let doc = reminder_to_doc(&r);
-        state.db.insert_doc(&state.db.main_ks, "reminders", &r.id, &doc).await?;
+        state.db.insert_doc(&state.db.main_db, "reminders", &r.id, &doc).await?;
         if l.open { notify_if_due(state, &r).await; }
         return Ok(true);
     };
@@ -382,14 +382,14 @@ pub async fn sync_reminder(state: &AppState, tid: &str, l: ReminderLink) -> Resu
     }
     next.updated_at = now;
     let nd = reminder_to_doc(&next);
-    let _ = state.db.replace_doc_cas(&state.db.main_ks, "reminders", &r.id, ver, &old_doc, &nd).await?;
+    let _ = state.db.replace_doc_cas(&state.db.main_db, "reminders", &r.id, ver, &old_doc, &nd).await?;
     if !next.done { notify_if_due(state, &next).await; }
     Ok(true)
 }
 
 async fn party_name(state: &AppState, tid: &str, kind: &str, id: &str) -> String {
     if id.is_empty() || (kind != "customers" && kind != "employees") { return String::new(); }
-    state.db.get_doc(&state.db.main_ks, kind, id).await.ok().flatten()
+    state.db.get_doc(&state.db.main_db, kind, id).await.ok().flatten()
         .filter(|(d, _)| d.get_str("tid").ok() == Some(tid) && !d.get_bool("is_delete").unwrap_or(false))
         .and_then(|(d, _)| d.get_str("name").ok().map(String::from))
         .unwrap_or_default()
@@ -400,7 +400,7 @@ async fn notify_if_due(state: &AppState, r: &Reminder) {
     let today = ist_today();
     let step = reminder_step(r, &today);
     if step <= 0 || (r.notice_for == r.due_date && r.notice_step >= step) { return; }
-    let claimed = state.db.update_doc_with(&state.db.main_ks, "reminders", &r.id, |old| {
+    let claimed = state.db.update_doc_with(&state.db.main_db, "reminders", &r.id, |old| {
         if old.get_str("tid").ok() != Some(r.tenant_id.as_str()) || old.get_bool("done").unwrap_or(false) || old.get_str("due").ok() != Some(r.due_date.as_str()) {
             return Ok(None);
         }
@@ -457,7 +457,7 @@ async fn clean_reminder(state: &AppState, tid: &str, inp: &mut ReminderInput) ->
         inp.party_kind.clear(); inp.party_id.clear();
         return Ok(());
     }
-    let ok = state.db.get_doc(&state.db.main_ks, &inp.party_kind, &inp.party_id).await?.is_some_and(|(d, _)| {
+    let ok = state.db.get_doc(&state.db.main_db, &inp.party_kind, &inp.party_id).await?.is_some_and(|(d, _)| {
         d.get_str("tid").ok() == Some(tid) && !d.get_bool("is_delete").unwrap_or(false) && !d.get_bool("is_settle").unwrap_or(false)
     });
     if !ok { return Err(AppErr::Biz("The person this reminder is for was removed; choose another".into())); }
@@ -477,7 +477,7 @@ async fn auth_reminders(state: &AppState, method: &Method, headers: &HeaderMap, 
 pub async fn list_reminders(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<LimitQuery>) -> Response {
     let actor = match auth_reminders(&state, &Method::GET, &headers, false).await { Ok(a) => a, Err(r) => return r };
     let limit = q.limit.unwrap_or(15).clamp(1, MAX_REMINDERS as i32);
-    match state.db.query_idx_docs(&state.db.main_ks, "reminders", "tid_1_due_1__id_1", encode_str_key(&actor.tenant_id), None, None, false, false, Some(limit)).await {
+    match state.db.query_idx_docs(&state.db.main_db, "reminders", "tid_1_due_1__id_1", encode_str_key(&actor.tenant_id), None, None, false, false, Some(limit)).await {
         Ok(docs) => {
             let list: Vec<Reminder> = docs.into_iter().map(|(d, _)| doc_to_reminder(&d)).collect();
             ok_val(StatusCode::OK, "Reminders", list)
@@ -492,7 +492,7 @@ pub async fn create_reminder(State(state): State<Arc<AppState>>, headers: Header
     let tab = tab_header(&headers);
     let tid = &actor.tenant_id;
     if let Err(e) = clean_reminder(&state, tid, &mut inp).await { return e.into_response("create_reminder"); }
-    let cnt = state.db.count_idx(&state.db.main_ks, "reminders", "tid_1_due_1__id_1", encode_str_key(tid), None, None).await.unwrap_or(0);
+    let cnt = state.db.count_idx(&state.db.main_db, "reminders", "tid_1_due_1__id_1", encode_str_key(tid), None, None).await.unwrap_or(0);
     if cnt as usize >= MAX_REMINDERS {
         return AppErr::Biz("A company keeps up to 1,000 reminders; delete old ones first".into()).into_response("create_reminder");
     }
@@ -505,7 +505,7 @@ pub async fn create_reminder(State(state): State<Arc<AppState>>, headers: Header
         notes: inp.notes, remind_days: inp.remind_days, mail: inp.mail, mail_to: inp.mail_to,
         created_at: now, created_by: actor.user_id.clone(), updated_at: now, ..Default::default()
     };
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "reminders", &r.id, &reminder_to_doc(&r)).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "reminders", &r.id, &reminder_to_doc(&r)).await {
         return AppErr::from(e).into_response("create_reminder");
     }
     notify_if_due(&state, &r).await;
@@ -520,7 +520,7 @@ pub async fn update_reminder(State(state): State<Arc<AppState>>, headers: Header
     let tab = tab_header(&headers);
     let tid = &actor.tenant_id;
     if let Err(e) = clean_reminder(&state, tid, &mut inp).await { return e.into_response("update_reminder"); }
-    let Ok(Some((old_doc, ver))) = state.db.get_doc(&state.db.main_ks, "reminders", &id).await else {
+    let Ok(Some((old_doc, ver))) = state.db.get_doc(&state.db.main_db, "reminders", &id).await else {
         return AppErr::Biz("This reminder was deleted".into()).into_response("update_reminder");
     };
     if old_doc.get_str("tid").ok() != Some(tid.as_str()) {
@@ -541,7 +541,7 @@ pub async fn update_reminder(State(state): State<Arc<AppState>>, headers: Header
         }
         if let Some(d) = inp.done { saved.done = d; }
     }
-    match state.db.replace_doc_cas(&state.db.main_ks, "reminders", &id, ver, &old_doc, &reminder_to_doc(&saved)).await {
+    match state.db.replace_doc_cas(&state.db.main_db, "reminders", &id, ver, &old_doc, &reminder_to_doc(&saved)).await {
         Ok(true) => {}
         Ok(false) => return AppErr::Conflict("This reminder changed meanwhile; try again".into()).into_response("update_reminder"),
         Err(e) => return AppErr::from(e).into_response("update_reminder"),
@@ -561,17 +561,17 @@ pub async fn delete_reminder(State(state): State<Arc<AppState>>, headers: Header
     let actor = match auth_reminders(&state, &Method::DELETE, &headers, true).await { Ok(a) => a, Err(r) => return r };
     let tab = tab_header(&headers);
     let tid = &actor.tenant_id;
-    let Ok(Some((old_doc, _))) = state.db.get_doc(&state.db.main_ks, "reminders", &id).await else {
+    let Ok(Some((old_doc, _))) = state.db.get_doc(&state.db.main_db, "reminders", &id).await else {
         return AppErr::Biz("This reminder was deleted".into()).into_response("delete_reminder");
     };
     if old_doc.get_str("tid").ok() != Some(tid.as_str()) {
         return AppErr::Biz("This reminder was deleted".into()).into_response("delete_reminder");
     }
     let gone = doc_to_reminder(&old_doc);
-    let _ = state.db.delete_doc(&state.db.main_ks, "reminders", &gone.id).await;
+    let _ = state.db.delete_doc(&state.db.main_db, "reminders", &gone.id).await;
     match gone.source_kind.as_str() {
         "orders" => {
-            let _ = state.db.update_doc_with(&state.db.main_ks, "orders", &gone.source_id, |old| {
+            let _ = state.db.update_doc_with(&state.db.main_db, "orders", &gone.source_id, |old| {
                 if old.get_str("tid").ok() != Some(tid.as_str()) { return Ok(None); }
                 let mut next = old.clone();
                 next.remove("remind");
@@ -605,7 +605,7 @@ pub async fn pay_reminder(State(state): State<Arc<AppState>>, headers: HeaderMap
             return AppErr::Bad("Enter the date it was paid, an amount of zero or more and a note of up to 200 characters".into()).into_response("pay_reminder");
         }
     }
-    let Ok(Some((old_doc, ver))) = state.db.get_doc(&state.db.main_ks, "reminders", &id).await else {
+    let Ok(Some((old_doc, ver))) = state.db.get_doc(&state.db.main_db, "reminders", &id).await else {
         return AppErr::Biz("This reminder was deleted".into()).into_response("pay_reminder");
     };
     if old_doc.get_str("tid").ok() != Some(tid.as_str()) {
@@ -629,7 +629,7 @@ pub async fn pay_reminder(State(state): State<Arc<AppState>>, headers: HeaderMap
         let mut m = format!("Payment taken back; {} is due on {} again", saved.title, saved.due_date);
         if !last.expense_id.is_empty() {
             let now = bson_now_ms();
-            if let Ok(Some((old_e, _, _))) = state.db.update_doc_with(&state.db.main_ks, "expenses", &last.expense_id, |old| {
+            if let Ok(Some((old_e, _, _))) = state.db.update_doc_with(&state.db.main_db, "expenses", &last.expense_id, |old| {
                 if old.get_str("tid").ok() != Some(tid.as_str()) || old.get_bool("is_delete").unwrap_or(false) { return Ok(None); }
                 let mut next = old.clone();
                 next.insert("is_delete", true); next.insert("d_at", now); next.insert("d_by", &actor.user_id); next.insert("u_at", now);
@@ -672,7 +672,7 @@ pub async fn pay_reminder(State(state): State<Arc<AppState>>, headers: HeaderMap
                 "status": "recorded", "rem_id": &before.id, "c_at": now, "u_at": now,
             };
             if before.flow == "receive" { ed.insert("dir", "income"); }
-            if let Err(e) = state.db.insert_doc(&state.db.main_ks, "expenses", &eid, &ed).await {
+            if let Err(e) = state.db.insert_doc(&state.db.main_db, "expenses", &eid, &ed).await {
                 return AppErr::from(e).into_response("pay_reminder expense");
             }
             paid.expense_id = eid;
@@ -701,7 +701,7 @@ pub async fn pay_reminder(State(state): State<Arc<AppState>>, headers: HeaderMap
         m
     };
 
-    match state.db.replace_doc_cas(&state.db.main_ks, "reminders", &id, ver, &old_doc, &reminder_to_doc(&saved)).await {
+    match state.db.replace_doc_cas(&state.db.main_db, "reminders", &id, ver, &old_doc, &reminder_to_doc(&saved)).await {
         Ok(true) => {}
         Ok(false) => return AppErr::Conflict("This reminder changed meanwhile; try again".into()).into_response("pay_reminder"),
         Err(e) => return AppErr::from(e).into_response("pay_reminder"),
@@ -720,7 +720,7 @@ pub async fn pay_reminder(State(state): State<Arc<AppState>>, headers: HeaderMap
 pub async fn email_reminder(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     let actor = match auth_reminders(&state, &Method::POST, &headers, true).await { Ok(a) => a, Err(r) => return r };
     let tid = &actor.tenant_id;
-    let Ok(Some((old_doc, _))) = state.db.get_doc(&state.db.main_ks, "reminders", &id).await else {
+    let Ok(Some((old_doc, _))) = state.db.get_doc(&state.db.main_db, "reminders", &id).await else {
         return AppErr::Biz("This reminder was deleted".into()).into_response("email_reminder");
     };
     if old_doc.get_str("tid").ok() != Some(tid.as_str()) {
@@ -732,7 +732,7 @@ pub async fn email_reminder(State(state): State<Arc<AppState>>, headers: HeaderM
     if to.is_empty() {
         return AppErr::Bad("Add an email address to the reminder, or one under Settings, Notifications".into()).into_response("email_reminder");
     }
-    let rkey = format!("annexprime:{}:reminder-mail:{}", state.db.main_ks, r.id);
+    let rkey = format!("annexprime:{}:reminder-mail:{}", state.db.main_db, r.id);
     if !state.redis.set_nx_ex(&rkey, "1", 60).await.unwrap_or(true) {
         return AppErr::TooMany("This reminder was just emailed; try again in a minute".into()).into_response("email_reminder");
     }
@@ -748,7 +748,7 @@ pub async fn email_reminder(State(state): State<Arc<AppState>>, headers: HeaderM
         return AppErr::BadGateway("The email could not be sent; try again in a while".into()).into_response("email_reminder");
     }
     let now = bson_now_ms();
-    let _ = state.db.update_doc_with(&state.db.main_ks, "reminders", &r.id, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "reminders", &r.id, |old| {
         let mut n = old.clone(); n.insert("ml_at", now); Ok(Some((n, ())))
     }).await;
     ok_val(StatusCode::OK, &format!("Emailed {} to {}", r.title, sent.join(", ")), serde_json::Value::Null)
@@ -791,7 +791,7 @@ async fn run_mail_and_notices(state: &AppState) {
     let today = now_ist.format("%Y-%m-%d").to_string();
     let horizon = (now_ist.date_naive() + chrono::Duration::days(60)).format("%Y-%m-%d").to_string();
     let c_hi = successor(&encode_str_key(&horizon));
-    let Ok(rows) = state.db.query_idx_docs_bucketed(&state.db.main_ks, "reminders", "due_1", None, c_hi, Some(2500)).await else { return };
+    let Ok(rows) = state.db.query_idx_docs_bucketed(&state.db.main_db, "reminders", "due_1", None, c_hi, Some(2500)).await else { return };
 
     let mut by_co: FxHashMap<String, Vec<(Reminder, i32)>> = FxHashMap::default();
     for (d, _) in rows {
@@ -812,7 +812,7 @@ async fn run_mail_and_notices(state: &AppState) {
         if co.deleting { continue; }
         let mut lines: FxHashMap<String, Vec<String>> = FxHashMap::default();
         for (r, step) in list {
-            let claimed = state.db.update_doc_with(&state.db.main_ks, "reminders", &r.id, |old| {
+            let claimed = state.db.update_doc_with(&state.db.main_db, "reminders", &r.id, |old| {
                 if old.get_bool("done").unwrap_or(false) || old.get_str("due").ok() != Some(r.due_date.as_str()) { return Ok(None); }
                 let cf = old.get_str("ml_for").unwrap_or("");
                 let cs = old.get_i32("ml_st").or_else(|_| old.get_i64("ml_st").map(|v| v as i32)).unwrap_or(0);
@@ -840,7 +840,7 @@ async fn run_due_coordinator(state: &AppState) {
     let today = ist_today();
     let c_lo = encode_str_key(" ");
     let c_hi = successor(&encode_str_key(&today));
-    if let Ok(orders) = state.db.query_idx_docs_bucketed(&state.db.main_ks, "orders", "due_1", Some(c_lo), c_hi, Some(250)).await {
+    if let Ok(orders) = state.db.query_idx_docs_bucketed(&state.db.main_db, "orders", "due_1", Some(c_lo), c_hi, Some(250)).await {
         for (od, ver) in orders {
             if od.get_bool("is_delete").unwrap_or(false) || od.get_bool("remind").unwrap_or(false) { continue; }
             let conv = od.get_str("conv_id").unwrap_or("");
@@ -853,7 +853,7 @@ async fn run_due_coordinator(state: &AppState) {
             let oid = od.get_str("_id").unwrap_or_default();
             let mut next = od.clone();
             next.insert("remind", true);
-            if state.db.replace_doc_cas(&state.db.main_ks, "orders", oid, ver, &od, &next).await.unwrap_or(false) {
+            if state.db.replace_doc_cas(&state.db.main_db, "orders", oid, ver, &od, &next).await.unwrap_or(false) {
                 let code = od.get_str("code").unwrap_or_default();
                 let what = if od.get_str("type").ok() == Some("purchase") { "Purchase order" } else { "Order" };
                 let link = ReminderLink {
@@ -876,7 +876,7 @@ async fn run_due_coordinator(state: &AppState) {
         let db = state.db.clone();
         async move {
             let p = encode_str_key(&day);
-            db.query_idx_docs(&db.main_ks, "planners", "ms.due_1", p, None, None, false, false, Some(100)).await.unwrap_or_default()
+            db.query_idx_docs(&db.main_db, "planners", "ms.due_1", p, None, None, false, false, Some(100)).await.unwrap_or_default()
         }
     });
     let mut seen: FxHashMap<String, ()> = FxHashMap::default();

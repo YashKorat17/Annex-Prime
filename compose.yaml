@@ -1,16 +1,19 @@
 name: annexprime
 services:
-  scylla:
-    image: scylladb/scylla:2026.4.0
-    command: [--smp, "1", --memory, 1G, --overprovisioned, "1", --developer-mode, "1"]
-    ports: ["127.0.0.1:9042:9042"]
-    volumes: ["scylla_data:/var/lib/scylla"]
+  # MongoDB 9.0 as a one-node replica set (rs0), as the app's transactions need one; development reaches it at
+  # 127.0.0.1:27017 (MONGODB_URI's default). The first healthcheck starts the set.
+  mongo:
+    image: mongo:9.0
+    command: [--replSet, rs0, --bind_ip_all]
+    ports: ["127.0.0.1:27017:27017"]
+    volumes: ["mongodb_data:/data/db"]
     healthcheck:
-      test: [CMD-SHELL, "cqlsh -e 'SELECT now() FROM system.local' >/dev/null 2>&1"]
-      interval: 10s
-      timeout: 5s
-      retries: 15
-      start_period: 30s
+      test: [CMD-SHELL, "mongosh --quiet --eval 'try { rs.status().ok } catch (e) { rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]}).ok }'"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+      start_interval: 2s
     restart: unless-stopped
   redis:
     image: redis:8.10-alpine
@@ -27,5 +30,5 @@ services:
       retries: 10
     restart: unless-stopped
 volumes:
-  scylla_data:
+  mongodb_data:
   redis_data:

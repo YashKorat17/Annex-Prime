@@ -13,11 +13,8 @@ pub struct Config {
     pub upload_dir: String,
     /// download_dir holds the installers the Downloads page offers.
     pub download_dir: String,
-    pub scylla_hosts: Vec<String>,
-    pub scylla_port: u16,
-    pub scylla_user: String,
-    pub scylla_password: String,
-    pub scylla_rf: i32,
+    /// mongodb_uri reaches MongoDB (a replica set, as transactions need one); its databases are named above.
+    pub mongodb_uri: String,
     pub redis_addr: String,
     pub redis_password: String,
     /// use_redis: production with USE_REDIS=yes keeps sessions, codes and limits in Redis; otherwise they live in
@@ -61,19 +58,19 @@ impl Config {
         let prod = env_str("APP_ENV", "") == "production";
         let (database, files_database, stats_database, mart_database, backup_dir, log_dir) = if prod {
             (
-                env_str("SCYLLA_KEYSPACE", "annexprime"),
-                env_str("SCYLLA_FILES_KEYSPACE", "annexfiles"),
-                env_str("SCYLLA_STATS_KEYSPACE", "statistics"),
-                env_str("SCYLLA_MART_KEYSPACE", "annexmart"),
+                env_str("MONGODB_DATABASE", "annexprime"),
+                env_str("FILES_DATABASE", "annexfiles"),
+                env_str("STATS_DATABASE", "statistics"),
+                env_str("MART_DATABASE", "annexmart"),
                 env_str("BACKUP_DIR", "data/backups"),
                 env_str("LOG_DIR", "data/logs"),
             )
         } else {
             (
-                env_str("DEV_SCYLLA_KEYSPACE", "annexprime_dev"),
-                env_str("DEV_SCYLLA_FILES_KEYSPACE", "annexfiles_dev"),
-                env_str("DEV_SCYLLA_STATS_KEYSPACE", "statistics_dev"),
-                env_str("DEV_SCYLLA_MART_KEYSPACE", "annexmart_dev"),
+                env_str("DEV_MONGODB_DATABASE", "annexprime_dev"),
+                env_str("DEV_FILES_DATABASE", "annexfiles_dev"),
+                env_str("DEV_STATS_DATABASE", "statistics_dev"),
+                env_str("DEV_MART_DATABASE", "annexmart_dev"),
                 env_str("DEV_BACKUP_DIR", "data/backups-dev"),
                 env_str("DEV_LOG_DIR", "data/logs-dev"),
             )
@@ -101,11 +98,8 @@ impl Config {
             mart_database,
             upload_dir: env_str("UPLOAD_DIR", "../uploads"),
             download_dir: env_str("DOWNLOAD_DIR", "../downloads"),
-            scylla_hosts: list(env_str("SCYLLA_HOSTS", "127.0.0.1")),
-            scylla_port: env_str("SCYLLA_PORT", "9042").parse().ok().filter(|p| *p > 0).unwrap_or(9042),
-            scylla_user: env_str("SCYLLA_USER", ""),
-            scylla_password: env_str("SCYLLA_PASSWORD", ""),
-            scylla_rf: env_str("SCYLLA_RF", "1").parse().ok().filter(|p| *p > 0).unwrap_or(1),
+            // Development reaches a one-node replica set on this machine directly.
+            mongodb_uri: env_str("MONGODB_URI", "mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true"),
             redis_addr: env_str("REDIS_ADDR", "127.0.0.1:6379"),
             redis_password: env_str("REDIS_PASSWORD", ""),
             use_redis: prod && env_yes("USE_REDIS"),
@@ -153,8 +147,8 @@ impl Config {
                 c.origins.push(origin.replacen("//localhost", "//127.0.0.1", 1));
             }
         }
-        if prod && (!c.secure_cookies || c.scylla_hosts.is_empty() || (c.use_redis && c.redis_password.is_empty())) {
-            anyhow::bail!("production requires HTTPS, secure cookies, SCYLLA_HOSTS and a Redis password");
+        if prod && (!c.secure_cookies || c.mongodb_uri.trim().is_empty() || (c.use_redis && c.redis_password.is_empty())) {
+            anyhow::bail!("production requires HTTPS, secure cookies, MONGODB_URI and a Redis password");
         }
         // Without SMTP, development prints sign-up and reset codes in the server's log; production must email them.
         if prod && (c.smtp_host.is_empty() || c.smtp_from.is_empty()) {

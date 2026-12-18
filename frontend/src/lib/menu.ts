@@ -69,10 +69,10 @@ export const firstPage = (user: User) => {
 // Pages global search finds that neither the sidebar nor More apps lists.
 export const searchPages: (MenuItem & { section: string })[] = [{ href: '/marginer', label: 'Cost marginer', icon: Calculator, section: 'Inventory' }];
 // Settings tabs: /settings?tab=<value>. Companies (register another, switch) is the owner's alone; settingsTabsFor leaves it out for the rest.
-export const settingsTabs = [['business', 'Business', Building2], ['payments', 'Payments', BadgeIndianRupee], ['companies', 'Companies', Building], ['working', 'Metal and weights', Gem], ['notifications', 'Notifications', Bell], ['aes', 'Annex Ecosystem', Network], ['racks', 'Racks', Warehouse], ['printing', 'Printing', Printer], ['io', 'Printing & I/O Devices', Cable], ['labels', 'Labels', Tag], ['account', 'Your account', UserRound], ['devices', 'Devices and safety', MonitorSmartphone]] as const;
-// Printing & I/O Devices is AnnexOne Desktop's, which the account's plan may leave out; Payments (PhonePe for payment links) goes with Links.
+export const settingsTabs = [['business', 'Business', Building2], ['companies', 'Companies', Building], ['working', 'Metal and weights', Gem], ['notifications', 'Notifications', Bell], ['aes', 'Annex Ecosystem', Network], ['racks', 'Racks', Warehouse], ['printing', 'Printing', Printer], ['io', 'Printing & I/O Devices', Cable], ['labels', 'Labels', Tag], ['account', 'Your account', UserRound], ['devices', 'Devices and safety', MonitorSmartphone]] as const;
+// Printing & I/O Devices is AnnexOne Desktop's, which the account's plan may leave out.
 // Metal and weights is Goods and units for a business with no gold or silver.
 const tabNamed = (t: (typeof settingsTabs)[number]) => t[0] === 'working' && gates.industry && gates.industry !== 'jewellery' ? [t[0], 'Goods and units', t[2]] as unknown as typeof t : t;
 // A custom role has its own account and devices, and the printing pages when it opens Printing.
 const ownTabs = ['account', 'devices'], printTabs = ['printing', 'io', 'labels'];
-export const settingsTabsFor = (user: User | null) => settingsTabs.map(tabNamed).filter(([v]) => (!user?.role.includes('{') || ownTabs.includes(v) || (printTabs.includes(v) && canWrite(user.role, 'printing'))) && (v !== 'companies' || user?.role === 'owner') && (v !== 'io' || hasFeature('printing')) && (v !== 'payments' || hasFeature('links')));
+export const settingsTabsFor = (user: User | null) => settingsTabs.map(tabNamed).filter(([v]) => (!user?.role.includes('{') || ownTabs.includes(v) || (printTabs.includes(v) && canWrite(user.role, 'printing'))) && (v !== 'companies' || user?.role === 'owner') && (v !== 'io' || hasFeature('printing')));

@@ -294,7 +294,7 @@ pub struct BatchDelta {
 }
 
 async fn get_live_doc(state: &AppState, tid: &str, col: &str, id: &str) -> Result<Option<Document>, AppErr> {
-    let Some((d, _)) = state.db.get_doc(&state.db.main_ks, col, id).await? else {
+    let Some((d, _)) = state.db.get_doc(&state.db.main_db, col, id).await? else {
         return Ok(None);
     };
     if d.get_str("tid").ok() != Some(tid)
@@ -315,7 +315,7 @@ async fn find_labels_by_tags(state: &AppState, tid: &str, tags: &[String]) -> Fx
         .map(|tag| async move {
             let mut uk = encode_str_key(tid);
             uk.extend_from_slice(&encode_str_key(&tag));
-            if let Ok(Some((d, _))) = state.db.find_one_unique(&state.db.main_ks, "product_labels", "tid_1_tag_1", &uk).await {
+            if let Ok(Some((d, _))) = state.db.find_one_unique(&state.db.main_db, "product_labels", "tid_1_tag_1", &uk).await {
                 if d.get_str("tid").ok() == Some(tid) {
                     return Some((tag, d));
                 }
@@ -340,7 +340,7 @@ async fn adjust_batch_totals(state: &AppState, tid: &str, deltas: FxHashMap<Stri
             if bid.is_empty() {
                 return;
             }
-            let Some((cur, _)) = state.db.get_doc(&state.db.main_ks, "label_batches", &bid).await.ok().flatten() else {
+            let Some((cur, _)) = state.db.get_doc(&state.db.main_db, "label_batches", &bid).await.ok().flatten() else {
                 return;
             };
             if cur.get_str("tid").ok() != Some(tid) {
@@ -353,7 +353,7 @@ async fn adjust_batch_totals(state: &AppState, tid: &str, deltas: FxHashMap<Stri
                 let c_hi = successor(&c_lo);
                 let rows = state
                     .db
-                    .query_idx_docs(&state.db.main_ks, "product_labels", "tid_1_bat_id_1_c_at_1", encode_str_key(tid), Some(c_lo), c_hi, false, false, None)
+                    .query_idx_docs(&state.db.main_db, "product_labels", "tid_1_bat_id_1_c_at_1", encode_str_key(tid), Some(c_lo), c_hi, false, false, None)
                     .await
                     .unwrap_or_default();
                 let total_net: i64 = rows.iter().map(|(r, _)| gi64(r, "net")).sum();
@@ -363,7 +363,7 @@ async fn adjust_batch_totals(state: &AppState, tid: &str, deltas: FxHashMap<Stri
             };
             let _ = state
                 .db
-                .update_doc_with(&state.db.main_ks, "label_batches", &bid, |old| {
+                .update_doc_with(&state.db.main_db, "label_batches", &bid, |old| {
                     if old.get_str("tid").ok() != Some(tid) {
                         return Ok(None);
                     }
@@ -417,7 +417,7 @@ pub async fn consume_product_labels(state: &AppState, tid: &str, lines: &[Docume
         let ids: Vec<String> = to_del.into_iter().map(|(id, _, _)| id).collect();
         stream::iter(ids)
             .for_each_concurrent(16, |id| async move {
-                let _ = state.db.delete_doc(&state.db.main_ks, "product_labels", &id).await;
+                let _ = state.db.delete_doc(&state.db.main_db, "product_labels", &id).await;
             })
             .await;
     }
@@ -432,7 +432,7 @@ pub async fn consume_product_labels(state: &AppState, tid: &str, lines: &[Docume
         let c_hi = successor(&c_lo);
         let rows = state
             .db
-            .query_idx_docs(&state.db.main_ks, "product_labels", "tid_1_pro_id_1_c_at_-1", encode_str_key(tid), Some(c_lo), c_hi, false, true, Some(500))
+            .query_idx_docs(&state.db.main_db, "product_labels", "tid_1_pro_id_1_c_at_-1", encode_str_key(tid), Some(c_lo), c_hi, false, true, Some(500))
             .await
             .unwrap_or_default();
         let rid = l.get_str("rng_id").unwrap_or("");
@@ -471,7 +471,7 @@ pub async fn consume_product_labels(state: &AppState, tid: &str, lines: &[Docume
         }
         stream::iter(ids)
             .for_each_concurrent(16, |id| async move {
-                let _ = state.db.delete_doc(&state.db.main_ks, "product_labels", &id).await;
+                let _ = state.db.delete_doc(&state.db.main_db, "product_labels", &id).await;
             })
             .await;
     }
@@ -519,7 +519,7 @@ pub async fn list_product_labels(
     let (docs_res, prod_res) = if !tag.is_empty() {
         let mut uk = encode_str_key(tid);
         uk.extend_from_slice(&encode_str_key(&tag));
-        let found = state.db.find_one_unique(&state.db.main_ks, "product_labels", "tid_1_tag_1", &uk).await;
+        let found = state.db.find_one_unique(&state.db.main_db, "product_labels", "tid_1_tag_1", &uk).await;
         let prod = if !pid.is_empty() { get_live_doc(&state, tid, "products", &pid).await.ok().flatten() } else { None };
         let list = found
             .map(|o| o.into_iter().filter(|(d, _)| pid.is_empty() || d.get_str("pro_id").ok() == Some(pid.as_str())).collect())
@@ -530,7 +530,7 @@ pub async fn list_product_labels(
         let c_hi = successor(&c_lo);
         let q_lim = if rid.is_empty() || rid == "_all" { Some(limit as i32) } else { None };
         let (r1, r2) = tokio::join!(
-            state.db.query_idx_docs(&state.db.main_ks, "product_labels", "tid_1_pro_id_1_c_at_-1", encode_str_key(tid), Some(c_lo), c_hi, false, false, q_lim),
+            state.db.query_idx_docs(&state.db.main_db, "product_labels", "tid_1_pro_id_1_c_at_-1", encode_str_key(tid), Some(c_lo), c_hi, false, false, q_lim),
             get_live_doc(&state, tid, "products", &pid),
         );
         (r1.map_err(AppErr::from), r2.ok().flatten())
@@ -579,7 +579,7 @@ pub async fn get_product_label_summary(
     let c_hi = successor(&c_lo);
     let (prod_res, rows_res) = tokio::join!(
         get_live_doc(&state, tid, "products", pid),
-        state.db.query_idx_docs(&state.db.main_ks, "product_labels", "tid_1_pro_id_1_c_at_-1", encode_str_key(tid), Some(c_lo), c_hi, false, false, None),
+        state.db.query_idx_docs(&state.db.main_db, "product_labels", "tid_1_pro_id_1_c_at_-1", encode_str_key(tid), Some(c_lo), c_hi, false, false, None),
     );
     let prod = match prod_res {
         Ok(Some(p)) => p,
@@ -678,7 +678,7 @@ pub async fn add_product_weight_range(
         Err(m) => return fail_resp(400, &m),
     };
     let now = bson_now_ms();
-    let res = state.db.update_doc_with(&state.db.main_ks, "products", pid, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "products", pid, |old| {
         if old.get_str("tid").ok() != Some(tid.as_str()) { return Ok(None); }
         let mut n = old.clone();
         if cleaned_docs.is_empty() { n.remove("w_rng"); } else { n.insert("w_rng", cleaned_docs.iter().cloned().map(Bson::Document).collect::<Vec<_>>()); }
@@ -713,7 +713,7 @@ pub async fn delete_product_weight_range(
     }
     let tid = &actor.tenant_id;
     let now = bson_now_ms();
-    let res = state.db.update_doc_with(&state.db.main_ks, "products", pid, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "products", pid, |old| {
         if old.get_str("tid").ok() != Some(tid.as_str()) || old.get_bool("is_delete").unwrap_or(false) {
             return Ok(None);
         }
@@ -798,7 +798,7 @@ pub async fn create_product_label(
     if body.bag_mg != 0 { d.insert("bag", body.bag_mg); }
     if !size.is_empty() { d.insert("size", &size); }
     if !actor.name.is_empty() { d.insert("by", &actor.name); }
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "product_labels", &id, &d).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "product_labels", &id, &d).await {
         return AppErr::from(e).into_response("create_product_label");
     }
     let (rt, ranges) = read_product_ranges(&prod);
@@ -884,7 +884,7 @@ pub async fn create_product_labels_bulk(
     let results = stream::iter(to_insert)
         .map(|(id, d)| {
             let st = state.clone();
-            async move { st.db.insert_doc(&st.db.main_ks, "product_labels", &id, &d).await }
+            async move { st.db.insert_doc(&st.db.main_db, "product_labels", &id, &d).await }
         })
         .buffer_unordered(16)
         .collect::<Vec<_>>()
@@ -923,7 +923,7 @@ pub async fn update_product_label(
     if let Some(n) = body.net_mg { if !(1..=MAX_WEIGHT).contains(&n) { return fail_resp(400, "Enter a valid net weight"); } }
 
     let mut bad_net = false;
-    let res = state.db.update_doc_with(&state.db.main_ks, "product_labels", id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "product_labels", id, |old| {
         if old.get_str("tid").ok() != Some(tid.as_str()) { return Ok(None); }
         let mut d = old.clone();
         let old_net = gi64(&d, "net");
@@ -979,7 +979,7 @@ pub async fn delete_product_label(
     let actor = match auth_labels(&state, &Method::DELETE, &headers, true).await { Ok(a) => a, Err(r) => return r };
     let tid = &actor.tenant_id;
     let id = id.trim();
-    let Some((item, _)) = (match state.db.get_doc(&state.db.main_ks, "product_labels", id).await {
+    let Some((item, _)) = (match state.db.get_doc(&state.db.main_db, "product_labels", id).await {
         Ok(v) => v,
         Err(e) => return AppErr::Internal(e).into_response("delete_product_label"),
     }) else {
@@ -988,7 +988,7 @@ pub async fn delete_product_label(
     if item.get_str("tid").ok() != Some(tid.as_str()) {
         return fail_resp(404, "Label not found");
     }
-    if let Err(e) = state.db.delete_doc(&state.db.main_ks, "product_labels", id).await {
+    if let Err(e) = state.db.delete_doc(&state.db.main_db, "product_labels", id).await {
         return AppErr::Internal(e).into_response("delete_product_label");
     }
     let bat = item.get_str("bat_id").unwrap_or_default().to_string();
@@ -1026,7 +1026,7 @@ pub async fn remove_product_labels(
         let keys: Vec<Vec<u8>> = body.ids.iter().map(|id| encode_str_key(id)).collect();
         state
             .db
-            .batch_get_docs(&state.db.main_ks, "product_labels", &keys)
+            .batch_get_docs(&state.db.main_db, "product_labels", &keys)
             .await
             .unwrap_or_default()
             .into_iter()
@@ -1039,7 +1039,7 @@ pub async fn remove_product_labels(
         let q_lim = if rid.is_empty() || rid == "_all" { Some(body.count as i32) } else { None };
         let all = state
             .db
-            .query_idx_docs(&state.db.main_ks, "product_labels", "tid_1_pro_id_1_c_at_-1", encode_str_key(tid), Some(c_lo), c_hi, false, true, q_lim)
+            .query_idx_docs(&state.db.main_db, "product_labels", "tid_1_pro_id_1_c_at_-1", encode_str_key(tid), Some(c_lo), c_hi, false, true, q_lim)
             .await
             .unwrap_or_default();
         if !rid.is_empty() && rid != "_all" {
@@ -1078,7 +1078,7 @@ pub async fn remove_product_labels(
         .for_each_concurrent(16, |id| {
             let st = state.clone();
             async move {
-                let _ = st.db.delete_doc(&st.db.main_ks, "product_labels", &id).await;
+                let _ = st.db.delete_doc(&st.db.main_db, "product_labels", &id).await;
             }
         })
         .await;
@@ -1102,7 +1102,7 @@ pub async fn list_label_batches(
     let c_hi = successor(&c_lo);
     let rows = match state
         .db
-        .query_idx_docs(&state.db.main_ks, "label_batches", "tid_1_pro_id_1_c_at_-1", encode_str_key(tid), Some(c_lo), c_hi, false, false, Some(200))
+        .query_idx_docs(&state.db.main_db, "label_batches", "tid_1_pro_id_1_c_at_-1", encode_str_key(tid), Some(c_lo), c_hi, false, false, Some(200))
         .await
     {
         Ok(r) => r,
@@ -1118,7 +1118,7 @@ pub async fn list_label_batches(
         let p_hi = successor(&p_lo);
         let labels = state
             .db
-            .query_idx_docs(&state.db.main_ks, "product_labels", "tid_1_pro_id_1_c_at_-1", encode_str_key(tid), Some(p_lo), p_hi, false, false, None)
+            .query_idx_docs(&state.db.main_db, "product_labels", "tid_1_pro_id_1_c_at_-1", encode_str_key(tid), Some(p_lo), p_hi, false, false, None)
             .await
             .unwrap_or_default();
         let mut counts: FxHashMap<String, BatchDelta> = FxHashMap::default();
@@ -1137,7 +1137,7 @@ pub async fn list_label_batches(
             b.insert("cnt", c.pieces);
             b.insert("net", c.net_mg);
             b.insert("sync", true);
-            let _ = state.db.update_doc_with(&state.db.main_ks, "label_batches", &bid, |old| {
+            let _ = state.db.update_doc_with(&state.db.main_db, "label_batches", &bid, |old| {
                 if old.get_str("tid").ok() != Some(tid.as_str()) { return Ok(None); }
                 let mut n = old.clone();
                 n.insert("cnt", c.pieces);
@@ -1229,7 +1229,7 @@ async fn upsert_batch_labels(
     }
 
     let ins_res = stream::iter(to_insert)
-        .map(|(id, d)| async move { state.db.insert_doc(&state.db.main_ks, "product_labels", &id, &d).await })
+        .map(|(id, d)| async move { state.db.insert_doc(&state.db.main_db, "product_labels", &id, &d).await })
         .buffer_unordered(16)
         .collect::<Vec<_>>()
         .await;
@@ -1241,7 +1241,7 @@ async fn upsert_batch_labels(
         .for_each_concurrent(16, |id| {
             let b = bid_owned.clone();
             async move {
-                let _ = state.db.update_doc_with(&state.db.main_ks, "product_labels", &id, |old| {
+                let _ = state.db.update_doc_with(&state.db.main_db, "product_labels", &id, |old| {
                     if old.get_str("tid").ok() != Some(tid.as_str()) { return Ok(None); }
                     let mut n = old.clone();
                     n.insert("bat_id", &b);
@@ -1286,7 +1286,7 @@ pub async fn create_label_batch(
         crate::docidx::encode_number_key(Some(body.touch_bps), None, 2).iter().for_each(|&x| t_b.push(x));
         c_lo.extend_from_slice(&t_b[..t_b.len().min(17)]);
         let c_hi = successor(&c_lo);
-        let n = state.db.count_idx(&state.db.main_ks, "label_batches", "tid_1_pro_id_1_touch_1_c_at_-1", encode_str_key(tid), Some(c_lo), c_hi).await.unwrap_or(0);
+        let n = state.db.count_idx(&state.db.main_db, "label_batches", "tid_1_pro_id_1_touch_1_c_at_-1", encode_str_key(tid), Some(c_lo), c_hi).await.unwrap_or(0);
         name = format!("Batch {}", n + 1);
     }
     let batch_id = new_uuid();
@@ -1302,7 +1302,7 @@ pub async fn create_label_batch(
     if !rack_name.is_empty() { bdoc.insert("rac_nm", &rack_name); }
     if body.not_finished { bdoc.insert("unfin", true); }
     if !actor.name.is_empty() { bdoc.insert("by", &actor.name); }
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "label_batches", &batch_id, &bdoc).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "label_batches", &batch_id, &bdoc).await {
         return AppErr::from(e).into_response("create_label_batch");
     }
     ok_val(StatusCode::CREATED, &format!("Batch {name} saved"), json!({ "batch": batch_to_json(&bdoc), "labels": saved }))
@@ -1320,8 +1320,8 @@ pub async fn get_label_batch(
     let c_lo = encode_str_key(id);
     let c_hi = successor(&c_lo);
     let (b_res, l_res) = tokio::join!(
-        state.db.get_doc(&state.db.main_ks, "label_batches", id),
-        state.db.query_idx_docs(&state.db.main_ks, "product_labels", "tid_1_bat_id_1_c_at_1", encode_str_key(tid), Some(c_lo), c_hi, false, false, None),
+        state.db.get_doc(&state.db.main_db, "label_batches", id),
+        state.db.query_idx_docs(&state.db.main_db, "product_labels", "tid_1_bat_id_1_c_at_1", encode_str_key(tid), Some(c_lo), c_hi, false, false, None),
     );
     let Some((mut batch, _)) = (match b_res {
         Ok(v) => v,
@@ -1348,7 +1348,7 @@ pub async fn get_label_batch(
         batch.insert("cnt", cnt);
         batch.insert("net", total_net);
         batch.insert("sync", true);
-        let _ = state.db.update_doc_with(&state.db.main_ks, "label_batches", id, |old| {
+        let _ = state.db.update_doc_with(&state.db.main_db, "label_batches", id, |old| {
             if old.get_str("tid").ok() != Some(tid.as_str()) { return Ok(None); }
             let mut n = old.clone();
             n.insert("cnt", cnt);
@@ -1386,7 +1386,7 @@ pub async fn update_label_batch(
         Some(rid) => get_live_doc(&state, tid, "racks", rid).await.ok().flatten().map(|r| (rid.to_string(), r.get_str("name").unwrap_or_default().to_string())),
         None => None,
     };
-    let res = state.db.update_doc_with(&state.db.main_ks, "label_batches", id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "label_batches", id, |old| {
         if old.get_str("tid").ok() != Some(tid.as_str()) { return Ok(None); }
         let mut n = old.clone();
         if let Some(ref raw_name) = body.name {
@@ -1426,7 +1426,7 @@ pub async fn add_labels_to_batch(
     }
     let tid = &actor.tenant_id;
     let id = id.trim();
-    let Some((mut batch, _)) = (match state.db.get_doc(&state.db.main_ks, "label_batches", id).await {
+    let Some((mut batch, _)) = (match state.db.get_doc(&state.db.main_db, "label_batches", id).await {
         Ok(v) => v,
         Err(e) => return AppErr::Internal(e).into_response("add_labels_to_batch"),
     }) else {
@@ -1459,7 +1459,7 @@ pub async fn add_labels_to_batch(
         let mut map = FxHashMap::default();
         map.insert(id.to_string(), BatchDelta::default());
         adjust_batch_totals(&state, tid, map).await;
-        if let Ok(Some((refreshed, _))) = state.db.get_doc(&state.db.main_ks, "label_batches", id).await {
+        if let Ok(Some((refreshed, _))) = state.db.get_doc(&state.db.main_db, "label_batches", id).await {
             batch = refreshed;
         }
     } else {
@@ -1468,7 +1468,7 @@ pub async fn add_labels_to_batch(
         batch.insert("cnt", cnt);
         batch.insert("net", net);
         batch.insert("sync", true);
-        let _ = state.db.update_doc_with(&state.db.main_ks, "label_batches", id, |old| {
+        let _ = state.db.update_doc_with(&state.db.main_db, "label_batches", id, |old| {
             if old.get_str("tid").ok() != Some(tid.as_str()) { return Ok(None); }
             let mut n = old.clone();
             n.insert("cnt", cnt);
@@ -1490,7 +1490,7 @@ pub async fn delete_label_batch(
     let actor = match auth_labels(&state, &Method::DELETE, &headers, true).await { Ok(a) => a, Err(r) => return r };
     let tid = &actor.tenant_id;
     let id = id.trim();
-    let Some((batch, _)) = (match state.db.get_doc(&state.db.main_ks, "label_batches", id).await {
+    let Some((batch, _)) = (match state.db.get_doc(&state.db.main_db, "label_batches", id).await {
         Ok(v) => v,
         Err(e) => return AppErr::Internal(e).into_response("delete_label_batch"),
     }) else {
@@ -1499,14 +1499,14 @@ pub async fn delete_label_batch(
     if batch.get_str("tid").ok() != Some(tid.as_str()) {
         return fail_resp(404, "Batch not found");
     }
-    if let Err(e) = state.db.delete_doc(&state.db.main_ks, "label_batches", id).await {
+    if let Err(e) = state.db.delete_doc(&state.db.main_db, "label_batches", id).await {
         return AppErr::Internal(e).into_response("delete_label_batch");
     }
     let c_lo = encode_str_key(id);
     let c_hi = successor(&c_lo);
     let rows = state
         .db
-        .query_idx_docs(&state.db.main_ks, "product_labels", "tid_1_bat_id_1_c_at_1", encode_str_key(tid), Some(c_lo), c_hi, false, false, None)
+        .query_idx_docs(&state.db.main_db, "product_labels", "tid_1_bat_id_1_c_at_1", encode_str_key(tid), Some(c_lo), c_hi, false, false, None)
         .await
         .unwrap_or_default();
     stream::iter(rows)
@@ -1515,7 +1515,7 @@ pub async fn delete_label_batch(
             async move {
                 let lid = d.get_str("_id").unwrap_or_default();
                 if !lid.is_empty() {
-                    let _ = st.db.delete_doc(&st.db.main_ks, "product_labels", lid).await;
+                    let _ = st.db.delete_doc(&st.db.main_db, "product_labels", lid).await;
                 }
             }
         })

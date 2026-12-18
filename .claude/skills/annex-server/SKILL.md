@@ -20,7 +20,7 @@ description: Add or change AnnexOne API endpoints (backend/, Rust, Axum) — rou
   `desktop.rs`, `care.rs`, `planner.rs`, `reminders.rs`, the AI and statistics files) put up their own routes in
   `main.rs` with `{id}` paths and check sign-in themselves (`auth.rs`). A static path there wins over a newer route
   with a `:param` in the same place.
-- The database layer is `backend/src/db` (documents on ScyllaDB, see `annex-database`); Redis is `backend/src/kv.rs`.
+- The database layer is `backend/src/db` (MongoDB, see `annex-database`); Redis is `backend/src/kv.rs`.
 
 ## Guards
 
@@ -90,7 +90,7 @@ pub async fn pay_retail(a: A, c: Ctx) -> Res {
 ## Config
 
 `config.rs` reads env (`.env` in production, mode 600). Add a setting there with a safe default and document it in
-README → Configuration. Dev mode (`APP_ENV=development`) uses the `_dev` keyspaces and logs emails' subjects.
+README → Configuration. Dev mode (`APP_ENV=development`) uses the `_dev` databases and logs emails' subjects.
 
 ## Check
 
@@ -99,8 +99,9 @@ cd backend && docker run --rm -v "$PWD":/src -v annex-cargo-registry:/usr/local/
 ```
 
 There is no Rust toolchain on the host; that image and its volumes are the toolchain. Warnings are errors
-(`[lints.rust] warnings = "deny"` in Cargo.toml), clippy's lints too. Without the image, make it once:
+(`[lints.rust] warnings = "deny"` in Cargo.toml), clippy's lints too. Without the image, make it once (an image made
+before v1.75 lacks linux-headers, which the MongoDB driver's TLS library needs: make it again):
 
 ```bash
-printf 'FROM rust:alpine\nRUN apk add --no-cache musl-dev && rustup component add clippy rustfmt\n' | docker build -t annex-rust-dev -
+printf 'FROM rust:alpine\nRUN apk add --no-cache musl-dev linux-headers && rustup component add clippy rustfmt\n' | docker build -t annex-rust-dev -
 ```

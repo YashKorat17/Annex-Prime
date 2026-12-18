@@ -83,7 +83,8 @@ pub struct Stone {
     pub carat_milli: i64,
 }
 
-/// Specs are a design file's details: its code, category, weight, stones, description and pictures.
+/// Specs are a design file's details: its code, category, weight, size, stones, description and pictures. The size is
+/// the design's X, Y and Z in micrometres (x_um…), each one optional: 0 is not given.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Specs {
@@ -91,6 +92,9 @@ pub struct Specs {
     pub category: String,
     pub notes: String,
     pub weight_mg: i64,
+    pub x_um: i64,
+    pub y_um: i64,
+    pub z_um: i64,
     pub stones: Vec<Stone>,
     pub images: Vec<String>,
 }
@@ -223,6 +227,9 @@ impl Specs {
             category: text(d, "cat"),
             notes: text(d, "notes"),
             weight_mg: int_of(d, "wt"),
+            x_um: int_of(d, "x_um"),
+            y_um: int_of(d, "y_um"),
+            z_um: int_of(d, "z_um"),
             stones: rows("stones").filter_map(Bson::as_document).map(|s| Stone { shape: text(s, "shape"), size: text(s, "size"), pieces: int_of(s, "pcs"), carat_milli: int_of(s, "ct_m") }).collect(),
             images: rows("imgs").filter_map(Bson::as_str).map(String::from).collect(),
         }
@@ -234,6 +241,9 @@ impl Specs {
         set_opt_str(&mut d, "cat", &self.category);
         set_opt_str(&mut d, "notes", &self.notes);
         set_opt_i64(&mut d, "wt", self.weight_mg);
+        set_opt_i64(&mut d, "x_um", self.x_um);
+        set_opt_i64(&mut d, "y_um", self.y_um);
+        set_opt_i64(&mut d, "z_um", self.z_um);
         if !self.stones.is_empty() {
             let rows: Vec<Bson> = self
                 .stones
@@ -422,7 +432,7 @@ pub async fn shelf_of(state: &AppState, tid: &str) -> anyhow::Result<Arc<Shelf>>
     if let Some(s) = held.as_ref().filter(|s| s.read_at.elapsed() < AGAIN) {
         return Ok(s.clone());
     }
-    let rows = state.db.find_docs_by_tid(&state.db.files_ks, "storage_items", tid).await?;
+    let rows = state.db.find_docs_by_tid(&state.db.files_db, "storage_items", tid).await?;
     let s = Arc::new(Shelf::new(rows.iter().filter(|(d, _)| !d.get_bool("is_delete").unwrap_or(false)).map(|(d, _)| StorageItem::from_doc(d))));
     *held = Some(s.clone());
     Ok(s)

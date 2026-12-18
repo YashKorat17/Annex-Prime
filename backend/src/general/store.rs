@@ -503,8 +503,8 @@ pub async fn split_databases(a: &A) {
             Err(e) => Err(e),
         };
         match res {
-            Ok(()) => tracing::info!("moved {name} to the {} database", to.ks()),
-            Err(e) => tracing::warn!("moving {name} to the {} database failed; it stays in {} for now: {e}", to.ks(), a.db.name()),
+            Ok(()) => tracing::info!("moved {name} to the {} database", to.db_name()),
+            Err(e) => tracing::warn!("moving {name} to the {} database failed; it stays in {} for now: {e}", to.db_name(), a.db.name()),
         }
     }
 }

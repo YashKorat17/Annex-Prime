@@ -1,11 +1,18 @@
-use bson::{Bson, Document};
+//! docidx: the indexes the document store (docdb.rs) reads by name. Each names its fields in order (true for a
+//! descending one) and the documents it holds (its partial filter); a document's entries in it are order-preserving
+//! byte keys of those fields' values, which callers build their ranges with (p: the first field's value, c: the rest).
+//! MongoDB keeps the real indexes (general/indexes.rs builds them, these included); docdb turns a range of keys into a
+//! MongoDB query and checks each document it reads against the range, so a read returns exactly the entries asked for.
+
+use bson::{doc, Bson, Document};
 
 use crate::docdb::{encode_datetime_key, encode_null_key, encode_str_key, invert_bytes};
 
-pub type XEntry = (String, Vec<u8>, Vec<u8>);
 pub type UEntry = (String, Vec<u8>);
 
-const GLOBAL_BUCKETS: u32 = 8;
+/// GLOBAL_BUCKETS: an index across companies spreads its entries over this many buckets of the record's key, so a
+/// read of the oldest or the due takes the first ones of each bucket.
+pub const GLOBAL_BUCKETS: u32 = 8;
 
 #[inline]
 pub fn fnv1a_bucket(id_key: &[u8]) -> u8 {
@@ -185,6 +192,9 @@ enum Partial {
 fn matches_partial(p: Partial, doc: &Document) -> bool {
     let str_filled = |f: &str| doc.get_str(f).is_ok_and(|s| !s.is_empty());
     let is_true = |f: &str| doc.get_bool(f).unwrap_or(false);
+    // A flag may sit inside a part of the document (set.pc_on is the pc_on of set), so it is read along its path:
+    // reading the dotted name as one field found no company, and the hourly product auto-remove never ran.
+    let path_true = |f: &str| field_vals(doc, f).into_iter().flatten().any(|v| matches!(v, Bson::Boolean(true)));
     let has_elem_filled = |path: &str| {
         let vals = field_vals(doc, path);
         vals.into_iter().flatten().any(|v| v.as_str().is_some_and(|s| !s.is_empty()))
@@ -194,7 +204,7 @@ fn matches_partial(p: Partial, doc: &Document) -> bool {
         Partial::Filled(f) => str_filled(f),
         Partial::FilledNoDelete(f) => str_filled(f) && matches!(doc.get("is_delete"), None | Some(Bson::Null)),
         Partial::Live => !is_true("is_delete") && !is_true("is_settle"),
-        Partial::BoolTrue(f) => is_true(f),
+        Partial::BoolTrue(f) => path_true(f),
         Partial::EqStr(f, want) => doc.get_str(f).ok() == Some(want),
         Partial::Exists(f) => doc.contains_key(f),
         Partial::CompanyEmailUnique => str_filled("email") && matches!(doc.get("own"), None | Some(Bson::Null)),
@@ -210,6 +220,44 @@ pub struct IdxSpec {
     pub unique: bool,
     partial: Partial,
     bucketed: bool,
+}
+
+impl IdxSpec {
+    /// bucketed reports an index across companies, whose p is the record's bucket and c its first field's value.
+    pub fn bucketed(&self) -> bool {
+        self.bucketed
+    }
+
+    /// holds reports whether the index holds this document (its partial filter).
+    pub fn holds(&self, doc: &Document) -> bool {
+        matches_partial(self.partial, doc)
+    }
+
+    /// filter is a MongoDB query that every document the index holds matches (it may match a few more, which holds
+    /// leaves out), so a read through the index never scans documents the index cannot hold.
+    pub fn filter(&self) -> Document {
+        match self.partial {
+            Partial::None => Document::new(),
+            Partial::Filled(f) | Partial::FilledAt(f) => doc! {f: {"$gt": ""}},
+            Partial::FilledNoDelete(f) => doc! {f: {"$gt": ""}, "is_delete": Bson::Null},
+            Partial::Live => doc! {"is_delete": {"$ne": true}, "is_settle": {"$ne": true}},
+            Partial::BoolTrue(f) => doc! {f: true},
+            Partial::EqStr(f, want) => doc! {f: want},
+            Partial::Exists(f) => doc! {f: {"$exists": true}},
+            Partial::CompanyEmailUnique => doc! {"email": {"$gt": ""}, "own": Bson::Null},
+            Partial::RootTrue => doc! {"root": true},
+        }
+    }
+
+    /// partial_filter is the index's partialFilterExpression for MongoDB (empty for an index of every document), or
+    /// None when MongoDB cannot keep it: "not deleted" needs $ne, which partial indexes refuse; the index with the same
+    /// keys and no filter serves those reads.
+    pub fn partial_filter(&self) -> Option<Document> {
+        match self.partial {
+            Partial::Live => None,
+            _ => Some(self.filter()),
+        }
+    }
 }
 
 const fn s(name: &'static str, fields: &'static [(&'static str, bool)]) -> IdxSpec {
@@ -559,80 +607,86 @@ pub fn specs_for(col: &str) -> &'static [IdxSpec] {
     }
 }
 
-pub fn build_doc_indexes(col: &str, doc: &Document, id_key: &[u8]) -> (Vec<XEntry>, Vec<UEntry>) {
-    let mut xs = Vec::with_capacity(8);
-    let mut us = Vec::with_capacity(2);
-    if let Ok(tid) = doc.get_str("tid") {
-        if !tid.is_empty() {
-            xs.push(("_tid".to_string(), encode_str_key(tid), Vec::new()));
-        }
-    }
-    for spec in specs_for(col) {
-        if !matches_partial(spec.partial, doc) {
-            continue;
-        }
-        let fvals: Vec<Vec<Option<&Bson>>> = spec.fields.iter().map(|(f, _)| field_vals(doc, f)).collect();
-        let mut combos: Vec<Vec<Option<&Bson>>> = Vec::new();
-        let mut cur: Vec<Option<&Bson>> = Vec::with_capacity(fvals.len());
-        fn walk<'a>(fvals: &[Vec<Option<&'a Bson>>], depth: usize, cur: &mut Vec<Option<&'a Bson>>, out: &mut Vec<Vec<Option<&'a Bson>>>) {
-            if out.len() >= 4096 {
-                return;
-            }
-            if depth == fvals.len() {
-                out.push(cur.clone());
-                return;
-            }
-            for &v in &fvals[depth] {
-                cur.push(v);
-                walk(fvals, depth + 1, cur, out);
-                cur.pop();
-            }
-        }
-        walk(&fvals, 0, &mut cur, &mut combos);
-
-        let mut seen: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(combos.len());
-        for combo in combos {
-            let (p, c) = if spec.bucketed {
-                (vec![fnv1a_bucket(id_key)], encode_field_val(combo[0], spec.fields[0].1))
-            } else {
-                let p = eq_prefix_val(combo[0]);
-                let mut c = Vec::new();
-                for j in 1..combo.len() {
-                    c.extend_from_slice(&encode_field_val(combo[j], spec.fields[j].1));
-                }
-                (p, c)
-            };
-            let pair = (p, c);
-            if !seen.contains(&pair) {
-                xs.push((spec.name.to_string(), pair.0.clone(), pair.1.clone()));
-                seen.push(pair);
-            }
-            if spec.unique {
-                let mut uk = Vec::new();
-                for v in &combo {
-                    uk.extend_from_slice(&eq_prefix_val(*v));
-                }
-                us.push((spec.name.to_string(), uk));
-            }
-        }
-    }
-    (xs, us)
+/// all_specs lists every collection that has indexes here, with them.
+pub fn all_specs() -> impl Iterator<Item = (&'static str, &'static [IdxSpec])> {
+    [
+        "melting", "storage_items", "storage_uploads", "reminders", "planners", "audit", "notices", "works", "employees",
+        "commodities", "expenses", "customers", "products", "companies", "orders", "users", "racks", "product_labels",
+        "label_batches", "product_label_counts", "tickets", "problems", "printing_devices", "printing_jobs",
+        "printing_layouts", "printing_files", "mpins", "invoices", "estimates", "payments", "retail", "signins", "images",
+    ]
+    .into_iter()
+    .map(|col| (col, specs_for(col)))
 }
 
-pub fn index_meta_doc(specs: &[IdxSpec]) -> Document {
-    let list: Vec<Bson> = specs
-        .iter()
-        .map(|spec| {
-            let mut keys = Document::new();
-            for &(f, desc) in spec.fields {
-                keys.insert(f, if desc { -1i32 } else { 1i32 });
+/// combos are the documents' value combinations for an index's fields: one per element of each array field, at most
+/// 4096 (MongoDB itself refuses an index entry set larger than that).
+fn combos<'a>(fvals: &[Vec<Option<&'a Bson>>]) -> Vec<Vec<Option<&'a Bson>>> {
+    fn walk<'a>(fvals: &[Vec<Option<&'a Bson>>], depth: usize, cur: &mut Vec<Option<&'a Bson>>, out: &mut Vec<Vec<Option<&'a Bson>>>) {
+        if out.len() >= 4096 {
+            return;
+        }
+        if depth == fvals.len() {
+            out.push(cur.clone());
+            return;
+        }
+        for &v in &fvals[depth] {
+            cur.push(v);
+            walk(fvals, depth + 1, cur, out);
+            cur.pop();
+        }
+    }
+    let mut out = Vec::new();
+    walk(fvals, 0, &mut Vec::with_capacity(fvals.len()), &mut out);
+    out
+}
+
+/// entries_of are a document's entries in an index of these fields, each (p, c) once: p the first field's value
+/// (in a bucketed index the record's bucket), c the other fields' values in order, a descending field's inverted.
+pub fn entries_of<S: AsRef<str>>(fields: &[(S, bool)], bucketed: bool, doc: &Document, id_key: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    if fields.is_empty() {
+        return Vec::new();
+    }
+    let fvals: Vec<Vec<Option<&Bson>>> = fields.iter().map(|(f, _)| field_vals(doc, f.as_ref())).collect();
+    let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    for combo in combos(&fvals) {
+        let pair = if bucketed {
+            (vec![fnv1a_bucket(id_key)], encode_field_val(combo[0], fields[0].1))
+        } else {
+            let mut c = Vec::new();
+            for j in 1..combo.len() {
+                c.extend_from_slice(&encode_field_val(combo[j], fields[j].1));
             }
-            let mut d = bson::doc! { "name": spec.name, "keys": keys };
-            if spec.unique {
-                d.insert("unique", true);
+            (eq_prefix_val(combo[0]), c)
+        };
+        if !out.contains(&pair) {
+            out.push(pair);
+        }
+    }
+    out
+}
+
+/// spec_entries are a document's entries in one of these indexes: none when its partial filter leaves it out.
+pub fn spec_entries(spec: &IdxSpec, doc: &Document, id_key: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    if !spec.holds(doc) {
+        return Vec::new();
+    }
+    entries_of(spec.fields, spec.bucketed, doc, id_key)
+}
+
+/// unique_keys are a document's keys in the collection's unique indexes (each field's value as an equality key, in
+/// order), which find_one_unique matches a looked-up key against.
+pub fn unique_keys(col: &str, doc: &Document) -> Vec<UEntry> {
+    let mut us = Vec::new();
+    for spec in specs_for(col).iter().filter(|s| s.unique && s.holds(doc)) {
+        let fvals: Vec<Vec<Option<&Bson>>> = spec.fields.iter().map(|(f, _)| field_vals(doc, f)).collect();
+        for combo in combos(&fvals) {
+            let mut uk = Vec::new();
+            for v in &combo {
+                uk.extend_from_slice(&eq_prefix_val(*v));
             }
-            Bson::Document(d)
-        })
-        .collect();
-    bson::doc! { "list": list }
+            us.push((spec.name.to_string(), uk));
+        }
+    }
+    us
 }

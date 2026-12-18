@@ -6,7 +6,7 @@ businesses), posts, reels and chat. Live at https://one.anxme.in; the root conso
 
 ## Stack
 
-- `backend/` — one Rust crate: Axum 0.8 on Tokio, ScyllaDB through its own document layer (`src/db`, BSON documents).
+- `backend/` — one Rust crate: Axum 0.8 on Tokio, MongoDB through the official driver (`src/db`, `docdb.rs`; BSON).
   Entry point `src/main.rs`. The API's modules are in `src/general` (what every business uses, one file per module:
   `records.rs`, `record_ops.rs`, `settings.rs`, `roles.rs`, `posts.rs`…, routes in `general/routes.rs`, guards in
   `general/guard.rs`) and `src/commodities` (Gold and Silver alone: metal stock, rates, MCX, melting, with their models).
@@ -16,15 +16,15 @@ businesses), posts, reels and chat. Live at https://one.anxme.in; the root conso
   app with its own router (`src/lib/router.svelte.ts`, `src/lib/routes.ts`). `master.html` / `src/master.ts` is the
   root console. Components in `src/lib/components` (`general` and `commodities`, split as the server is), shadcn kit in
   `src/lib/components/ui`.
-- `Dockerfile` builds one distroless image (the API binary + built app). `compose.production.yaml` runs app, scylla,
-  redis and caddy (HTTPS, `Caddyfile`).
+- `Dockerfile` builds one distroless image (the API binary + built app). `compose.production.yaml` runs app, mongo
+  (a one-node replica set), redis and caddy (HTTPS, `Caddyfile`).
 
 ## Skills in this repo
 
 Load the matching one before working in that area (`.claude/skills/`):
 
 - `annex-ui` — Svelte 5 pages and components, shadcn-svelte, Tailwind, the workspace store, i18n, phone layouts.
-- `annex-database` — ScyllaDB document layer, collections, document shape (short bson names, `tid` first), indexes,
+- `annex-database` — MongoDB document layer, collections, document shape (short bson names, `tid` first), indexes,
   queries at scale.
 - `annex-server` — Axum handlers, routes and guards, replies, audit, list cache, uploads.
 - `annex-deploy` — checks, a throwaway test stack, version + changelog, commit, push and deploy to production.

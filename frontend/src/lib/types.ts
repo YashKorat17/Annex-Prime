@@ -480,7 +480,7 @@ export const linkPath = (l: Pick<Link,'type'|'token'>) => l.type === 'shop' ? `/
 export interface WebBuyer { name: string; business: string; phone: string; email: string; address: string; city: string; state: string; gstin: string }
 // A web order's line: a weight (wholesale) or pieces at a price each (retail), of a product or one of its variants.
 export interface WebLine { productId: string; name: string; code: string; variantId?: string; variant?: string; touchBps: number; weightMg: number; pieces: number; pricePaise?: number; amountPaise?: number; note: string }
-// An online payment of a web order (through AnnexOne's PhonePe): pending until paid; failed tries can be tried again; refunded when turned down.
+// An online payment of a web order, through AnnexOne's PhonePe until v1.75 removed it: orders paid so before still show it.
 export interface WebPay { amountPaise: number; state: 'pending'|'paid'|'failed'|'refunded'; paid?: { at: string; method: string; ref?: string; mode?: string } }
 // An order placed on a shopping link. It waits outside the books until the team accepts it, which makes an order; orderStatus is how far that has got.
 // match: customer and annex mean they signed in, so it is certain; gstin, phone and email are what the system found, for the team to check.
@@ -894,12 +894,20 @@ export const blankRecord = (kind: Kind): ERPRecord => ({ id:'',kind,code:'',name
 const zeroRecord = (kind: Kind): ERPRecord => ({ ...blankRecord(kind), taxBps:0, method:'', status:'', date:'', direction:'', type:'' });
 // The words a search finds a record by: its names, codes, phones, GSTIN, email, city, group and category.
 export const searchWords = (r: ERPRecord) => [r.name, r.code, r.qrCode, r.businessName, r.customerName, r.gstin, r.email, r.username, r.city, r.group, r.category, r.purity, ...(r.phones ?? [])].join(' ').toLowerCase();
-// How near a record is to a search (v1.72): 0 its exact code or QR code, 1 a name starting with it, 2 every word of it
-// somewhere in the record, 3 a spelling-tolerant match only. Search results show the nearest in full, the rest dimmed.
+// How a record matches a search (v1.72): 0 its exact code or QR code, 1 a name starting with it, 2 every word of it
+// somewhere in the record, 3 a spelling-tolerant match only. Among results as near (searchScore), the lower comes first.
 export const searchRank = (r: ERPRecord, q: string) => { const t = q.trim().toLowerCase(); if (!t) return 0; if ((r.code ?? '').toLowerCase() === t || (r.qrCode ?? '').toLowerCase() === t) return 0; const words = searchWords(r); if (!t.split(/\s+/).every(p => words.includes(p))) return 3; return (r.name || r.customerName || '').toLowerCase().startsWith(t) ? 1 : 2; };
-// Which results of a search are dimmed: those less near than the nearest; when only spelling-tolerant matches came, all
-// but the first (the closest the search engine found).
-export const faintRanks = (ranks: number[]) => { const best = Math.min(...ranks); const first = ranks.indexOf(best); return ranks.map((n, i) => n > best || (best === 3 && i !== first)); };
+// How near a text is to a search, 0 to 1 (v1.75): a searched word the text holds counts in full, any other by the start of
+// the text's nearest word, the share of its letters left unchanged (edit distance); the words' average. The API measures the
+// same (search.rs, near) to choose its nearest matches, so a misspelt name still finds its record.
+const editDistance = (a: string, b: string) => { let prev = Array.from({ length: b.length + 1 }, (_, j) => j); for (let i = 0; i < a.length; i++) { const cur = [i + 1]; for (let j = 0; j < b.length; j++) cur[j + 1] = Math.min(prev[j + 1] + 1, cur[j] + 1, prev[j] + (a[i] === b[j] ? 0 : 1)); prev = cur; } return prev[b.length]; };
+const searchTokens = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+export const nearness = (q: string, text: string) => { const words = searchTokens(q), hay = text.toLowerCase(), tokens = searchTokens(text); if (!words.length) return 1;
+ return words.reduce((sum, w) => sum + (hay.includes(w) ? 1 : Math.max(0, ...tokens.map(t => { const cut = t.slice(0, w.length + 1); return 1 - editDistance(w, cut) / Math.max(w.length, cut.length); }))), 0) / words.length; };
+// A record's nearness to a search: its exact code or QR code is 100%, else nearness over the words it is found by.
+export const searchScore = (r: ERPRecord, q: string) => { const t = q.trim().toLowerCase(); if (!t || (r.code ?? '').toLowerCase() === t || (r.qrCode ?? '').toLowerCase() === t) return 1; return nearness(t, searchWords(r)); };
+// Which results of a search are dimmed: those under 60% near, but never the nearest of all, which always shows in full.
+export const faintScores = (scores: number[]) => { const best = scores.indexOf(Math.max(...scores)); return scores.map((s, i) => s < 0.6 && i !== best); };
 export const normalize = (r: ERPRecord): ERPRecord => ({ ...zeroRecord(r.kind), ...r, phones: r.phones ?? [], images: r.images ?? [], stocks: r.stocks ?? [], rackItems: r.rackItems ?? [], lines: (r.lines ?? []).map(l => ({ ...l, bags: l.bags ?? [], netWeightMg: l.netWeightMg || l.weightMg, rateType: l.rateType || 'weight', rackId: l.rackId ?? '', rackName: l.rackName ?? '' })), comments: r.comments ?? [], type: r.type || blankRecord(r.kind).type, parts: r.parts?.length ? r.parts : legacyParts(r), ...(r.kind === 'retail' ? { customerName: r.name, type: 'retail', pays: r.pays ?? [] } : {}),
  // The API leaves an empty list out of what it stores, so it comes back as null: a marginer's group without lines, an estimate without works.
  ...(r.marginers ? { marginers: r.marginers.map(m => ({ ...m, notes: m.notes ?? '', groups: (m.groups ?? []).map(g => ({ ...g, lines: g.lines ?? [] })) })) } : {}),

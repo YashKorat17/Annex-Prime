@@ -887,19 +887,17 @@ model! {
     }
 }
 
-/// The kinds of notification. The app gives each its name, icon and filter.
+/// The kinds of notification. The app gives each its name, icon and filter; it still knows "payment", "plan" and
+/// "payout", the kinds of the online payments AnnexOne took until v1.75, so those older notices show as they did.
 pub const NOTICE_AES: &str = "aes";
 pub const NOTICE_MATCH: &str = "match";
 pub const NOTICE_PROCESS: &str = "process";
-pub const NOTICE_PAYMENT: &str = "payment";
 pub const NOTICE_PROBLEM: &str = "problem";
 pub const NOTICE_DUE: &str = "due";
 pub const NOTICE_WORK_DUE: &str = "work-due";
 pub const NOTICE_MESSAGE: &str = "message";
 pub const NOTICE_SOCIAL: &str = "social";
-pub const NOTICE_PLAN: &str = "plan";
 pub const NOTICE_ACCOUNT: &str = "account";
-pub const NOTICE_PAYOUT: &str = "payout";
 
 model! {
     /// Link is a page shared outside the company and opened by its token: a shopping link or a customer's account.
@@ -973,7 +971,8 @@ model! {
 }
 
 model! {
-    /// WebPay is a web order paid online through AnnexOne's PhonePe gateway.
+    /// WebPay is how a web order was paid online through AnnexOne's PhonePe gateway, which v1.75 removed. Orders paid
+    /// so before keep it, so it is still read and written with them.
     pub struct WebPay {
         amount_paise: i64 => "amt", "amountPaise";
         orders: Vec<String> => "ords" o, "-";
@@ -1311,22 +1310,6 @@ model! {
         note: String => "note" o, "note";
         by: String => "by" o, "by";
         at: Time => "at" o, "updatedAt";
-    }
-}
-
-model! {
-    /// Settlement is AnnexOne paying a business the online payments it took.
-    pub struct Settlement {
-        id: String => "_id", "id";
-        tenant_id: String => "tid", "-";
-        company: String => "co_n" o, "company" o;
-        amount_paise: i64 => "amt", "amountPaise";
-        count: i64 => "n", "count";
-        method: String => "m", "method";
-        to: String => "to" o, "to" o;
-        reference: String => "ref", "ref";
-        by: String => "by" o, "by" o;
-        at: Time => "at", "at";
     }
 }
 

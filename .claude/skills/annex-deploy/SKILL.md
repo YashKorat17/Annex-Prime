@@ -30,11 +30,10 @@ The API is one Rust crate; warnings and clippy lints are errors. The `annex-rust
 
 - `docker build -t <name>-test -f /root/annex-<name>/Dockerfile /root/annex-<name>` (an explicit context: a `cd`
   in a compound command can build the shared checkout instead).
-- A docker network; `scylladb/scylla:2026.4.0 --smp 1 --memory 1G --overprovisioned 1 --developer-mode 1` (healthy
-  once `cqlsh -e 'SELECT now() FROM system.local'` answers); the app on `127.0.0.1:18090` (another port if taken) with
-  `APP_ENV=development USE_REDIS=no COOKIE_SECURE=false SCYLLA_HOSTS=<scylla container>` and a fixed `MPIN_KEY`.
-  On a brand-new keyspace write a throwaway product first: the first write while Scylla makes its tables can lose its
-  index entries.
+- A docker network; `mongo:9.0 --replSet rs0 --bind_ip_all`, then once
+  `mongosh --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"<mongo container>:27017"}]})'` (transactions need the
+  replica set); the app on `127.0.0.1:18090` (another port if taken) with `APP_ENV=development USE_REDIS=no
+  COOKIE_SECURE=false MONGODB_URI=mongodb://<mongo container>:27017/?replicaSet=rs0` and a fixed `MPIN_KEY`.
 - Sign-up codes appear in `docker logs` ("Your AnnexOne code: NNNNNN"); register with an address on a real domain.
 - Playwright (`playwright-core`, Chromium in `/root/.cache/ms-playwright`): desktop Chrome userAgent (the headless one
   is refused at sign-in), `http://localhost:<port>`, `waitUntil: 'load'` (SSE never idles), move between pages with

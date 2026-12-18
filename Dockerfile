@@ -1,5 +1,5 @@
 # AnnexOne for a real server: one small image with the API (one Rust binary) and the built app it serves.
-# compose.production.yaml builds and runs it with ScyllaDB, Redis and Caddy (HTTPS).
+# compose.production.yaml builds and runs it with MongoDB, Redis and Caddy (HTTPS).
 FROM node:26-alpine AS web
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
@@ -12,7 +12,8 @@ ARG DOMAIN=
 RUN npm run build
 
 FROM rust:alpine AS api
-RUN apk add --no-cache musl-dev
+# linux-headers: the MongoDB driver's TLS library (aws-lc, in C) includes the kernel's random.h.
+RUN apk add --no-cache musl-dev linux-headers
 WORKDIR /src/backend
 COPY backend/.cargo ./.cargo
 COPY backend/Cargo.toml backend/Cargo.lock ./

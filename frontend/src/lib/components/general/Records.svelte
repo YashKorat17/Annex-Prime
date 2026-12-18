@@ -35,7 +35,7 @@
  import Owed from './Owed.svelte';
  import RackRefills from './RackRefills.svelte';
  import Categories from './Categories.svelte';
- import { wageWeight, faintRanks, searchRank, limitBreach, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, isSelfEmployee, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, categoryColor, today, type BulkEdit, type ERPRecord, kinds, normalize, type Kind, type Company, type Metal } from '$lib/types';
+ import { wageWeight, faintScores, searchScore, limitBreach, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, isSelfEmployee, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, categoryColor, today, type BulkEdit, type ERPRecord, kinds, normalize, type Kind, type Company, type Metal } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { payState } from '$lib/algorithms';
  import { viewImages } from '$lib/imageview.svelte';
@@ -166,7 +166,8 @@
  let shown=$derived(server?(srv?.page??1):Math.min(page,Math.max(1,Math.ceil(filtered.length/size))));
  let rows=$derived(server?all:filtered.slice((shown-1)*size,shown*size));
  // A search shows its nearest matches on the page in full and the rest dimmed (v1.72).
- let faint=$derived(query.trim()?faintRanks(rows.map(r=>searchRank(r,query))):[] as boolean[]);
+ // Results 60% near the search or nearer show in full, the rest dimmed (types.ts, faintScores).
+ let faint=$derived(query.trim()?faintScores(rows.map(r=>searchScore(r,query))):[] as boolean[]);
  const weightOf=(x:ERPRecord)=>kind==='products'?stockTotal(x):x.weightMg;
  // The racks holding a product, with its weight on each.
  const racksOf=(p:ERPRecord)=>(p.racksHeld as unknown as {rack:ERPRecord;weightMg:number;pieces:number}[]|undefined)??records.filter(x=>x.kind==='racks').map(rack=>{const own=rack.rackItems.filter(i=>i.productId===p.id);return {rack,weightMg:own.reduce((s,i)=>s+i.weightMg,0),pieces:piecesOf(own)}}).filter(x=>x.weightMg>0||x.pieces>0);

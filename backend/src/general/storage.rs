@@ -2,7 +2,8 @@
 //! that share them. What it holds is kept in RAM (shelf.rs), which also answers what a person may do with an item.
 //!
 //! CAD designs live here since v1.74 (they had pages of their own): a file may carry specs (its code, category, weight,
-//! stones, description and pictures), and is new until somebody who adds no files, the Wax Department say, takes it.
+//! size X, Y and Z, stones, description and pictures), and is new until somebody who adds no files, the Wax Department
+//! say, takes it. The app makes a design's PDF sheet from its pictures and specs.
 //!
 //! A large file goes up in parts of 8 MB, several at once and in any order, each written to its place in the file as it
 //! arrives; one that failed is sent again alone.
@@ -248,7 +249,7 @@ fn place(shelf: &Shelf, who: &Who, parent: &str) -> Result<(), AppErr> {
 async fn alter(state: &AppState, tid: &str, id: &str, mut f: impl FnMut(&mut Document) -> bool) -> Result<Option<(StorageItem, StorageItem)>, AppErr> {
     let out = state
         .db
-        .update_doc_with(&state.db.files_ks, "storage_items", id, |old| {
+        .update_doc_with(&state.db.files_db, "storage_items", id, |old| {
             let mut next = old.clone();
             let ours = old.get_str("tid").ok() == Some(tid) && !old.get_bool("is_delete").unwrap_or(false);
             Ok(if ours && f(&mut next) { Some((next, ())) } else { None })
@@ -398,7 +399,7 @@ async fn create_folder_inner(state: &AppState, actor: &AuthedActor, who: &Who, b
 /// add_item saves a new item and puts it on the shelf.
 async fn add_item(state: &AppState, tid: &str, d: &Document) -> Result<StorageItem, AppErr> {
     let it = StorageItem::from_doc(d);
-    state.db.insert_doc(&state.db.files_ks, "storage_items", &it.id, d).await?;
+    state.db.insert_doc(&state.db.files_db, "storage_items", &it.id, d).await?;
     let put = it.clone();
     shelf::change(tid, |s| s.put(put)).await;
     Ok(it)
@@ -616,7 +617,7 @@ async fn parts_of(state: &AppState, actor: &AuthedActor, id: &str) -> Result<Arc
     let p = match held {
         Some(p) => p,
         None => {
-            let Some((d, _)) = state.db.get_doc(&state.db.files_ks, "storage_uploads", id).await? else { return Err(ended()) };
+            let Some((d, _)) = state.db.get_doc(&state.db.files_db, "storage_uploads", id).await? else { return Err(ended()) };
             let got = d.get_array("parts").map(|a| a.iter().filter_map(Bson::as_i64).map(|n| n as u64).collect()).unwrap_or_default();
             let p = Parts {
                 tid: d.get_str("tid").unwrap_or_default().into(),
@@ -657,7 +658,7 @@ async fn start_upload_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
     let tid = &actor.tenant_id;
     let parent_id = body.parent_id.unwrap_or_default().trim().to_string();
     let replace = body.replace.unwrap_or_default().trim().to_string();
-    let (shelf, limit, open) = tokio::join!(shelf_of(state, tid), limit_of(state, tid), state.db.find_docs_by_tid(&state.db.files_ks, "storage_uploads", tid));
+    let (shelf, limit, open) = tokio::join!(shelf_of(state, tid), limit_of(state, tid), state.db.find_docs_by_tid(&state.db.files_db, "storage_uploads", tid));
     let shelf = shelf?;
     let freed = if replace.is_empty() {
         place(&shelf, who, &parent_id)?;
@@ -684,7 +685,7 @@ async fn start_upload_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
     };
     set_opt_str(&mut d, "parent", &parent_id);
     set_opt_str(&mut d, "rep", &replace);
-    if let Err(e) = state.db.insert_doc(&state.db.files_ks, "storage_uploads", &id, &d).await {
+    if let Err(e) = state.db.insert_doc(&state.db.files_db, "storage_uploads", &id, &d).await {
         let _ = tokio::fs::remove_file(&full).await;
         return Err(e.into());
     }
@@ -737,7 +738,7 @@ async fn put_part(state: &Arc<AppState>, actor: &AuthedActor, id: &str, offset: 
     tokio::spawn(async move {
         let _ = state
             .db
-            .update_doc_with(&state.db.files_ks, "storage_uploads", &id, |old| {
+            .update_doc_with(&state.db.files_db, "storage_uploads", &id, |old| {
                 let mut all: BTreeSet<i64> = got.iter().copied().collect();
                 all.extend(old.get_array("parts").ok().into_iter().flatten().filter_map(Bson::as_i64));
                 let mut next = old.clone();
@@ -784,7 +785,7 @@ async fn finish_upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &W
     let tid = &actor.tenant_id;
     // Whoever takes the document finishes the upload; a second finish finds none.
     OPEN.remove(id);
-    let Some(d) = state.db.delete_doc(&state.db.files_ks, "storage_uploads", id).await? else { return Err(ended()) };
+    let Some(d) = state.db.delete_doc(&state.db.files_db, "storage_uploads", id).await? else { return Err(ended()) };
     let (name, at, item_id) = (d.get_str("name").unwrap_or("file").to_string(), Utc::now(), new_uuid());
     let rel = upload_rel(tid, "storage", &item_id, &file_ext(&name), at);
     let dest = upload_path(&state.cfg, &rel);
@@ -819,7 +820,7 @@ pub async fn cancel_upload(State(state): State<Arc<AppState>>, headers: HeaderMa
     if let Ok(p) = parts_of(&state, &actor, &id).await {
         OPEN.remove(&id);
         drop_files(&state, &actor.tenant_id, [&p.path]).await;
-        let _ = state.db.delete_doc(&state.db.files_ks, "storage_uploads", &id).await;
+        let _ = state.db.delete_doc(&state.db.files_db, "storage_uploads", &id).await;
     }
     ok_val(StatusCode::OK, "Cancelled", serde_json::Value::Null)
 }
@@ -844,12 +845,16 @@ pub async fn get_storage_item(State(state): State<Arc<AppState>>, headers: Heade
 /// clean_specs tidies and checks a file's details. Its code is given once and stays.
 async fn clean_specs(state: &AppState, it: &StorageItem, s: Specs) -> Result<Specs, AppErr> {
     let code = it.specs.as_ref().map(|o| o.code.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| format!("CAD-{}", it.id.chars().take(8).collect::<String>().to_uppercase()));
-    let mut out = Specs { code, category: title_words(&s.category), notes: s.notes.trim().to_string(), weight_mg: s.weight_mg, stones: Vec::new(), images: s.images };
+    let mut out = Specs { code, category: title_words(&s.category), notes: s.notes.trim().to_string(), weight_mg: s.weight_mg, x_um: s.x_um, y_um: s.y_um, z_um: s.z_um, stones: Vec::new(), images: s.images };
     if out.category.chars().count() > 60 || out.notes.chars().count() > 4000 {
         return Err(AppErr::Biz("Keep the category to 60 characters and the description to 4,000".into()));
     }
     if !(0..=crate::commodities::metals::MAX_WEIGHT).contains(&s.weight_mg) {
         return Err(AppErr::Biz("The weight is outside the supported range".into()));
+    }
+    // X, Y and Z need not be given (0); one given is up to a metre.
+    if [s.x_um, s.y_um, s.z_um].iter().any(|v| !(0..=1_000_000).contains(v)) {
+        return Err(AppErr::Biz("Keep X, Y and Z between 0 and 1,000 mm".into()));
     }
     for r in s.stones {
         let row = Stone { shape: title_words(&r.shape), size: r.size.trim().chars().take(40).collect(), ..r };
@@ -865,7 +870,7 @@ async fn clean_specs(state: &AppState, it: &StorageItem, s: Specs) -> Result<Spe
         return Err(AppErr::Biz("A file holds up to 100 stone rows and 12 pictures".into()));
     }
     for id in &out.images {
-        let found = state.db.get_doc(&state.db.files_ks, "images", id).await?;
+        let found = state.db.get_doc(&state.db.files_db, "images", id).await?;
         if !found.is_some_and(|(d, _)| d.get_str("tid").ok() == Some(it.tenant_id.as_str())) {
             return Err(AppErr::Biz("An image is missing; upload it again".into()));
         }
@@ -971,7 +976,7 @@ async fn storage_access_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
     if it.kind == "folder" && body.people.iter().any(|p| p.level == Level::Once) {
         return Err(AppErr::Bad("A one-time download is given file by file".into()));
     }
-    let team = state.db.find_docs_by_tid(&state.db.main_ks, "users", tid).await?;
+    let team = state.db.find_docs_by_tid(&state.db.main_db, "users", tid).await?;
     let mut list: Vec<Grant> = Vec::new();
     for p in body.people {
         if !team.iter().any(|(d, _)| d.get_str("_id").ok() == Some(p.user.as_str())) {
@@ -1027,7 +1032,7 @@ async fn delete_storage_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
     for part in gone.chunks(50) {
         let mut going = Vec::with_capacity(part.len());
         for x in part {
-            going.push(state.db.delete_doc(&state.db.files_ks, "storage_items", &x.id));
+            going.push(state.db.delete_doc(&state.db.files_db, "storage_items", &x.id));
         }
         for r in futures::future::join_all(going).await {
             r?;
@@ -1190,7 +1195,7 @@ async fn shared(state: &AppState, headers: &HeaderMap, token: &str) -> Result<(A
     enforce_public_rate_limit(headers, "public", 600, 60, &state.redis).await?;
     let token = token.trim();
     let gone = || AppErr::NotFound("This shared item was not found or sharing was turned off".into()).into_response("public_storage");
-    let Ok(Some((d, _))) = state.db.find_one_unique(&state.db.files_ks, "storage_items", "share_tok_1", &encode_str_key(token)).await else { return Err(gone()) };
+    let Ok(Some((d, _))) = state.db.find_one_unique(&state.db.files_db, "storage_items", "share_tok_1", &encode_str_key(token)).await else { return Err(gone()) };
     let Ok(shelf) = shelf_of(state, d.get_str("tid").unwrap_or_default()).await else { return Err(gone()) };
     let item = shelf.get(d.get_str("_id").unwrap_or_default()).filter(|x| !token.is_empty() && x.share_token == token).cloned();
     item.map(|it| (shelf, it)).ok_or_else(gone)
@@ -1532,7 +1537,7 @@ async fn move_cads(a: &A) -> anyhow::Result<()> {
             }
         }
         // One moved before a stop part-way is there already; it only leaves the old place.
-        if state.db.get_doc(&state.db.files_ks, "storage_items", id).await?.is_none() {
+        if state.db.get_doc(&state.db.files_db, "storage_items", id).await?.is_none() {
             add_item(state, tid, &row).await.map_err(|_| anyhow::anyhow!("design {id} was not moved"))?;
         }
         a.db.collection("cads").delete_one(doc! {"_id": id, "tid": tid}).await?;
@@ -1576,7 +1581,7 @@ pub fn spawn_upload_cleaner(state: Arc<AppState>) {
         loop {
             let cutoff_ms = Utc::now().timestamp_millis() - UPLOAD_LIFE_SECS * 1000;
             let c_hi = encode_datetime_key(BsonDateTime::from_millis(cutoff_ms));
-            if let Ok(rows) = state.db.query_idx_docs_bucketed(&state.db.files_ks, "storage_uploads", "at_1", None, Some(c_hi), Some(100)).await {
+            if let Ok(rows) = state.db.query_idx_docs_bucketed(&state.db.files_db, "storage_uploads", "at_1", None, Some(c_hi), Some(100)).await {
                 for (d, _) in rows {
                     let id = d.get_str("_id").unwrap_or_default();
                     let tid = d.get_str("tid").unwrap_or_default();
@@ -1585,7 +1590,7 @@ pub fn spawn_upload_cleaner(state: Arc<AppState>) {
                         let _ = tokio::fs::remove_file(upload_path(&state.cfg, rel)).await;
                     }
                     OPEN.remove(id);
-                    let _ = state.db.delete_doc(&state.db.files_ks, "storage_uploads", id).await;
+                    let _ = state.db.delete_doc(&state.db.files_db, "storage_uploads", id).await;
                 }
             }
             tokio::time::sleep(Duration::from_secs(1800)).await;

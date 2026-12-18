@@ -5,6 +5,18 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.75', date: '2026-12-18',
+  changes: [
+   'AnnexOne keeps its data in MongoDB now, with indexes made for how each list and search reads it. Everything you had moves across as it is.',
+   'Products set to be removed automatically are removed on time again; the hourly check had been skipping them.',
+   'Online payments are gone: PhonePe, payment links, the payment settings, AnnexOne\'s payouts and buying a plan on the Plans page. To get a plan or change it, ask from Customer care. Payments you record in your books are as they were.',
+   'A file in Storage can carry its size: X, Y and Z in millimetres, each one optional.',
+   'A file with details makes a PDF sheet of its pictures, size, weight, diamonds and stones and description: PDF in its preview or its menu.',
+   'A button that is waiting shows only the spinner, never its words beside it, and stays fully visible.',
+   'Search finds the nearest matches too, so a name typed with a mistake still finds its record. Results 60% near or nearer show in full, the rest dimmed, and the nearest always in full; near matches show how near they are.',
+  ],
+ },
+ {
   version: '1.74', date: '2026-12-17',
   changes: [
    'CAD designs are in Storage now. Upload a file and give it a category, code, notes, pictures and the stones it takes; the CAD designs and Wax Department pages open Storage.',

@@ -64,7 +64,7 @@ pub fn spawn_product_clear_loop(state: Arc<AppState>) {
 /// Every company that turned it on, read through its partial index (set.pc_on_1), so the hourly check never walks them all.
 async fn clear_due(state: &AppState) {
     let p = encode_bson_val(Some(&Bson::Boolean(true)), true);
-    let rows = match state.db.query_idx_docs(&state.db.main_ks, "companies", "set.pc_on_1", p, None, None, false, false, Some(100_000)).await {
+    let rows = match state.db.query_idx_docs(&state.db.main_db, "companies", "set.pc_on_1", p, None, None, false, false, Some(100_000)).await {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!("product auto-remove: {e:#}");
@@ -89,7 +89,7 @@ async fn sold_since(state: &AppState, tid: &str, pid: &str, since_day: &str) -> 
     let mut c_lo = at_product.clone();
     c_lo.extend_from_slice(&encode_bson_val(Some(&Bson::String(since_day.to_string())), false));
     for kind in ["invoices", "retail"] {
-        let bills = state.db.query_idx_docs(&state.db.main_ks, kind, "tid_1_lines.pro_id_1_date_1", encode_str_key(tid), Some(c_lo.clone()), successor(&at_product), false, false, Some(20_000)).await?;
+        let bills = state.db.query_idx_docs(&state.db.main_db, kind, "tid_1_lines.pro_id_1_date_1", encode_str_key(tid), Some(c_lo.clone()), successor(&at_product), false, false, Some(20_000)).await?;
         for (b, _) in bills {
             if !is_live(&b) || gstr(&b, "status") == "draft" || gstr(&b, "tid") != tid {
                 continue;
@@ -123,7 +123,7 @@ pub async fn clear_products(state: &AppState, co: &Document) -> anyhow::Result<u
     let period = period_label(after, &unit);
     let actor = automatic(&tid);
     let mut removed = 0usize;
-    for (p, _) in state.db.find_docs_by_tid(&state.db.main_ks, "products", &tid).await? {
+    for (p, _) in state.db.find_docs_by_tid(&state.db.main_db, "products", &tid).await? {
         if !is_live(&p) || gstr(&p, "tid") != tid {
             continue;
         }
@@ -150,7 +150,7 @@ pub async fn clear_products(state: &AppState, co: &Document) -> anyhow::Result<u
             continue;
         }
         // Read again inside the write: a line that moved since the check stays.
-        let res = state.db.update_doc_with(&state.db.main_ks, "products", &pid, |old| {
+        let res = state.db.update_doc_with(&state.db.main_db, "products", &pid, |old| {
             if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) {
                 return Ok(None);
             }

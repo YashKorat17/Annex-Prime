@@ -306,12 +306,10 @@ pub fn kind_feature(kind: &str) -> &'static str {
 
 /// ROUTE_FEATURES: the feature a route needs, by its path; the first that matches says. exact matches that route
 /// alone, else every route under it; method blank is any.
-const ROUTE_FEATURES: [(&str, &str, &str, bool); 19] = [
+const ROUTE_FEATURES: [(&str, &str, &str, bool); 17] = [
     ("", "/api/reminders", "reminders", false),
     ("", "/api/planner", "reminders", false),
     ("", "/api/aes", "aes", false),
-    ("", "/api/paylinks", "links", false),
-    ("", "/api/payouts", "links", false),
     ("", "/api/care", "care", false),
     ("", "/api/ai/works", "work", true),
     ("", "/api/ai", "ai", false),

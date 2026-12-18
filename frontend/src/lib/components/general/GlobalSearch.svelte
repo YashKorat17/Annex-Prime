@@ -6,14 +6,14 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import { go } from '$lib/router.svelte';
  import { menu, apps, settingsTabsFor, searchPages, type MenuItem } from '$lib/menu';
- import { canWrite, dateLabel, faintRanks, kindLabels, kindPath, kinds, metalKinds, money, processHref, searchRank, searchWords, selfCustomer, selfLabel, type ERPRecord, type User } from '$lib/types';
+ import { canWrite, dateLabel, faintScores, kindLabels, kindPath, kinds, metalKinds, money, nearness, processHref, searchRank, searchScore, selfCustomer, selfLabel, type ERPRecord, type User } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { readLabelCode } from '$lib/scan';
  // Search everything: pages, settings tabs, "New …" shortcuts, and every record of both metals. Records the app holds match at
  // once; the API's spelling-tolerant vector search adds what that misses. Arrow keys move, Enter opens, a scanned QR opens its record.
  let {store,user,open=$bindable(false)}:{store:WorkspaceStore;user:User;open?:boolean}=$props();
- // rank: how near the hit is to what was typed (searchRank: 0 nearest … 3 spelling-tolerant only).
- type Hit={key:string;group:string;title:string;sub:string;href:string;icon:MenuItem['icon'];metal?:string;rank?:number};
+ // score: how near the hit is to what was typed, 0 to 1 (types.ts, nearness): 60% or nearer shows in full, the rest dimmed.
+ type Hit={key:string;group:string;title:string;sub:string;href:string;icon:MenuItem['icon'];metal?:string;score?:number};
  let q=$state('');let found=$state<ERPRecord[]>([]);let scanning=$state(false);let active=$state(0);
  // The sidebar's pages and those on More apps.
  let sections=$derived([...menu(user),...apps(user)]);
@@ -27,32 +27,39 @@
   ...kinds.filter(k=>canWrite(user.role,k)&&icons[`/${kindPath(k)}`]).map(k=>({key:`new-${k}`,group:'New',title:`New ${kindLabels[k].one.toLowerCase()}`,sub:kindLabels[k].many,href:`/${kindPath(k)}/new`,icon:Plus})),
  ].filter((h,i,all)=>all.findIndex(x=>x.key===h.key)===i));
  const documents=['invoices','retail','estimates','orders','payments','expenses','commodities','works','wages'];
- const words=searchWords;
  // Labels printed before QR codes were editable hold "annexprime:v1:<company>:<record id>".
  const oldLabel=(text:string)=>/^annexprime:v1:[^:]+:(.+)$/.exec(text)?.[1];
- // Best first: an exact code, QR or old label, then names starting with what was typed, then anything holding every word.
- let local=$derived.by(()=>{const text=q.trim(),t=text.toLowerCase();if(!t)return [];const old=oldLabel(text),parts=t.split(/\s+/);
-  const rank=(r:ERPRecord)=>r.id===old||r.code.toLowerCase()===t||r.qrCode.toLowerCase()===t?0:!parts.every(p=>words(r).includes(p))?-1:(r.name||r.customerName).toLowerCase().startsWith(t)?1:2;
+ // Nearest first: an exact code, QR or old label, then by nearness (every word held is 100%; a misspelt name comes near), names
+ // starting with what was typed before others as near. Records under 40% near do not show; those under 60% show dimmed.
+ const scoreOf=(r:ERPRecord,text:string)=>r.id===oldLabel(text)?1:searchScore(r,text);
+ const named=['customers','products','racks','employees'];
+ let local=$derived.by(()=>{const text=q.trim(),t=text.toLowerCase();if(!t)return [];
   // Only the metal the app works in: one metal's records never show in another.
-  return store.view.map(r=>({r,n:rank(r)})).filter(x=>x.n>=0).sort((a,b)=>a.n-b.n).map(x=>x.r)});
+  // Spelling is forgiven for what has a name (parties, products, racks); bills and other documents match by every word.
+  return store.view.map(r=>({r,s:named.includes(r.kind)?scoreOf(r,text):r.id===oldLabel(text)||searchRank(r,t)<3?1:0})).filter(x=>x.s>=0.4).sort((a,b)=>b.s-a.s||searchRank(a.r,t)-searchRank(b.r,t)).map(x=>x.r)});
  const hitOf=(r:ERPRecord):Hit=>{const doc=documents.includes(r.kind);
-  return {key:r.id,group:kindLabels[r.kind].many,title:doc?r.code:r.name||r.code,href:`/${kindPath(r.kind)}/${r.id}`,icon:icons[`/${kindPath(r.kind)}`]??Search,metal:metalKinds.includes(r.kind)?r.metal:undefined,rank:searchRank(r,q),
+  return {key:r.id,group:kindLabels[r.kind].many,title:doc?r.code:r.name||r.code,href:`/${kindPath(r.kind)}/${r.id}`,icon:icons[`/${kindPath(r.kind)}`]??Search,metal:metalKinds.includes(r.kind)?r.metal:undefined,score:scoreOf(r,q.trim()),
    sub:(doc?[r.customerName,dateLabel(r.date),r.amountPaise?money(r.amountPaise):'']:[r.code,r.qrCode&&r.qrCode!==r.code?`QR ${r.qrCode}`:'',r.businessName,r.phones[0]]).filter(Boolean).join(' · ')}};
  let hits=$derived.by<Hit[]>(()=>{const t=q.trim().toLowerCase();if(!t)return pages.filter(p=>!p.key.startsWith('tab-')&&!p.key.startsWith('new-'));
-  const parts=t.split(/\s+/),pageHits=pages.filter(p=>parts.every(w=>`${p.title} ${p.sub}`.toLowerCase().includes(w))).slice(0,6).map(p=>({...p,group:'Pages',rank:p.title.toLowerCase().startsWith(t)?1:2}));
-  // At most 6 of each kind, kinds in the order of their best match.
+  // Pages 60% near or nearer ("setings" finds Settings), nearest first.
+  const parts=t.split(/\s+/),pageHits=pages.map(p=>({...p,group:'Pages',score:nearness(t,`${p.title} ${p.sub}`)})).filter(p=>p.score>=0.6).sort((a,b)=>b.score-a.score).slice(0,6);
+  // The app's own matches and the API's (its nearest too), nearest first; at most 6 of each kind.
   const seen=new Set<string>(),byKind=new Map<string,Hit[]>();
-  for(const r of [...local,...found]){if(seen.has(r.id))continue;seen.add(r.id);const list=byKind.get(r.kind)??[];if(list.length<6)list.push(hitOf(r));byKind.set(r.kind,list)}
+  const records=[...local,...found].filter(r=>!seen.has(r.id)&&!!seen.add(r.id)).map(hitOf).sort((a,b)=>(b.score??0)-(a.score??0));
+  for(const h of records){const list=byKind.get(h.group)??[];if(list.length<6)list.push(h);byKind.set(h.group,list)}
   // Processes: a job (a product made for one customer) whose product, customer or steps hold every word opens its own page.
   const jobs:Hit[]=[];
   for(const p of store.view)if(p.kind==='products'&&p.processes?.length)for(const cid of new Set(p.processes.map(s=>s.customerId??''))){
    const steps=p.processes.filter(s=>(s.customerId??'')===cid),who=cid===selfCustomer?selfLabel:cid?store.records.find(x=>x.kind==='customers'&&x.id===cid)?.name??'':'For stock';
    if(jobs.length<6&&parts.every(w=>`${p.name} ${p.code} ${who} ${steps.map(s=>`${s.name} ${s.code}`).join(' ')}`.toLowerCase().includes(w)))jobs.push({key:`job-${p.id}-${cid}`,group:'Processes',title:p.name,sub:[who,steps.map(s=>s.name).join(' → ')].filter(Boolean).join(' · '),href:processHref(p.id,cid),icon:Workflow,metal:p.metal})}
   if(jobs.length)byKind.set('processes',jobs);
-  // A record and a page never share a key, but keep each key once whatever the lists hold.
-  return [...pageHits,...[...byKind.values()].flat()].filter((h,i,all)=>all.findIndex(x=>x.key===h.key)===i)});
- // The nearest results show in full; the rest are dimmed until pointed at (v1.72).
- let faint=$derived(q.trim()?faintRanks(hits.map(h=>h.rank??2)):hits.map(()=>false));
+  // Groups in the order of their nearest hit (pages first among equals). A record and a page never share a key, but keep each
+  // key once whatever the lists hold.
+  const best=(list:Hit[])=>Math.max(...list.map(h=>h.score??1));
+  const groups=[pageHits,...byKind.values()].filter(g=>g.length).sort((a,b)=>best(b)-best(a));
+  return groups.flat().filter((h,i,all)=>all.findIndex(x=>x.key===h.key)===i)});
+ // Results 60% near or nearer show in full, and always the nearest of all; the rest are dimmed until pointed at (v1.75).
+ let faint=$derived(q.trim()?faintScores(hits.map(h=>h.score??1)):hits.map(()=>false));
  $effect(()=>{const t=q.trim();if(!t){found=[];return}const timer=setTimeout(()=>store.search(t).then(r=>{if(q.trim()===t)found=r.slice(0,12)}).catch(()=>found=[]),250);return()=>clearTimeout(timer)});
  $effect(()=>{if(!open)scanning=false});
  function choose(h:Hit){open=false;q='';found=[];go(h.href)}
@@ -81,6 +88,7 @@
    <li id={`hit-${i}`}><button type="button" class={['flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left transition-opacity',i===active?'bg-muted':'hover:bg-muted',faint[i]&&i!==active&&'opacity-50 hover:opacity-100']} aria-current={i===active?'true':undefined} onmousemove={()=>active=i} onclick={()=>choose(h)}>
     <span class="grid size-8 shrink-0 place-items-center rounded-md border bg-white"><h.icon class="size-4"/></span>
     <span class="min-w-0 flex-1"><span class="block truncate font-medium">{h.title}</span>{#if h.sub}<span class="label block truncate">{h.sub}</span>{/if}</span>
+    {#if q.trim()&&h.score!==undefined&&h.score<1}<span class="label shrink-0 tabular-nums" title="How near this is to what you typed">{Math.round(h.score*100)}%</span>{/if}
     {#if h.metal}<span class="label flex shrink-0 items-center gap-1.5"><span class={['metal-dot',h.metal.toLowerCase()]}></span>{h.metal}</span>{/if}
     <CornerDownLeft class="text-muted-foreground size-4 shrink-0 {i===active?'':'invisible'}"/>
    </button></li>

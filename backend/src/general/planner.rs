@@ -208,7 +208,7 @@ pub async fn tick_milestone(state: &AppState, tid: &str, src: &str, done: bool, 
     let now = bson_now_ms();
     let _ = state
         .db
-        .update_doc_with(&state.db.main_ks, "planners", plan_id, |old| {
+        .update_doc_with(&state.db.main_db, "planners", plan_id, |old| {
             if old.get_str("tid").ok() != Some(tid) {
                 return Ok(None);
             }
@@ -230,7 +230,7 @@ pub async fn set_milestone_days(state: &AppState, tid: &str, src: &str, days: i3
     let (plan_id, ms_id) = src.split_once(':').unwrap_or((src, ""));
     let _ = state
         .db
-        .update_doc_with(&state.db.main_ks, "planners", plan_id, |old| {
+        .update_doc_with(&state.db.main_db, "planners", plan_id, |old| {
             if old.get_str("tid").ok() != Some(tid) { return Ok(None); }
             let mut p = doc_to_planner(old);
             let Some(m) = p.milestones.iter_mut().find(|x| x.id == ms_id) else { return Ok(None); };
@@ -246,7 +246,7 @@ pub async fn unlink_milestone(state: &AppState, tid: &str, src: &str) -> Result<
     let (plan_id, ms_id) = src.split_once(':').unwrap_or((src, ""));
     let _ = state
         .db
-        .update_doc_with(&state.db.main_ks, "planners", plan_id, |old| {
+        .update_doc_with(&state.db.main_db, "planners", plan_id, |old| {
             if old.get_str("tid").ok() != Some(tid) { return Ok(None); }
             let mut p = doc_to_planner(old);
             let Some(m) = p.milestones.iter_mut().find(|x| x.id == ms_id) else { return Ok(None); };
@@ -270,7 +270,7 @@ async fn auth_planner(state: &AppState, method: &Method, headers: &HeaderMap, wr
 /// GET /api/planner
 pub async fn list_planners(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let actor = match auth_planner(&state, &Method::GET, &headers, false).await { Ok(a) => a, Err(r) => return r };
-    match state.db.query_idx_docs(&state.db.main_ks, "planners", "tid_1_u_at_-1", encode_str_key(&actor.tenant_id), None, None, false, false, Some(MAX_PLANNERS as i32)).await {
+    match state.db.query_idx_docs(&state.db.main_db, "planners", "tid_1_u_at_-1", encode_str_key(&actor.tenant_id), None, None, false, false, Some(MAX_PLANNERS as i32)).await {
         Ok(docs) => {
             let list: Vec<Planner> = docs.into_iter().map(|(d, _)| doc_to_planner(&d)).collect();
             ok_val(StatusCode::OK, "Plans", list)
@@ -285,14 +285,14 @@ pub async fn create_planner(State(state): State<Arc<AppState>>, headers: HeaderM
     let tab = tab_header(&headers);
     if let Err(e) = clean_planner(&mut inp, None) { return e.into_response("create_planner"); }
     let tid = &actor.tenant_id;
-    let cnt = state.db.count_idx(&state.db.main_ks, "planners", "tid_1_u_at_-1", encode_str_key(tid), None, None).await.unwrap_or(0);
+    let cnt = state.db.count_idx(&state.db.main_db, "planners", "tid_1_u_at_-1", encode_str_key(tid), None, None).await.unwrap_or(0);
     if cnt as usize >= MAX_PLANNERS {
         return AppErr::Biz(format!("A company keeps up to {MAX_PLANNERS} planners; delete old ones first")).into_response("create_planner");
     }
     let now = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap_or_else(Utc::now);
     let p = Planner { id: new_uuid(), name: inp.name, notes: inp.notes, milestones: inp.milestones, created_at: now, updated_at: now };
     let doc = planner_to_doc(&p, tid, &actor.user_id);
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "planners", &p.id, &doc).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "planners", &p.id, &doc).await {
         return AppErr::from(e).into_response("create_planner");
     }
     let reminded = sync_planner_reminders(&state, tid, &p, &[]).await.unwrap_or(false);
@@ -307,7 +307,7 @@ pub async fn update_planner(State(state): State<Arc<AppState>>, headers: HeaderM
     let actor = match auth_planner(&state, &Method::PATCH, &headers, true).await { Ok(a) => a, Err(r) => return r };
     let tab = tab_header(&headers);
     let tid = &actor.tenant_id;
-    let Ok(Some((old_doc, ver))) = state.db.get_doc(&state.db.main_ks, "planners", &id).await else {
+    let Ok(Some((old_doc, ver))) = state.db.get_doc(&state.db.main_db, "planners", &id).await else {
         return AppErr::Biz("This planner was deleted".into()).into_response("update_planner");
     };
     if old_doc.get_str("tid").ok() != Some(tid.as_str()) {
@@ -319,7 +319,7 @@ pub async fn update_planner(State(state): State<Arc<AppState>>, headers: HeaderM
     let saved = Planner { id: before.id.clone(), name: inp.name, notes: inp.notes, milestones: inp.milestones, created_at: before.created_at, updated_at: now };
     let gone: Vec<Milestone> = before.milestones.iter().filter(|m| !saved.milestones.iter().any(|x| x.id == m.id)).cloned().collect();
     let new_doc = planner_to_doc(&saved, tid, old_doc.get_str("c_by").unwrap_or_default());
-    match state.db.replace_doc_cas(&state.db.main_ks, "planners", &id, ver, &old_doc, &new_doc).await {
+    match state.db.replace_doc_cas(&state.db.main_db, "planners", &id, ver, &old_doc, &new_doc).await {
         Ok(true) => {}
         Ok(false) => return AppErr::Conflict("This planner changed meanwhile; reload and try again".into()).into_response("update_planner"),
         Err(e) => return AppErr::from(e).into_response("update_planner"),
@@ -336,14 +336,14 @@ pub async fn delete_planner(State(state): State<Arc<AppState>>, headers: HeaderM
     let actor = match auth_planner(&state, &Method::DELETE, &headers, true).await { Ok(a) => a, Err(r) => return r };
     let tab = tab_header(&headers);
     let tid = &actor.tenant_id;
-    let Ok(Some((old_doc, _))) = state.db.get_doc(&state.db.main_ks, "planners", &id).await else {
+    let Ok(Some((old_doc, _))) = state.db.get_doc(&state.db.main_db, "planners", &id).await else {
         return AppErr::Biz("This planner was deleted".into()).into_response("delete_planner");
     };
     if old_doc.get_str("tid").ok() != Some(tid.as_str()) {
         return AppErr::Biz("This planner was deleted".into()).into_response("delete_planner");
     }
     let gone = doc_to_planner(&old_doc);
-    let _ = state.db.delete_doc(&state.db.main_ks, "planners", &gone.id).await;
+    let _ = state.db.delete_doc(&state.db.main_db, "planners", &gone.id).await;
     let mut reminded = false;
     for m in &gone.milestones {
         let link = ReminderLink { kind: "planners".into(), id: milestone_key(&gone.id, &m.id), ..Default::default() };
@@ -365,7 +365,7 @@ pub async fn done_milestone(
     let actor = match auth_planner(&state, &Method::POST, &headers, true).await { Ok(a) => a, Err(r) => return r };
     let tab = tab_header(&headers);
     let tid = &actor.tenant_id;
-    let Ok(Some((old_doc, ver))) = state.db.get_doc(&state.db.main_ks, "planners", &id).await else {
+    let Ok(Some((old_doc, ver))) = state.db.get_doc(&state.db.main_db, "planners", &id).await else {
         return AppErr::Biz("This planner was deleted".into()).into_response("done_milestone");
     };
     if old_doc.get_str("tid").ok() != Some(tid.as_str()) {
@@ -381,7 +381,7 @@ pub async fn done_milestone(
     saved.updated_at = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap_or_else(Utc::now);
     let m = saved.milestones[pos].clone();
     let new_doc = planner_to_doc(&saved, tid, old_doc.get_str("c_by").unwrap_or_default());
-    match state.db.replace_doc_cas(&state.db.main_ks, "planners", &id, ver, &old_doc, &new_doc).await {
+    match state.db.replace_doc_cas(&state.db.main_db, "planners", &id, ver, &old_doc, &new_doc).await {
         Ok(true) => {}
         Ok(false) => return AppErr::Conflict("This planner changed meanwhile; reload and try again".into()).into_response("done_milestone"),
         Err(e) => return AppErr::from(e).into_response("done_milestone"),

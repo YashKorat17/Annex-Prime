@@ -291,7 +291,7 @@ async fn authenticate_printer(state: &AppState, headers: &HeaderMap, feature: &s
         return Err(fail_resp(401, "Sign in to AnnexOne Desktop"));
     }
     let th = p_tok_hash(tok);
-    let Some((dev, _)) = state.db.find_one_unique(&state.db.main_ks, "printing_devices", "tok_h_1", &encode_str_key(&th)).await.ok().flatten() else {
+    let Some((dev, _)) = state.db.find_one_unique(&state.db.main_db, "printing_devices", "tok_h_1", &encode_str_key(&th)).await.ok().flatten() else {
         return Err(fail_resp(401, "This computer was signed out of AnnexOne Desktop. Sign in again."));
     };
     let tid = gstr(&dev, "tid");
@@ -299,7 +299,7 @@ async fn authenticate_printer(state: &AppState, headers: &HeaderMap, feature: &s
     let user = active_user_public(&state.db, &state.redis, &state.auth, &uid, &tid).await?;
     if !printer_role_ok(&user.role) {
         let did = gstr(&dev, "_id");
-        let _ = state.db.update_doc_with(&state.db.main_ks, "printing_devices", &did, |old| {
+        let _ = state.db.update_doc_with(&state.db.main_db, "printing_devices", &did, |old| {
             let mut n = old.clone(); n.remove("tok_h"); Ok(Some((n, ())))
         }).await;
         return Err(fail_resp(401, "The account that signed in this computer can no longer print for the company. Sign in again."));
@@ -337,9 +337,9 @@ pub async fn desktop_owner(db: &crate::docdb::DocDb, tok: &str) -> Option<(Strin
             return Some((e.1.clone(), e.2.clone()));
         }
     }
-    let (dev, _) = db.find_one_unique(&db.main_ks, "printing_devices", "tok_h_1", &encode_str_key(&th)).await.ok().flatten()?;
+    let (dev, _) = db.find_one_unique(&db.main_db, "printing_devices", "tok_h_1", &encode_str_key(&th)).await.ok().flatten()?;
     let (tid, uid) = (gstr(&dev, "tid"), gstr(&dev, "uid"));
-    let (user, _) = db.get_doc(&db.main_ks, "users", &uid).await.ok().flatten()?;
+    let (user, _) = db.get_doc(&db.main_db, "users", &uid).await.ok().flatten()?;
     if !printer_role_ok(&gstr(&user, "role")) {
         DESKTOP_TOKENS.remove(&th);
         return None;
@@ -370,23 +370,23 @@ async fn online_flags(state: &AppState, devs: &[Document]) -> Vec<bool> {
 async fn find_login_user(state: &AppState, login: &str) -> Option<(Document, Document, String)> {
     let lk = encode_str_key(login);
     if login.contains('@') {
-        let (u, _) = state.db.find_one_unique(&state.db.main_ks, "users", "email_1", &lk).await.ok().flatten()?;
+        let (u, _) = state.db.find_one_unique(&state.db.main_db, "users", "email_1", &lk).await.ok().flatten()?;
         let tid = gstr(&u, "tid");
-        let (co, _) = state.db.get_doc(&state.db.main_ks, "companies", &tid).await.ok().flatten()?;
+        let (co, _) = state.db.get_doc(&state.db.main_db, "companies", &tid).await.ok().flatten()?;
         return Some((u, co, tid));
     }
-    if let Some((u, _)) = state.db.find_one_unique(&state.db.main_ks, "users", "uname_1", &lk).await.ok().flatten() {
+    if let Some((u, _)) = state.db.find_one_unique(&state.db.main_db, "users", "uname_1", &lk).await.ok().flatten() {
         let tid = gstr(&u, "tid");
-        let (co, _) = state.db.get_doc(&state.db.main_ks, "companies", &tid).await.ok().flatten()?;
+        let (co, _) = state.db.get_doc(&state.db.main_db, "companies", &tid).await.ok().flatten()?;
         return Some((u, co, tid));
     }
-    let (co, _) = state.db.find_one_unique(&state.db.main_ks, "companies", "uname_1", &lk).await.ok().flatten()?;
+    let (co, _) = state.db.find_one_unique(&state.db.main_db, "companies", "uname_1", &lk).await.ok().flatten()?;
     let own = gstr(&co, "own");
     let uid = if !own.is_empty() { own } else {
-        state.db.find_docs_by_tid(&state.db.main_ks, "users", &gstr(&co, "_id")).await.ok()?
+        state.db.find_docs_by_tid(&state.db.main_db, "users", &gstr(&co, "_id")).await.ok()?
             .into_iter().find(|(u, _)| gstr(u, "role") == "owner").map(|(u, _)| gstr(&u, "_id"))?
     };
-    let (u, _) = state.db.get_doc(&state.db.main_ks, "users", &uid).await.ok().flatten()?;
+    let (u, _) = state.db.get_doc(&state.db.main_db, "users", &uid).await.ok().flatten()?;
     let co_id = gstr(&co, "_id");
     Some((u, co, co_id))
 }
@@ -406,10 +406,10 @@ async fn upsert_printing_device(
     let mut uk = encode_str_key(tid);
     uk.extend_from_slice(&encode_str_key(cid));
     let now = bson_now_ms();
-    let existing = state.db.find_one_unique(&state.db.main_ks, "printing_devices", "tid_1_cid_1", &uk).await?;
+    let existing = state.db.find_one_unique(&state.db.main_db, "printing_devices", "tid_1_cid_1", &uk).await?;
     let mut dev = if let Some((old, _)) = existing {
         let id = gstr(&old, "_id");
-        let res = state.db.update_doc_with(&state.db.main_ks, "printing_devices", &id, |cur| {
+        let res = state.db.update_doc_with(&state.db.main_db, "printing_devices", &id, |cur| {
             let mut n = cur.clone();
             n.insert("name", name); set_s(&mut n, "hostname", hostname); set_s(&mut n, "os", os);
             set_s(&mut n, "ver", ver); n.insert("ip", ip); n.insert("seen", now); n.insert("uid", uid);
@@ -426,14 +426,14 @@ async fn upsert_printing_device(
         set_s(&mut d, "hostname", hostname);
         set_s(&mut d, "os", os);
         set_s(&mut d, "ver", ver);
-        state.db.insert_doc(&state.db.main_ks, "printing_devices", &id, &d).await?;
+        state.db.insert_doc(&state.db.main_db, "printing_devices", &id, &d).await?;
         d
     };
-    let defs = state.db.query_idx_docs(&state.db.main_ks, "printing_devices", "tid_1_is_def_1", encode_str_key(tid), None, None, false, false, Some(1)).await.unwrap_or_default();
+    let defs = state.db.query_idx_docs(&state.db.main_db, "printing_devices", "tid_1_is_def_1", encode_str_key(tid), None, None, false, false, Some(1)).await.unwrap_or_default();
     if defs.is_empty() {
         let id = gstr(&dev, "_id");
         dev.insert("is_def", true);
-        let _ = state.db.update_doc_with(&state.db.main_ks, "printing_devices", &id, |cur| {
+        let _ = state.db.update_doc_with(&state.db.main_db, "printing_devices", &id, |cur| {
             let mut n = cur.clone(); n.insert("is_def", true); Ok(Some((n, ())))
         }).await;
     }
@@ -523,10 +523,10 @@ pub async fn printer_login(State(state): State<Arc<AppState>>, headers: HeaderMa
 
 pub async fn printer_me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (actor, dev, access) = match authenticate_printer(&state, &headers, "").await { Ok(v) => v, Err(r) => return r };
-    let Some((co, _)) = state.db.get_doc(&state.db.main_ks, "companies", &actor.tenant_id).await.ok().flatten() else {
+    let Some((co, _)) = state.db.get_doc(&state.db.main_db, "companies", &actor.tenant_id).await.ok().flatten() else {
         return fail_resp(404, "Company not found");
     };
-    let Some((u, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((u, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(401, "Account unavailable");
     };
     let on = online_flags(&state, std::slice::from_ref(&dev)).await.first().copied().unwrap_or(false);
@@ -548,12 +548,12 @@ pub async fn printer_switch_company(State(state): State<Arc<AppState>>, headers:
     let target_id = body.get("companyId").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let mpin = body.get("mpin").and_then(Value::as_str).unwrap_or("");
     if target_id.is_empty() { return fail_resp(400, "Select a company and enter its M-PIN"); }
-    let Some((u, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((u, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(401, "Account unavailable");
     };
     let fids: Vec<String> = std::iter::once(gstr(&u, "tid")).chain(u.get_array("firms").ok().into_iter().flat_map(|a| a.iter().filter_map(Bson::as_str).map(String::from))).collect();
     if !fids.contains(&target_id) { return fail_resp(404, "This company is not on your account"); }
-    let Some((target_co, _)) = state.db.get_doc(&state.db.main_ks, "companies", &target_id).await.ok().flatten() else {
+    let Some((target_co, _)) = state.db.get_doc(&state.db.main_db, "companies", &target_id).await.ok().flatten() else {
         return fail_resp(404, "Company not found");
     };
     if target_co.get_datetime("del_at").is_ok() { return fail_resp(423, "This company is locked while it is being deleted"); }
@@ -567,7 +567,7 @@ pub async fn printer_switch_company(State(state): State<Arc<AppState>>, headers:
     }
     let mut matched = false;
     if let Ok((secret, kid)) = load_pin_secret(&state) {
-        let rows = state.db.query_idx_docs(&state.db.main_ks, "mpins", "uid_1_c_at_1", encode_str_key(&actor.user_id), None, None, false, false, None).await.unwrap_or_default();
+        let rows = state.db.query_idx_docs(&state.db.main_db, "mpins", "uid_1_c_at_1", encode_str_key(&actor.user_id), None, None, false, false, None).await.unwrap_or_default();
         for (p, _) in rows {
             if gstr(&p, "tid") != target_id || !pin_live(&p, &kid) { continue; }
             let salt = p.get_binary_generic("salt").map(|b| b.as_slice()).unwrap_or(&[]);
@@ -576,7 +576,7 @@ pub async fn printer_switch_company(State(state): State<Arc<AppState>>, headers:
                 matched = true;
                 let pk = gstr(&p, "_id");
                 let now = bson_now_ms();
-                let _ = state.db.update_doc_with(&state.db.main_ks, "mpins", &pk, |old| {
+                let _ = state.db.update_doc_with(&state.db.main_db, "mpins", &pk, |old| {
                     let mut n = old.clone(); n.insert("fails", 0i64); n.insert("used", now); Ok(Some((n, ())))
                 }).await;
                 break;
@@ -600,7 +600,7 @@ pub async fn printer_switch_company(State(state): State<Arc<AppState>>, headers:
     };
     if gstr(&dev, "tid") != target_id {
         let old_id = gstr(&dev, "_id");
-        let _ = state.db.update_doc_with(&state.db.main_ks, "printing_devices", &old_id, |old| {
+        let _ = state.db.update_doc_with(&state.db.main_db, "printing_devices", &old_id, |old| {
             let mut n = old.clone(); n.remove("tok_h"); Ok(Some((n, ())))
         }).await;
         let _ = to_printer(&state, &gstr(&dev, "tid"), &old_id, "revoked", json!({ "message": format!("Switched to {}", gstr(&target_co, "name")) })).await;
@@ -640,7 +640,7 @@ pub async fn printer_heartbeat(State(state): State<Arc<AppState>>, headers: Head
         let ip = client_ip(&headers);
         let now = bson_now_ms();
         let did = gstr(&dev, "_id");
-        let _ = state.db.update_doc_with(&state.db.main_ks, "printing_devices", &did, |old| {
+        let _ = state.db.update_doc_with(&state.db.main_db, "printing_devices", &did, |old| {
             let mut n = old.clone();
             if let Some(ref ps) = printers_in {
                 let list: Vec<Bson> = ps.iter().take(64).filter_map(|p| {
@@ -670,7 +670,7 @@ pub async fn printer_heartbeat(State(state): State<Arc<AppState>>, headers: Head
 pub async fn printer_logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (actor, dev, _) = match authenticate_printer(&state, &headers, "").await { Ok(v) => v, Err(r) => return r };
     let did = gstr(&dev, "_id");
-    let _ = state.db.update_doc_with(&state.db.main_ks, "printing_devices", &did, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "printing_devices", &did, |old| {
         let mut n = old.clone(); n.remove("tok_h"); Ok(Some((n, ())))
     }).await;
     // Its token reads nothing more at once (desktop_owner keeps tokens a minute).
@@ -706,7 +706,7 @@ pub async fn printer_events(State(state): State<Arc<AppState>>, headers: HeaderM
         let mut c_lo = encode_str_key(&did);
         c_lo.extend_from_slice(&encode_str_key(st));
         let c_hi = successor(&c_lo);
-        let rows = state.db.query_idx_docs(&state.db.main_ks, "printing_jobs", "tid_1_dev_1_status_1_c_at_1", encode_str_key(&tid), Some(c_lo), c_hi, false, false, Some(100)).await.unwrap_or_default();
+        let rows = state.db.query_idx_docs(&state.db.main_db, "printing_jobs", "tid_1_dev_1_status_1_c_at_1", encode_str_key(&tid), Some(c_lo), c_hi, false, false, Some(100)).await.unwrap_or_default();
         for (j, _) in rows {
             if gdt_ms(&j, "c_at") >= since_ms {
                 let data = job_doc_to_json(&j).to_string();
@@ -714,7 +714,7 @@ pub async fn printer_events(State(state): State<Arc<AppState>>, headers: HeaderM
                 if st == "queued" {
                     let jid = gstr(&j, "_id");
                     let now = bson_now_ms();
-                    let _ = state.db.update_doc_with(&state.db.main_ks, "printing_jobs", &jid, |old| {
+                    let _ = state.db.update_doc_with(&state.db.main_db, "printing_jobs", &jid, |old| {
                         let mut n = old.clone(); n.insert("status", "sent"); n.insert("u_at", now); Ok(Some((n, ())))
                     }).await;
                 }
@@ -766,7 +766,7 @@ pub async fn printer_events(State(state): State<Arc<AppState>>, headers: HeaderM
 
 pub async fn printer_job_file(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     let (actor, dev, _) = match authenticate_printer(&state, &headers, "").await { Ok(v) => v, Err(r) => return r };
-    let Some((f, _)) = state.db.get_doc(&state.db.files_ks, "printing_files", &id).await.ok().flatten() else {
+    let Some((f, _)) = state.db.get_doc(&state.db.files_db, "printing_files", &id).await.ok().flatten() else {
         return fail_resp(404, "This job's file is gone (files are kept for two days); send the job again");
     };
     if gstr(&f, "tid") != actor.tenant_id || gstr(&f, "dev") != gstr(&dev, "_id") {
@@ -790,7 +790,7 @@ pub async fn printer_job_status(State(state): State<Arc<AppState>>, headers: Hea
     let err_s = short_text(body.get("error").and_then(Value::as_str).unwrap_or(""), 300);
     let prn_s = short_text(body.get("printer").and_then(Value::as_str).unwrap_or(""), 200);
     let now = bson_now_ms();
-    let res = state.db.update_doc_with(&state.db.main_ks, "printing_jobs", &id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "printing_jobs", &id, |old| {
         if gstr(old, "tid") != actor.tenant_id || gstr(old, "dev") != did { return Ok(None); }
         let mut n = old.clone();
         n.insert("status", status); n.insert("u_at", now);
@@ -821,7 +821,7 @@ pub async fn printer_list_layouts(State(state): State<Arc<AppState>>, headers: H
 
 async fn list_layouts_inner(state: &AppState, tid: &str) -> Response {
     let mut list = preset_layouts_json();
-    if let Ok(rows) = state.db.query_idx_docs(&state.db.main_ks, "printing_layouts", "tid_1_u_at_-1", encode_str_key(tid), None, None, false, false, Some(MAX_LAYOUTS as i32)).await {
+    if let Ok(rows) = state.db.query_idx_docs(&state.db.main_db, "printing_layouts", "tid_1_u_at_-1", encode_str_key(tid), None, None, false, false, Some(MAX_LAYOUTS as i32)).await {
         for (d, _) in rows { list.push(layout_doc_to_json(&d, false)); }
     }
     ok_val(StatusCode::OK, &format!("{} layouts", list.len()), list)
@@ -845,7 +845,7 @@ pub async fn printer_save_layout(State(state): State<Arc<AppState>>, headers: He
     let tid = &actor.tenant_id;
     let now = bson_now_ms();
     let lid = if id.is_empty() {
-        let cur = state.db.query_idx_docs(&state.db.main_ks, "printing_layouts", "tid_1_u_at_-1", encode_str_key(tid), None, None, false, false, Some((MAX_LAYOUTS + 1) as i32)).await.unwrap_or_default();
+        let cur = state.db.query_idx_docs(&state.db.main_db, "printing_layouts", "tid_1_u_at_-1", encode_str_key(tid), None, None, false, false, Some((MAX_LAYOUTS + 1) as i32)).await.unwrap_or_default();
         if cur.len() >= MAX_LAYOUTS { return fail_resp(409, &format!("A company keeps up to {MAX_LAYOUTS} layouts")); }
         format!("LAY-{}", new_uuid()[..8].to_ascii_uppercase())
     } else { id.clone() };
@@ -873,24 +873,24 @@ pub async fn printer_save_layout(State(state): State<Arc<AppState>>, headers: He
     // Variables made for this layout alone (a label made before any API): their names, labels and sample values.
     if let Some(vs) = body.get("variables").and_then(Value::as_array) { d.insert("vars", vs.iter().take(80).map(json_to_bson).collect::<Vec<_>>()); }
     if id.is_empty() {
-        if let Err(e) = state.db.insert_doc(&state.db.main_ks, "printing_layouts", &lid, &d).await {
+        if let Err(e) = state.db.insert_doc(&state.db.main_db, "printing_layouts", &lid, &d).await {
             return AppErr::from(e).into_response("printer_save_layout");
         }
     } else {
-        let Some((old, _)) = state.db.get_doc(&state.db.main_ks, "printing_layouts", &lid).await.ok().flatten() else {
+        let Some((old, _)) = state.db.get_doc(&state.db.main_db, "printing_layouts", &lid).await.ok().flatten() else {
             return fail_resp(422, "No such layout");
         };
         if gstr(&old, "tid") != *tid { return fail_resp(422, "No such layout"); }
         if let Ok(cat) = old.get_datetime("c_at") { d.insert("c_at", *cat); }
         let d_c = d.clone();
-        let _ = state.db.update_doc_with(&state.db.main_ks, "printing_layouts", &lid, |_| Ok(Some((d_c.clone(), ())))).await;
+        let _ = state.db.update_doc_with(&state.db.main_db, "printing_layouts", &lid, |_| Ok(Some((d_c.clone(), ())))).await;
     }
     if use_for {
-        if let Ok(rows) = state.db.find_docs_by_tid(&state.db.main_ks, "printing_layouts", tid).await {
+        if let Ok(rows) = state.db.find_docs_by_tid(&state.db.main_db, "printing_layouts", tid).await {
             for (o, _) in rows {
                 let oid = gstr(&o, "_id");
                 if oid != lid && gstr(&o, "type") == ltype && gbool(&o, "use_type") {
-                    let _ = state.db.update_doc_with(&state.db.main_ks, "printing_layouts", &oid, |cur| {
+                    let _ = state.db.update_doc_with(&state.db.main_db, "printing_layouts", &oid, |cur| {
                         let mut n = cur.clone(); n.insert("use_type", false); Ok(Some((n, ())))
                     }).await;
                 }
@@ -913,11 +913,11 @@ pub async fn printer_update_layout(State(state): State<Arc<AppState>>, headers: 
 pub async fn printer_delete_layout(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     let (actor, _, _) = match authenticate_printer(&state, &headers, "layouts").await { Ok(v) => v, Err(r) => return r };
     let tid = &actor.tenant_id;
-    let Some((old, _)) = state.db.get_doc(&state.db.main_ks, "printing_layouts", &id).await.ok().flatten() else {
+    let Some((old, _)) = state.db.get_doc(&state.db.main_db, "printing_layouts", &id).await.ok().flatten() else {
         return fail_resp(404, "No such layout");
     };
     if gstr(&old, "tid") != *tid { return fail_resp(404, "No such layout"); }
-    let _ = state.db.delete_doc(&state.db.main_ks, "printing_layouts", &id).await;
+    let _ = state.db.delete_doc(&state.db.main_db, "printing_layouts", &id).await;
     let _ = to_printer(&state, tid, "", "layouts", json!({ "id": id })).await;
     state.redis.publish_changed(tid, "printing", "", false);
     state.redis.publish_changed(tid, "company", "", false);
@@ -1011,7 +1011,7 @@ pub async fn printer_device_input(State(state): State<Arc<AppState>>, headers: H
             INPUT_PENDING.remove(&did_c);
             if let Some((_, latest)) = INPUT_LAST_DOC.remove(&did_c) {
                 let ts = bson_now_ms();
-                let _ = st.db.update_doc_with(&st.db.main_ks, "printing_devices", &did_c, |old| {
+                let _ = st.db.update_doc_with(&st.db.main_db, "printing_devices", &did_c, |old| {
                     let mut n = old.clone(); n.insert("last_in", latest.clone()); n.insert("seen", ts); Ok(Some((n, ())))
                 }).await;
             }
@@ -1027,7 +1027,7 @@ pub async fn printer_update_ports(State(state): State<Arc<AppState>>, headers: H
     let ports: Vec<String> = body.get("ports").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
     let port_cfg = body.get("portConfig").filter(|v| !v.is_null()).map(json_to_bson);
     let now = bson_now_ms();
-    let _ = state.db.update_doc_with(&state.db.main_ks, "printing_devices", &did, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "printing_devices", &did, |old| {
         let mut n = old.clone();
         n.insert("ports", ports.clone());
         n.insert("seen", now);
@@ -1040,7 +1040,7 @@ pub async fn printer_update_ports(State(state): State<Arc<AppState>>, headers: H
 
 pub async fn printer_notices(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (actor, _, _) = match authenticate_printer(&state, &headers, "").await { Ok(v) => v, Err(r) => return r };
-    let rows = state.db.query_idx_docs(&state.db.main_ks, "notices", "tid_1_at_-1__id_1", encode_str_key(&actor.tenant_id), None, None, false, false, Some(25)).await.unwrap_or_default();
+    let rows = state.db.query_idx_docs(&state.db.main_db, "notices", "tid_1_at_-1__id_1", encode_str_key(&actor.tenant_id), None, None, false, false, Some(25)).await.unwrap_or_default();
     let out: Vec<Value> = rows.into_iter().map(|(n, _)| n).filter(|n| !gbool(n, "arch") && !gbool(n, "read")).map(|n| {
         let kind = gstr(&n, "kind");
         let title = match kind.as_str() { "reminder" => "Reminder due", "care" => "Customer care", "problem" => "Problem report", _ => "AnnexOne" };
@@ -1055,7 +1055,7 @@ pub async fn printer_notices(State(state): State<Arc<AppState>>, headers: Header
 
 pub async fn legacy_get_print_settings(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (actor, _, _) = match authenticate_printer(&state, &headers, "").await { Ok(v) => v, Err(r) => return r };
-    let Some((co, _)) = state.db.get_doc(&state.db.main_ks, "companies", &actor.tenant_id).await.ok().flatten() else {
+    let Some((co, _)) = state.db.get_doc(&state.db.main_db, "companies", &actor.tenant_id).await.ok().flatten() else {
         return fail_resp(404, "Company not found");
     };
     let cj = company_doc_to_json(&co);
@@ -1082,10 +1082,10 @@ async fn auth_printing(state: &AppState, method: &Method, headers: &HeaderMap, f
 
 pub async fn list_printing_devices(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let actor = match auth_printing(&state, &Method::GET, &headers, "printing").await { Ok(a) => a, Err(r) => return r };
-    let rows = state.db.query_idx_docs(&state.db.main_ks, "printing_devices", "tid_1_name_1", encode_str_key(&actor.tenant_id), None, None, false, false, None).await.unwrap_or_default();
+    let rows = state.db.query_idx_docs(&state.db.main_db, "printing_devices", "tid_1_name_1", encode_str_key(&actor.tenant_id), None, None, false, false, None).await.unwrap_or_default();
     let devs: Vec<Document> = rows.into_iter().map(|(d, _)| d).collect();
     let uids: Vec<Vec<u8>> = devs.iter().map(|d| encode_str_key(&gstr(d, "uid"))).collect();
-    let (on, u_rows) = tokio::join!(online_flags(&state, &devs), state.db.batch_get_docs(&state.db.main_ks, "users", &uids));
+    let (on, u_rows) = tokio::join!(online_flags(&state, &devs), state.db.batch_get_docs(&state.db.main_db, "users", &uids));
     let u_rows = u_rows.unwrap_or_default();
     let mut unames = std::collections::HashMap::new();
     for (_, raw, _) in u_rows {
@@ -1102,7 +1102,7 @@ pub async fn set_default_printing_device(State(state): State<Arc<AppState>>, hea
     let actor = match auth_printing(&state, &Method::POST, &headers, "printing").await { Ok(a) => a, Err(r) => return r };
     if let Err(r) = require_write(&actor, "printing") { return r; }
     let tid = &actor.tenant_id;
-    let Some((dev, _)) = state.db.get_doc(&state.db.main_ks, "printing_devices", &id).await.ok().flatten() else {
+    let Some((dev, _)) = state.db.get_doc(&state.db.main_db, "printing_devices", &id).await.ok().flatten() else {
         return fail_resp(404, "Record not found");
     };
     if gstr(&dev, "tid") != *tid { return fail_resp(404, "Record not found"); }
@@ -1110,16 +1110,16 @@ pub async fn set_default_printing_device(State(state): State<Arc<AppState>>, hea
     if !dp.is_empty() && !dev.get_array("printers").ok().is_some_and(|a| a.iter().filter_map(Bson::as_document).any(|p| gstr(p, "name") == dp)) {
         return fail_resp(400, &format!("{} has no printer named {dp}", gstr(&dev, "name")));
     }
-    let all = state.db.find_docs_by_tid(&state.db.main_ks, "printing_devices", tid).await.unwrap_or_default();
+    let all = state.db.find_docs_by_tid(&state.db.main_db, "printing_devices", tid).await.unwrap_or_default();
     for (d, _) in all {
         let did = gstr(&d, "_id");
         if did != id && gbool(&d, "is_def") {
-            let _ = state.db.update_doc_with(&state.db.main_ks, "printing_devices", &did, |cur| {
+            let _ = state.db.update_doc_with(&state.db.main_db, "printing_devices", &did, |cur| {
                 let mut n = cur.clone(); n.remove("is_def"); Ok(Some((n, ())))
             }).await;
         }
     }
-    let _ = state.db.update_doc_with(&state.db.main_ks, "printing_devices", &id, |cur| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "printing_devices", &id, |cur| {
         let mut n = cur.clone(); n.insert("is_def", true);
         if !dp.is_empty() { n.insert("def_printer", &dp); }
         Ok(Some((n, ())))
@@ -1131,11 +1131,11 @@ pub async fn delete_printing_device(State(state): State<Arc<AppState>>, headers:
     let actor = match auth_printing(&state, &Method::DELETE, &headers, "printing").await { Ok(a) => a, Err(r) => return r };
     if let Err(r) = require_write(&actor, "printing") { return r; }
     let tid = &actor.tenant_id;
-    let Some((dev, _)) = state.db.get_doc(&state.db.main_ks, "printing_devices", &id).await.ok().flatten() else {
+    let Some((dev, _)) = state.db.get_doc(&state.db.main_db, "printing_devices", &id).await.ok().flatten() else {
         return fail_resp(404, "Record not found");
     };
     if gstr(&dev, "tid") != *tid { return fail_resp(404, "Record not found"); }
-    let _ = state.db.delete_doc(&state.db.main_ks, "printing_devices", &id).await;
+    let _ = state.db.delete_doc(&state.db.main_db, "printing_devices", &id).await;
     let _ = to_printer(&state, tid, &id, "revoked", json!({ "message": format!("This computer was removed from {}'s printing settings.", actor.name) })).await;
     state.redis.del(&print_dev_key(&state, tid, &id)).await;
     spawn_audit(&state.db, &actor, "removed printer", "printing_devices", &id, &format!("Removed the printing computer {}", gstr(&dev, "name")), "DELETE", &format!("/api/printing/devices/{id}"), None::<&Value>, None::<&Value>);
@@ -1157,7 +1157,7 @@ pub async fn control_device_port(State(state): State<Arc<AppState>>, headers: He
     let rx = body.get("regex").and_then(Value::as_str).unwrap_or("").to_string();
     let now = bson_now_ms();
     let mut cfg = doc! { "port": &port, "baud": baud, "open": action == "open", "trim_mode": &trim_mode, "slice_s": ss, "slice_e": se, "regex": &rx, "unit": &unit };
-    let _ = state.db.update_doc_with(&state.db.main_ks, "printing_devices", &id, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "printing_devices", &id, |old| {
         if gstr(old, "tid") != *tid { return Ok(None); }
         let mut n = old.clone();
         if let Ok(prev) = old.get_document("port_cfg") {
@@ -1220,7 +1220,7 @@ pub async fn list_api_labels(State(state): State<Arc<AppState>>, headers: Header
     let own = crate::general::apis::apis_of(&state, tid).await;
     let mut out: Vec<Value> = Vec::new();
     if !own.is_empty() {
-        let rows = state.db.query_idx_docs(&state.db.main_ks, "printing_layouts", "tid_1_u_at_-1", encode_str_key(tid), None, None, false, false, Some(MAX_LAYOUTS as i32)).await.unwrap_or_default();
+        let rows = state.db.query_idx_docs(&state.db.main_db, "printing_layouts", "tid_1_u_at_-1", encode_str_key(tid), None, None, false, false, Some(MAX_LAYOUTS as i32)).await.unwrap_or_default();
         for (d, _) in rows {
             let Some(x) = own.iter().find(|x| x.type_key() == gstr(&d, "type")) else { continue };
             if require_read(&actor, &x.kind).is_ok() && !gbool(&d, "hidden") {
@@ -1254,7 +1254,7 @@ pub async fn submit_print_job(State(state): State<Arc<AppState>>, headers: Heade
 
     if !layout_id.is_empty() || !layout_type.is_empty() || jtype == "layout" {
         let mut all_layouts = preset_layouts_json();
-        if let Ok(rows) = state.db.query_idx_docs(&state.db.main_ks, "printing_layouts", "tid_1_u_at_-1", encode_str_key(tid), None, None, false, false, Some(MAX_LAYOUTS as i32)).await {
+        if let Ok(rows) = state.db.query_idx_docs(&state.db.main_db, "printing_layouts", "tid_1_u_at_-1", encode_str_key(tid), None, None, false, false, Some(MAX_LAYOUTS as i32)).await {
             for (d, _) in rows { all_layouts.push(layout_doc_to_json(&d, false)); }
         }
         let found = if !layout_id.is_empty() {
@@ -1329,7 +1329,7 @@ pub async fn submit_print_job(State(state): State<Arc<AppState>>, headers: Heade
 
     let want_dev = body.get("deviceId").and_then(Value::as_str).unwrap_or("").trim();
     let target = if !want_dev.is_empty() {
-        let Some((d, _)) = state.db.get_doc(&state.db.main_ks, "printing_devices", want_dev).await.ok().flatten() else {
+        let Some((d, _)) = state.db.get_doc(&state.db.main_db, "printing_devices", want_dev).await.ok().flatten() else {
             return fail_resp(404, "Printing computer not found");
         };
         if gstr(&d, "tid") != *tid || gstr(&d, "tok_h").is_empty() {
@@ -1337,7 +1337,7 @@ pub async fn submit_print_job(State(state): State<Arc<AppState>>, headers: Heade
         }
         d
     } else {
-        let all: Vec<Document> = state.db.find_docs_by_tid(&state.db.main_ks, "printing_devices", tid).await.unwrap_or_default()
+        let all: Vec<Document> = state.db.find_docs_by_tid(&state.db.main_db, "printing_devices", tid).await.unwrap_or_default()
             .into_iter().map(|(d, _)| d).filter(|d| !gstr(d, "tok_h").is_empty()).collect();
         if let Some(def) = all.iter().find(|d| gbool(d, "is_def")) {
             def.clone()
@@ -1360,18 +1360,18 @@ pub async fn submit_print_job(State(state): State<Arc<AppState>>, headers: Heade
 
     if let Some(mut fd) = file_doc {
         fd.insert("dev", &dev_id);
-        if let Err(e) = state.db.insert_doc(&state.db.files_ks, "printing_files", &job_id, &fd).await {
+        if let Err(e) = state.db.insert_doc(&state.db.files_db, "printing_files", &job_id, &fd).await {
             return AppErr::from(e).into_response("submit_print_job_file");
         }
     }
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "printing_jobs", &job_id, &job_doc).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "printing_jobs", &job_id, &job_doc).await {
         return AppErr::from(e).into_response("submit_print_job");
     }
     let heard = to_printer(&state, tid, &dev_id, "job", job_doc_to_json(&job_doc)).await;
     if heard > 0 {
         job_doc.insert("status", "sent");
         let now = bson_now_ms();
-        let _ = state.db.update_doc_with(&state.db.main_ks, "printing_jobs", &job_id, |old| {
+        let _ = state.db.update_doc_with(&state.db.main_db, "printing_jobs", &job_id, |old| {
             if gstr(old, "status") != "queued" { return Ok(None); }
             let mut n = old.clone(); n.insert("status", "sent"); n.insert("u_at", now); Ok(Some((n, ())))
         }).await;

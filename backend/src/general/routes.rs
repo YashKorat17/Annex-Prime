@@ -4,10 +4,10 @@
 
 use axum::http::Method;
 
-use super::guard::{G, OWN_PAYLINK, OWN_RECORD, OWN_SETTLE};
+use super::guard::{G, OWN_RECORD, OWN_SETTLE};
 use crate::commodities::market;
 use super::web::{by_part, h, part, Routes};
-use super::{aes_pages, ai, apis, auth, backup, block, chat, follows, payments, posts, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
+use super::{aes_pages, ai, apis, auth, backup, block, chat, follows, posts, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
 
 /// auth_limit is the sign-in page's limit: every call that tries a password, code or M-Pin counts on it.
 fn auth_limit() -> G {
@@ -149,28 +149,6 @@ pub fn router(a: &A) -> axum::Router {
     r.api(put.clone(), "/api/root/site", root_open(), h(site::save_site_flags));
     r.api_stream(post.clone(), "/api/root/downloads", root_open(), h(site::upload_download));
     r.api(delete.clone(), "/api/root/downloads/:file", root_open(), h(site::delete_download));
-
-    // Payment links and the company's online payments (feature payments), and paying for plans (every plan). The page a
-    // payment link opens, and PhonePe telling of an order, need no session.
-    r.api(get.clone(), "/api/paylinks", vec![G::Permit("payments")], h(payments::list_pay_links));
-    r.api(post.clone(), "/api/paylinks", vec![G::Permit("payments"), G::Rate("paylink-new", 60, 3600)], h(payments::create_pay_link));
-    let link = |more: Vec<G>| [vec![G::Permit("payments"), G::Own(OWN_PAYLINK)], more].concat();
-    r.api(post.clone(), "/api/paylinks/:id/check", link(vec![G::Rate("paylink-check", 30, 60)]), h(payments::check_pay_link));
-    r.api(post.clone(), "/api/paylinks/:id/cancel", link(vec![]), h(payments::cancel_pay_link));
-    r.api(post.clone(), "/api/paylinks/:id/paid", link(vec![]), h(payments::mark_pay_link));
-    r.api(get.clone(), "/api/payouts", vec![G::Permit("payments")], h(payments::payouts));
-    r.api(get.clone(), "/api/plans/pay", vec![], h(payments::plan_pay_info));
-    r.api(post.clone(), "/api/plans/:id/buy", vec![G::Rate("plan-buy", 10, 3600)], h(payments::buy_plan));
-    r.api(get.clone(), "/api/plans/orders/:id", vec![G::Rate("plan-order", 60, 60)], h(payments::plan_order));
-    r.add(get.clone(), "/api/public/pay/:token", public(), h(payments::public_pay_link));
-    r.add(post.clone(), "/api/public/pay/:token/claim", public(), h(payments::claim_pay_link));
-    r.add(post.clone(), "/api/public/pay/:token/phonepe", public(), h(payments::pay_link_checkout));
-    r.add(post.clone(), "/api/public/phonepe/:scope", public(), h(payments::phonepe_webhook));
-    r.api(get.clone(), "/api/root/payments", root_open(), h(payments::root_payments));
-    r.api(put.clone(), "/api/root/payments", root_open(), h(payments::save_root_payments));
-    r.api(post.clone(), "/api/root/plan-orders/:id", root_open(), h(payments::decide_plan_order));
-    r.api(get.clone(), "/api/root/settlements", root_open(), h(payments::root_settlements));
-    r.api(post.clone(), "/api/root/settlements/:tid", root_open(), h(payments::settle));
 
     // Backups of the whole database, for the root account alone. Installers the public site offers are put up and
     // taken down only through the root console (/api/root/downloads), behind master's emailed code and password.

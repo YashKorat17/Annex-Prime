@@ -47,7 +47,7 @@ addEventListener('popstate', () => {
 });
 // Customers' pages are another app (main.ts): a link from one app to the other loads it whole; a link inside the app it is in
 // stays in it. A shop's own web address is the public app alone.
-const publicPath = /^\/(help|pay|share)(\/|$)/;
+const publicPath = /^\/(help|share)(\/|$)/;
 const startedPublic = !!shopSlug || publicPath.test(location.pathname);
 const otherApp = { test: (path: string) => !shopSlug && publicPath.test(path) !== startedPublic };
 // Same-origin links change the page without reloading; new tabs, downloads, /api links and customers' pages behave normally.

@@ -143,11 +143,11 @@ async fn find_ticket_by_track(db: &DocDb, track: &str) -> Result<Option<(Documen
     if !is_hex_32(track) {
         return Ok(None);
     }
-    Ok(db.find_one_unique(&db.main_ks, "tickets", "trk_1", &encode_str_key(track)).await?)
+    Ok(db.find_one_unique(&db.main_db, "tickets", "trk_1", &encode_str_key(track)).await?)
 }
 
 async fn find_root_tid(db: &DocDb) -> Option<String> {
-    let docs = db.query_idx_docs(&db.main_ks, "users", "root_1", vec![9u8, 1u8], None, None, false, false, Some(1)).await.ok()?;
+    let docs = db.query_idx_docs(&db.main_db, "users", "root_1", vec![9u8, 1u8], None, None, false, false, Some(1)).await.ok()?;
     docs.into_iter().next().and_then(|(d, _)| d.get_str("tid").ok().map(String::from))
 }
 
@@ -205,7 +205,7 @@ pub async fn open_ticket(
     let co_doc = if slug.is_empty() {
         None
     } else {
-        match state.db.find_one_unique(&state.db.main_ks, "companies", "slug_1", &encode_str_key(&slug)).await {
+        match state.db.find_one_unique(&state.db.main_db, "companies", "slug_1", &encode_str_key(&slug)).await {
             Ok(Some((d, _))) => Some(d),
             Ok(None) => None,
             Err(e) => return AppErr::Internal(e).into_response("open_ticket_company"),
@@ -229,7 +229,7 @@ pub async fn open_ticket(
     };
     if !phone.is_empty() { doc.insert("phone", &phone); }
     if !email.is_empty() { doc.insert("email", &email); }
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "tickets", &id, &doc).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "tickets", &id, &doc).await {
         return AppErr::from(e).into_response("open_ticket");
     }
 
@@ -296,7 +296,7 @@ pub async fn answer_ticket(
     let name = t_doc.get_str("name").unwrap_or_default().to_string();
     let now = bson_now_ms();
     let msg = doc! { "id": new_uuid(), "from": "customer", "by": &name, "text": &text, "at": now };
-    let res = state.db.update_doc_with(&state.db.main_ks, "tickets", &id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "tickets", &id, |old| {
         let mut msgs = old.get_array("msgs").cloned().unwrap_or_default();
         if msgs.len() >= MAX_MESSAGES { return Ok(None); }
         msgs.push(Bson::Document(msg.clone()));
@@ -345,7 +345,7 @@ pub async fn list_tickets(
     if !(1..=500).contains(&limit) {
         return fail_resp(400, "Limit must be 1–500");
     }
-    let docs = match state.db.query_idx_docs(&state.db.main_ks, "tickets", "tid_1_c_at_-1", encode_str_key(&actor.tenant_id), None, None, false, false, Some(limit as i32)).await {
+    let docs = match state.db.query_idx_docs(&state.db.main_db, "tickets", "tid_1_c_at_-1", encode_str_key(&actor.tenant_id), None, None, false, false, Some(limit as i32)).await {
         Ok(d) => d,
         Err(e) => return AppErr::Internal(e).into_response("list_tickets"),
     };
@@ -356,7 +356,7 @@ pub async fn list_tickets(
 /// GET /api/care/safety
 pub async fn safety_report(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let actor = match auth_care(&state, &Method::GET, &headers, true).await { Ok(a) => a, Err(r) => return r };
-    let docs = match state.db.find_docs_by_tid(&state.db.main_ks, "tickets", &actor.tenant_id).await {
+    let docs = match state.db.find_docs_by_tid(&state.db.main_db, "tickets", &actor.tenant_id).await {
         Ok(d) => d,
         Err(e) => return AppErr::Internal(e).into_response("safety_report"),
     };
@@ -382,7 +382,7 @@ pub async fn patch_ticket(
 ) -> Response {
     let actor = match auth_care(&state, &Method::PATCH, &headers, true).await { Ok(a) => a, Err(r) => return r };
     let tid = &actor.tenant_id;
-    let Some((cur, _)) = (match state.db.get_doc(&state.db.main_ks, "tickets", &id).await {
+    let Some((cur, _)) = (match state.db.get_doc(&state.db.main_db, "tickets", &id).await {
         Ok(v) => v,
         Err(e) => return AppErr::Internal(e).into_response("patch_ticket"),
     }) else {
@@ -398,7 +398,7 @@ pub async fn patch_ticket(
         }
         let now = bson_now_ms();
         let msg = doc! { "id": new_uuid(), "from": "team", "by": &actor.name, "text": &text, "at": now };
-        let res = state.db.update_doc_with(&state.db.main_ks, "tickets", &id, |old| {
+        let res = state.db.update_doc_with(&state.db.main_db, "tickets", &id, |old| {
             if old.get_str("tid").ok() != Some(tid.as_str()) { return Ok(None); }
             let mut msgs = old.get_array("msgs").cloned().unwrap_or_default();
             if msgs.len() >= MAX_MESSAGES { return Ok(None); }
@@ -434,7 +434,7 @@ pub async fn patch_ticket(
         return fail_resp(400, "Choose open, working or resolved");
     }
     let now: BsonDateTime = bson_now_ms();
-    let res = state.db.update_doc_with(&state.db.main_ks, "tickets", &id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "tickets", &id, |old| {
         if old.get_str("tid").ok() != Some(tid.as_str()) { return Ok(None); }
         let mut next = old.clone();
         next.insert("status", status);
@@ -483,7 +483,7 @@ pub async fn report_problem(
         Ok(c) => c,
         Err(e) => return AppErr::Internal(e).into_response("report_problem_company"),
     };
-    let co_doc = state.db.get_doc(&state.db.main_ks, "companies", &actor.tenant_id).await.ok().flatten().map(|(d, _)| d);
+    let co_doc = state.db.get_doc(&state.db.main_db, "companies", &actor.tenant_id).await.ok().flatten().map(|(d, _)| d);
     let slug = co_doc.as_ref().and_then(|d| d.get_str("slug").ok()).unwrap_or("").to_string();
     let id = new_uuid();
     let code = code_of("PRB", &id);
@@ -500,7 +500,7 @@ pub async fn report_problem(
     if !page.is_empty() { doc.insert("page", &page); }
     if !dev_n.is_empty() { doc.insert("dev_n", &dev_n); }
     if !ver.is_empty() { doc.insert("ver", &ver); }
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "problems", &id, &doc).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "problems", &id, &doc).await {
         return AppErr::from(e).into_response("report_problem");
     }
     spawn_audit(&state.db, &actor, "reported a problem", "problems", &id, &format!("{code} · {}", body.topic), "POST", "/api/problems", None::<&Value>, Some(&json!({ "topic": body.topic, "text": text })));
@@ -540,11 +540,11 @@ pub async fn list_problems(
         return fail_resp(400, "Limit must be 1–200");
     }
     let docs = if actor.role == "owner" || actor.role == "admin" {
-        state.db.query_idx_docs(&state.db.main_ks, "problems", "tid_1_c_at_-1", encode_str_key(&actor.tenant_id), None, None, false, false, Some(limit as i32)).await
+        state.db.query_idx_docs(&state.db.main_db, "problems", "tid_1_c_at_-1", encode_str_key(&actor.tenant_id), None, None, false, false, Some(limit as i32)).await
     } else {
         let c_lo = encode_str_key(&actor.user_id);
         let c_hi = crate::docdb::successor(&c_lo);
-        state.db.query_idx_docs(&state.db.main_ks, "problems", "tid_1_uid_1_c_at_-1", encode_str_key(&actor.tenant_id), Some(c_lo), c_hi, false, false, Some(limit as i32)).await
+        state.db.query_idx_docs(&state.db.main_db, "problems", "tid_1_uid_1_c_at_-1", encode_str_key(&actor.tenant_id), Some(c_lo), c_hi, false, false, Some(limit as i32)).await
     };
     let docs = match docs {
         Ok(d) => d,
@@ -572,7 +572,7 @@ pub async fn add_problem_message(
     if !(2..=3000).contains(&text.chars().count()) {
         return fail_resp(400, "Write up to 3,000 characters");
     }
-    let Some((cur, _)) = (match state.db.get_doc(&state.db.main_ks, "problems", &id).await {
+    let Some((cur, _)) = (match state.db.get_doc(&state.db.main_db, "problems", &id).await {
         Ok(v) => v,
         Err(e) => return AppErr::Internal(e).into_response("add_problem_message"),
     }) else {
@@ -584,7 +584,7 @@ pub async fn add_problem_message(
     }
     let now = bson_now_ms();
     let msg = doc! { "id": new_uuid(), "from": "user", "by": &actor.name, "text": &text, "at": now };
-    let res = state.db.update_doc_with(&state.db.main_ks, "problems", &id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "problems", &id, |old| {
         if old.get_str("tid").ok() != Some(actor.tenant_id.as_str()) { return Ok(None); }
         let mut msgs = old.get_array("msgs").cloned().unwrap_or_default();
         if msgs.len() >= MAX_MESSAGES { return Ok(None); }

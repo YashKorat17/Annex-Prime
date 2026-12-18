@@ -717,7 +717,7 @@ async fn sync_fine_stock(
                     let note = make_note(inp);
                     let _ = state
                         .db
-                        .update_doc_with(&state.db.main_ks, "commodities", &cid, |old| {
+                        .update_doc_with(&state.db.main_db, "commodities", &cid, |old| {
                             if old.get_str("tid").ok() != Some(tid) {
                                 return Ok(None);
                             }
@@ -752,7 +752,7 @@ async fn sync_fine_stock(
                     "c_at": now,
                     "u_at": now,
                 };
-                state.db.insert_doc(&state.db.main_ks, "commodities", &cid, &cdoc).await?;
+                state.db.insert_doc(&state.db.main_db, "commodities", &cid, &cdoc).await?;
                 inp.commodity_id = cid;
                 stock_changed = true;
             }
@@ -783,7 +783,7 @@ async fn soft_delete_commodity(state: &AppState, tid: &str, cid: &str) -> Result
     let now = bson_now_ms();
     let _ = state
         .db
-        .update_doc_with(&state.db.main_ks, "commodities", cid, |old| {
+        .update_doc_with(&state.db.main_db, "commodities", cid, |old| {
             if old.get_str("tid").ok() != Some(tid) || old.get_bool("is_delete").unwrap_or(false) {
                 return Ok(None);
             }
@@ -802,7 +802,7 @@ fn sug_cache_key(db: &str, tid: &str, metal: &str) -> String {
 }
 
 async fn invalidate_sug(state: &AppState, tid: &str, metal: &str) {
-    state.redis.del(&sug_cache_key(&state.db.main_ks, tid, metal)).await;
+    state.redis.del(&sug_cache_key(&state.db.main_db, tid, metal)).await;
 }
 
 // ---------- Suggestion Mode Engine ----------
@@ -894,7 +894,7 @@ struct MeltSuggestions {
 }
 
 async fn load_suggestions_cached(state: &AppState, tid: &str, metal: &str) -> Result<MeltSuggestions, AppErr> {
-    let key = sug_cache_key(&state.db.main_ks, tid, metal);
+    let key = sug_cache_key(&state.db.main_db, tid, metal);
     if state.redis.enabled {
         if let Ok(Some(raw)) = state.redis.get_bytes(&key).await {
             if let Ok(sug) = serde_json::from_slice::<MeltSuggestions>(&raw) {
@@ -907,7 +907,7 @@ async fn load_suggestions_cached(state: &AppState, tid: &str, metal: &str) -> Re
     let c_hi = successor(&c_lo);
     let (batch_docs, prod_docs) = tokio::try_join!(
         state.db.query_idx_docs(
-            &state.db.main_ks,
+            &state.db.main_db,
             "melting",
             "tid_1_c_1_date_-1",
             encode_str_key(tid),
@@ -1201,7 +1201,7 @@ async fn list_melting_inner(state: &AppState, tid: &str, q: MeltListQuery) -> Re
     let docs = state
         .db
         .query_idx_docs(
-            &state.db.main_ks,
+            &state.db.main_db,
             "melting",
             idx_name,
             encode_str_key(tid),
@@ -1328,7 +1328,7 @@ pub async fn get_melting(
 }
 
 async fn get_melting_inner(state: &AppState, tid: &str, id: &str) -> Result<MeltBatch, AppErr> {
-    let Some((doc, _)) = state.db.get_doc(&state.db.main_ks, "melting", id).await? else {
+    let Some((doc, _)) = state.db.get_doc(&state.db.main_db, "melting", id).await? else {
         return Err(AppErr::NotFound("Melting batch not found".into()));
     };
     if doc.get_str("tid").ok() != Some(tid) || doc.get_bool("is_delete").unwrap_or(false) {
@@ -1391,7 +1391,7 @@ async fn create_melting_inner(state: &AppState, actor: &AuthedActor, body: MeltS
 
     let stock_changed = sync_fine_stock(state, tid, &mut b, None).await?;
     let doc = batch_to_doc(&b, tid, false);
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "melting", &b.id, &doc).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "melting", &b.id, &doc).await {
         // Roll back metal stock deductions if inserting the batch failed.
         let _ = sync_fine_stock(state, tid, &mut MeltBatch { metal: b.metal.clone(), ..Default::default() }, Some(&b)).await;
         return Err(e.into());
@@ -1428,7 +1428,7 @@ pub async fn update_melting(
 
 async fn update_melting_inner(state: &AppState, actor: &AuthedActor, id: &str, body: MeltSaveBody, tab: &str) -> Result<MeltBatch, AppErr> {
     let tid = &actor.tenant_id;
-    let Some((old_doc, ver)) = state.db.get_doc(&state.db.main_ks, "melting", id).await? else {
+    let Some((old_doc, ver)) = state.db.get_doc(&state.db.main_db, "melting", id).await? else {
         return Err(AppErr::NotFound("Melting batch not found".into()));
     };
     if old_doc.get_str("tid").ok() != Some(tid.as_str()) || old_doc.get_bool("is_delete").unwrap_or(false) {
@@ -1454,7 +1454,7 @@ async fn update_melting_inner(state: &AppState, actor: &AuthedActor, id: &str, b
     clean_batch_fields(&mut next, Some(&before))?;
     let stock_changed = sync_fine_stock(state, tid, &mut next, Some(&before)).await?;
     let new_doc = batch_to_doc(&next, tid, false);
-    if !state.db.replace_doc_cas(&state.db.main_ks, "melting", id, ver, &old_doc, &new_doc).await? {
+    if !state.db.replace_doc_cas(&state.db.main_db, "melting", id, ver, &old_doc, &new_doc).await? {
         if stock_changed {
             let mut revert = before.clone();
             let _ = sync_fine_stock(state, tid, &mut revert, Some(&next)).await;
@@ -1490,7 +1490,7 @@ pub async fn add_melting_fine(
 
 async fn add_melting_fine_inner(state: &AppState, actor: &AuthedActor, id: &str, body: AddFineBody, tab: &str) -> Result<(MeltBatch, i64), AppErr> {
     let tid = &actor.tenant_id;
-    let Some((old_doc, ver)) = state.db.get_doc(&state.db.main_ks, "melting", id).await? else {
+    let Some((old_doc, ver)) = state.db.get_doc(&state.db.main_db, "melting", id).await? else {
         return Err(AppErr::NotFound("Melting batch not found".into()));
     };
     if old_doc.get_str("tid").ok() != Some(tid.as_str()) || old_doc.get_bool("is_delete").unwrap_or(false) {
@@ -1540,7 +1540,7 @@ async fn add_melting_fine_inner(state: &AppState, actor: &AuthedActor, id: &str,
 
     let stock_changed = sync_fine_stock(state, tid, &mut next, Some(&before)).await?;
     let new_doc = batch_to_doc(&next, tid, false);
-    if !state.db.replace_doc_cas(&state.db.main_ks, "melting", id, ver, &old_doc, &new_doc).await? {
+    if !state.db.replace_doc_cas(&state.db.main_db, "melting", id, ver, &old_doc, &new_doc).await? {
         if stock_changed {
             let mut revert = before.clone();
             let _ = sync_fine_stock(state, tid, &mut revert, Some(&next)).await;
@@ -1582,7 +1582,7 @@ pub async fn delete_melting(
 
 async fn delete_melting_inner(state: &AppState, actor: &AuthedActor, id: &str, tab: &str) -> Result<(String, i64), AppErr> {
     let tid = &actor.tenant_id;
-    let Some((old_doc, ver)) = state.db.get_doc(&state.db.main_ks, "melting", id).await? else {
+    let Some((old_doc, ver)) = state.db.get_doc(&state.db.main_db, "melting", id).await? else {
         return Err(AppErr::NotFound("Melting batch not found".into()));
     };
     if old_doc.get_str("tid").ok() != Some(tid.as_str()) || old_doc.get_bool("is_delete").unwrap_or(false) {
@@ -1603,7 +1603,7 @@ async fn delete_melting_inner(state: &AppState, actor: &AuthedActor, id: &str, t
     del_doc.insert("d_at", bson_now_ms());
     del_doc.insert("d_by", &actor.user_id);
     del_doc.insert("u_at", bson_now_ms());
-    if !state.db.replace_doc_cas(&state.db.main_ks, "melting", id, ver, &old_doc, &del_doc).await? {
+    if !state.db.replace_doc_cas(&state.db.main_db, "melting", id, ver, &old_doc, &del_doc).await? {
         if stock_changed {
             let mut revert = before.clone();
             let _ = sync_fine_stock(state, tid, &mut revert, Some(&empty)).await;

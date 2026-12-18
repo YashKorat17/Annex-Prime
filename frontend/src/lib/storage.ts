@@ -1,8 +1,8 @@
 import { api, sendFile, sendPart, type Reply } from './api';
 // Storage: the company's files and folders (backend general/storage.rs, shelf.rs). A file may carry details (a CAD design's code,
-// category, weight, stones, pictures); what a person may do with each item comes with it.
+// category, weight, size X, Y and Z in micrometres, each optional, stones, pictures); what a person may do with each item comes with it.
 export interface Stone { shape?: string; size?: string; pieces?: number; caratMilli?: number }
-export interface Specs { code?: string; category?: string; notes?: string; weightMg?: number; stones?: Stone[]; images?: string[] }
+export interface Specs { code?: string; category?: string; notes?: string; weightMg?: number; xUm?: number; yUm?: number; zUm?: number; stones?: Stone[]; images?: string[] }
 export type AccessLevel = 'see' | 'load' | 'once' | 'edit';
 export interface Grant { user: string; level: AccessLevel; used?: string }
 export interface StorageItem {
@@ -13,6 +13,8 @@ export interface StorageItem {
 export interface StorageList { items: StorageItem[]; breadcrumbs: StorageItem[]; usedBytes: number; limitBytes: number; unlimited: boolean; categories: { name: string; count: number }[]; waiting: number; canAdd: boolean; canManage: boolean }
 export const levels: [AccessLevel, string][] = [['see', 'See only'], ['load', 'See and download'], ['once', 'Download once'], ['edit', 'Upload and change']];
 export const stonesText = (s?: Specs) => (s?.stones ?? []).map(r => [r.shape, r.size, `× ${r.pieces ?? 0}`, r.caratMilli ? `(${r.caratMilli / 1000} ct)` : ''].filter(Boolean).join(' '));
+// A design's size in mm: the X, Y and Z that were given ("X 12.5 × Z 3.2 mm"), else ''.
+export const sizeText = (s?: Specs) => { const given = ([['X', s?.xUm], ['Y', s?.yUm], ['Z', s?.zUm]] as const).filter(([, v]) => v).map(([k, v]) => `${k} ${+((v ?? 0) / 1000).toFixed(3)}`); return given.length ? `${given.join(' × ')} mm` : ''; };
 export const stonesTotal = (s?: Specs) => { const pcs = (s?.stones ?? []).reduce((n, r) => n + (r.pieces ?? 0), 0), ct = (s?.stones ?? []).reduce((n, r) => n + (r.caratMilli ?? 0), 0); return pcs ? `${pcs} stones${ct ? ` · ${ct / 1000} ct` : ''}` : ''; };
 // A file's address. Shown in the page it carries the file's version, so the browser keeps what it got until the file changes.
 export function fileUrl(item: StorageItem, o: { inline?: boolean; quality?: string; chunk?: number } = {}) {

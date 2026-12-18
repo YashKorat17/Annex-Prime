@@ -8,8 +8,9 @@
 //!     binary attachments, which arrive base64 encoded (b64=1) and are inflated here.
 //!   - Moneycontrol: the MCX Gold and Silver futures quote of the active contract (the expiry the master console keeps).
 //!
-//! Each snapshot is one row of `<stats keyspace>.metal_rates`, partitioned by source and IST day and kept 400 days, and
-//! the last two days stay in RAM too, so the AI page draws today's chart without reading the database.
+//! Each snapshot is one document of `<statistics database>.metal_rates`, found by source and IST day and kept 400 days
+//! (a TTL index drops it at its exp time), and the last two days stay in RAM too, so the AI page draws today's chart
+//! without reading the database.
 //! Units are the sources' own: Gold futures a 10 g, Silver futures a kg, Comex in US dollars an ounce, INR a dollar.
 
 use std::collections::VecDeque;
@@ -20,6 +21,7 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use base64::Engine;
+use futures::TryStreamExt;
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -280,15 +282,13 @@ async fn moneycontrol_snapshot(state: &AppState) -> anyhow::Result<Value> {
     Ok(json!({ "spot": spot, "products": [] }))
 }
 
-/// Creates the rates table in the statistics keyspace once.
-async fn ensure_table(state: &AppState) -> anyhow::Result<()> {
-    let ks = &state.db.stats_ks;
-    state
-        .db
-        .session
-        .query_unpaged(format!("CREATE TABLE IF NOT EXISTS {ks}.metal_rates (src text, day text, at bigint, doc text, PRIMARY KEY ((src, day), at)) WITH CLUSTERING ORDER BY (at DESC)"), &[])
-        .await?;
-    Ok(())
+/// KEEP_MS is how long a snapshot is kept: 400 days.
+const KEEP_MS: i64 = 400 * 86_400_000;
+
+/// rates is the snapshots' collection in the statistics database; general/indexes.rs gives it its (src, day, at) index
+/// and the TTL index on exp.
+fn rates(state: &AppState) -> mongodb::Collection<bson::Document> {
+    state.db.mongo.database(&state.db.stats_db).collection("metal_rates")
 }
 
 /// Keeps one snapshot: in RAM and in the database for 400 days.
@@ -303,25 +303,20 @@ async fn keep(state: &AppState, src: &'static str, at: i64, mut snap: Value) {
             q.pop_front();
         }
     }
-    let ks = &state.db.stats_ks;
+    // One document a source and mark (_id src|day|at), so keeping a mark twice replaces it rather than adding one.
     let day = day_string(ist_day_of_millis(at));
-    if let Err(e) = state
-        .db
-        .session
-        .query_unpaged(format!("INSERT INTO {ks}.metal_rates (src, day, at, doc) VALUES (?, ?, ?, ?) USING TTL 34560000"), (src, day, at, snap.to_string()))
-        .await
-    {
+    let id = format!("{src}|{day}|{at}");
+    let doc = bson::doc! {"_id": &id, "src": src, "day": &day, "at": at, "doc": snap.to_string(), "exp": bson::DateTime::from_millis(at + KEEP_MS)};
+    if let Err(e) = rates(state).replace_one(bson::doc! {"_id": &id}, doc).upsert(true).await {
         tracing::warn!("metal rates: keeping {src} failed: {e}");
     }
 }
 
 /// Reads one source's snapshots of one IST day from the database, oldest first.
 async fn day_rows(state: &AppState, src: &str, day: &str) -> Vec<Value> {
-    let ks = &state.db.stats_ks;
-    let Ok(res) = state.db.session.query_unpaged(format!("SELECT doc FROM {ks}.metal_rates WHERE src = ? AND day = ?"), (src, day)).await else { return Vec::new() };
-    let Ok(rows) = res.into_rows_result() else { return Vec::new() };
-    let Ok(iter) = rows.rows::<(String,)>() else { return Vec::new() };
-    let mut out: Vec<Value> = iter.filter_map(|r| r.ok()).filter_map(|(d,)| serde_json::from_str(&d).ok()).collect();
+    let Ok(cur) = rates(state).find(bson::doc! {"src": src, "day": day}).projection(bson::doc! {"doc": 1}).await else { return Vec::new() };
+    let Ok(docs) = cur.try_collect::<Vec<bson::Document>>().await else { return Vec::new() };
+    let mut out: Vec<Value> = docs.iter().filter_map(|d| d.get_str("doc").ok()).filter_map(|d| serde_json::from_str(d).ok()).collect();
     out.sort_by_key(|v| v.get("at").and_then(Value::as_i64).unwrap_or(0));
     out
 }
@@ -376,10 +371,6 @@ async fn warm(state: &AppState) {
 /// Starts the five-minute loop: each mark reads all three sources at once and keeps what answered.
 pub fn spawn_rate_loop(state: Arc<AppState>) {
     tokio::spawn(async move {
-        if let Err(e) = ensure_table(&state).await {
-            tracing::warn!("metal rates: table not ready, rates are not kept: {e:#}");
-            return;
-        }
         warm(&state).await;
         loop {
             let now = chrono::Utc::now().timestamp_millis();

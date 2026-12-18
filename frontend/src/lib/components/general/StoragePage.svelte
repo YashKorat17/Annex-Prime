@@ -1,6 +1,6 @@
 <script lang="ts">
  import { untrack } from 'svelte';
- import { Copy, Download, Ellipsis, Eye, File as FileIcon, FileBox, FilePlus2, Film, Folder, FolderPlus, HardDrive, Lock, Pencil, RefreshCw, RotateCcw, Search, Share2, Tags, Trash2, Upload, UserRoundCheck } from '@lucide/svelte';
+ import { Copy, Download, Ellipsis, Eye, File as FileIcon, FileBox, FilePlus2, FileText, Film, Folder, FolderPlus, HardDrive, Lock, Pencil, RefreshCw, RotateCcw, Search, Share2, Tags, Trash2, Upload, UserRoundCheck } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -14,7 +14,7 @@
  import StorageAccess from './StorageAccess.svelte';
  import StorageDetails from './StorageDetails.svelte';
  import { api, type Reply } from '$lib/api';
- import { download, fileUrl, stonesText, stonesTotal, uploadFile, type StorageItem, type StorageList } from '$lib/storage';
+ import { download, fileUrl, sizeText, stonesText, stonesTotal, uploadFile, type StorageItem, type StorageList } from '$lib/storage';
  import { viewImages } from '$lib/imageview.svelte';
  import { bytes, dateLabel, grams, imageSrc } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
@@ -104,6 +104,8 @@
   catch { toast.error('Could not copy link'); }
  }
  // A one-time download is used up once it starts, and a new design counts as taken: the list says so a moment later.
+ // A design's PDF sheet: its pictures and details, made in the browser (designpdf.ts).
+ async function designPDF(item: StorageItem) { try { const { exportDesignPDF } = await import('$lib/designpdf'); await exportDesignPDF(item, store.company.name); } catch (e) { toast.error((e as Error).message); } }
  function take(item: StorageItem) { download(item); if (item.oneTime || item.specs) setTimeout(() => void load(), 1500); }
 
  // ----- uploads -----
@@ -312,7 +314,7 @@
       <div class="min-w-0 flex-1">
        <button type="button" class="block max-w-full truncate text-left font-medium hover:underline" title={item.name} translate="no" onclick={() => item.type === 'folder' ? openFolder(item.id) : openPreview(item)}>{item.name}</button>
        <p class="label truncate">{item.type === 'folder' ? 'Folder' : bytes(item.size)} · {dateLabel(item.updatedAt)}{item.createdByName ? ` · ${item.createdByName}` : ''}</p>
-       {#if s}<p class="label truncate">{[s.code, s.category, s.weightMg ? grams(s.weightMg) : '', stonesTotal(s)].filter(Boolean).join(' · ')}</p>{/if}
+       {#if s}<p class="label truncate">{[s.code, s.category, s.weightMg ? grams(s.weightMg) : '', sizeText(s), stonesTotal(s)].filter(Boolean).join(' · ')}</p>{/if}
        <div class="mt-1 flex flex-wrap gap-1 empty:hidden">{#if s}<Badge variant={item.downloadedAt ? 'outline' : 'default'} title={item.downloadedAt ? `${item.downloadedBy} · ${dateLabel(item.downloadedAt)}` : undefined}>{item.downloadedAt ? 'Downloaded' : 'New'}</Badge>{/if}{#if item.private}<Badge variant="outline"><Lock/>Private</Badge>{/if}{#if item.shareToken}<Badge variant="outline">{item.shareOnce ? 'One-time link' : 'Shared link'}</Badge>{/if}{#if item.access?.length}<Badge variant="outline">{item.access.length} {item.access.length === 1 ? 'person' : 'people'}</Badge>{/if}{#if item.oneTime}<Badge variant="secondary">Download once</Badge>{/if}</div>
       </div>
       {#if item.canChange || data.canManage}<DropdownMenu.Root>
@@ -321,6 +323,7 @@
         {#if data.canManage}<DropdownMenu.Item class="justify-start" onSelect={() => allowing = item}><UserRoundCheck/>Who can see it</DropdownMenu.Item>{/if}
         {#if item.canChange}
          {#if item.type === 'file'}<DropdownMenu.Item class="justify-start" onSelect={() => detailing = item}><Tags/>Details</DropdownMenu.Item>
+          {#if s}<DropdownMenu.Item class="justify-start" onSelect={() => designPDF(item)}><FileText/>PDF of pictures and details</DropdownMenu.Item>{/if}
           <DropdownMenu.Item class="justify-start" onSelect={() => { replacing = item; replaceInput?.click(); }}><RefreshCw/>Put a new file in its place</DropdownMenu.Item>{/if}
          {#if s && item.downloadedAt}<DropdownMenu.Item class="justify-start" onSelect={() => run(() => api(`/storage/${item.id}`, 'PATCH', { fresh: true }))}><RotateCcw/>Back to new</DropdownMenu.Item>{/if}
          {#if item.canDownload && !item.oneTime}<DropdownMenu.Item class="justify-start" onSelect={() => { shareOnce = !!item.shareOnce; sharing = item; }}><Share2/>Share link</DropdownMenu.Item>{/if}
@@ -451,13 +454,13 @@
     {#if s}
      <div class="grid gap-3 rounded-md border p-3 text-sm">
       {#if s.images?.length}<div class="flex flex-wrap gap-2">{#each s.images as id, i (id)}<button type="button" class="size-20 overflow-hidden rounded-md border" aria-label={`Picture ${i + 1} full size`} onclick={() => viewImages(s.images!, i, p.name)}><img src={imageSrc(id, true)} alt="" loading="lazy" class="size-full object-cover"/></button>{/each}</div>{/if}
-      <p>{[s.code, s.category, s.weightMg ? grams(s.weightMg) : ''].filter(Boolean).join(' · ')}</p>
+      <p>{[s.code, s.category, s.weightMg ? grams(s.weightMg) : '', sizeText(s)].filter(Boolean).join(' · ')}</p>
       {#if s.stones?.length}<div><p class="font-medium">{stonesTotal(s)}</p><ul class="label">{#each stonesText(s) as t, i (i)}<li>{t}</li>{/each}</ul></div>{/if}
       {#if s.notes}<p class="whitespace-pre-line">{s.notes}</p>{/if}
       {#if p.downloadedAt}<p class="label">Downloaded by {p.downloadedBy} · {dateLabel(p.downloadedAt)}</p>{/if}
      </div>
     {/if}
-    {#if p.canDownload}<div class="flex justify-end"><Button variant="outline" onclick={() => { take(p); if (p.oneTime) preview = null; }}><Download data-icon="inline-start"/>{p.oneTime ? 'Download once' : 'Download'}</Button></div>{/if}
+    {#if s || p.canDownload}<div class="flex flex-wrap justify-end gap-2">{#if s}<Button variant="outline" title="A PDF sheet of its pictures and details" onclick={() => designPDF(p)}><FileText data-icon="inline-start"/>PDF</Button>{/if}{#if p.canDownload}<Button variant="outline" onclick={() => { take(p); if (p.oneTime) preview = null; }}><Download data-icon="inline-start"/>{p.oneTime ? 'Download once' : 'Download'}</Button>{/if}</div>{/if}
    </div>
   {/if}
  </Dialog.Content>

@@ -93,7 +93,7 @@ where
     .collect();
 
     let mut report = AiStatisticsReport {
-        database: db.stats_ks.clone(),
+        database: db.stats_db.clone(),
         empty: true,
         ..Default::default()
     };
@@ -182,27 +182,27 @@ where
     let mut eval_docs: Vec<AiPredictionDoc> = Vec::with_capacity(all.len());
 
     for d in all {
-        let ks = by_kind.entry(d.kind.clone()).or_insert_with(|| AiKindStats {
+        let dbn = by_kind.entry(d.kind.clone()).or_insert_with(|| AiKindStats {
             bias_factor: 1.0,
             range_scale: 1.0,
             ..Default::default()
         });
-        ks.total += 1;
+        dbn.total += 1;
         if d.status != "evaluated" {
-            ks.pending += 1;
+            dbn.pending += 1;
             report.pending += 1;
             continue;
         }
-        ks.evaluated += 1;
+        dbn.evaluated += 1;
         report.evaluated += 1;
         if d.achieved {
-            ks.achievements += 1;
+            dbn.achievements += 1;
             report.achievements += 1;
         } else {
-            ks.errors += 1;
+            dbn.errors += 1;
             report.errors += 1;
         }
-        ks.mean_pct_error += d.pct_error;
+        dbn.mean_pct_error += d.pct_error;
         report.mean_pct_error += d.pct_error;
         eval_docs.push(d);
     }
@@ -267,19 +267,19 @@ where
         })
         .collect();
 
-    for (k, mut ks) in by_kind {
-        if ks.evaluated > 0 {
-            ks.accuracy_pct = round_to((ks.achievements as f64) / (ks.evaluated as f64) * 100.0, 1);
-            ks.mean_pct_error = round_to(ks.mean_pct_error / (ks.evaluated as f64), 1);
+    for (k, mut dbn) in by_kind {
+        if dbn.evaluated > 0 {
+            dbn.accuracy_pct = round_to((dbn.achievements as f64) / (dbn.evaluated as f64) * 100.0, 1);
+            dbn.mean_pct_error = round_to(dbn.mean_pct_error / (dbn.evaluated as f64), 1);
         }
         if let Some(obs) = kind_obs.get(&k) {
             if let Some(c) = compute_cal(obs) {
-                ks.bias_factor = c.bias;
-                ks.range_scale = c.scale;
+                dbn.bias_factor = c.bias;
+                dbn.range_scale = c.scale;
                 cal.insert(k.clone(), c);
             }
         }
-        report.by_kind.insert(k, ks);
+        report.by_kind.insert(k, dbn);
     }
 
     for (km, obs) in measure_obs {

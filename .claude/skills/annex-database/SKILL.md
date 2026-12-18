@@ -1,19 +1,20 @@
 ---
 name: annex-database
-description: Design or change AnnexOne data on ScyllaDB — collections, document fields (short bson names), indexes in indexes.rs, queries, aggregations and migrations that must stay fast at 40,000 companies and 120M records. Use before writing any query, filter, index or new collection.
+description: Design or change AnnexOne data on MongoDB — collections, document fields (short bson names), indexes in indexes.rs, queries, aggregations and migrations that must stay fast at 40,000 companies and 120M records. Use before writing any query, filter, index or new collection.
 ---
 
-# AnnexOne database (ScyllaDB through the document layer)
+# AnnexOne database (MongoDB)
 
 ## Store
 
-- `backend/src/db` keeps documents in ScyllaDB and answers MongoDB's calls (find, count, distinct, aggregate,
-  insert, update, replace, delete, find-one-and-update, bulk writes, indexes, transactions) with the same filters,
-  updates and results. Each database is a keyspace (`annexprime`, `annexfiles`, `annexmart`, `statistics`; `_dev`
-  ones in development); each collection is three tables: `d_` documents, `x_` index entries, `u_` unique claims.
-  Read the header of `db/mod.rs` before relying on how a query runs.
-- The older modules (settings, records_ext, workforce…) read and write the same tables through `docdb.rs`, whose
-  index specs are in `docidx.rs`. An index a collection needs is declared in both when both write that collection.
+- `backend/src/db` wraps the official MongoDB driver (find, count, distinct, aggregate, insert, update, replace,
+  delete, find-one-and-update, bulk writes, indexes, transactions). The databases are `annexprime`, `annexfiles`,
+  `annexmart`, `statistics` (`_dev` ones in development). MongoDB runs as a one-node replica set (rs0), as
+  transactions need one; a transaction joins every call of its task (read the header of `db/mod.rs`).
+- The older modules (settings, records_ext, workforce…) read and write the same collections through `docdb.rs`: by
+  key, by company, and by index name with byte-key ranges (`docidx.rs` holds those indexes' specs). docdb turns a
+  range into a MongoDB query and checks each document against it. An index docdb reads must also exist in MongoDB:
+  `indexes.rs` builds the docidx specs that `index_models` lacks.
 
 ## Shape
 
@@ -37,8 +38,9 @@ description: Design or change AnnexOne data on ScyllaDB — collections, documen
   most documents lack the field: `filled(keys, "field")`, or `.partial(doc! {…})`.
 - Indexes build at start (`general::start`). Retired ones go in `RETIRED_INDEXES` at the top of the file so they are
   dropped once their replacement is built.
-- A new query needs an index that serves its filter **and** sort: one partition read in order (company first, then
-  equality fields, then the sort or range), never a walk through a collection.
+- A new query needs an index that serves its filter **and** sort (company first, then equality fields, then the sort
+  or range), never a walk through a collection. Partial indexes take no `$ne`: `indexes.rs` leaves such conditions out
+  of the MongoDB index (the reads still apply them).
 
 ## Queries at scale
 
@@ -61,5 +63,6 @@ Run once at start in `general::start`, guarded by a mark (like `r_pm`, `r_pg`) s
 
 ## Local checks
 
-Use `docker exec <scylla> cqlsh` against a throwaway stack (keyspaces `annexprime_dev`… when
-`APP_ENV=development`). Never run writes against production without the user's yes.
+Use `docker exec <mongo> mongosh` against a throwaway stack (databases `annexprime_dev`… when
+`APP_ENV=development`); `explain()` a new query to see it uses its index. Never run writes against production without
+the user's yes.

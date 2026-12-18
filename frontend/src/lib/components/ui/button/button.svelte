@@ -53,6 +53,22 @@
 		children,
 		...restProps
 	}: ButtonProps = $props();
+
+	// A button that waits turns its words into "Saving…" and is disabled meanwhile. It then shows the spinner alone
+	// (data-busy, drawn by app.css as for a request under way), never those words beside it or in place of the spinner.
+	// Only while disabled is it watched, so the many buttons of a page cost nothing.
+	$effect(() => {
+		const b = ref;
+		if (!b || href || !disabled) return;
+		const check = () => b.toggleAttribute("data-busy", /^\p{L}+ing\b[^]*…$/u.test(b.textContent?.trim() ?? ""));
+		check();
+		const watch = new MutationObserver(check);
+		watch.observe(b, { childList: true, characterData: true, subtree: true });
+		return () => {
+			watch.disconnect();
+			b.removeAttribute("data-busy");
+		};
+	});
 </script>
 
 {#if href}

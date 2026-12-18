@@ -34,8 +34,8 @@ const MAX_INSTALLER: u64 = 1 << 30;
 
 model! {
     /// SiteFlags are the public site's switches, set in the root console (meta "site"). plans_page shows the Plans page
-    /// and the links to it, in the site and the workspace; it is off until root turns it on, once PhonePe or a bank
-    /// account takes the price (payments.rs).
+    /// (the plans and their prices; a plan is asked for from Customer care, as nothing is paid online) and the links to
+    /// it, in the site and the workspace; it is off until root turns it on.
     pub struct SiteFlags {
         plans_page: bool => "plans", "plansPage";
     }

@@ -302,7 +302,7 @@ async fn pin_check(
         return Err(fail_resp(404, "This device has no M-Pin. Use the password."));
     }
     let pk = format!("{device}:{company_id}");
-    let Some((doc, _)) = state.db.get_doc(&state.db.main_ks, "mpins", &pk).await.map_err(|e| AppErr::Internal(e).into_response("pin_check"))? else {
+    let Some((doc, _)) = state.db.get_doc(&state.db.main_db, "mpins", &pk).await.map_err(|e| AppErr::Internal(e).into_response("pin_check"))? else {
         return Err(fail_resp(404, "This company has no M-Pin on this device. Add it under Settings → Devices."));
     };
     let key_b64 = gstr(&doc, "key");
@@ -313,11 +313,11 @@ async fn pin_check(
         return Err(fail_resp(500, "M-Pin service unavailable"));
     };
     if !pin_live(&doc, &kid) {
-        let _ = state.db.delete_doc(&state.db.main_ks, "mpins", &pk).await;
+        let _ = state.db.delete_doc(&state.db.main_db, "mpins", &pk).await;
         return Err(fail_resp(410, "This M-Pin expired: M-Pins are changed every 60 days. Sign in with the password, then set a new M-Pin under Settings → Devices."));
     }
     let p_ref = gstr(&doc, "ref");
-    let updated = state.db.update_doc_with(&state.db.main_ks, "mpins", &pk, |old| {
+    let updated = state.db.update_doc_with(&state.db.main_db, "mpins", &pk, |old| {
         if gstr(old, "ref") != p_ref { return Ok(None); }
         let mut n = old.clone();
         n.insert("fails", gi64(old, "fails") + 1);
@@ -328,7 +328,7 @@ async fn pin_check(
     };
     let fails = gi64(&after, "fails");
     if fails > MAX_PIN_TRIES {
-        let _ = state.db.delete_doc(&state.db.main_ks, "mpins", &pk).await;
+        let _ = state.db.delete_doc(&state.db.main_db, "mpins", &pk).await;
         return Err(fail_resp(410, "This M-Pin was removed after too many wrong tries. Use the password."));
     }
     let salt = after.get_binary_generic("salt").map(|b| b.as_slice()).unwrap_or(&[]);
@@ -336,7 +336,7 @@ async fn pin_check(
     if !const_eq(&pin_hash(&secret, device, company_id, pin, salt), hash) {
         let left = MAX_PIN_TRIES - fails;
         if left <= 0 {
-            let _ = state.db.delete_doc(&state.db.main_ks, "mpins", &pk).await;
+            let _ = state.db.delete_doc(&state.db.main_db, "mpins", &pk).await;
             spawn_audit(&state.db, actor, "removed M-Pin", "users", &actor.user_id, &format!("The M-Pin on {} was removed after {MAX_PIN_TRIES} wrong tries", device_name(&gstr(&after, "agent"))), "POST", "/api/firms/switch", None::<&Value>, Some(&json!({ "mpin": false })));
             return Err(fail_resp(410, &format!("Wrong M-Pin {MAX_PIN_TRIES} times, so it is removed from this device. Use the password.")));
         }
@@ -344,7 +344,7 @@ async fn pin_check(
         return Err(fail_resp(wrong_status, &format!("Wrong M-Pin. {left} {word} left before it is removed from this device.")));
     }
     let now = bson_now_ms();
-    let _ = state.db.update_doc_with(&state.db.main_ks, "mpins", &pk, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "mpins", &pk, |old| {
         if gstr(old, "ref") != p_ref { return Ok(None); }
         let mut n = old.clone();
         n.insert("fails", 0i64);
@@ -482,13 +482,13 @@ async fn end_sessions_in_firm(state: &AppState, user_id: &str, tid: &str, keep_k
 pub async fn end_printers_for_user(state: &AppState, user_id: &str) {
     let rows = state
         .db
-        .query_idx_docs(&state.db.main_ks, "printing_devices", "uid_1", encode_str_key(user_id), None, None, false, false, None)
+        .query_idx_docs(&state.db.main_db, "printing_devices", "uid_1", encode_str_key(user_id), None, None, false, false, None)
         .await
         .unwrap_or_default();
     for (d, _) in rows {
         let did = gstr(&d, "_id");
         let tid = gstr(&d, "tid");
-        let _ = state.db.update_doc_with(&state.db.main_ks, "printing_devices", &did, |old| {
+        let _ = state.db.update_doc_with(&state.db.main_db, "printing_devices", &did, |old| {
             let mut n = old.clone();
             n.remove("tok_h");
             Ok(Some((n, ())))
@@ -502,17 +502,17 @@ pub async fn end_printers_for_user(state: &AppState, user_id: &str) {
 }
 
 async fn drop_pins(state: &AppState, user_id: &str, keep_dev: &str) {
-    let rows = state.db.query_idx_docs(&state.db.main_ks, "mpins", "uid_1_c_at_1", encode_str_key(user_id), None, None, false, false, None).await.unwrap_or_default();
+    let rows = state.db.query_idx_docs(&state.db.main_db, "mpins", "uid_1_c_at_1", encode_str_key(user_id), None, None, false, false, None).await.unwrap_or_default();
     for (d, _) in rows {
         if !keep_dev.is_empty() && gstr(&d, "dev") == keep_dev { continue; }
-        let _ = state.db.delete_doc(&state.db.main_ks, "mpins", &gstr(&d, "_id")).await;
+        let _ = state.db.delete_doc(&state.db.main_db, "mpins", &gstr(&d, "_id")).await;
     }
 }
 
 async fn drop_pins_in_firm(state: &AppState, tid: &str) {
-    let rows = state.db.find_docs_by_tid(&state.db.main_ks, "mpins", tid).await.unwrap_or_default();
+    let rows = state.db.find_docs_by_tid(&state.db.main_db, "mpins", tid).await.unwrap_or_default();
     for (d, _) in rows {
-        let _ = state.db.delete_doc(&state.db.main_ks, "mpins", &gstr(&d, "_id")).await;
+        let _ = state.db.delete_doc(&state.db.main_db, "mpins", &gstr(&d, "_id")).await;
     }
 }
 
@@ -912,7 +912,7 @@ async fn device_pins_map(state: &AppState, user_id: &str, device: &str) -> BTree
     let mut out = BTreeMap::new();
     if device.is_empty() { return out; }
     let Ok((_, kid)) = load_pin_secret(state) else { return out };
-    let rows = state.db.query_idx_docs(&state.db.main_ks, "mpins", "dev_1", encode_str_key(device), None, None, false, false, None).await.unwrap_or_default();
+    let rows = state.db.query_idx_docs(&state.db.main_db, "mpins", "dev_1", encode_str_key(device), None, None, false, false, None).await.unwrap_or_default();
     for (p, _) in rows {
         if gstr(&p, "uid") == user_id && pin_live(&p, &kid) {
             out.insert(gstr(&p, "tid"), p);
@@ -924,7 +924,7 @@ async fn device_pins_map(state: &AppState, user_id: &str, device: &str) -> BTree
 pub async fn firm_companies(state: &AppState, user_doc: &Document) -> Vec<Document> {
     let ids = firm_ids(user_doc);
     let keys: Vec<Vec<u8>> = ids.iter().map(|id| encode_str_key(id)).collect();
-    let rows = state.db.batch_get_docs(&state.db.main_ks, "companies", &keys).await.unwrap_or_default();
+    let rows = state.db.batch_get_docs(&state.db.main_db, "companies", &keys).await.unwrap_or_default();
     let mut by_id = BTreeMap::new();
     for (_, raw, _) in rows {
         if let Ok(d) = bson::from_slice::<Document>(&raw) {
@@ -989,7 +989,7 @@ async fn valid_images(state: &AppState, tid: &str, ids: &[String]) -> Result<(),
     uniq.dedup();
     if uniq.len() != ids.len() { return Err(AppErr::Biz("An image is missing; upload it again".into())); }
     let keys: Vec<Vec<u8>> = ids.iter().map(|id| encode_str_key(id)).collect();
-    let rows = state.db.batch_get_docs(&state.db.files_ks, "images", &keys).await?;
+    let rows = state.db.batch_get_docs(&state.db.files_db, "images", &keys).await?;
     let cnt = rows.into_iter().filter(|(_, raw, _)| bson::from_slice::<Document>(raw).ok().is_some_and(|d| gstr(&d, "tid") == tid)).count();
     if cnt != ids.len() {
         return Err(AppErr::Biz("An image is missing; upload it again".into()));
@@ -1006,18 +1006,18 @@ async fn password_is(_state: &AppState, user_doc: &Document, password: &str) -> 
 async fn taken_check(state: &AppState, username: &str, slug: &str, gstin: &str) -> Result<String, AppErr> {
     if !username.is_empty() {
         let uk = encode_str_key(username);
-        if state.db.find_one_unique(&state.db.main_ks, "users", "uname_1", &uk).await?.is_some()
-            || state.db.find_one_unique(&state.db.main_ks, "companies", "uname_1", &uk).await?.is_some()
+        if state.db.find_one_unique(&state.db.main_db, "users", "uname_1", &uk).await?.is_some()
+            || state.db.find_one_unique(&state.db.main_db, "companies", "uname_1", &uk).await?.is_some()
         {
             return Ok("This username is already taken".into());
         }
     }
     if !slug.is_empty()
-        && state.db.find_one_unique(&state.db.main_ks, "companies", "slug_1", &encode_str_key(slug)).await?.is_some() {
+        && state.db.find_one_unique(&state.db.main_db, "companies", "slug_1", &encode_str_key(slug)).await?.is_some() {
             return Ok("This company ID is already taken".into());
         }
     if !gstin.is_empty()
-        && state.db.find_one_unique(&state.db.main_ks, "companies", "gstin_1", &encode_str_key(gstin)).await?.is_some() {
+        && state.db.find_one_unique(&state.db.main_db, "companies", "gstin_1", &encode_str_key(gstin)).await?.is_some() {
             return Ok("This GSTIN is already registered".into());
         }
     Ok(String::new())
@@ -1037,8 +1037,8 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     if sess.master != master { return fail_resp(401, "Please sign in"); }
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
     let (user_res, co_res, access_res) = tokio::join!(
-        state.db.get_doc(&state.db.main_ks, "users", &actor.user_id),
-        state.db.get_doc(&state.db.main_ks, "companies", &actor.tenant_id),
+        state.db.get_doc(&state.db.main_db, "users", &actor.user_id),
+        state.db.get_doc(&state.db.main_db, "companies", &actor.tenant_id),
         access_for(&state.db, &state.redis, &state.auth, &actor.tenant_id),
     );
     let Some((user_doc, _)) = user_res.ok().flatten() else { return fail_resp(401, "Account unavailable") };
@@ -1070,7 +1070,7 @@ pub async fn save_signature(State(state): State<Arc<AppState>>, headers: HeaderM
             return e.into_response("save_signature");
         }
     }
-    let _ = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "users", &actor.user_id, |old| {
         let mut n = old.clone();
         set_s(&mut n, "sign", &img);
         Ok(Some((n, ())))
@@ -1161,7 +1161,7 @@ async fn update_company_details(state: &AppState, actor: &AuthedActor, in_v: &Va
     });
 
     let mut email_err: Option<&'static str> = None;
-    let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "companies", tid, |old| {
         if email != gstr(old, "email") && actor.role != "owner" {
             email_err = Some("Only the company owner can change the business email");
             return Ok(None);
@@ -1215,7 +1215,7 @@ async fn update_company_logo(state: &AppState, actor: &AuthedActor, body: &Value
             d
         })
     };
-    let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "companies", tid, |old| {
         let mut d = old.clone();
         if logo.is_empty() { d.remove("logo_img"); d.remove("logo_fit"); } else {
             d.insert("logo_img", &logo);
@@ -1283,7 +1283,7 @@ pub async fn update_company_print(state: &AppState, actor: &AuthedActor, in_v: &
         if !pd.is_empty() { pr_doc.insert("pdf", pd); }
     }
 
-    let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "companies", tid, |old| {
         let mut d = old.clone();
         let mut p = pr_doc.clone();
         if let Ok(old_p) = old.get_document("print") {
@@ -1312,7 +1312,7 @@ async fn update_company_print_routes(state: &AppState, actor: &AuthedActor, in_v
         let dev_id = in_v.get(jk).and_then(|o| o.get("deviceId")).and_then(Value::as_str).unwrap_or("").trim();
         let printer = in_v.get(jk).and_then(|o| o.get("printer")).and_then(Value::as_str).unwrap_or("").trim();
         if !dev_id.is_empty() {
-            let Some((dev, _)) = state.db.get_doc(&state.db.main_ks, "printing_devices", dev_id).await.ok().flatten() else {
+            let Some((dev, _)) = state.db.get_doc(&state.db.main_db, "printing_devices", dev_id).await.ok().flatten() else {
                 return fail_resp(400, "That printing computer is no longer there; choose another");
             };
             if gstr(&dev, "tid") != *tid { return fail_resp(400, "That printing computer is no longer there; choose another"); }
@@ -1326,7 +1326,7 @@ async fn update_company_print_routes(state: &AppState, actor: &AuthedActor, in_v
         set_s(&mut rd, "printer", printer);
         if !rd.is_empty() { rt_doc.insert(bk, rd); }
     }
-    let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "companies", tid, |old| {
         let mut d = old.clone();
         d.insert("p_rt", rt_doc.clone());
         Ok(Some((d, ())))
@@ -1432,7 +1432,7 @@ async fn update_company_settings(state: &AppState, actor: &AuthedActor, in_v: &V
         }
         st_doc.insert("gst", gd);
     }
-    let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "companies", tid, |old| {
         let mut d = old.clone();
         d.insert("set", st_doc.clone());
         Ok(Some((d, ())))
@@ -1478,7 +1478,7 @@ async fn save_work_templates(state: &AppState, actor: &AuthedActor, body: &Value
         set_i(&mut d, "days", days);
         docs.push(Bson::Document(d));
     }
-    let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "companies", tid, |old| {
         let mut d = old.clone();
         d.insert("w_tpl", docs.clone());
         if let Ok(pt) = d.get_array_mut("prc_t") {
@@ -1516,7 +1516,7 @@ async fn save_process_types(state: &AppState, actor: &AuthedActor, body: &Value)
         }
         docs.push(Bson::Document(d));
     }
-    let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "companies", tid, |old| {
         let mut d = old.clone();
         if docs.is_empty() { d.remove("prc_t"); } else { d.insert("prc_t", docs.clone()); }
         Ok(Some((d, ())))
@@ -1536,7 +1536,7 @@ async fn save_range_group(state: &AppState, actor: &AuthedActor, body: &Value) -
     let mut msg = "Group saved".to_string();
     let mut err_msg: Option<String> = None;
 
-    let res = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "companies", tid, |old| {
         let mut d = old.clone();
         let mut groups: Vec<Document> = d.get_array("r_grp").ok().map(|a| a.iter().filter_map(Bson::as_document).cloned().collect()).unwrap_or_default();
         if let Some(rg) = rg_opt {
@@ -1602,13 +1602,13 @@ pub async fn list_categories(State(state): State<Arc<AppState>>, headers: Header
     let (actor, _, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
     let tid = &actor.tenant_id;
-    let list: Vec<String> = if let Ok(Some((co, _))) = state.db.get_doc(&state.db.main_ks, "companies", tid).await {
+    let list: Vec<String> = if let Ok(Some((co, _))) = state.db.get_doc(&state.db.main_db, "companies", tid).await {
         let saved: Vec<String> = co.get_array("cats").ok().map(|a| a.iter().filter_map(Bson::as_str).map(String::from).collect()).unwrap_or_default();
         if gbool(&co, "cats_set") || !saved.is_empty() {
             saved
         } else {
             let mut out = Vec::new();
-            if let Ok(rows) = state.db.find_docs_by_tid(&state.db.main_ks, "products", tid).await {
+            if let Ok(rows) = state.db.find_docs_by_tid(&state.db.main_db, "products", tid).await {
                 for (p, _) in rows {
                     if !gbool(&p, "is_delete") {
                         let c = gstr(&p, "cat").split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1655,7 +1655,7 @@ pub async fn save_categories(State(state): State<Arc<AppState>>, headers: Header
     }
     let tid = &actor.tenant_id;
     let now = bson_now_ms();
-    let _ = state.db.update_doc_with(&state.db.main_ks, "companies", tid, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "companies", tid, |old| {
         let mut d = old.clone();
         d.insert("cats", list.clone());
         d.insert("cats_set", true);
@@ -1678,7 +1678,7 @@ pub async fn update_account(State(state): State<Arc<AppState>>, headers: HeaderM
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
     let uname = body.get("username").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
     if !valid_username(&uname) { return fail_resp(400, "Username must be 3–30 lowercase letters, digits, ., _ or -"); }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     if !gstr(&user_doc, "uname").is_empty() { return fail_resp(409, "A username cannot change once it is set"); }
@@ -1687,14 +1687,14 @@ pub async fn update_account(State(state): State<Arc<AppState>>, headers: HeaderM
         Err(e) => return e.into_response("update_account"),
         _ => {}
     }
-    let res = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "users", &actor.user_id, |old| {
         let mut n = old.clone(); n.insert("uname", &uname); Ok(Some((n, ())))
     }).await;
     let Some((_, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::from(e).into_response("update_account") }) else {
         return fail_resp(404, "Account not found");
     };
     if actor.role == "owner" {
-        let _ = state.db.update_doc_with(&state.db.main_ks, "companies", &gstr(&after, "tid"), |old| {
+        let _ = state.db.update_doc_with(&state.db.main_db, "companies", &gstr(&after, "tid"), |old| {
             let mut n = old.clone(); n.insert("uname", &uname); Ok(Some((n, ())))
         }).await;
     }
@@ -1705,7 +1705,7 @@ pub async fn update_account(State(state): State<Arc<AppState>>, headers: HeaderM
 pub async fn sign_in_safety(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (actor, _, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let mut logins = vec![gstr(&user_doc, "email")];
@@ -1718,7 +1718,7 @@ pub async fn sign_in_safety(State(state): State<Arc<AppState>>, headers: HeaderM
             wrong += String::from_utf8_lossy(&raw).trim().parse::<i64>().unwrap_or(0);
         }
         let lh = login_hash(login);
-        let rows = state.db.query_idx_docs(&state.db.main_ks, "signins", "lk_1_at_-1", encode_str_key(&lh), None, None, false, false, Some(25)).await.unwrap_or_default();
+        let rows = state.db.query_idx_docs(&state.db.main_db, "signins", "lk_1_at_-1", encode_str_key(&lh), None, None, false, false, Some(25)).await.unwrap_or_default();
         for (d, _) in rows { events.push(d); }
     }
     events.sort_by_key(|d| std::cmp::Reverse(gdt_ms(d, "at")));
@@ -1739,7 +1739,7 @@ pub async fn account_password(State(state): State<Arc<AppState>>, headers: Heade
     let current = body.get("current").and_then(Value::as_str).unwrap_or("");
     let new_pw = body.get("password").and_then(Value::as_str).unwrap_or("");
     let code = body.get("code").and_then(Value::as_str).unwrap_or("");
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let main_dev = gstr(&user_doc, "main_dev");
@@ -1760,7 +1760,7 @@ pub async fn account_password(State(state): State<Arc<AppState>>, headers: Heade
     }
     if let Err(r) = check_otp_code(&state, "password", &actor.email, code).await { return r; }
     let Ok(hash) = bcrypt::hash(new_pw, 12) else { return fail_resp(500, "Unable to secure password") };
-    let _ = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "users", &actor.user_id, |old| {
         let mut n = old.clone(); n.insert("pwd_h", &hash); Ok(Some((n, ())))
     }).await;
     forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
@@ -1777,7 +1777,7 @@ pub async fn account_delete(State(state): State<Arc<AppState>>, headers: HeaderM
     if actor.root { return fail_resp(409, "The root account of AnnexOne cannot be deleted"); }
     let pw = body.get("password").and_then(Value::as_str).unwrap_or("");
     let code = body.get("code").and_then(Value::as_str).unwrap_or("");
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     if !password_is(&state, &user_doc, pw).await { return fail_resp(422, "Your password is not right"); }
@@ -1790,13 +1790,13 @@ pub async fn account_delete(State(state): State<Arc<AppState>>, headers: HeaderM
     if let Err(r) = check_otp_code(&state, "delete", &actor.email, code).await { return r; }
     let del_at = Utc::now() + chrono::Duration::seconds(DELETE_LOCK_IN_SECS);
     let del_bson = BsonDateTime::from_millis(del_at.timestamp_millis());
-    let _ = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "users", &actor.user_id, |old| {
         let mut n = old.clone(); n.insert("del_at", del_bson); Ok(Some((n, ())))
     }).await;
     let fids = firm_ids(&user_doc);
     if actor.role == "owner" {
         for fid in &fids {
-            let _ = state.db.update_doc_with(&state.db.main_ks, "companies", fid, |old| {
+            let _ = state.db.update_doc_with(&state.db.main_db, "companies", fid, |old| {
                 let mut n = old.clone(); n.insert("del_at", del_bson); Ok(Some((n, ())))
             }).await;
             state.auth.hot_companies.remove(fid);
@@ -1816,7 +1816,7 @@ pub async fn account_delete(State(state): State<Arc<AppState>>, headers: HeaderM
 pub async fn list_firms(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (actor, sess, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let firms = firm_list_json(&state, &user_doc, &sess).await;
@@ -1827,13 +1827,13 @@ pub async fn switch_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
     let (actor, mut sess, sess_key) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_csrf(&Method::POST, &headers, &actor) { return r; }
     if let Err(r) = enforce_rate_limit_named(&actor, "firm-switch", 30, 60, &state.redis).await { return r; }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let fids = firm_ids(&user_doc);
     if actor.role != "owner" || !fids.contains(&id) { return fail_resp(404, "This company is not on your account"); }
     if id == sess.tenant_id { return fail_resp(409, "You are already working in this company"); }
-    let Some((co_doc, _)) = state.db.get_doc(&state.db.main_ks, "companies", &id).await.ok().flatten() else {
+    let Some((co_doc, _)) = state.db.get_doc(&state.db.main_db, "companies", &id).await.ok().flatten() else {
         return fail_resp(404, "Company not found");
     };
     let co_name = gstr(&co_doc, "name");
@@ -1886,7 +1886,7 @@ pub async fn switch_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
     if !save_session_keep_ttl(&state, &sess_key, &sess).await {
         return fail_resp(503, "Could not switch company; try again");
     }
-    let _ = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "users", &actor.user_id, |old| {
         let mut n = old.clone(); n.insert("last_tid", &id); Ok(Some((n, ())))
     }).await;
     forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
@@ -1909,7 +1909,7 @@ pub async fn switch_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
 pub async fn firm_privacy_get(State(state): State<Arc<AppState>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
     let (actor, sess, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let main_tid = gstr(&user_doc, "tid");
@@ -1917,7 +1917,7 @@ pub async fn firm_privacy_get(State(state): State<Arc<AppState>>, headers: Heade
     if actor.role != "owner" || !firm_ids(&user_doc).contains(&id) || (id != sess.tenant_id && !full) {
         return fail_resp(403, "Only the owner of the account can see this");
     }
-    let Some((co, _)) = state.db.get_doc(&state.db.main_ks, "companies", &id).await.ok().flatten() else {
+    let Some((co, _)) = state.db.get_doc(&state.db.main_db, "companies", &id).await.ok().flatten() else {
         return fail_resp(404, "Company not found");
     };
     ok_val(StatusCode::OK, &format!("Privacy of {}", gstr(&co, "name")), privacy_of_json(&co, id == main_tid, &sess.device))
@@ -1927,7 +1927,7 @@ pub async fn firm_password(State(state): State<Arc<AppState>>, headers: HeaderMa
     let (actor, sess, sess_key) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_csrf(&Method::POST, &headers, &actor) { return r; }
     if let Err(r) = enforce_rate_limit_named(&actor, "password", 10, 60, &state.redis).await { return r; }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let main_tid = gstr(&user_doc, "tid");
@@ -1940,7 +1940,7 @@ pub async fn firm_password(State(state): State<Arc<AppState>>, headers: HeaderMa
     let new_pw = body.get("password").and_then(Value::as_str).unwrap_or("");
     if !password_is(&state, &user_doc, account).await { return fail_resp(422, "Your password is not right"); }
     if !valid_password(new_pw) { return fail_resp(400, "A password is 8 to 72 characters"); }
-    let Some((co, _)) = state.db.get_doc(&state.db.main_ks, "companies", &id).await.ok().flatten() else {
+    let Some((co, _)) = state.db.get_doc(&state.db.main_db, "companies", &id).await.ok().flatten() else {
         return fail_resp(404, "Company not found");
     };
     let old_h = gstr(&co, "fpw_h");
@@ -1951,7 +1951,7 @@ pub async fn firm_password(State(state): State<Arc<AppState>>, headers: HeaderMa
         return fail_resp(409, "Your account or another of its companies has this password. Each company needs its own.");
     }
     let Ok(hash) = bcrypt::hash(new_pw, bcrypt::DEFAULT_COST) else { return fail_resp(500, "Could not set the password") };
-    let _ = state.db.update_doc_with(&state.db.main_ks, "companies", &id, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "companies", &id, |old| {
         let mut n = old.clone(); n.insert("fpw_h", &hash); Ok(Some((n, ())))
     }).await;
     end_sessions_in_firm(&state, &actor.user_id, &id, &sess_key).await;
@@ -1964,7 +1964,7 @@ pub async fn firm_privacy_post(State(state): State<Arc<AppState>>, headers: Head
     let (actor, sess, sess_key) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_csrf(&Method::POST, &headers, &actor) { return r; }
     if let Err(r) = enforce_rate_limit_named(&actor, "password", 10, 60, &state.redis).await { return r; }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let main_tid = gstr(&user_doc, "tid");
@@ -1979,7 +1979,7 @@ pub async fn firm_privacy_post(State(state): State<Arc<AppState>>, headers: Head
     if !matches!(mode_in, "" | "any" | "selected" | "this") {
         return fail_resp(400, "Choose any device, selected devices or only this device");
     }
-    let Some((co, _)) = state.db.get_doc(&state.db.main_ks, "companies", &id).await.ok().flatten() else {
+    let Some((co, _)) = state.db.get_doc(&state.db.main_db, "companies", &id).await.ok().flatten() else {
         return fail_resp(404, "Company not found");
     };
     let main = id == main_tid;
@@ -2011,7 +2011,7 @@ pub async fn firm_privacy_post(State(state): State<Arc<AppState>>, headers: Head
         if out.is_empty() { return fail_resp(400, "Select at least one device"); }
         ("selected", out)
     };
-    let res = state.db.update_doc_with(&state.db.main_ks, "companies", &id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "companies", &id, |old| {
         let mut n = old.clone();
         n.insert("priv", priv_on);
         n.remove("only_dev");
@@ -2048,7 +2048,7 @@ pub async fn firm_unblock_device(State(state): State<Arc<AppState>>, headers: He
     let (actor, sess, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_csrf(&Method::POST, &headers, &actor) { return r; }
     if let Err(r) = enforce_rate_limit_named(&actor, "password", 10, 60, &state.redis).await { return r; }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let main_tid = gstr(&user_doc, "tid");
@@ -2057,7 +2057,7 @@ pub async fn firm_unblock_device(State(state): State<Arc<AppState>>, headers: He
     let r_ref = body.get("ref").and_then(Value::as_str).unwrap_or("").trim();
     if r_ref.is_empty() { return fail_resp(400, "Send your account password and device reference"); }
     if !password_is(&state, &user_doc, account).await { return fail_resp(422, "Your password is not right"); }
-    let res = state.db.update_doc_with(&state.db.main_ks, "companies", &id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "companies", &id, |old| {
         let mut n = old.clone();
         let nb: Vec<Bson> = n.get_array("block_dev").ok().map(|a| a.iter().filter(|x| x.as_str().is_none_or(|s| dev_ref(s) != r_ref)).cloned().collect()).unwrap_or_default();
         n.insert("block_dev", nb);
@@ -2074,7 +2074,7 @@ pub async fn firm_unblock_device(State(state): State<Arc<AppState>>, headers: He
 pub async fn list_privacy_requests(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (actor, _, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if actor.role != "owner" { return ok_val(StatusCode::OK, "No pending requests", Vec::<Value>::new()); }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let mut out = Vec::new();
@@ -2112,13 +2112,13 @@ pub async fn decide_privacy_request(State(state): State<Arc<AppState>>, headers:
     let cid = req.get("companyId").and_then(Value::as_str).unwrap_or("").to_string();
     let dev_id = req.get("deviceId").and_then(Value::as_str).unwrap_or("").to_string();
     let dev_nm = req.get("deviceName").and_then(Value::as_str).unwrap_or("").to_string();
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     if !firm_ids(&user_doc).contains(&cid) { return fail_resp(403, "Not allowed for this company"); }
     if req.get("status").and_then(Value::as_str) != Some("pending") { return ok_val(StatusCode::OK, "Already handled", Value::Null); }
     let now = bson_now_ms();
-    let _ = state.db.update_doc_with(&state.db.main_ks, "companies", &cid, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "companies", &cid, |old| {
         let mut n = old.clone();
         let mut pds: Vec<Document> = n.get_array("priv_dev").ok().map(|a| a.iter().filter_map(Bson::as_document).filter(|d| gstr(d, "id") != dev_id).cloned().collect()).unwrap_or_default();
         pds.insert(0, doc! { "id": &dev_id, "name": &dev_nm, "at": now });
@@ -2145,7 +2145,7 @@ pub async fn create_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
     if let Err(r) = enforce_csrf(&Method::POST, &headers, &actor) { return r; }
     if let Err(r) = enforce_rate_limit_named(&actor, "firms", 20, 3600, &state.redis).await { return r; }
     if let Err(r) = enforce_plan(&actor, "firms", &state.db, &state.redis, &state.auth).await { return r; }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let main_tid = gstr(&user_doc, "tid");
@@ -2196,10 +2196,10 @@ pub async fn create_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
     for (jk, bk) in [("businessType", "b_type"), ("phone", "phone"), ("address", "addr"), ("city", "city"), ("state", "state"), ("pincode", "pin"), ("gstin", "gstin"), ("pan", "pan"), ("worksIn", "works_in"), ("industry", "ind")] {
         set_s(&mut co, bk, body.get(jk).and_then(Value::as_str).unwrap_or("").trim());
     }
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "companies", &cid, &co).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "companies", &cid, &co).await {
         return AppErr::from(e).into_response("create_firm");
     }
-    let _ = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "users", &actor.user_id, |old| {
         let mut n = old.clone();
         let mut fs: Vec<Bson> = n.get_array("firms").cloned().unwrap_or_default();
         if fs.len() >= MAX_FIRMS - 1 { return Ok(None); }
@@ -2215,7 +2215,7 @@ pub async fn delete_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
     let (actor, sess, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_csrf(&Method::POST, &headers, &actor) { return r; }
     if let Err(r) = enforce_rate_limit_named(&actor, "password", 10, 60, &state.redis).await { return r; }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let main_tid = gstr(&user_doc, "tid");
@@ -2235,18 +2235,18 @@ pub async fn delete_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
         };
     }
     if let Err(r) = check_otp_code(&state, &purpose, &actor.email, code).await { return r; }
-    let Some((co, _)) = state.db.get_doc(&state.db.main_ks, "companies", &id).await.ok().flatten() else {
+    let Some((co, _)) = state.db.get_doc(&state.db.main_db, "companies", &id).await.ok().flatten() else {
         return fail_resp(404, "Company not found");
     };
     let now = bson_now_ms();
-    let _ = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "users", &actor.user_id, |old| {
         let mut n = old.clone();
         let nf: Vec<Bson> = n.get_array("firms").ok().map(|a| a.iter().filter(|x| x.as_str() != Some(id.as_str())).cloned().collect()).unwrap_or_default();
         n.insert("firms", nf);
         if gstr(&n, "last_tid") == id { n.remove("last_tid"); }
         Ok(Some((n, ())))
     }).await;
-    let _ = state.db.update_doc_with(&state.db.main_ks, "companies", &id, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "companies", &id, |old| {
         let mut n = old.clone(); n.insert("del_at", now); Ok(Some((n, ())))
     }).await;
     forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
@@ -2261,7 +2261,7 @@ pub async fn delete_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
 pub async fn list_devices(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (actor, sess, mine_key) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let sessions = sessions_of(&state, &actor.user_id).await.unwrap_or_default();
@@ -2269,7 +2269,7 @@ pub async fn list_devices(State(state): State<Arc<AppState>>, headers: HeaderMap
     let mut co_names = BTreeMap::new();
     for c in &companies { co_names.insert(gstr(c, "_id"), gstr(c, "name")); }
     let kid = load_pin_secret(&state).map(|(_, k)| k).unwrap_or_default();
-    let pin_rows = state.db.query_idx_docs(&state.db.main_ks, "mpins", "uid_1_c_at_1", encode_str_key(&actor.user_id), None, None, false, false, None).await.unwrap_or_default();
+    let pin_rows = state.db.query_idx_docs(&state.db.main_db, "mpins", "uid_1_c_at_1", encode_str_key(&actor.user_id), None, None, false, false, None).await.unwrap_or_default();
     let mut pins_by_dev: BTreeMap<String, Vec<Document>> = BTreeMap::new();
     for (p, _) in pin_rows {
         if !kid.is_empty() && pin_live(&p, &kid) {
@@ -2337,7 +2337,7 @@ pub async fn list_devices(State(state): State<Arc<AppState>>, headers: HeaderMap
 pub async fn remove_device(State(state): State<Arc<AppState>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
     let (actor, sess, mine) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_csrf(&Method::DELETE, &headers, &actor) { return r; }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let key = format!("annexprime:session:{id}");
@@ -2351,9 +2351,9 @@ pub async fn remove_device(State(state): State<Arc<AppState>>, headers: HeaderMa
     state.auth.hot_sessions.remove(&key);
     state.redis.srem_str(&user_sessions_key(&actor.user_id), &key).await;
     if !target.device.is_empty() && target.device != sess.device {
-        let rows = state.db.query_idx_docs(&state.db.main_ks, "mpins", "dev_1", encode_str_key(&target.device), None, None, false, false, None).await.unwrap_or_default();
+        let rows = state.db.query_idx_docs(&state.db.main_db, "mpins", "dev_1", encode_str_key(&target.device), None, None, false, false, None).await.unwrap_or_default();
         for (p, _) in rows {
-            if gstr(&p, "uid") == actor.user_id { let _ = state.db.delete_doc(&state.db.main_ks, "mpins", &gstr(&p, "_id")).await; }
+            if gstr(&p, "uid") == actor.user_id { let _ = state.db.delete_doc(&state.db.main_db, "mpins", &gstr(&p, "_id")).await; }
         }
     }
     let mut resp = ok_val(StatusCode::OK, &format!("{} signed out", device_name(&target.agent)), Value::Null);
@@ -2365,7 +2365,7 @@ pub async fn sign_out_all(State(state): State<Arc<AppState>>, headers: HeaderMap
     let (actor, sess, mine) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_csrf(&Method::POST, &headers, &actor) { return r; }
     if let Err(r) = enforce_rate_limit_named(&actor, "sign-out-all", 10, 60, &state.redis).await { return r; }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let main_dev = gstr(&user_doc, "main_dev");
@@ -2402,7 +2402,7 @@ pub async fn set_main_device(State(state): State<Arc<AppState>>, headers: Header
     }
     if sess.device.is_empty() { return fail_resp(409, "Sign out and in again on this device first"); }
     if let Err(r) = check_otp_code(&state, "main", &actor.email, code).await { return r; }
-    let _ = state.db.update_doc_with(&state.db.main_ks, "users", &actor.user_id, |old| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "users", &actor.user_id, |old| {
         let mut n = old.clone(); n.insert("main_dev", &sess.device); Ok(Some((n, ())))
     }).await;
     forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
@@ -2430,7 +2430,7 @@ pub async fn set_pin(State(state): State<Arc<AppState>>, headers: HeaderMap, Jso
     if parse_device_key(key_b64).is_none() {
         return fail_resp(400, "This browser's device key is not valid. Reload the page and try again.");
     }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let all_cos = firm_companies(&state, &user_doc).await;
@@ -2473,8 +2473,8 @@ pub async fn set_pin(State(state): State<Arc<AppState>>, headers: HeaderMap, Jso
             "salt": bson::Binary { subtype: bson::spec::BinarySubtype::Generic, bytes: salt.to_vec() },
             "kid": &kid, "v": PIN_VERSION, "agent": &agent, "ip": &actor.ip, "c_at": now,
         };
-        let _ = state.db.delete_doc(&state.db.main_ks, "mpins", &pk).await;
-        if let Err(e) = state.db.insert_doc(&state.db.main_ks, "mpins", &pk, &pdoc).await {
+        let _ = state.db.delete_doc(&state.db.main_db, "mpins", &pk).await;
+        if let Err(e) = state.db.insert_doc(&state.db.main_db, "mpins", &pk, &pdoc).await {
             return AppErr::from(e).into_response("set_pin");
         }
         names.push(gstr(p_co, "name"));
@@ -2488,16 +2488,16 @@ pub async fn remove_pin(State(state): State<Arc<AppState>>, headers: HeaderMap, 
     if let Err(r) = enforce_csrf(&Method::DELETE, &headers, &actor) { return r; }
     let mut c_lo = encode_str_key(&p_ref);
     c_lo.extend_from_slice(&encode_str_key(&actor.user_id));
-    let rows = state.db.query_idx_docs(&state.db.main_ks, "mpins", "ref_1_uid_1", encode_str_key(&p_ref), Some(encode_str_key(&actor.user_id)), successor(&encode_str_key(&actor.user_id)), false, false, Some(1)).await.unwrap_or_default();
+    let rows = state.db.query_idx_docs(&state.db.main_db, "mpins", "ref_1_uid_1", encode_str_key(&p_ref), Some(encode_str_key(&actor.user_id)), successor(&encode_str_key(&actor.user_id)), false, false, Some(1)).await.unwrap_or_default();
     let Some((p, _)) = rows.into_iter().next() else { return fail_resp(404, "This M-Pin is already removed") };
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_ks, "users", &actor.user_id).await.ok().flatten() else {
+    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let main_dev = gstr(&user_doc, "main_dev");
     if gstr(&p, "dev") != sess.device && !main_dev.is_empty() && sess.device != main_dev {
         return fail_resp(403, "Only your main device can remove the M-Pin of another device");
     }
-    let _ = state.db.delete_doc(&state.db.main_ks, "mpins", &gstr(&p, "_id")).await;
+    let _ = state.db.delete_doc(&state.db.main_db, "mpins", &gstr(&p, "_id")).await;
     state.redis.publish_changed(&actor.tenant_id, "devices", "", false);
     ok_val(StatusCode::OK, &format!("Removed from {}", device_name(&gstr(&p, "agent"))), Value::Null)
 }
@@ -2517,8 +2517,8 @@ pub async fn list_team(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
     let limit = q.limit.unwrap_or(15).clamp(1, 200) as usize;
     let tid = &actor.tenant_id;
     let (rows, firms_rows) = tokio::join!(
-        state.db.find_docs_by_tid(&state.db.main_ks, "users", tid),
-        state.db.query_idx_docs(&state.db.main_ks, "users", "firms_1", encode_str_key(tid), None, None, false, false, None),
+        state.db.find_docs_by_tid(&state.db.main_db, "users", tid),
+        state.db.query_idx_docs(&state.db.main_db, "users", "firms_1", encode_str_key(tid), None, None, false, false, None),
     );
     let mut seen = FxHashSet::default();
     let mut all = Vec::new();
@@ -2535,7 +2535,7 @@ pub async fn list_team(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
 /// given is a built-in role's name or one of the company's own roles' ID; None when it is neither.
 async fn team_role(state: &AppState, tid: &str, given: &str) -> Option<(String, String)> {
     if crate::general::roles::BUILT_IN.contains(&given) { return Some((given.to_string(), String::new())); }
-    let (d, _) = state.db.get_doc(&state.db.main_ks, "roles", given).await.ok().flatten()?;
+    let (d, _) = state.db.get_doc(&state.db.main_db, "roles", given).await.ok().flatten()?;
     if given.is_empty() || gstr(&d, "tid") != tid { return None; }
     let r: crate::general::roles::Role = crate::m::from_doc(d).ok()?;
     Some((r.written(), r.id))
@@ -2571,7 +2571,7 @@ pub async fn create_team_user(State(state): State<Arc<AppState>>, headers: Heade
     };
     set_s(&mut udoc, "role_id", &role_id);
     let role = crate::general::roles::label(&role);
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "users", &id, &udoc).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "users", &id, &udoc).await {
         return AppErr::from(e).into_response("create_user");
     }
     spawn_audit(&state.db, &actor, "created team member", "users", &id, &format!("{name} · {role}"), "POST", "/api/team", None::<&Value>, Some(&user_doc_to_json(&udoc)));
@@ -2586,14 +2586,14 @@ pub async fn update_team_user(State(state): State<Arc<AppState>>, headers: Heade
     let Some((role, role_id)) = team_role(&state, &actor.tenant_id, body.get("role").and_then(Value::as_str).unwrap_or("")).await else { return fail_resp(400, "Select a valid role"); };
     let active = body.get("active").and_then(Value::as_bool).unwrap_or(false);
     if active {
-        let already_active = state.db.get_doc(&state.db.main_ks, "users", &id).await.ok().flatten()
+        let already_active = state.db.get_doc(&state.db.main_db, "users", &id).await.ok().flatten()
             .is_some_and(|(d, _)| gstr(&d, "tid") == actor.tenant_id && gbool(&d, "active"));
         if !already_active {
             if let Err(r) = room_for_member(&state, &actor.tenant_id).await { return r; }
         }
     }
     let mut err_msg: Option<&'static str> = None;
-    let res = state.db.update_doc_with(&state.db.main_ks, "users", &id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "users", &id, |old| {
         if gstr(old, "tid") != actor.tenant_id { err_msg = Some("Record not found"); return Ok(None); }
         let old_role = gstr(old, "role");
         if old_role == "owner" || id == actor.user_id {
@@ -2722,7 +2722,7 @@ pub async fn list_audit(State(state): State<Arc<AppState>>, headers: HeaderMap, 
         }
         None => ("tid_1_at_-1__id_-1", None, None),
     };
-    let rows = match state.db.query_idx_docs(&state.db.main_ks, "audit", idx, encode_str_key(tid), lo, hi, false, false, Some(need)).await {
+    let rows = match state.db.query_idx_docs(&state.db.main_db, "audit", idx, encode_str_key(tid), lo, hi, false, false, Some(need)).await {
         Ok(r) => r,
         Err(e) => return AppErr::Internal(e).into_response("list_audit"),
     };
@@ -2754,7 +2754,7 @@ pub async fn get_audit(State(state): State<Arc<AppState>>, headers: HeaderMap, A
     let (actor, _, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
     if let Err(r) = require_write(&actor, "team") { return r; }
-    let Some((doc, _)) = state.db.get_doc(&state.db.main_ks, "audit", &id).await.ok().flatten() else {
+    let Some((doc, _)) = state.db.get_doc(&state.db.main_db, "audit", &id).await.ok().flatten() else {
         return fail_resp(404, "Record not found");
     };
     if gstr(&doc, "tid") != actor.tenant_id || is_master_audit(&doc) { return fail_resp(404, "Record not found"); }
@@ -2767,7 +2767,7 @@ async fn password_taken(state: &AppState, user_doc: &Document, firm: &str, passw
     }
     for fid in firm_ids(user_doc) {
         if fid == firm { continue; }
-        if let Some((co, _)) = state.db.get_doc(&state.db.main_ks, "companies", &fid).await.ok().flatten() {
+        if let Some((co, _)) = state.db.get_doc(&state.db.main_db, "companies", &fid).await.ok().flatten() {
             let h = gstr(&co, "fpw_h");
             if !h.is_empty() && bcrypt::verify(password, &h).unwrap_or(false) {
                 return true;
@@ -2781,11 +2781,11 @@ async fn email_free(state: &AppState, email: &str, owner: &Document) -> Result<(
     if email == gstr(owner, "email") { return Ok(()); }
     let own_id = gstr(owner, "_id");
     let fids: FxHashSet<String> = firm_ids(owner).into_iter().collect();
-    if let Some((u, _)) = state.db.find_one_unique(&state.db.main_ks, "users", "email_1", &encode_str_key(email)).await.ok().flatten() {
+    if let Some((u, _)) = state.db.find_one_unique(&state.db.main_db, "users", "email_1", &encode_str_key(email)).await.ok().flatten() {
         if gstr(&u, "_id") != own_id { return Err(fail_resp(409, "That email is already registered")); }
     }
     let co_hits = state.db.query_idx_docs(
-        &state.db.main_ks, "companies", "email_1_own_1", encode_str_key(email), None, None, false, false, Some(20),
+        &state.db.main_db, "companies", "email_1_own_1", encode_str_key(email), None, None, false, false, Some(20),
     ).await.unwrap_or_default();
     if co_hits.iter().any(|(d, _)| !fids.contains(&gstr(d, "_id"))) {
         return Err(fail_resp(409, "That email is already registered"));
@@ -2805,18 +2805,18 @@ async fn room_for_firm(state: &AppState, tid: &str, have: usize) -> Result<(), R
 async fn room_for_member(state: &AppState, tid: &str) -> Result<(), Response> {
     let x = access_for(&state.db, &state.redis, &state.auth, tid).await.map_err(|e| AppErr::Internal(e).into_response("room_for_member"))?;
     if x.full || x.max_users <= 0 { return Ok(()); }
-    let co = state.db.get_doc(&state.db.main_ks, "companies", tid).await.ok().flatten().map(|(d, _)| d);
+    let co = state.db.get_doc(&state.db.main_db, "companies", tid).await.ok().flatten().map(|(d, _)| d);
     let own_id = co.as_ref().map(|d| gstr(d, "own")).unwrap_or_default();
     let owner_doc = if !own_id.is_empty() {
-        state.db.get_doc(&state.db.main_ks, "users", &own_id).await.ok().flatten().map(|(d, _)| d)
+        state.db.get_doc(&state.db.main_db, "users", &own_id).await.ok().flatten().map(|(d, _)| d)
     } else {
-        state.db.find_docs_by_tid(&state.db.main_ks, "users", tid).await.unwrap_or_default()
+        state.db.find_docs_by_tid(&state.db.main_db, "users", tid).await.unwrap_or_default()
             .into_iter().find(|(d, _)| gstr(d, "role") == "owner").map(|(d, _)| d)
     };
     let Some(owner) = owner_doc else { return Ok(()); };
     let mut active_members = 0i32;
     for fid in firm_ids(&owner) {
-        let rows = state.db.find_docs_by_tid(&state.db.main_ks, "users", &fid).await.unwrap_or_default();
+        let rows = state.db.find_docs_by_tid(&state.db.main_db, "users", &fid).await.unwrap_or_default();
         active_members += rows.iter().filter(|(d, _)| gstr(d, "role") != "owner" && gbool(d, "active")).count() as i32;
     }
     if active_members >= x.max_users {
@@ -2851,7 +2851,7 @@ async fn metal_uses(state: &AppState, tid: &str, metal: &str) -> usize {
     };
     let mut n = 0usize;
     for col in ["customers", "products", "racks", "invoices", "retail", "estimates", "orders", "payments", "expenses", "commodities", "employees", "works", "wages"] {
-        let rows = state.db.find_docs_by_tid(&state.db.main_ks, col, tid).await.unwrap_or_default();
+        let rows = state.db.find_docs_by_tid(&state.db.main_db, col, tid).await.unwrap_or_default();
         n += rows.iter().filter(|(d, _)| {
             gstr(d, "c") == mb
                 || d.get_array("cs").is_ok_and(|a| a.iter().any(|x| x.as_str() == Some(mb)))
@@ -2863,7 +2863,7 @@ async fn metal_uses(state: &AppState, tid: &str, metal: &str) -> usize {
         if n > 0 { return n; }
     }
     for col in ["links", "web_orders"] {
-        let rows = state.db.find_docs_by_tid(&state.db.main_ks, col, tid).await.unwrap_or_default();
+        let rows = state.db.find_docs_by_tid(&state.db.main_db, col, tid).await.unwrap_or_default();
         n += rows.iter().filter(|(d, _)| gstr(d, "c") == mb).count();
         if n > 0 { return n; }
     }

@@ -239,18 +239,18 @@ impl Rows {
 
     /// sync reads the collection the first time, then what changed, from 30 seconds back for a save that committed late.
     pub async fn sync(&mut self, db: &DocDb, tid: &str) -> Result<()> {
-        let (ks, started) = (&db.main_ks, Utc::now().timestamp_millis());
+        let (dbn, started) = (&db.main_db, Utc::now().timestamp_millis());
         if self.synced_ms > 0 {
             let since = encode_datetime_key(bson::DateTime::from_millis(self.synced_ms - 30_000));
-            let ids = db.query_idx_ids(ks, self.kind, "tid_1_u_at_1", encode_str_key(tid), Some(since), None, false, false, Some(MAX_CHANGED + 1)).await?;
+            let ids = db.query_idx_ids(dbn, self.kind, "tid_1_u_at_1", encode_str_key(tid), Some(since), None, false, false, Some(MAX_CHANGED + 1)).await?;
             if ids.len() <= MAX_CHANGED as usize {
-                let rows = db.batch_get_docs(ks, self.kind, &ids).await?;
+                let rows = db.batch_get_docs(dbn, self.kind, &ids).await?;
                 self.take(rows);
                 self.synced_ms = started;
                 return Ok(());
             }
         }
-        let rows = db.find_by_tid(ks, self.kind, tid).await?;
+        let rows = db.find_by_tid(dbn, self.kind, tid).await?;
         self.rows.clear();
         self.take(rows);
         self.synced_ms = started;

@@ -1,7 +1,7 @@
 //! Search: a searchable copy of every live record in Redis 8.10 RediSearch hashes (rs:rec:<db>:<id>), so caching,
 //! pub/sub, sessions and BM25/fuzzy search all run inside one Redis. Saves reach it through a queue after the
 //! request; a company whose update failed is resynced later (heal_dirty), and the whole index when it went stale.
-//! Without Redis (USE_REDIS=no) every search reads ScyllaDB.
+//! Without Redis (USE_REDIS=no) every search reads MongoDB.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -475,7 +475,7 @@ async fn sync_company(a: &A, tid: &str, total: &mut usize) -> anyhow::Result<()>
 pub async fn sync_search_index(a: &A) {
     let ix = index(a);
     if ix.off {
-        tracing::info!("search: Redis 8.10 RediSearch is off (USE_REDIS=no), using ScyllaDB search");
+        tracing::info!("search: Redis 8.10 RediSearch is off (USE_REDIS=no), using MongoDB search");
         return;
     }
     let Ok(_lock) = ix.syncing.try_lock() else {
@@ -487,7 +487,7 @@ pub async fn sync_search_index(a: &A) {
         Err(e) => {
             ix.failed();
             ix.stale.store(true, Ordering::Relaxed);
-            tracing::warn!("search: Redis 8.10 RediSearch unavailable, using ScyllaDB search: {e}");
+            tracing::warn!("search: Redis 8.10 RediSearch unavailable, using MongoDB search: {e}");
             return;
         }
     };
@@ -640,6 +640,92 @@ pub async fn worker(a: A) {
 
 const QR_KINDS: [&str; 2] = ["products", "racks"];
 
+/// NAMED_KINDS are the records found by a name, whose spelling a search forgives (nearest).
+const NAMED_KINDS: [&str; 4] = ["customers", "products", "racks", "employees"];
+
+/// words_of are a text's words, lower case, as chars.
+fn words_of(text: &str) -> Vec<Vec<char>> {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(|w| w.chars().collect()).collect()
+}
+
+/// edits is how many letters change one word into the other (Levenshtein).
+fn edits(a: &[char], b: &[char]) -> usize {
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + usize::from(ca != cb));
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+/// near is how near a text is to a search's words, 0 to 1, as the app measures it (types.ts, nearness): a word the
+/// text holds counts in full, any other by the start of the text's nearest word, the share of its letters left
+/// unchanged; the words' average.
+fn near(searched: &[Vec<char>], text: &str) -> f64 {
+    if searched.is_empty() {
+        return 1.0;
+    }
+    let hay = text.to_lowercase();
+    let words = words_of(text);
+    let sum: f64 = searched
+        .iter()
+        .map(|w| {
+            if hay.contains(&w.iter().collect::<String>()) {
+                return 1.0;
+            }
+            words.iter().map(|t| {
+                let cut = &t[..t.len().min(w.len() + 1)];
+                1.0 - edits(w, cut) as f64 / w.len().max(cut.len()) as f64
+            }).fold(0.0, f64::max)
+        })
+        .sum();
+    sum / searched.len() as f64
+}
+
+/// nearest finds the named records nearest a search, for one the other ways found too few by: a misspelt name, a
+/// letter missing or swapped. Each kind's newest 4,000 names, codes and QR codes are read within a time budget and
+/// measured by near; those at least 40% near come back whole, nearest first, at most want of them, none of skip.
+async fn nearest(a: &A, searched: &[&str], base: &Document, q: &str, want: usize, skip: &HashSet<String>) -> Result<Vec<Record>, crate::db::DbError> {
+    let words = words_of(q);
+    let kinds: Vec<&str> = searched.iter().copied().filter(|k| NAMED_KINDS.contains(k)).collect();
+    if words.is_empty() || want == 0 || kinds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let reads = kinds.iter().map(|k| {
+        let opts = FindOpts::new().sort(doc! {"c_at": -1}).limit(4000).projection(doc! {"name": 1, "code": 1, "qr": 1, "bus_n": 1});
+        let (c, filter) = (col(a, k), base.clone());
+        async move { tokio::time::timeout(Duration::from_millis(700), c.find(filter, opts)).await.ok().and_then(Result::ok).unwrap_or_default() }
+    });
+    let mut scored: Vec<(f64, String)> = Vec::new();
+    for docs in futures::future::join_all(reads).await {
+        for d in docs {
+            let Ok(id) = d.get_str("_id") else { continue };
+            if skip.contains(id) {
+                continue;
+            }
+            let text = ["name", "code", "qr", "bus_n"].iter().filter_map(|f| d.get_str(f).ok()).collect::<Vec<_>>().join(" ");
+            let n = near(&words, &text);
+            if n >= 0.4 {
+                scored.push((n, id.to_string()));
+            }
+        }
+    }
+    scored.sort_by(|x, y| y.0.total_cmp(&x.0));
+    scored.truncate(want);
+    if scored.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<&str> = scored.iter().map(|(_, id)| id.as_str()).collect();
+    let mut rows = find_in(a, &kinds, base, |_| doc! {"_id": {"$in": &ids}}, 0, Some(Duration::from_millis(600))).await?;
+    let order: HashMap<&str, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    rows.sort_by_key(|r| order.get(r.id.as_str()).copied().unwrap_or(usize::MAX));
+    Ok(rows)
+}
+
 /// find_in reads matching live records of the kinds searched, at once, newest first; limit 0 reads them all. With a
 /// budget a kind that runs out of time counts as no matches.
 async fn find_in<F: Fn(&str) -> Document>(a: &A, searched: &[&str], base: &Document, extra: F, limit: i64, budget: Option<Duration>) -> Result<Vec<Record>, crate::db::DbError> {
@@ -672,8 +758,9 @@ async fn find_in<F: Fn(&str) -> Document>(a: &A, searched: &[&str], base: &Docum
     Ok(rows)
 }
 
-/// search_records: GET /search?q&kind combines exact QR and code lookups (ScyllaDB's index) with RediSearch's
-/// BM25/fuzzy search, and a ScyllaDB scan of the text, within a time budget, when those find too few.
+/// search_records: GET /search?q&kind combines exact QR and code lookups (MongoDB's index) with RediSearch's
+/// BM25/fuzzy search, and a MongoDB scan of the text, within a time budget, when those find too few; the named records
+/// nearest what was typed (nearest) fill what is still missing.
 pub async fn search_records(a: A, c: Ctx) -> Res {
     let limit = list_limit(&c, 60)?;
     let (q, kind) = (c.query("q").trim().to_string(), c.query("kind").to_string());
@@ -708,9 +795,9 @@ pub async fn search_records(a: A, c: Ctx) -> Res {
         Ok(ids) => ids.clone(),
         Err(e) => {
             if !e.is::<SearchDown>() {
-                tracing::warn!("search: Redis 8.10 RediSearch failed, using ScyllaDB fallback: {e}");
+                tracing::warn!("search: Redis 8.10 RediSearch failed, using MongoDB fallback: {e}");
             }
-            engine = "scylladb";
+            engine = "mongodb";
             Vec::new()
         }
     };
@@ -721,11 +808,19 @@ pub async fn search_records(a: A, c: Ctx) -> Res {
         similar = find_in(&a, &searched, &base, |_| doc! {"_id": {"$in": &ids}}, 0, None).await?;
         similar.sort_by_key(|r| rank.get(&r.id).copied().unwrap_or(0));
     }
-    // ScyllaDB's scan of the text runs only when RediSearch failed or found fewer than asked for.
+    // MongoDB's scan of the text runs only when RediSearch failed or found fewer than asked for.
     let mut literal = Vec::new();
     if hit.is_err() || ((exact.len() + similar.len()) as i64) < limit {
         let or: Vec<Bson> = text_filter(&a, &tid, &q).await?;
         literal = find_in(&a, &searched, &base, |_| doc! {"$or": or.clone()}, limit.max(30), Some(Duration::from_millis(800))).await?;
+    }
+    // Nearest matches: when every way above found fewer than a screenful (12), the named records nearest what was typed
+    // fill it, so a misspelt name still shows its record (the app dims those under 60% near).
+    let have: HashSet<String> = exact.iter().chain(&similar).chain(&literal).map(|r| r.id.clone()).collect();
+    let room = limit.clamp(0, 12) as usize;
+    let mut close = Vec::new();
+    if have.len() < room {
+        close = nearest(&a, &searched, &base, &q, room - have.len(), &have).await.unwrap_or_default();
     }
     let text = q.to_lowercase();
     let named = |r: &Record| {
@@ -742,7 +837,7 @@ pub async fn search_records(a: A, c: Ctx) -> Res {
     literal.sort_by_key(|r| (named(r), rank.get(&r.id).copied().unwrap_or(last)));
     let mut rows: Vec<Record> = Vec::new();
     let mut seen = HashSet::new();
-    for m in exact.into_iter().chain(similar).chain(literal) {
+    for m in exact.into_iter().chain(similar).chain(literal).chain(close) {
         if (rows.len() as i64) < limit && seen.insert(m.id.clone()) {
             rows.push(m);
         }

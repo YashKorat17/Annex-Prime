@@ -1,48 +1,36 @@
-//! docdb: AnnexOne's documents in ScyllaDB, answering the calls the app made of MongoDB — find, find_one, count,
-//! distinct, aggregate, insert, update, replace, delete, find_one_and_update, bulk writes, indexes and transactions —
-//! with the same filters, updates and pipelines, the same results and the same errors (no document, duplicate key
-//! 11000). Its tables and the bytes in them never change shape, so data written by any version reads back.
+//! db: AnnexOne's documents in MongoDB, through the official driver: find, find_one, count, distinct, aggregate,
+//! insert, update, replace, delete, find_one_and_update, bulk writes, indexes and transactions, with the filters,
+//! updates and pipelines the app writes, and its errors (no document, a duplicate key, MongoDB's code 11000, and a
+//! transaction that met another writer).
 //!
-//! Storage. Each database is a keyspace and each collection three tables:
+//! Each of the app's databases (the books, AnnexMart, the uploads' records, the statistics) is a MongoDB database, and
+//! each kind of document one of its collections; documents are stored as the app writes them.
 //!
-//!   - d_<name>: one row a document, by its _id (k, an order-keeping encoding of the _id, see keys.rs): the document
-//!     itself as BSON (doc), a version that grows with every write (v), and the transaction holding it, if one is (lk).
-//!   - x_<name>: the index entries. An index is a sorted list of keys; the entries of one index for one value of its
-//!     first field (most often the company, tid) are one partition (i, p), sorted by the rest of the key (c), so a list
-//!     of a company's records newest first, or its records of one customer, is one read of one partition, in order.
-//!     Every collection also gets an index of its company (_tid).
-//!   - u_<name>: one row a value a unique index holds, claimed with a lightweight transaction (IF NOT EXISTS), so two
-//!     documents never take one code, email or QR code.
-//!
-//! Writes. A document changes by compare-and-set on its version (IF v = ?), so concurrent writes are applied one after
-//! another. Index entries for the new version are written before the document and the stale ones removed after, so a
-//! query never misses a document; a query also checks each document it reads against its filter. Multi-document
-//! transactions (with_transaction) lock their documents, write a commit record and then apply it; one cut off
-//! part-way is finished or undone by whoever meets its locks next, or at start (tx.rs).
+//! Transactions. with_transaction starts a MongoDB transaction on a session the calling task holds: every call made
+//! inside it, on any collection of any database, joins that session, so its writes commit together or not at all.
+//! A transaction that met another writer's change to the same document (TransientTransactionError) runs again from the
+//! start. MongoDB runs transactions only on a replica set: compose runs one node as the set rs0.
 
-pub mod eval;
-mod exec;
-pub mod filter;
 pub mod index;
-pub mod keys;
 pub mod mode;
-mod schema;
-mod tx;
 pub mod update;
-pub mod value;
 
 use std::fmt;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
-use bson::{Bson, Document};
-use dashmap::DashMap;
-use rustc_hash::{FxBuildHasher, FxHashMap};
-use scylla::client::session::Session;
-use scylla::statement::prepared::PreparedStatement;
+use bson::{Bson, Document, RawDocumentBuf};
+use futures::stream::{self, StreamExt, TryStreamExt};
+use mongodb::error::{ErrorKind, WriteFailure, TRANSIENT_TRANSACTION_ERROR, UNKNOWN_TRANSACTION_COMMIT_RESULT};
+use mongodb::options::ReturnDocument;
+use mongodb::ClientSession;
+use rand_core::RngCore;
+use rustc_hash::FxHashMap;
 use serde::de::DeserializeOwned;
 
 pub use index::IndexModel;
-pub use tx::in_tx;
 pub use update::Update;
 
 /// DbError is a call's failure: no document, a duplicate key (MongoDB's code 11000), a transaction conflict, or the
@@ -60,14 +48,14 @@ pub enum DbError {
 impl fmt::Display for DbError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            DbError::NoDocuments => f.write_str("docdb: no documents in result"),
+            DbError::NoDocuments => f.write_str("db: no documents in result"),
             DbError::Duplicate(i) => write!(f, "duplicate key error index: {i}"),
             DbError::BulkDuplicate(v) => match v.first() {
                 Some((_, i)) => write!(f, "duplicate key error index: {i}"),
-                None => f.write_str("docdb: bulk write exception"),
+                None => f.write_str("db: bulk write exception"),
             },
-            DbError::TxConflict => f.write_str("docdb: concurrent transaction conflict"),
-            DbError::Msg(m) => write!(f, "docdb: {m}"),
+            DbError::TxConflict => f.write_str("db: concurrent transaction conflict"),
+            DbError::Msg(m) => write!(f, "db: {m}"),
             DbError::Db(e) => write!(f, "{e:#}"),
         }
     }
@@ -102,56 +90,152 @@ impl DbError {
 
 pub type DbResult<T> = Result<T, DbError>;
 
-/// The client: one ScyllaDB session for every keyspace, its schema and its prepared statements.
+/// dup_index is the name of the index a duplicate key error names ("… index: tid_1_code_1 dup key: …").
+pub fn dup_index(msg: &str) -> String {
+    msg.split("index: ").nth(1).and_then(|s| s.split_whitespace().next()).unwrap_or("").to_string()
+}
+
+/// map_err turns the driver's error into the app's: a duplicate key names its index, and an error that MongoDB marks
+/// as a transaction's conflict with another writer also marks the running transaction to run again.
+pub fn map_err(e: mongodb::error::Error) -> DbError {
+    let transient = e.contains_label(TRANSIENT_TRANSACTION_ERROR);
+    if transient {
+        if let Some(tx) = current_tx() {
+            tx.conflict.store(true, Ordering::Relaxed);
+        }
+    }
+    let mapped = match e.kind.as_ref() {
+        ErrorKind::Write(WriteFailure::WriteError(we)) if we.code == 11000 => Some(DbError::Duplicate(dup_index(&we.message))),
+        ErrorKind::Command(ce) if ce.code == 11000 => Some(DbError::Duplicate(dup_index(&ce.message))),
+        ErrorKind::InsertMany(im) => im
+            .write_errors
+            .as_ref()
+            .map(|ws| ws.iter().filter(|w| w.code == 11000).map(|w| (w.index, dup_index(&w.message))).collect::<Vec<_>>())
+            .filter(|d| !d.is_empty())
+            .map(DbError::BulkDuplicate),
+        _ => None,
+    };
+    match mapped {
+        Some(m) => m,
+        None if transient => DbError::TxConflict,
+        None => DbError::Db(anyhow::Error::new(e)),
+    }
+}
+
+/// Tx is a running transaction: its session, and whether MongoDB reported a conflict with another writer.
+pub struct Tx {
+    session: tokio::sync::Mutex<ClientSession>,
+    conflict: AtomicBool,
+}
+
+tokio::task_local! {
+    static TX: Arc<Tx>;
+}
+
+/// in_tx reports whether this task runs inside a multi-document transaction.
+pub fn in_tx() -> bool {
+    TX.try_with(|_| ()).is_ok()
+}
+
+fn current_tx() -> Option<Arc<Tx>> {
+    TX.try_with(|t| t.clone()).ok()
+}
+
+/// with_session! runs a driver call inside the task's transaction when there is one, else on its own.
+macro_rules! with_session {
+    ($call:expr) => {
+        match current_tx() {
+            Some(tx) => {
+                let mut s = tx.session.lock().await;
+                $call.session(&mut *s).await
+            }
+            None => $call.await,
+        }
+    };
+}
+
+fn jitter_ms() -> u64 {
+    5 + (rand_core::OsRng.next_u32() % 25) as u64
+}
+
+/// The client: one MongoDB client (its connection pool) for every database.
 pub struct Client {
-    pub session: Arc<Session>,
-    schema: schema::SchemaManager,
-    default_ks: String,
-    stmts: DashMap<String, PreparedStatement, FxBuildHasher>,
+    pub inner: mongodb::Client,
+    default_db: String,
 }
 
 impl Client {
-    /// from_session makes a client over a connected session, ensures the keyspaces exist and finishes any
-    /// transaction an earlier run left committed but unapplied.
-    pub async fn from_session(session: Arc<Session>, rf: i32, default_ks: &str, keyspaces: &[&str]) -> DbResult<Arc<Client>> {
-        let c = Arc::new(Client {
-            session,
-            schema: schema::SchemaManager::new(rf),
-            default_ks: default_ks.to_string(),
-            stmts: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 64),
-        });
-        for ks in keyspaces.iter().filter(|k| !k.is_empty()) {
-            c.ensure_keyspace(ks).await?;
-            c.recover_pending_txs(ks).await;
-        }
-        Ok(c)
+    pub fn new(inner: mongodb::Client, default_db: &str) -> Arc<Client> {
+        Arc::new(Client { inner, default_db: default_db.to_string() })
     }
 
     pub fn database(self: &Arc<Self>, name: &str) -> Database {
-        Database { client: self.clone(), name: Arc::from(name) }
-    }
-
-    /// prep prepares a statement once and keeps it.
-    pub(crate) async fn prep(&self, cql: &str) -> DbResult<PreparedStatement> {
-        if let Some(s) = self.stmts.get(cql) {
-            return Ok(s.clone());
-        }
-        let stmt = self.session.prepare(cql).await.map_err(DbError::db)?;
-        self.stmts.insert(cql.to_string(), stmt.clone());
-        Ok(stmt)
+        let name = if name.is_empty() { self.default_db.as_str() } else { name };
+        Database { client: self.clone(), name: Arc::from(name), inner: self.inner.database(name) }
     }
 
     pub async fn ping(&self) -> DbResult<()> {
-        self.session.query_unpaged("SELECT now() FROM system.local", &[]).await.map_err(DbError::db)?;
+        self.inner.database("admin").run_command(bson::doc! {"ping": 1}).await.map_err(map_err)?;
         Ok(())
+    }
+
+    /// with_transaction runs f inside a transaction and commits its writes atomically, running the whole of f again
+    /// (up to 12 times) when another writer got there first. An error from f itself ends it without writing anything.
+    /// Inside a transaction already, f joins it: MongoDB has no nested transactions, and the outer one commits all.
+    pub async fn with_transaction<T, E, F, Fut>(&self, mut f: F) -> Result<T, E>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+        E: From<DbError>,
+    {
+        if in_tx() {
+            return f().await;
+        }
+        const MAX_ATTEMPTS: usize = 12;
+        let mut last = DbError::TxConflict;
+        for attempt in 0..MAX_ATTEMPTS {
+            let mut s = self.inner.start_session().await.map_err(map_err)?;
+            s.start_transaction().await.map_err(map_err)?;
+            let tx = Arc::new(Tx { session: tokio::sync::Mutex::new(s), conflict: AtomicBool::new(false) });
+            let out = TX.scope(tx.clone(), f()).await;
+            let conflict = tx.conflict.load(Ordering::Relaxed);
+            let mut s = tx.session.lock().await;
+            match out {
+                Err(e) => {
+                    let _ = s.abort_transaction().await;
+                    if !conflict || attempt + 1 == MAX_ATTEMPTS {
+                        return Err(e);
+                    }
+                }
+                Ok(v) => {
+                    let mut unknown = 0;
+                    loop {
+                        match s.commit_transaction().await {
+                            Ok(()) => return Ok(v),
+                            // The commit's answer was lost (a network blip): committing again is safe.
+                            Err(e) if e.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) && unknown < 5 => unknown += 1,
+                            Err(e) if e.contains_label(TRANSIENT_TRANSACTION_ERROR) => {
+                                last = map_err(e);
+                                break;
+                            }
+                            Err(e) => return Err(map_err(e).into()),
+                        }
+                    }
+                }
+            }
+            drop(s);
+            tokio::time::sleep(Duration::from_millis(jitter_ms())).await;
+        }
+        Err(last.into())
     }
 }
 
-/// A database: one keyspace.
+/// A database.
 #[derive(Clone)]
 pub struct Database {
     client: Arc<Client>,
     name: Arc<str>,
+    inner: mongodb::Database,
 }
 
 impl Database {
@@ -159,19 +243,26 @@ impl Database {
         &self.name
     }
     pub fn collection(&self, name: &str) -> Collection {
-        Collection { client: self.client.clone(), ks: self.name.clone(), name: Arc::from(name) }
+        Collection {
+            client: self.client.clone(),
+            db_name: self.name.clone(),
+            docs: self.inner.collection::<Document>(name),
+            raw: self.inner.collection::<RawDocumentBuf>(name),
+        }
     }
     pub async fn list_collection_names(&self) -> DbResult<Vec<String>> {
-        self.client.list_collections(&self.name).await
+        self.inner.list_collection_names().await.map_err(map_err)
     }
 }
 
-/// A collection inside a keyspace.
+/// A collection inside a database: docs reads and writes documents, raw reads them as their stored bytes.
 #[derive(Clone)]
 pub struct Collection {
+    #[allow(dead_code)]
     client: Arc<Client>,
-    ks: Arc<str>,
-    name: Arc<str>,
+    db_name: Arc<str>,
+    docs: mongodb::Collection<Document>,
+    raw: mongodb::Collection<RawDocumentBuf>,
 }
 
 /// Options of a find: sort, projection, skip and limit (0: none).
@@ -249,13 +340,16 @@ pub struct BulkWriteResult {
     pub upserted_ids: FxHashMap<i64, Bson>,
 }
 
-/// A document a find returned: its stored bytes (when no projection changed it) and/or the decoded document.
+/// A document a find returned: its stored bytes and/or the decoded document.
 pub struct Found {
     pub raw: Option<bytes::Bytes>,
     pub doc: Option<Document>,
 }
 
 impl Found {
+    fn of(r: RawDocumentBuf) -> Found {
+        Found { raw: Some(bytes::Bytes::from(r.into_bytes())), doc: None }
+    }
     pub fn into_doc(self) -> DbResult<Document> {
         match (self.doc, self.raw) {
             (Some(d), _) => Ok(d),
@@ -272,9 +366,60 @@ impl Found {
     }
 }
 
+/// with_id gives a document without an _id the app's kind of ID, a UUID string, first in the document.
+fn with_id(doc: Document) -> (Document, Bson) {
+    match doc.get("_id") {
+        Some(id) if !matches!(id, Bson::Null) => {
+            let id = id.clone();
+            (doc, id)
+        }
+        _ => {
+            let id = Bson::String(uuid::Uuid::new_v4().to_string());
+            let mut out = Document::new();
+            out.insert("_id", id.clone());
+            for (k, v) in doc {
+                if k != "_id" {
+                    out.insert(k, v);
+                }
+            }
+            (out, id)
+        }
+    }
+}
+
 impl Collection {
-    pub fn ks(&self) -> &str {
-        &self.ks
+    pub fn db_name(&self) -> &str {
+        &self.db_name
+    }
+
+    /// find_found reads the matching documents as their stored bytes, in the task's transaction when there is one.
+    pub(crate) async fn find_found(&self, filter: &Document, opts: &FindOpts) -> DbResult<Vec<Found>> {
+        let mut f = self.raw.find(filter.clone());
+        if let Some(s) = opts.sort.as_ref().filter(|s| !s.is_empty()) {
+            f = f.sort(s.clone());
+        }
+        if let Some(p) = opts.projection.as_ref().filter(|p| !p.is_empty()) {
+            f = f.projection(p.clone());
+        }
+        if opts.skip > 0 {
+            f = f.skip(opts.skip as u64);
+        }
+        if opts.limit > 0 {
+            f = f.limit(opts.limit);
+        }
+        let rows: Vec<RawDocumentBuf> = match current_tx() {
+            Some(tx) => {
+                let mut s = tx.session.lock().await;
+                let mut cur = f.session(&mut *s).await.map_err(map_err)?;
+                let mut out = Vec::new();
+                while let Some(r) = cur.next(&mut *s).await {
+                    out.push(r.map_err(map_err)?);
+                }
+                out
+            }
+            None => f.await.map_err(map_err)?.try_collect().await.map_err(map_err)?,
+        };
+        Ok(rows.into_iter().map(Found::of).collect())
     }
 
     /// find returns every document matching the filter.
@@ -307,8 +452,80 @@ impl Collection {
         self.count_limit(filter, 0).await
     }
 
+    /// count_limit counts the matching documents, up to limit (0: all).
+    pub async fn count_limit(&self, filter: Document, limit: i64) -> DbResult<i64> {
+        let mut c = self.docs.count_documents(filter);
+        if limit > 0 {
+            c = c.limit(limit as u64);
+        }
+        let n = with_session!(c).map_err(map_err)?;
+        Ok(n as i64)
+    }
+
+    /// scan_each streams every document of the collection to f, a batch at a time, without keeping them: for work that
+    /// reads a whole collection once (backups). It stops at the first error f gives.
+    pub async fn scan_each<F>(&self, mut f: F) -> DbResult<i64>
+    where
+        F: FnMut(Document) -> DbResult<()>,
+    {
+        let mut cur = self.docs.find(Document::new()).batch_size(500).await.map_err(map_err)?;
+        let mut cnt = 0i64;
+        while let Some(doc) = cur.try_next().await.map_err(map_err)? {
+            f(doc)?;
+            cnt += 1;
+        }
+        Ok(cnt)
+    }
+
+    /// distinct is the different values a field holds among the matching documents (an array's each element).
+    pub async fn distinct(&self, field: &str, filter: Document) -> DbResult<Vec<Bson>> {
+        let vals = with_session!(self.docs.distinct(field, filter)).map_err(map_err)?;
+        Ok(vals.into_iter().filter(|v| !matches!(v, Bson::Null)).collect())
+    }
+
+    /// aggregate runs a pipeline on the server.
+    pub async fn aggregate(&self, stages: Vec<Document>) -> DbResult<Vec<Document>> {
+        let agg = self.docs.aggregate(stages).allow_disk_use(true);
+        match current_tx() {
+            Some(tx) => {
+                let mut s = tx.session.lock().await;
+                let mut cur = agg.session(&mut *s).await.map_err(map_err)?;
+                let mut out = Vec::new();
+                while let Some(d) = cur.next(&mut *s).await {
+                    out.push(d.map_err(map_err)?);
+                }
+                Ok(out)
+            }
+            None => agg.await.map_err(map_err)?.try_collect().await.map_err(map_err),
+        }
+    }
+
     pub async fn insert_one(&self, doc: Document) -> DbResult<Bson> {
-        self.insert_doc(doc).await
+        let (doc, id) = with_id(doc);
+        with_session!(self.docs.insert_one(&doc)).map_err(map_err)?;
+        Ok(id)
+    }
+
+    /// append_many writes new documents of an append-only log at once, unordered: for logs written on every request,
+    /// whose documents get a fresh ID and never change. Not inside a transaction: a log entry is written whatever the
+    /// request's changes did.
+    pub async fn append_many(&self, docs: Vec<Document>) -> DbResult<()> {
+        if docs.is_empty() {
+            return Ok(());
+        }
+        let docs: Vec<Document> = docs.into_iter().map(|d| with_id(d).0).collect();
+        self.docs.insert_many(&docs).ordered(false).await.map_err(map_err)?;
+        Ok(())
+    }
+
+    /// insert_many inserts documents; ordered stops at the first duplicate, unordered tries them all.
+    pub async fn insert_many(&self, docs: Vec<Document>, ordered: bool) -> DbResult<Vec<Bson>> {
+        if docs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (docs, ids): (Vec<Document>, Vec<Bson>) = docs.into_iter().map(with_id).unzip();
+        with_session!(self.docs.insert_many(&docs).ordered(ordered)).map_err(map_err)?;
+        Ok(ids)
     }
 
     pub async fn update_one(&self, filter: Document, update: impl Into<Update>) -> DbResult<UpdateResult> {
@@ -327,12 +544,128 @@ impl Collection {
         self.update_matching(filter, update.into(), true, false, &[]).await
     }
 
+    async fn update_matching(&self, filter: Document, update: Update, upsert: bool, multi: bool, af: &[Document]) -> DbResult<UpdateResult> {
+        let update = if upsert { update.for_upsert(&filter) } else { update };
+        let mods = update.into_mods();
+        let mut act = if multi { self.docs.update_many(filter, mods) } else { self.docs.update_one(filter, mods) };
+        if upsert {
+            act = act.upsert(true);
+        }
+        if !af.is_empty() {
+            act = act.array_filters(af.to_vec());
+        }
+        let r = with_session!(act).map_err(map_err)?;
+        Ok(UpdateResult {
+            matched: r.matched_count as i64,
+            modified: r.modified_count as i64,
+            upserted: i64::from(r.upserted_id.is_some()),
+            upserted_id: r.upserted_id,
+        })
+    }
+
+    pub async fn replace_one(&self, filter: Document, replacement: Document, upsert: bool) -> DbResult<UpdateResult> {
+        let replacement = if upsert && !filter.contains_key("_id") { with_id(replacement).0 } else { replacement };
+        let mut act = self.docs.replace_one(filter, &replacement);
+        if upsert {
+            act = act.upsert(true);
+        }
+        let r = with_session!(act).map_err(map_err)?;
+        Ok(UpdateResult {
+            matched: r.matched_count as i64,
+            modified: r.modified_count as i64,
+            upserted: i64::from(r.upserted_id.is_some()),
+            upserted_id: r.upserted_id,
+        })
+    }
+
     pub async fn delete_one(&self, filter: Document) -> DbResult<i64> {
-        self.delete_matching(filter, false).await
+        let r = with_session!(self.docs.delete_one(filter)).map_err(map_err)?;
+        Ok(r.deleted_count as i64)
     }
 
     pub async fn delete_many(&self, filter: Document) -> DbResult<i64> {
-        self.delete_matching(filter, true).await
+        let r = with_session!(self.docs.delete_many(filter)).map_err(map_err)?;
+        Ok(r.deleted_count as i64)
+    }
+
+    pub async fn find_one_and_delete(&self, filter: Document, sort: Option<Document>, projection: Option<Document>) -> DbResult<Option<Document>> {
+        let mut act = self.docs.find_one_and_delete(filter);
+        if let Some(s) = sort.filter(|s| !s.is_empty()) {
+            act = act.sort(s);
+        }
+        if let Some(p) = projection.filter(|p| !p.is_empty()) {
+            act = act.projection(p);
+        }
+        with_session!(act).map_err(map_err)
+    }
+
+    pub async fn find_one_and_update(&self, filter: Document, update: impl Into<Update>, o: FindAndModify) -> DbResult<Option<Document>> {
+        let update: Update = update.into();
+        let update = if o.upsert { update.for_upsert(&filter) } else { update };
+        let mut act = self.docs.find_one_and_update(filter, update.into_mods());
+        if let Some(s) = o.sort.filter(|s| !s.is_empty()) {
+            act = act.sort(s);
+        }
+        if let Some(p) = o.projection.filter(|p| !p.is_empty()) {
+            act = act.projection(p);
+        }
+        if o.upsert {
+            act = act.upsert(true);
+        }
+        if o.return_after {
+            act = act.return_document(ReturnDocument::After);
+        }
+        with_session!(act).map_err(map_err)
+    }
+
+    /// bulk_write runs updates one by one in order (stopping at the first duplicate), or unordered 16 at a time.
+    pub async fn bulk_write(&self, models: Vec<WriteModel>, ordered: bool) -> DbResult<BulkWriteResult> {
+        let mut res = BulkWriteResult::default();
+        let mut errs: Vec<(usize, String)> = Vec::new();
+        let add = |res: &mut BulkWriteResult, i: usize, r: UpdateResult| {
+            res.matched += r.matched;
+            res.modified += r.modified;
+            res.upserted += r.upserted;
+            if let Some(id) = r.upserted_id {
+                res.upserted_ids.insert(i as i64, id);
+            }
+        };
+        if ordered || in_tx() {
+            for (i, m) in models.into_iter().enumerate() {
+                let WriteModel::UpdateOne { filter, update, upsert, array_filters } = m;
+                match self.update_matching(filter, update, upsert, false, &array_filters).await {
+                    Ok(r) => add(&mut res, i, r),
+                    Err(DbError::Duplicate(name)) => {
+                        errs.push((i, name));
+                        if ordered {
+                            return Err(DbError::BulkDuplicate(errs));
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        } else {
+            let mut results: Vec<(usize, DbResult<UpdateResult>)> = stream::iter(models.into_iter().enumerate())
+                .map(|(i, m)| async move {
+                    let WriteModel::UpdateOne { filter, update, upsert, array_filters } = m;
+                    (i, self.update_matching(filter, update, upsert, false, &array_filters).await)
+                })
+                .buffer_unordered(16)
+                .collect()
+                .await;
+            results.sort_by_key(|(i, _)| *i);
+            for (i, r) in results {
+                match r {
+                    Ok(r) => add(&mut res, i, r),
+                    Err(DbError::Duplicate(name)) => errs.push((i, name)),
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        if !errs.is_empty() {
+            return Err(DbError::BulkDuplicate(errs));
+        }
+        Ok(res)
     }
 
     pub fn indexes(&self) -> IndexView {
@@ -340,27 +673,59 @@ impl Collection {
     }
 
     pub async fn drop(&self) -> DbResult<()> {
-        self.client.drop_collection(&self.ks, &self.name).await
+        self.docs.drop().await.map_err(map_err)
     }
 }
 
-/// IndexView manages a collection's indexes and backfills existing rows when new indexes are added.
+/// IndexView manages a collection's indexes.
 pub struct IndexView {
     col: Collection,
+}
+
+/// is_conflict reports an index that exists under the name with other keys or options (codes 85 and 86).
+fn is_conflict(e: &mongodb::error::Error) -> bool {
+    matches!(e.kind.as_ref(), ErrorKind::Command(ce) if ce.code == 85 || ce.code == 86)
 }
 
 impl IndexView {
     pub async fn create_one(&self, m: IndexModel) -> DbResult<String> {
         Ok(self.create_many(vec![m]).await?.into_iter().next().unwrap_or_default())
     }
+
+    /// create_many builds the indexes; one that exists with other keys or options under its name (an earlier
+    /// version's) is dropped and built again as declared now.
     pub async fn create_many(&self, models: Vec<IndexModel>) -> DbResult<Vec<String>> {
-        self.col.create_indexes(models).await
+        let mut names = Vec::with_capacity(models.len());
+        for m in models {
+            let name = m.index_name();
+            match self.col.docs.create_index(m.to_mongo()).await {
+                Ok(_) => {}
+                Err(e) if is_conflict(&e) => {
+                    let _ = self.col.docs.drop_index(&name).await;
+                    self.col.docs.create_index(m.to_mongo()).await.map_err(map_err)?;
+                }
+                Err(e) => return Err(map_err(e)),
+            }
+            names.push(name);
+        }
+        Ok(names)
     }
+
+    /// drop_one drops an index; one that is not there is already gone.
     pub async fn drop_one(&self, name: &str) -> DbResult<()> {
-        self.col.drop_index(name).await
+        match self.col.docs.drop_index(name).await {
+            Ok(()) => Ok(()),
+            Err(e) if matches!(e.kind.as_ref(), ErrorKind::Command(ce) if ce.code == 27 || ce.code == 26) => Ok(()),
+            Err(e) => Err(map_err(e)),
+        }
     }
+
+    /// list_names lists the collection's indexes (none for a collection that does not exist yet).
     pub async fn list_names(&self) -> DbResult<Vec<String>> {
-        let ci = self.col.client.col_info(&self.col.ks, &self.col.name).await?;
-        Ok(ci.defs.iter().map(|d| d.name.clone()).collect())
+        match self.col.docs.list_index_names().await {
+            Ok(v) => Ok(v),
+            Err(e) if matches!(e.kind.as_ref(), ErrorKind::Command(ce) if ce.code == 26) => Ok(Vec::new()),
+            Err(e) => Err(map_err(e)),
+        }
     }
 }

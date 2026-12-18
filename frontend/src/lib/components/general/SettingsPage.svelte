@@ -35,7 +35,6 @@
  import StatePicker from './StatePicker.svelte';
  import LogoFrame from './LogoFrame.svelte';
  import Categories from './Categories.svelte';
- import PaymentSettings from './PaymentSettings.svelte';
  import IndustryPicker from './IndustryPicker.svelte';
  import GstSetupFields from './GstSetupFields.svelte';
  import { industries, industryByKey, industryOf, startGST, taxFree, type IndustryKey } from '$lib/industry';
@@ -608,11 +607,6 @@
    </fieldset>
   </SettingsCard>
   {@render settingsSave('notifications','notifications')}
- </Tabs.Content>
-
- <Tabs.Content value="payments" class="grid min-w-0 gap-4">
-  {@render top('Payments','Where payments reach you: your bank account and UPI ID directly, and your share of online payments taken on PhonePe through AnnexOne.')}
-  {#if tab==='payments'}<PaymentSettings {store} {canEdit}/>{/if}
  </Tabs.Content>
 
  <Tabs.Content value="aes" class="grid min-w-0 gap-4">

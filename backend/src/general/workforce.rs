@@ -301,7 +301,7 @@ async fn batch_emp_names(state: &AppState, tid: &str, docs: &[Document]) -> FxHa
     }
     let mut out = FxHashMap::default();
     if keys.is_empty() { return out; }
-    if let Ok(rows) = state.db.batch_get_docs(&state.db.main_ks, "employees", &keys).await {
+    if let Ok(rows) = state.db.batch_get_docs(&state.db.main_db, "employees", &keys).await {
         for (_, raw, _) in rows {
             if let Ok(d) = bson::from_slice::<Document>(&raw) {
                 if d.get_str("tid").ok() == Some(tid) {
@@ -317,7 +317,7 @@ async fn ensure_self_employee(state: &AppState, tid: &str) {
     if tid.is_empty() || SELF_EMP_SEEN.contains(tid) { return; }
     let c_lo = encode_str_key("self");
     let c_hi = successor(&c_lo);
-    if let Ok(rows) = state.db.query_idx_docs(&state.db.main_ks, "employees", "tid_1_e_type_1", encode_str_key(tid), Some(c_lo.clone()), c_hi, false, false, Some(1)).await {
+    if let Ok(rows) = state.db.query_idx_docs(&state.db.main_db, "employees", "tid_1_e_type_1", encode_str_key(tid), Some(c_lo.clone()), c_hi, false, false, Some(1)).await {
         if rows.iter().any(|(d, _)| is_live(d)) {
             SELF_EMP_SEEN.insert(tid.to_string());
             return;
@@ -329,7 +329,7 @@ async fn ensure_self_employee(state: &AppState, tid: &str) {
         "_id": &id, "tid": tid, "code": code_of("EMP", &id), "name": "Self",
         "e_type": "self", "notes": "Company", "status": "active", "c_at": now, "u_at": now,
     };
-    if state.db.insert_doc(&state.db.main_ks, "employees", &id, &d).await.is_ok() {
+    if state.db.insert_doc(&state.db.main_db, "employees", &id, &d).await.is_ok() {
         SELF_EMP_SEEN.insert(tid.to_string());
         state.redis.publish_changed(tid, "records", "", true);
     }
@@ -377,7 +377,7 @@ async fn list_kind(state: &AppState, kind: &str, headers: &HeaderMap, q: ListQue
         }
         let cursor = sync_cursor();
         let c_lo = encode_datetime_key(BsonDateTime::from_millis(ms));
-        let docs = match state.db.query_idx_docs(&state.db.main_ks, kind, "tid_1_u_at_1", encode_str_key(tid), Some(c_lo), None, false, false, Some((MAX_DELTA + 1) as i32)).await {
+        let docs = match state.db.query_idx_docs(&state.db.main_db, kind, "tid_1_u_at_1", encode_str_key(tid), Some(c_lo), None, false, false, Some((MAX_DELTA + 1) as i32)).await {
             Ok(v) => v,
             Err(e) => return AppErr::from(e).into_response("delta"),
         };
@@ -398,7 +398,7 @@ async fn list_kind(state: &AppState, kind: &str, headers: &HeaderMap, q: ListQue
     if let Some(after) = q.after {
         let limit = q.limit.unwrap_or(15).clamp(1, MAX_KEYSET_PAGE as i64) as usize;
         let cursor = sync_cursor();
-        let mut all: Vec<Document> = match state.db.query_idx_docs(&state.db.main_ks, kind, "live_1", encode_str_key(tid), None, None, false, false, if search.is_empty() && after.is_empty() { Some((limit + 1) as i32) } else { None }).await {
+        let mut all: Vec<Document> = match state.db.query_idx_docs(&state.db.main_db, kind, "live_1", encode_str_key(tid), None, None, false, false, if search.is_empty() && after.is_empty() { Some((limit + 1) as i32) } else { None }).await {
             Ok(rows) => rows.into_iter().map(|(d, _)| d).filter(is_live).collect(),
             Err(e) => return AppErr::from(e).into_response("keyset"),
         };
@@ -430,7 +430,7 @@ async fn list_kind(state: &AppState, kind: &str, headers: &HeaderMap, q: ListQue
     // Standard page/limit
     let page = q.page.unwrap_or(1).clamp(1, 500) as usize;
     let limit = q.limit.unwrap_or(15).clamp(1, 200) as usize;
-    let mut all: Vec<Document> = match state.db.query_idx_docs(&state.db.main_ks, kind, "live_1", encode_str_key(tid), None, None, false, false, None).await {
+    let mut all: Vec<Document> = match state.db.query_idx_docs(&state.db.main_db, kind, "live_1", encode_str_key(tid), None, None, false, false, None).await {
         Ok(rows) => rows.into_iter().map(|(d, _)| d).filter(is_live).collect(),
         Err(e) => return AppErr::from(e).into_response("paged"),
     };
@@ -465,7 +465,7 @@ pub async fn get_work(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
 
 async fn get_one(state: &AppState, kind: &str, headers: &HeaderMap, id: &str) -> Response {
     let actor = match auth_wf(state, &Method::GET, headers, kind, false).await { Ok(a) => a, Err(r) => return r };
-    let Ok(Some((d, _))) = state.db.get_doc(&state.db.main_ks, kind, id).await else {
+    let Ok(Some((d, _))) = state.db.get_doc(&state.db.main_db, kind, id).await else {
         return AppErr::NotFound("Not found".into()).into_response("get_one");
     };
     if d.get_str("tid").ok() != Some(actor.tenant_id.as_str()) || !is_live(&d) {
@@ -596,7 +596,7 @@ pub async fn create_employee(State(state): State<Arc<AppState>>, headers: Header
     set_s(&mut d, "e_type", &etype);
     set_i(&mut d, "a_inv", inv_bps);
     if !aff_wks.is_empty() { d.insert("a_wks", aff_wks); }
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "employees", &id, &d).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "employees", &id, &d).await {
         return AppErr::from(e).into_response("create_emp");
     }
     let out = record_to_json("employees", &d, &FxHashMap::default());
@@ -611,7 +611,7 @@ pub async fn update_employee(State(state): State<Arc<AppState>>, headers: Header
     let tab = tab_header(&headers);
     let tid = &actor.tenant_id;
     let co = match load_company(&state.db, &state.auth, tid).await { Ok(c) => c, Err(e) => return AppErr::Internal(e).into_response("upd_emp") };
-    let Ok(Some((old_doc, ver))) = state.db.get_doc(&state.db.main_ks, "employees", &id).await else {
+    let Ok(Some((old_doc, ver))) = state.db.get_doc(&state.db.main_db, "employees", &id).await else {
         return AppErr::NotFound("Employee not found".into()).into_response("upd_emp");
     };
     if old_doc.get_str("tid").ok() != Some(tid.as_str()) || !is_live(&old_doc) {
@@ -628,7 +628,7 @@ pub async fn update_employee(State(state): State<Arc<AppState>>, headers: Header
     let (etype, inv_bps, aff_wks) = match clean_aff_rules(&co, target_type, body.aff_invoice_bps, body.aff_works) { Ok(v) => v, Err(e) => return e.into_response("upd_emp") };
     if was_type == "affiliate" && etype != "affiliate" {
         for k in ["invoices", "retail", "estimates", "works"] {
-            let docs = state.db.query_idx_docs(&state.db.main_ks, k, "tid_1_aff_id_1", encode_str_key(tid), Some(encode_str_key(&id)), successor(&encode_str_key(&id)), false, false, Some(5)).await.unwrap_or_default();
+            let docs = state.db.query_idx_docs(&state.db.main_db, k, "tid_1_aff_id_1", encode_str_key(tid), Some(encode_str_key(&id)), successor(&encode_str_key(&id)), false, false, Some(5)).await.unwrap_or_default();
             if docs.iter().any(|(d, _)| !gbool(d, "is_delete")) {
                 return AppErr::Biz(format!("{} earns commission on bills or works; take them off those first", body.name)).into_response("upd_emp");
             }
@@ -674,7 +674,7 @@ pub async fn update_employee(State(state): State<Arc<AppState>>, headers: Header
     if aff_wks.is_empty() { next.remove("a_wks"); } else { next.insert("a_wks", aff_wks); }
     next.insert("u_at", bson_now_ms());
 
-    match state.db.replace_doc_cas(&state.db.main_ks, "employees", &id, ver, &old_doc, &next).await {
+    match state.db.replace_doc_cas(&state.db.main_db, "employees", &id, ver, &old_doc, &next).await {
         Ok(true) => {}
         Ok(false) => return AppErr::Conflict("Employee changed meanwhile; try again".into()).into_response("upd_emp"),
         Err(e) => return AppErr::from(e).into_response("upd_emp"),
@@ -691,7 +691,7 @@ pub async fn delete_employee(State(state): State<Arc<AppState>>, headers: Header
     let actor = match auth_wf(&state, &Method::DELETE, &headers, "employees", true).await { Ok(a) => a, Err(r) => return r };
     let tab = tab_header(&headers);
     let tid = &actor.tenant_id;
-    let Ok(Some((old_doc, ver))) = state.db.get_doc(&state.db.main_ks, "employees", &id).await else {
+    let Ok(Some((old_doc, ver))) = state.db.get_doc(&state.db.main_db, "employees", &id).await else {
         return AppErr::NotFound("Employee not found".into()).into_response("del_emp");
     };
     if old_doc.get_str("tid").ok() != Some(tid.as_str()) || !is_live(&old_doc) {
@@ -704,14 +704,14 @@ pub async fn delete_employee(State(state): State<Arc<AppState>>, headers: Header
     let c_lo = encode_str_key(&id);
     let c_hi = successor(&c_lo);
     let (w_ref, wg_ref, prc1, prc2, inv_aff, rtl_aff, est_aff, w_aff) = tokio::join!(
-        state.db.query_idx_docs(&state.db.main_ks, "works", "tid_1_cus_id_1", encode_str_key(tid), Some(c_lo.clone()), c_hi.clone(), false, false, Some(5)),
-        state.db.query_idx_docs(&state.db.main_ks, "wages", "tid_1_cus_id_1", encode_str_key(tid), Some(c_lo.clone()), c_hi.clone(), false, false, Some(5)),
-        state.db.query_idx_docs(&state.db.main_ks, "products", "tid_1_prc.emp_id_1", encode_str_key(tid), Some(c_lo.clone()), c_hi.clone(), false, false, Some(5)),
-        state.db.query_idx_docs(&state.db.main_ks, "products", "tid_1_prc.emp_ids_1", encode_str_key(tid), Some(c_lo.clone()), c_hi.clone(), false, false, Some(5)),
-        state.db.query_idx_docs(&state.db.main_ks, "invoices", "tid_1_aff_id_1", encode_str_key(tid), Some(c_lo.clone()), c_hi.clone(), false, false, Some(5)),
-        state.db.query_idx_docs(&state.db.main_ks, "retail", "tid_1_aff_id_1", encode_str_key(tid), Some(c_lo.clone()), c_hi.clone(), false, false, Some(5)),
-        state.db.query_idx_docs(&state.db.main_ks, "estimates", "tid_1_aff_id_1", encode_str_key(tid), Some(c_lo.clone()), c_hi.clone(), false, false, Some(5)),
-        state.db.query_idx_docs(&state.db.main_ks, "works", "tid_1_aff_id_1", encode_str_key(tid), Some(c_lo.clone()), c_hi.clone(), false, false, Some(5)),
+        state.db.query_idx_docs(&state.db.main_db, "works", "tid_1_cus_id_1", encode_str_key(tid), Some(c_lo.clone()), c_hi.clone(), false, false, Some(5)),
+        state.db.query_idx_docs(&state.db.main_db, "wages", "tid_1_cus_id_1", encode_str_key(tid), Some(c_lo.clone()), c_hi.clone(), false, false, Some(5)),
+        state.db.query_idx_docs(&state.db.main_db, "products", "tid_1_prc.emp_id_1", encode_str_key(tid), Some(c_lo.clone()), c_hi.clone(), false, false, Some(5)),
+        state.db.query_idx_docs(&state.db.main_db, "products", "tid_1_prc.emp_ids_1", encode_str_key(tid), Some(c_lo.clone()), c_hi.clone(), false, false, Some(5)),
+        state.db.query_idx_docs(&state.db.main_db, "invoices", "tid_1_aff_id_1", encode_str_key(tid), Some(c_lo.clone()), c_hi.clone(), false, false, Some(5)),
+        state.db.query_idx_docs(&state.db.main_db, "retail", "tid_1_aff_id_1", encode_str_key(tid), Some(c_lo.clone()), c_hi.clone(), false, false, Some(5)),
+        state.db.query_idx_docs(&state.db.main_db, "estimates", "tid_1_aff_id_1", encode_str_key(tid), Some(c_lo.clone()), c_hi.clone(), false, false, Some(5)),
+        state.db.query_idx_docs(&state.db.main_db, "works", "tid_1_aff_id_1", encode_str_key(tid), Some(c_lo.clone()), c_hi.clone(), false, false, Some(5)),
     );
     for (what, res) in [
         ("work(s)", w_ref), ("work payment(s)", wg_ref), ("product(s)", prc1), ("product(s)", prc2),
@@ -727,7 +727,7 @@ pub async fn delete_employee(State(state): State<Arc<AppState>>, headers: Header
     let now = bson_now_ms();
     let mut del = old_doc.clone();
     del.insert("is_delete", true); del.insert("d_at", now); del.insert("d_by", &actor.user_id); del.insert("u_at", now);
-    match state.db.replace_doc_cas(&state.db.main_ks, "employees", &id, ver, &old_doc, &del).await {
+    match state.db.replace_doc_cas(&state.db.main_db, "employees", &id, ver, &old_doc, &del).await {
         Ok(true) => {}
         Ok(false) => return AppErr::Conflict("Employee changed meanwhile; try again".into()).into_response("del_emp"),
         Err(e) => return AppErr::from(e).into_response("del_emp"),
@@ -820,7 +820,7 @@ pub async fn save_employee_costs(State(state): State<Arc<AppState>>, headers: He
         set_s(&mut ed, "notes", &e.notes);
         bdocs.push(Bson::Document(ed));
     }
-    let res = state.db.update_doc_with(&state.db.main_ks, "employees", &id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "employees", &id, |old| {
         if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) { return Ok(None); }
         let mut next = old.clone();
         if bdocs.is_empty() { next.remove("e_cst"); } else { next.insert("e_cst", bdocs.clone()); }
@@ -1014,7 +1014,7 @@ async fn apply_work_stock(state: &AppState, actor: &AuthedActor, wdoc: &Document
         }
         let delta = -dir * take;
         let now = bson_now_ms();
-        let res = state.db.update_doc_with(&state.db.main_ks, "products", &pid, |old| {
+        let res = state.db.update_doc_with(&state.db.main_db, "products", &pid, |old| {
             if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) { return Ok(None); }
             let mut stk: Vec<Document> = old.get_array("stk").ok().map(|a| a.iter().filter_map(Bson::as_document).cloned().collect()).unwrap_or_default();
             if let Some(pos) = stk.iter().position(|s| gi64(s, "touch") == touch) {
@@ -1053,7 +1053,7 @@ async fn apply_work_stock(state: &AppState, actor: &AuthedActor, wdoc: &Document
 
 async fn post_employee_bal(state: &AppState, tid: &str, emp_id: &str, metal: &str, paise_delta: i64, fine_delta: i64) -> Result<Document, AppErr> {
     let now = bson_now_ms();
-    let res = state.db.update_doc_with(&state.db.main_ks, "employees", emp_id, |old| {
+    let res = state.db.update_doc_with(&state.db.main_db, "employees", emp_id, |old| {
         if old.get_str("tid").ok() != Some(tid) || !is_live(old) { return Ok(None); }
         let b_amt = gi64(old, "cl_amt");
         let b_fine = get_metal_i64(old, "cl_", metal);
@@ -1080,7 +1080,7 @@ async fn sync_commission(state: &AppState, tid: &str, wdoc: &Document, live: boo
     if gstr(wdoc, "type") == "commission" { return Ok(()); }
     let src_id = gstr(wdoc, "_id");
     let c_lo = encode_str_key(&src_id);
-    let existing = state.db.query_idx_docs(&state.db.main_ks, "works", "tid_1_aff_src_1", encode_str_key(tid), Some(c_lo.clone()), successor(&c_lo), false, false, Some(20)).await.unwrap_or_default();
+    let existing = state.db.query_idx_docs(&state.db.main_db, "works", "tid_1_aff_src_1", encode_str_key(tid), Some(c_lo.clone()), successor(&c_lo), false, false, Some(20)).await.unwrap_or_default();
     let mut want: FxHashMap<String, i64> = FxHashMap::default();
     let aff_id = gstr(wdoc, "aff_id");
     let aff_amt = gi64(wdoc, "aff_amt");
@@ -1113,14 +1113,14 @@ async fn sync_commission(state: &AppState, tid: &str, wdoc: &Document, live: boo
                 let _ = post_work_bal(state, tid, &old, -1).await;
                 let mut del = old.clone();
                 del.insert("is_delete", true); del.insert("d_at", now); del.insert("u_at", now);
-                let _ = state.db.replace_doc_cas(&state.db.main_ks, "works", &gstr(&old, "_id"), ver, &old, &del).await;
+                let _ = state.db.replace_doc_cas(&state.db.main_db, "works", &gstr(&old, "_id"), ver, &old, &del).await;
             } else if gi64(&old, "amt") != amt || gstr(&old, "date") != date || gstr(&old, "name") != name {
                 let _ = post_work_bal(state, tid, &old, -1).await;
                 let mut next = old.clone();
                 next.insert("amt", amt); next.insert("date", &date); next.insert("name", &name);
                 set_i(&mut next, "aff_bps", bps); next.insert("u_at", now);
                 if let Ok(bal) = post_work_bal(state, tid, &next, 1).await { next.insert("bal", bal); }
-                let _ = state.db.replace_doc_cas(&state.db.main_ks, "works", &gstr(&old, "_id"), ver, &old, &next).await;
+                let _ = state.db.replace_doc_cas(&state.db.main_db, "works", &gstr(&old, "_id"), ver, &old, &next).await;
             }
         } else if amt != 0 {
             let cid = new_uuid();
@@ -1131,7 +1131,7 @@ async fn sync_commission(state: &AppState, tid: &str, wdoc: &Document, live: boo
             };
             set_i(&mut nd, "aff_bps", bps);
             if let Ok(bal) = post_work_bal(state, tid, &nd, 1).await { nd.insert("bal", bal); }
-            let _ = state.db.insert_doc(&state.db.main_ks, "works", &cid, &nd).await;
+            let _ = state.db.insert_doc(&state.db.main_db, "works", &cid, &nd).await;
         }
     }
     Ok(())
@@ -1142,7 +1142,7 @@ async fn apply_process_link(state: &AppState, tid: &str, wdoc: &mut Document, be
     let old_pro = before.map(|b| gstr(b, "prc_pro")).unwrap_or_default();
     let new_pid = gstr(wdoc, "prc_id");
     if !old_pid.is_empty() && old_pid != new_pid {
-        let _ = state.db.update_doc_with(&state.db.main_ks, "products", &old_pro, |pold| {
+        let _ = state.db.update_doc_with(&state.db.main_db, "products", &old_pro, |pold| {
             if pold.get_str("tid").ok() != Some(tid) { return Ok(None); }
             let mut prc: Vec<Document> = pold.get_array("prc").ok().map(|a| a.iter().filter_map(Bson::as_document).cloned().collect()).unwrap_or_default();
             if let Some(step) = prc.iter_mut().find(|s| gstr(s, "id") == old_pid) {
@@ -1168,7 +1168,7 @@ async fn apply_process_link(state: &AppState, tid: &str, wdoc: &mut Document, be
     let open = gbool(wdoc, "open");
     let done_flag = !open && mark_done.unwrap_or(true);
     let now = bson_now_ms();
-    let _ = state.db.update_doc_with(&state.db.main_ks, "products", &pro_id, |pold| {
+    let _ = state.db.update_doc_with(&state.db.main_db, "products", &pro_id, |pold| {
         if pold.get_str("tid").ok() != Some(tid) || !is_live(pold) { return Ok(None); }
         let mut prc: Vec<Document> = pold.get_array("prc").ok().map(|a| a.iter().filter_map(Bson::as_document).cloned().collect()).unwrap_or_default();
         let Some(step) = prc.iter_mut().find(|s| gstr(s, "id") == new_pid) else { return Ok(None); };
@@ -1200,7 +1200,7 @@ async fn charge_process_customer(state: &AppState, tid: &str, wdoc: &mut Documen
     }
     let metal = metal_from_bson(&gstr(wdoc, "c"));
     if !old_c.is_empty() && old_p != 0 {
-        let _ = state.db.update_doc_with(&state.db.main_ks, "customers", &old_c, |cold| {
+        let _ = state.db.update_doc_with(&state.db.main_db, "customers", &old_c, |cold| {
             if cold.get_str("tid").ok() != Some(tid) { return Ok(None); }
             let mut next = cold.clone();
             let cur_amt = gi64(&next, "cl_amt");
@@ -1213,7 +1213,7 @@ async fn charge_process_customer(state: &AppState, tid: &str, wdoc: &mut Documen
     set_s(wdoc, "prc_cus", new_c);
     set_i(wdoc, "prc_c_amt", new_p);
     if !new_c.is_empty() && new_p != 0 {
-        let _ = state.db.update_doc_with(&state.db.main_ks, "customers", new_c, |cold| {
+        let _ = state.db.update_doc_with(&state.db.main_db, "customers", new_c, |cold| {
             if cold.get_str("tid").ok() != Some(tid) { return Ok(None); }
             let mut next = cold.clone();
             let cur_amt = gi64(&next, "cl_amt");
@@ -1310,7 +1310,7 @@ async fn bill_work(state: &AppState, tid: &str, co: &Company, wdoc: &mut Documen
     let pid = gstr(wdoc, "prc_id");
     let pro_id = gstr(wdoc, "prc_pro");
     if !pid.is_empty() && !pro_id.is_empty() {
-        if let Ok(Some((pd, _))) = state.db.get_doc(&state.db.main_ks, "products", &pro_id).await {
+        if let Ok(Some((pd, _))) = state.db.get_doc(&state.db.main_db, "products", &pro_id).await {
             if pd.get_str("tid").ok() == Some(tid) && is_live(&pd) {
                 if let Some(step) = pd.get_array("prc").ok().and_then(|a| a.iter().filter_map(Bson::as_document).find(|s| gstr(s, "id") == pid)) {
                     let c_id = {
@@ -1333,7 +1333,7 @@ async fn bill_work(state: &AppState, tid: &str, co: &Company, wdoc: &mut Documen
                         }
                         let wid = gstr(wdoc, "_id");
                         let c_lo = encode_str_key(&pid);
-                        let peers = state.db.query_idx_docs(&state.db.main_ks, "works", "tid_1_prc_id_1", encode_str_key(tid), Some(c_lo.clone()), successor(&c_lo), false, false, Some(20)).await.unwrap_or_default();
+                        let peers = state.db.query_idx_docs(&state.db.main_db, "works", "tid_1_prc_id_1", encode_str_key(tid), Some(c_lo.clone()), successor(&c_lo), false, false, Some(20)).await.unwrap_or_default();
                         let carried = peers.iter().any(|(d, _)| !gbool(d, "is_delete") && gstr(d, "_id") != wid && gi64(d, "prc_c_amt") > 0 && !gbool(d, "prc_own"));
                         paise = work_charge(co, step, wdoc, !carried);
                     }
@@ -1351,7 +1351,7 @@ async fn fill_work_doc(state: &AppState, tid: &str, co: &Company, d: &mut Docume
     }
     if !co.known_metal(&body.metal) { return Err(AppErr::Biz("Select a metal from Settings → Metal and weights".into())); }
     if body.customer_id.is_empty() { return Err(AppErr::Biz("Select an employee".into())); }
-    let Some((emp, _)) = state.db.get_doc(&state.db.main_ks, "employees", &body.customer_id).await? else {
+    let Some((emp, _)) = state.db.get_doc(&state.db.main_db, "employees", &body.customer_id).await? else {
         return Err(AppErr::Biz("Select an employee from this company".into()));
     };
     if emp.get_str("tid").ok() != Some(tid) || !is_live(&emp) {
@@ -1365,7 +1365,7 @@ async fn fill_work_doc(state: &AppState, tid: &str, co: &Company, d: &mut Docume
     let mut has_prod = false;
     for it in &mut body.work_items {
         if !it.product_id.is_empty() {
-            if let Ok(Some((pd, _))) = state.db.get_doc(&state.db.main_ks, "products", &it.product_id).await {
+            if let Ok(Some((pd, _))) = state.db.get_doc(&state.db.main_db, "products", &it.product_id).await {
                 if pd.get_str("tid").ok() == Some(tid) && is_live(&pd) {
                     if metal_from_bson(&gstr(&pd, "c")) != body.metal {
                         return Err(AppErr::Biz(format!("{} is {}; this work is {}", gstr(&pd, "name"), metal_from_bson(&gstr(&pd, "c")), body.metal)));
@@ -1390,7 +1390,7 @@ async fn fill_work_doc(state: &AppState, tid: &str, co: &Company, d: &mut Docume
     let mut aff_bps = 0i64;
     let mut aff_amt = 0i64;
     if !aff_id.is_empty() {
-        let Some((partner, _)) = state.db.get_doc(&state.db.main_ks, "employees", &aff_id).await? else {
+        let Some((partner, _)) = state.db.get_doc(&state.db.main_db, "employees", &aff_id).await? else {
             return Err(AppErr::Biz("Select an affiliate partner from this company".into()));
         };
         if partner.get_str("tid").ok() != Some(tid) || !is_live(&partner) || gstr(&partner, "e_type") != "affiliate" {
@@ -1504,7 +1504,7 @@ pub async fn create_work(State(state): State<Arc<AppState>>, headers: HeaderMap,
             return e.into_response("create_work");
         }
     }
-    if let Err(e) = state.db.insert_doc(&state.db.main_ks, "works", &id, &d).await {
+    if let Err(e) = state.db.insert_doc(&state.db.main_db, "works", &id, &d).await {
         let _ = post_work_bal(&state, tid, &d, -1).await;
         let _ = apply_work_stock(&state, &actor, &d, -1).await;
         return AppErr::from(e).into_response("create_work");
@@ -1526,7 +1526,7 @@ pub async fn update_work(State(state): State<Arc<AppState>>, headers: HeaderMap,
     let tab = tab_header(&headers);
     let tid = &actor.tenant_id;
     let co = match load_company(&state.db, &state.auth, tid).await { Ok(c) => c, Err(e) => return AppErr::Internal(e).into_response("upd_work") };
-    let Ok(Some((old_doc, ver))) = state.db.get_doc(&state.db.main_ks, "works", &id).await else {
+    let Ok(Some((old_doc, ver))) = state.db.get_doc(&state.db.main_db, "works", &id).await else {
         return AppErr::NotFound("Work not found".into()).into_response("upd_work");
     };
     if old_doc.get_str("tid").ok() != Some(tid.as_str()) || !is_live(&old_doc) {
@@ -1561,7 +1561,7 @@ pub async fn update_work(State(state): State<Arc<AppState>>, headers: HeaderMap,
     }
     next.insert("u_at", bson_now_ms());
     if let Ok(bal) = post_work_bal(&state, tid, &next, 1).await { next.insert("bal", bal); }
-    match state.db.replace_doc_cas(&state.db.main_ks, "works", &id, ver, &old_doc, &next).await {
+    match state.db.replace_doc_cas(&state.db.main_db, "works", &id, ver, &old_doc, &next).await {
         Ok(true) => {}
         Ok(false) => {
             let _ = post_work_bal(&state, tid, &next, -1).await;
@@ -1590,7 +1590,7 @@ pub async fn delete_work(State(state): State<Arc<AppState>>, headers: HeaderMap,
     let actor = match auth_wf(&state, &Method::DELETE, &headers, "works", true).await { Ok(a) => a, Err(r) => return r };
     let tab = tab_header(&headers);
     let tid = &actor.tenant_id;
-    let Ok(Some((old_doc, ver))) = state.db.get_doc(&state.db.main_ks, "works", &id).await else {
+    let Ok(Some((old_doc, ver))) = state.db.get_doc(&state.db.main_db, "works", &id).await else {
         return AppErr::NotFound("Work not found".into()).into_response("del_work");
     };
     if old_doc.get_str("tid").ok() != Some(tid.as_str()) || !is_live(&old_doc) {
@@ -1608,7 +1608,7 @@ pub async fn delete_work(State(state): State<Arc<AppState>>, headers: HeaderMap,
     let now = bson_now_ms();
     let mut del = tmp;
     del.insert("is_delete", true); del.insert("d_at", now); del.insert("d_by", &actor.user_id); del.insert("u_at", now);
-    match state.db.replace_doc_cas(&state.db.main_ks, "works", &id, ver, &old_doc, &del).await {
+    match state.db.replace_doc_cas(&state.db.main_db, "works", &id, ver, &old_doc, &del).await {
         Ok(true) => {}
         Ok(false) => return AppErr::Conflict("Work changed meanwhile; try again".into()).into_response("del_work"),
         Err(e) => return AppErr::from(e).into_response("del_work"),

@@ -86,7 +86,6 @@ const fn owner(coll: &'static str) -> Owner {
 
 pub const OWN_RECORD: Owner = owner("");
 pub const OWN_SETTLE: Owner = owner("settlements");
-pub const OWN_PAYLINK: Owner = owner("pay_links");
 
 /// KINDS are the record modules and their code prefixes.
 pub const KINDS: [(&str, &str); 13] = [
