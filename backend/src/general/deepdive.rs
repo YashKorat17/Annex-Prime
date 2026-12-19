@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use bson::{doc, Bson, Document};
+use bson::{doc, Bson};
 use chrono::{DateTime, Timelike, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -546,7 +546,7 @@ fn repeats(book: &AiBook, closes: &BTreeMap<i32, i64>) -> Repeats {
         .map(|(t, x)| TouchRepeat { touch_bps: t, parties: x.parties.len(), repeat_parties: x.repeats.len(), gap_days: median_i(x.gaps) as i32, weight_mg: x.weight })
         .filter(|t| t.weight_mg > 0)
         .collect();
-    out.touches.sort_by(|x, y| y.weight_mg.cmp(&x.weight_mg));
+    out.touches.sort_by_key(|t| std::cmp::Reverse(t.weight_mg));
     out.touches.truncate(12);
     let avg = |v: &[f64]| if v.len() >= 3 { v.iter().sum::<f64>() / v.len() as f64 } else { 0.0 };
     out.falling_gap_x = avg(&fell);
