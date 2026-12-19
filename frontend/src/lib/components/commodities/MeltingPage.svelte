@@ -226,6 +226,17 @@
  }
 
  let liveCalc = $derived.by<MeltCalc>(() => calcForBatch(draft, liveStockMg));
+ // What goes into the melt, row by row: the mix after each row (weight, fine, touch), and by kind (metal, fine, alloy)
+ // with what each takes from the fine stock, so adding a metal, fine or alloy shows at once what it did to the mix.
+ let running = $derived.by(() => {
+  let wt = 0, fine = 0;
+  return (draft?.inputs ?? []).map(x => { wt += x.weightMg; fine += x.kind === 'alloy' ? 0 : halfAway(x.weightMg * x.touchBps, 10000); return { wt, fine, touch: wt > 0 ? Math.round(fine * 10000 / wt) : 0 }; });
+ });
+ let byKind = $derived(([['metal', 'Metal / scrap'], ['fine', 'Fine'], ['alloy', 'Alloy']] as const).map(([k, label]) => {
+  const rows = (draft?.inputs ?? []).filter(x => x.kind === k);
+  const wt = rows.reduce((t, x) => t + x.weightMg, 0), fine = rows.reduce((t, x) => t + (k === 'alloy' ? 0 : halfAway(x.weightMg * x.touchBps, 10000)), 0);
+  return { k, label, rows: rows.length, wt, fine, fromStock: rows.filter(x => x.deductStock && k !== 'alloy').reduce((t, x) => t + halfAway(x.weightMg * x.touchBps, 10000), 0) };
+ }).filter(x => x.rows));
 
  function describeNextNeed(c: MeltCalc, targetTouchBps: number): string {
   const s = c.suggestion;
@@ -375,13 +386,12 @@
   const row: MeltInput = { id: uid(), label: lbl, kind, weightMg: autoWt > 0 ? autoWt : 0, touchBps: tb, fineMg: 0, deductStock };
   draft.inputs = [...draft.inputs, row];
   dirty = true;
-  if (kind === 'fine' || kind === 'alloy') {
-   const next = calcForBatch(draft, liveStockMg);
-   const msg = describeNextNeed(next, draft.targetTouchBps);
-   lastChangedRowId = row.id;
-   lastChangedNote = msg;
-   if (autoWt > 0 && weightMg === 0) toast.info(`Suggested ${grams(autoWt)} ${kind} added · ${msg}`);
-  }
+  const next = calcForBatch(draft, liveStockMg);
+  const msg = describeNextNeed(next, draft.targetTouchBps);
+  lastChangedRowId = row.id;
+  lastChangedNote = row.weightMg > 0 ? msg : '';
+  // What the row did to the mix, said as it is added: its weight and fine, the mix now, and what is needed next.
+  if (row.weightMg > 0) toast.info(`${lbl} ${grams(row.weightMg)}${kind === 'alloy' ? '' : ` @ ${percent(tb)} = ${grams(halfAway(row.weightMg * tb, 10000))} fine`}${row.deductStock ? ' from stock' : ''} · mix now ${grams(next.totalInputMg)} @ ${percent(next.mixTouchBps)} · ${msg}`);
  }
 
  function removeInputRow(id: string) {
@@ -738,8 +748,9 @@
         </Table.Row>
        </Table.Header>
        <Table.Body>
-        {#each draft.inputs as row (row.id)}
+        {#each draft.inputs as row, ri (row.id)}
          {@const rowFine = row.kind === 'alloy' ? 0 : halfAway(row.weightMg * row.touchBps, 10000)}
+         {@const after = running[ri]}
          <Table.Row>
            <Table.Cell class="w-24 p-1.5">
             <NativeSelect size="sm" value={row.kind} onchange={e => {
@@ -757,7 +768,8 @@
            </Table.Cell>
            <Table.Cell class="min-w-28 p-1.5">
             <Input class="h-8 text-xs" placeholder="Scrap / bar" bind:value={row.label} oninput={() => dirty = true} disabled={!writable}/>
-            {#if lastChangedRowId === row.id && (row.kind === 'fine' || row.kind === 'alloy') && lastChangedNote}
+            {#if after && row.weightMg > 0}<p class="mt-0.5 text-[10px] leading-tight text-zinc-600 tabular-nums">Mix after it: {grams(after.wt)} @ {percent(after.touch)} · {grams(after.fine)} fine</p>{/if}
+            {#if lastChangedRowId === row.id && lastChangedNote}
              <p class="mt-0.5 text-[10px] leading-tight text-amber-800">{lastChangedNote}</p>
             {/if}
             {#if writable && row.weightMg === 0 && ((row.kind === 'fine' && (sugCalc.fineNeededMg || sugCalc.minFineForTouchMg) > 0) || (row.kind === 'alloy' && (sugCalc.alloyNeededMg || sugCalc.alloyForTouchMg) > 0))}
@@ -792,6 +804,14 @@
        </Table.Body>
       </Table.Root>
      </div>
+     {#if byKind.length}
+      <!-- The melt's inputs by kind, and the whole mix. -->
+      <div class="grid gap-1 rounded-lg border p-3 text-xs">
+       {#each byKind as x (x.k)}<div class="flex flex-wrap justify-between gap-x-3 tabular-nums"><span class="font-medium">{x.label} · {x.rows} row{x.rows === 1 ? '' : 's'}</span><span>{grams(x.wt)}{x.k === 'alloy' ? ' (no fine)' : ` · ${grams(x.fine)} fine${x.wt ? ` @ ${percent(Math.round(x.fine * 10000 / x.wt))}` : ''}`}{x.fromStock ? ` · ${grams(x.fromStock)} from stock` : ''}</span></div>{/each}
+       <div class="flex flex-wrap justify-between gap-x-3 border-t pt-1 font-semibold tabular-nums"><span>Mix</span><span>{grams(liveCalc.totalInputMg)} @ {percent(liveCalc.mixTouchBps)} · {grams(liveCalc.totalInputFineMg)} fine{draft.targetTouchBps ? ` · target ${percent(draft.targetTouchBps)}` : ''}</span></div>
+       {#if liveCalc.totalStockDeductedMg}<div class="label tabular-nums">Fine stock {grams(liveStockMg)} − {grams(liveCalc.totalStockDeductedMg)} on save = {grams(liveStockMg - liveCalc.totalStockDeductedMg)}</div>{/if}
+      </div>
+     {/if}
 
      <!-- Post-Melt Weight & Differences -->
      <div class="grid gap-3 rounded-lg border bg-zinc-50/70 p-3 sm:grid-cols-3">

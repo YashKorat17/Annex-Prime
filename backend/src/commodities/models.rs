@@ -132,6 +132,9 @@ model! {
         weight_mg: i64 => "wt" o, "weightMg";
         pieces: i64 => "pcs" o, "pieces" o;
         added_at: Time => "at" o, "addedAt" o;
+        /// unfinished: the stock at this touch is still being made (unfinished goods): it stays off bills and racks
+        /// until it is marked finished.
+        unfinished: bool => "unf" o, "unfinished" o;
     }
 }
 

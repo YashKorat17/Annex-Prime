@@ -320,16 +320,18 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
         }
         return startY;
       }
+      // v1.76: the balance after this document, and the live fine now with its date and time; the balance before is
+      // left out (it is the after of the document before, and two columns of it read as one too many).
       const savedAt = dateTime(r.balance.at);
-      return table({ startY: startY + gap(5), head: [[savedAt ? `PARTY BALANCE (${savedAt})` : 'PARTY BALANCE', 'BEFORE', 'AFTER']], pageBreak: 'avoid',
+      return table({ startY: startY + gap(5), head: [[savedAt ? `PARTY BALANCE (${savedAt})` : 'PARTY BALANCE', 'AFTER']], pageBreak: 'avoid',
         body: [
-          ['Amount (INR)', owedText(r.balance.beforePaise, amount), owedText(r.balance.afterPaise, amount)],
+          ['Amount (INR)', owedText(r.balance.afterPaise, amount)],
           ...(imitation ? [] : [
-            [`Fine ${r.metal.toLowerCase()} (${unit})`, owedText(r.balance.beforeFineMg, wu), owedText(r.balance.afterFineMg, wu)],
-            [{ content: `Live fine ${r.metal.toLowerCase()} (${unit}) · ${liveAt}`, colSpan: 2, styles: { fontStyle: 'bold' as const } }, { content: owedText(liveFineMg, wu), styles: { fontStyle: 'bold' as const } }],
+            [`Fine ${r.metal.toLowerCase()} after (${unit})`, owedText(r.balance.afterFineMg, wu)],
+            [{ content: `Live fine ${r.metal.toLowerCase()} (${unit}) · ${liveAt}`, styles: { fontStyle: 'bold' as const } }, { content: owedText(liveFineMg, wu), styles: { fontStyle: 'bold' as const } }],
           ]),
         ],
-        columnStyles: { 0: { cellWidth: w(76) }, 1: { cellWidth: w(50), halign: 'right' }, 2: { cellWidth: w(50), halign: 'right' } } });
+        columnStyles: { 0: { cellWidth: w(126) }, 1: { cellWidth: w(50), halign: 'right' } } });
     };
     if (record.kind === 'invoices' || record.kind === 'retail' || record.kind === 'estimates' || (record.kind === 'orders' && record.lines?.length)) {
       // Bag details and HSN codes print only when chosen; the description takes their room.
@@ -422,7 +424,7 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
       ] : record.kind === 'works' ? [
         ['Template', safeText(workLabel(record, company))], ['Work type', safeText(workTypeOf(record)?.label || record.type)], ...(workTypeOf(record)?.fields ?? []).map(x => [workHead(x), safeText(workCell(record, x, workShow) || '-')]),
       ] : record.kind === 'wages' ? [
-        ['Paid (INR)', amount(record.amountPaise)], ...(wageWeight(record) ? [[record.fineMg ? 'Fine weight (g)' : 'Weight (g)', weight(wageWeight(record))]] : []), ...(record.cutPaise ? [['Weight rate (INR a gram)', amount(record.ratePaise)], ['Weight value, in the amount (INR)', amount(record.cutPaise)]] : []), ['Payment method', safeText(record.method || '-')], ['Date', date(record.date)], ...(record.balance ? [['Balance before', owedText(record.balance.beforePaise, amount)], ['Balance after', owedText(record.balance.afterPaise, amount)], ...(!imitation && (record.fineMg || record.balance.beforeFineMg || record.balance.afterFineMg) ? [['Weight before (g)', owedText(record.balance.beforeFineMg, weight)], ['Weight after (g)', owedText(record.balance.afterFineMg, weight)]] : [])] : []),
+        ['Paid (INR)', amount(record.amountPaise)], ...(wageWeight(record) ? [[record.fineMg ? 'Fine weight (g)' : 'Weight (g)', weight(wageWeight(record))]] : []), ...(record.cutPaise ? [['Weight rate (INR a gram)', amount(record.ratePaise)], ['Weight value, in the amount (INR)', amount(record.cutPaise)]] : []), ['Payment method', safeText(record.method || '-')], ['Date', date(record.date)], ...(record.balance ? [['Balance after', owedText(record.balance.afterPaise, amount)], ...(!imitation && (record.fineMg || record.balance.beforeFineMg || record.balance.afterFineMg) ? [['Weight after (g)', owedText(record.balance.afterFineMg, weight)]] : [])] : []),
       ] : [...(record.kind === 'expenses' ? [['Type', record.direction === 'income' ? 'Income (received)' : 'Expense (paid)']] : []), ['Description', safeText(record.name)], ['Amount (INR)', amount(record.amountPaise)], ['Category', safeText(record.category || '-')], ...(record.kind === 'expenses' ? [[record.direction === 'income' ? 'Received by' : 'Payment method', safeText(record.method || '-')]] : [])];
       y = table({ startY: y + gap(8), head: [['DETAIL', 'VALUE']], body: details, columnStyles: { 0: { cellWidth: w(85) }, 1: { cellWidth: w(91) } } });
     }

@@ -188,7 +188,8 @@
    const typing=(e.target as HTMLElement).closest?.('input,textarea,select,[contenteditable]');
    if(!typing&&!e.altKey&&!e.ctrlKey&&!e.metaKey){
     if(e.key==='Escape'&&!e.defaultPrevented&&!searchOpen&&!keysOpen&&!ratesOpen&&!statementOpen&&!menu&&!document.querySelector('[role="dialog"],[role="alertdialog"],[data-bits-floating-content-wrapper]')&&canGoBack()){e.preventDefault();goBack('/')}
-    else if(e.key==='?'){e.preventDefault();keysOpen=true}
+    // A bill or payment form lists its own shortcuts (RecordForm's data-page-keys); elsewhere the app's list opens.
+    else if(e.key==='?'){if(document.querySelector('[data-page-keys]'))return;e.preventDefault();keysOpen=true}
     else if(e.key==='/'){const box=document.querySelector<HTMLInputElement>('main input[aria-label^="Search"]');if(box){e.preventDefault();box.focus()}}
     return;
    }

@@ -455,6 +455,8 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
         let party = party_names.get(&gstr(d, "cus_id")).cloned().unwrap_or_default();
         format!("{} {} {} {} {} {} {} {} {} {} {} {}", gstr(d, "name"), gstr(d, "code"), items.join(" "), party, gstr(d, "bus_n"), phones.join(" "), gstr(d, "email"), gstr(d, "cat"), gstr(d, "grp"), gstr(d, "hsn"), gstr(d, "qr"), gstr(d, "city")).to_lowercase()
     };
+    // Every word of a search must be in the row, in any order, so a name typed in another order still finds it.
+    let words: Vec<&str> = text.split_whitespace().collect();
     let mut picked: Vec<Arc<Document>> = cat_rows
         .into_iter()
         .filter(|d| {
@@ -466,7 +468,7 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
                 && (from.is_empty() || gstr(d, "date").as_str() >= from)
                 && (to.is_empty() || gstr(d, "date").as_str() <= to)
                 && (customer.is_empty() || gstr(d, "cus_id") == customer)
-                && (text.is_empty() || search_of(d).contains(&text))
+                && (words.is_empty() || { let hay = search_of(d); words.iter().all(|w| hay.contains(w)) })
         })
         .collect();
     // Order: a search puts an exact code or QR first, then names starting with it; customers by fine (or name);

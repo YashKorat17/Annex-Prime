@@ -43,6 +43,8 @@ pub struct ProfitSummaryRow {
     pub fine: i64,
     pub amount: i64,
     pub retail: i64,
+    /// v1.76: the fine part of retail bills' profit (also in fine), counted as on invoices
+    pub retail_fine: i64,
     pub used_general: bool,
 }
 
@@ -258,24 +260,25 @@ fn retail_metal_paise(l: &Line) -> i64 {
     ((l.net_weight_mg as f64) * r_milli / 10000.0).round() as i64
 }
 
-struct LineProfitOut {
+pub(crate) struct LineProfitOut {
     metal_line: bool,
     own_sale_rate: i64,
     own_buy_rate: i64,
     own_sale_w: i64,
     own_buy_w: i64,
-    eff_buy_w: i64,
     wastage: bool,
     touch_diff: i64,
     line_has_rate: bool,
     eff_buy_rate: i64,
     rate: bool,
-    fine: i64,
-    amount: i64,
-    retail: i64,
+    pub(crate) fine: i64,
+    pub(crate) amount: i64,
+    pub(crate) retail: i64,
+    /// the fine part of a retail line's profit, also inside fine
+    pub(crate) retail_fine: i64,
 }
 
-fn eval_line_profit(
+pub(crate) fn eval_line_profit(
     imit: bool,
     metal_def: &MetalSetting,
     p: &Record,
@@ -295,9 +298,7 @@ fn eval_line_profit(
         } else {
             l.rate_type != "qty"
         };
-    let eff_sale_w = if own_sale_w != 0 { own_sale_w } else { metal_def.sale_wastage_bps };
     let eff_buy_w = if own_buy_w != 0 { own_buy_w } else { metal_def.purchase_wastage_bps };
-    let wastage = metal_line && eff_sale_w > 0 && eff_buy_w > 0;
     let sale_touch = l.touch_bps;
     let buy_touch = if l.stock_touch_bps != 0 { l.stock_touch_bps } else { sale_touch };
     let touch_diff = if metal_line && sale_touch > 0 && buy_touch > 0 {
@@ -305,7 +306,18 @@ fn eval_line_profit(
     } else {
         0
     };
-    let fine_diff = touch_diff + if wastage { eff_sale_w - eff_buy_w } else { 0 };
+    // v1.76: fine profit is what the bill charged in fine less what that stock cost in fine, the same on sales
+    // invoices and retail bills. Charged: the line's own fine (its touch and the wastage the bill put on it), not the
+    // product's default wastage. Cost: the stock's touch and the purchase wastage (the product's, else the metal's;
+    // none is a cost of none, not a reason to leave the line out, which hid most of the fine profit before).
+    let wastage = metal_line && buy_touch > 0;
+    let net_f = l.net_weight_mg as f64;
+    let sold_fine = if !retail && l.fine_mg > 0 {
+        l.fine_mg as f64
+    } else {
+        net_f * (sale_touch + l.wastage_bps) as f64 / 10000.0
+    };
+    let cost_fine = net_f * (buy_touch + eff_buy_w) as f64 / 10000.0;
 
     let line_has_rate = !retail && (l.rate_type == "weight" || l.rate_type == "piece") && l.rate_paise > 0;
     let eff_sale_rate: f64 = if line_has_rate && l.rate_type == "weight" {
@@ -322,16 +334,19 @@ fn eval_line_profit(
         eff_buy_rate > 0 && (line_has_rate || eff_sale_rate > 0.0)
     };
 
-    let (mut fine, mut amount, mut retail_amt) = (0i64, 0i64, 0i64);
-    let net_f = l.net_weight_mg as f64;
-    if retail {
-        let metal_sold = retail_metal_paise(l);
-        if wastage || touch_diff != 0 {
-            let fine_rate = rate_milli_of(l.fine_rate_paise, l.fine_rate_milli) as f64 / 10.0;
-            retail_amt += sign_x
-                * ((net_f * fine_rate * fine_diff as f64) / 10000.0 / 1000.0).round() as i64;
+    let (mut fine, mut amount, mut retail_amt, mut retail_fine) = (0i64, 0i64, 0i64, 0i64);
+    if wastage {
+        let f = ((sign_x as f64) * (sold_fine - cost_fine)).round() as i64;
+        fine += f;
+        if retail {
+            retail_fine += f;
         }
+    }
+    if retail {
+        // The rate part, as on an invoice: the making charged (the line less its metal and discount) less the
+        // purchase rate of that weight. The metal itself counts above, as fine.
         if rate {
+            let metal_sold = retail_metal_paise(l);
             let making = l.amount_paise - l.discount_paise - metal_sold;
             let cost = if l.rate_type == "piece" || l.retail_unit == "pc" || l.retail_unit == "fixed" {
                 l.pieces * eff_buy_rate
@@ -340,30 +355,23 @@ fn eval_line_profit(
             };
             retail_amt += sign_x * (making - cost);
         }
-    } else {
-        if wastage || touch_diff != 0 {
-            fine += (((sign_x as f64) * net_f * fine_diff as f64) / 10000.0).round() as i64;
-        }
-        if rate {
-            if l.rate_type == "piece" && l.rate_paise > 0 {
-                amount += sign_x
-                    * (l.pieces * l.rate_paise
-                        - ((net_f * eff_buy_rate as f64) / 1000.0).round() as i64);
-            } else {
-                amount += (((sign_x as f64) * net_f * (eff_sale_rate - eff_buy_rate as f64))
-                    / 1000.0)
-                    .round() as i64;
-            }
+    } else if rate {
+        if l.rate_type == "piece" && l.rate_paise > 0 {
+            amount += sign_x
+                * (l.pieces * l.rate_paise
+                    - ((net_f * eff_buy_rate as f64) / 1000.0).round() as i64);
+        } else {
+            amount += (((sign_x as f64) * net_f * (eff_sale_rate - eff_buy_rate as f64))
+                / 1000.0)
+                .round() as i64;
         }
     }
-
     LineProfitOut {
         metal_line,
         own_sale_rate,
         own_buy_rate,
         own_sale_w,
         own_buy_w,
-        eff_buy_w,
         wastage,
         touch_diff,
         line_has_rate,
@@ -372,6 +380,7 @@ fn eval_line_profit(
         fine,
         amount,
         retail: retail_amt,
+        retail_fine,
     }
 }
 
@@ -736,12 +745,9 @@ pub fn build_statistics_summary(book: &AiBook, params: &SummaryParams) -> Statis
                             if lp.own_sale_w == 0 {
                                 push_tag(&mut missing_tags, p.id.as_str(), "No sale wstg");
                             }
+                            // Fine profit counts on every line with a touch; a missing purchase wastage counts as none.
                             if !lp.wastage {
-                                push_tag(
-                                    &mut uncounted_tags,
-                                    p.id.as_str(),
-                                    if lp.eff_buy_w == 0 { "Purchase wstg" } else { "Sale wstg" },
-                                );
+                                push_tag(&mut uncounted_tags, p.id.as_str(), "Touch");
                             }
                         }
                         if lp.own_buy_rate == 0 {
@@ -776,6 +782,7 @@ pub fn build_statistics_summary(book: &AiBook, params: &SummaryParams) -> Statis
                                 fine: 0,
                                 amount: 0,
                                 retail: 0,
+                                retail_fine: 0,
                                 used_general: false,
                             });
                             r.net += sx * l.net_weight_mg;
@@ -783,6 +790,7 @@ pub fn build_statistics_summary(book: &AiBook, params: &SummaryParams) -> Statis
                             r.fine += lp.fine;
                             r.amount += lp.amount;
                             r.retail += lp.retail;
+                            r.retail_fine += lp.retail_fine;
                         }
                     }
                 }

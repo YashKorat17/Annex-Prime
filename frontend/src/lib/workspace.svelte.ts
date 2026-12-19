@@ -330,7 +330,8 @@ export class WorkspaceStore {
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.
  private async quick<T>(call: Promise<Reply<T>>, show: (data: T) => void) { const reply = await call; show(reply.data); this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
  // A product saved with a category new to the company adds it to the list (settings.rs): the list reloads.
- private put(r: ERPRecord) { if (r.kind === 'products' && r.category && !this.categories.includes(r.category)) quiet(this.loadCategories()); const row = normalize(r); const i = this.data.records.findIndex(x => x.id === row.id); if (i < 0) this.data.records.unshift(row); else this.data.records[i] = row; }
+ // It goes in as a delta does (merged), so racks and bills naming a renamed product, party or rack show the new name at once.
+ private put(r: ERPRecord) { if (r.kind === 'products' && r.category && !this.categories.includes(r.category)) quiet(this.loadCategories()); this.data.records = merged(this.data.records, [normalize(r)], []); }
  private drop(id: string) { const r = this.data.records.find(x => x.id === id); if (r) r.is_delete = true; }
  create(kind: Kind, input: ERPRecord) { return this.quick<ERPRecord>(api(`/records/${kind}`, 'POST', body(input)), r => this.put(r)); }
  update(input: ERPRecord) { return this.quick<ERPRecord>(api(`/records/${input.kind}/${input.id}`, 'PATCH', body(input)), r => this.put(r)); }
@@ -346,8 +347,8 @@ export class WorkspaceStore {
   finally { this.refresh().catch(() => {}); }
   return { message: `Deleted ${done} record${done === 1 ? '' : 's'}`, data: null };
  }
- action(record: ERPRecord, action: 'issue'|'convert'|'stock'|'shift'|'status'|'archive', payload?: unknown) {
-  const path = `/records/${record.kind}/${record.id}${['issue','convert','stock','shift'].includes(action) ? `/${action}` : ''}`;
+ action(record: ERPRecord, action: 'issue'|'convert'|'stock'|'finish'|'shift'|'status'|'archive', payload?: unknown) {
+  const path = `/records/${record.kind}/${record.id}${['issue','convert','stock','finish','shift'].includes(action) ? `/${action}` : ''}`;
   const call = api<Reply>(path, action === 'status' ? 'PATCH' : action === 'archive' ? 'DELETE' : 'POST', payload);
   return action === 'archive' ? this.quick(call, () => this.drop(record.id)) : this.after(call);
  }

@@ -16,6 +16,7 @@ pub mod board;
 pub mod book;
 pub mod care;
 pub mod chat;
+pub mod deepdive;
 pub mod desktop;
 pub mod desktopdata;
 pub mod events;
@@ -316,6 +317,8 @@ pub async fn start(a: &A) -> anyhow::Result<()> {
     tokio::spawn(async move { search::sync_search_index(&b).await });
     tokio::spawn(search::heal_loop(a.clone()));
     loops::start_loops(a);
+    // Statistics → Deep Dive: the festival dates and market news once a day, the stored Deep Dives each half day.
+    deepdive::start(a);
     ram::sweep();
     crate::commodities::market::auto_mcx(a);
     backup::auto_backups(a);

@@ -353,10 +353,11 @@ fn build_search_terms(text: &str) -> Vec<String> {
             continue;
         }
         let n = w.chars().count();
+        // Longer words forgive one wrong letter; short ones match as typed or as the start of a word, so a search
+        // does not find records by a stray letter.
         clauses.push(match n {
-            7.. => format!("({w}*|%%{w}%%)"),
-            4..=6 => format!("({w}*|%{w}%)"),
-            2..=3 => format!("{w}*"),
+            7.. => format!("({w}*|%{w}%)"),
+            2..=6 => format!("{w}*"),
             _ => w.to_string(),
         });
         if clauses.len() >= 12 {
@@ -389,7 +390,9 @@ async fn search(a: &A, tid: &str, kind: &str, text: &str, limit: i64) -> anyhow:
         parts.push(format!("@qr:{{{esc}}}"));
     }
     if !terms.is_empty() {
-        let joined = terms.join("|");
+        // Every word must match (RediSearch intersects words separated by a space), in any order: "milan chain 1
+        // line 24m" finds "24m 1 Line Milan Chain", and one word in common no longer brings every record.
+        let joined = terms.join(" ");
         parts.push(format!("@name:({joined})"));
         parts.push(format!("@txt:({joined})"));
     }
@@ -688,7 +691,7 @@ fn near(searched: &[Vec<char>], text: &str) -> f64 {
 
 /// nearest finds the named records nearest a search, for one the other ways found too few by: a misspelt name, a
 /// letter missing or swapped. Each kind's newest 4,000 names, codes and QR codes are read within a time budget and
-/// measured by near; those at least 40% near come back whole, nearest first, at most want of them, none of skip.
+/// measured by near; those at least 60% near come back whole, nearest first, at most want of them, none of skip.
 async fn nearest(a: &A, searched: &[&str], base: &Document, q: &str, want: usize, skip: &HashSet<String>) -> Result<Vec<Record>, crate::db::DbError> {
     let words = words_of(q);
     let kinds: Vec<&str> = searched.iter().copied().filter(|k| NAMED_KINDS.contains(k)).collect();
@@ -709,7 +712,8 @@ async fn nearest(a: &A, searched: &[&str], base: &Document, q: &str, want: usize
             }
             let text = ["name", "code", "qr", "bus_n"].iter().filter_map(|f| d.get_str(f).ok()).collect::<Vec<_>>().join(" ");
             let n = near(&words, &text);
-            if n >= 0.4 {
+            // At least 60% near: a looser match finds records by a stray letter or two.
+            if n >= 0.6 {
                 scored.push((n, id.to_string()));
             }
         }

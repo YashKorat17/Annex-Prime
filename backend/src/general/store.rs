@@ -418,8 +418,16 @@ pub async fn named(a: &A, r: Record) -> Record {
 /// name_ids lists the IDs of a company's records of these kinds whose name holds q; at most 500 a kind.
 pub async fn name_ids(a: &A, tid: &str, q: &str, kinds: &[&str]) -> Result<Vec<String>, DbError> {
     let mut ids = Vec::new();
+    // Every word of the search must be in the name, in any order: "milan chain 1 line 24m" finds "24m 1 Line Milan Chain".
+    let names: Vec<Bson> = search_words(q).iter().map(|w| Bson::Document(doc! {"name": {"$regex": regex::escape(w), "$options": "i"}})).collect();
     for kind in kinds {
-        let found = col(a, kind).find(doc! {"tid": tid, "name": {"$regex": regex::escape(q), "$options": "i"}}, FindOpts::new().projection(doc! {"_id": 1}).limit(500)).await?;
+        let mut filter = doc! {"tid": tid};
+        if names.is_empty() {
+            filter.insert("name", doc! {"$regex": regex::escape(q), "$options": "i"});
+        } else {
+            filter.insert("$and", names.clone());
+        }
+        let found = col(a, kind).find(filter, FindOpts::new().projection(doc! {"_id": 1}).limit(500)).await?;
         ids.extend(found.into_iter().filter_map(|d| d.get_str("_id").ok().map(str::to_string)));
     }
     Ok(ids)
@@ -427,8 +435,33 @@ pub async fn name_ids(a: &A, tid: &str, q: &str, kinds: &[&str]) -> Result<Vec<S
 
 /// text_match finds records holding q in their own fields; text_filter adds the names of what they point at.
 pub fn text_match(q: &str) -> Vec<Bson> {
-    let pattern = doc! {"$regex": regex::escape(q), "$options": "i"};
-    ["name", "code", "phones", "bus_n", "hsn", "qr", "cat", "grp", "email", "gstin", "uname", "addr", "city", "purity"].iter().map(|f| Bson::Document(doc! {*f: pattern.clone()})).collect()
+    const FIELDS: [&str; 14] = ["name", "code", "phones", "bus_n", "hsn", "qr", "cat", "grp", "email", "gstin", "uname", "addr", "city", "purity"];
+    let any = |w: &str| -> Vec<Bson> {
+        let pattern = doc! {"$regex": regex::escape(w), "$options": "i"};
+        FIELDS.iter().map(|f| Bson::Document(doc! {*f: pattern.clone()})).collect()
+    };
+    let words = search_words(q);
+    if words.len() < 2 {
+        return any(q);
+    }
+    // A search of several words finds the records holding each of them, in any field and in any order, so the
+    // words of a name typed in another order still find it.
+    let all: Vec<Bson> = words.iter().map(|w| Bson::Document(doc! {"$or": any(w)})).collect();
+    let mut out = vec![Bson::Document(doc! {"$and": all})];
+    // The whole text in one field still counts, so a phone number or an address with spaces is found as typed.
+    out.extend(any(q));
+    out
+}
+
+/// search_words are a search's words, lower case, each once, at most 8: every one of them must match.
+pub fn search_words(q: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in q.split_whitespace().map(str::to_lowercase) {
+        if !w.is_empty() && !out.contains(&w) && out.len() < 8 {
+            out.push(w);
+        }
+    }
+    out
 }
 
 /// text_filter finds the records holding q: in their own fields, or in the name of the party, product or rack they

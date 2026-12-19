@@ -183,6 +183,8 @@ export interface ProfitSummaryRow {
   fine: number;
   amount: number;
   retail: number;
+  /** The fine part of retail bills' profit (also counted in fine), worked out as on invoices. */
+  retailFine?: number;
   usedGeneral: boolean;
 }
 

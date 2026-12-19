@@ -270,9 +270,11 @@
 
  const sum = <T,>(list: T[], key: (x: T) => number) => list.reduce((t, x) => t + key(x), 0);
  let profitTiles = $derived([
-  ...(imit ? [] : [{ label: `Fine ${metal.toLowerCase()} profit`, value: grams(sum(profits, x => x.fine)), sub: 'Sales bills: (touch + sale wstg) − (stock + purchase wstg)' }]),
+  // Fine is the main value: sales and retail bills alike count (touch + wastage) sold − (touch + wastage) bought.
+  ...(imit ? [] : [{ label: `Fine ${metal.toLowerCase()} profit`, value: grams(sum(profits, x => x.fine)), sub: 'Sales and retail bills: (touch + sale wstg) − (stock + purchase wstg)' }]),
   { label: 'Amount profit', value: money(sum(profits, x => x.amount)), sub: 'Sales bills: sale rate − purchase rate' },
-  { label: 'Retail profit', value: money(sum(profits, x => x.retail)), sub: imit ? 'Retail bills: making less purchase rate' : 'Retail bills: touch, wastage and making margins' },
+  // Retail bills as invoices are: their fine margin, and in rupees the making charged less what buying it cost.
+  { label: 'Retail profit', value: imit ? money(sum(profits, x => x.retail)) : `${grams(sum(profits, x => x.retailFine ?? 0))} + ${money(sum(profits, x => x.retail))}`, sub: imit ? 'Retail bills: making less purchase rate' : 'Retail bills: fine (touch + wastage − stock) + making less purchase rate' },
   { label: 'Works profit', value: money(sum(workProfits, x => x.profit)), sub: `${sum(workProfits, x => x.works)} work${sum(workProfits, x => x.works) === 1 ? '' : 's'} on processes` },
   { label: 'In rupees, all', value: money(sum(profits, x => x.amount + x.retail) + sum(workProfits, x => x.profit)), sub: fallbackLines ? `Includes ${fallbackLines} line${fallbackLines === 1 ? '' : 's'} via General defaults` : periodLabel },
  ]);
@@ -588,7 +590,7 @@
          <td class="num">{grams(r.net)}</td>
          {#if !imit}<td class="num">{grams(r.fine)}</td>{/if}
          <td class="num">{money(r.amount)}</td>
-         <td class="num">{money(r.retail)}</td>
+         <td class="num">{#if !imit && r.retailFine}{grams(r.retailFine)} + {/if}{money(r.retail)}</td>
         </tr>
        {:else}
         <tr><td colspan="5" class="label">No sales of products with {imit ? 'rates' : 'wastages or rates'} in {periodLabel}. Set product-wise or General defaults above.</td></tr>

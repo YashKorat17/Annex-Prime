@@ -2,7 +2,7 @@
  import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { onMount, untrack } from 'svelte';
- import { Ban, BrainCircuit, CalendarClock, CircleCheck, Coins, Copy, FileDown, FlaskConical, Hourglass, MessageCircle, Network, PackageSearch, Phone, RefreshCw, Repeat, Send, ShoppingCart, Sparkles, TrendingDown, TrendingUp, Truck, Users } from '@lucide/svelte';
+ import { Ban, BrainCircuit, CalendarClock, CircleCheck, Coins, Copy, FileDown, FlaskConical, Hourglass, MessageCircle, Network, PackageSearch, Phone, RefreshCw, Repeat, Send, ShoppingCart, Sparkles, Telescope, TrendingDown, TrendingUp, Truck, Users } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
@@ -14,6 +14,7 @@
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import AiStatisticsPanel from './AiStatisticsPanel.svelte';
  import AiPatterns from './AiPatterns.svelte';
+ import DeepDive from './DeepDive.svelte';
  import { route, go } from '$lib/router.svelte';
  import { demandClasses, loadInsights, loadModels, loadReorder, segments, sendReorder, weekdays, type Insights, type Measure, type PurchaseOrder, type ReorderItem, type ReorderPlan, type ReorderSent, type Segment, type Trend, type Urgency, type ModelsReport, type AnalyticsModel } from '$lib/ai';
  import { canWrite, dateLabel, fullAi, grams, money, percent, today } from '$lib/types';
@@ -22,12 +23,12 @@
  // It loads when the page opens, and the reorder plan when its tab is opened or an option changes — nothing loads on hover.
  // The AI page (AiBoard) shows this under its Demand & reorder tab with only those models (only), their tab in ?sub=.
  let {store,only}:{store:WorkspaceStore;only?:string[]}=$props();
- const tabs=[['overview','Overview',Sparkles],['statistics','Statistics & Profit',Coins],['forecast','Sales & Profit Forecast',CalendarClock],['demand','Demand',TrendingUp],['patterns','Patterns',Repeat],['reorder','Reordering',ShoppingCart],['customers','Customers',Users],['models','Models',FlaskConical]] as const;
+ const tabs=[['overview','Overview',Sparkles],['statistics','Statistics & Profit',Coins],['deepdive','Deep Dive',Telescope],['forecast','Sales & Profit Forecast',CalendarClock],['demand','Demand',TrendingUp],['patterns','Patterns',Repeat],['reorder','Reordering',ShoppingCart],['customers','Customers',Users],['models','Models',FlaskConical]] as const;
  type Tab=(typeof tabs)[number][0];
  // Every model for root and the people root lets in (root console); for everyone else the page is Statistics: Statistics &
- // Profit, Demand and Customers, and the server sends no more than those (ai.rs statisticsOnly).
+ // Profit, Deep Dive, Demand and Customers, and the server sends no more than those (ai.rs statisticsOnly).
  let full=$derived(fullAi(store.user));
- let shownTabs=$derived((full?tabs:tabs.filter(t=>t[0]==='statistics'||t[0]==='demand'||t[0]==='customers')).filter(t=>!only||only.includes(t[0])));
+ let shownTabs=$derived((full?tabs:tabs.filter(t=>t[0]==='statistics'||t[0]==='deepdive'||t[0]==='demand'||t[0]==='customers')).filter(t=>!only||only.includes(t[0])));
  let home=$derived<Tab>(only?(shownTabs[0]?.[0]??'demand'):full?'overview':'statistics');
  let tab=$derived<Tab>((shownTabs.find(t=>t[0]===route.query.get(only?'sub':'tab'))?.[0])??home);
  const open=(t:Tab)=>go(only?`/ai?tab=models${t===home?'':`&sub=${t}`}`:`/ai${t===home?'':`?tab=${t}`}`,true);
@@ -254,6 +255,14 @@
    ['VaR (95%)','A loss exceeded only 1 time in 20; expected shortfall is the average loss beyond it.'],
    ['R̂','Below about 1.05 the sampler\'s two chains agree, so its answer can be trusted.'],
    ['ms · cache','Time each model took. "From the cache": kept in Redis and worked out again when your books change.'],
+  ],
+  deepdive:[
+   ['Worked out in the background','Each half day the server works the Deep Dive out from your bills and keeps it; the page reads what is kept. The festival calendar and the news are read once a day.'],
+   ['Repeat orders','A customer who bought the same product at the same touch at least twice. The usual gap is the median days between orders; steady says how alike the gaps are. Late: past the usual gap.'],
+   ['MCX price and demand','Your sales on days after MCX fell 2% or more over a week, held, or rose 2% or more, against an ordinary open day. Elasticity: how much weekly sales change for a 1% higher price, with the trend of both taken out.'],
+   ['Buying on dips','Sales in the 5 days after MCX fell 1.5% or more in a day, against an ordinary day.'],
+   ['Festivals','Sales in each festival\'s days against the 4 weeks before it, averaged over the years seen; the dates come from the India holiday calendar.'],
+   ['News','Every word of every headline (gold, markets, business, politics, India and world) is weighed by how far MCX moved the next day beyond its usual move, after the days it was in the news. Hit rate: how often the day\'s news had the next move right over the last 60 news days.'],
   ],
   statistics:[
    ['Date range (1m · 2m · 6m)','Filters sales, profit, top products, top customers, product groups, and prediction error history across the chosen window.'],
@@ -583,6 +592,9 @@
    {:else}<li>{@render empty(people.baskets<20?'Needs more bills with several product groups.':'No two groups sell together more than chance.')}</li>{/each}</ul>
   </section>
   {@render meaning('customers')}
+ {:else if tab==='deepdive'}
+  <DeepDive {store}/>
+  {@render meaning('deepdive')}
  {:else if tab==='statistics'}
   <AiStatisticsPanel {store} {ai} allModels={full} onRefresh={load}/>
   {@render meaning('statistics')}

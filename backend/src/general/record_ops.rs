@@ -1387,6 +1387,42 @@ pub async fn adjust_stock(a: A, c: Ctx) -> Res {
     super::web::done(200, "Stock saved")
 }
 
+/// finish_stock: POST /records/products/:id/finish {touchBps, finished} marks a product's stock at one touch finished
+/// (it may go on bills) or unfinished (still being made: kept apart, off bills and racks). The weight stays as it is.
+pub async fn finish_stock(a: A, c: Ctx) -> Res {
+    if c.param("kind") != "products" {
+        return Err(fail(404, "Unsupported action"));
+    }
+    require_write(&c, "products")?;
+    #[derive(serde::Deserialize, Default)]
+    #[serde(rename_all = "camelCase", default)]
+    struct In {
+        touch_bps: i64,
+        finished: bool,
+    }
+    let input: In = c.json::<In>().map_err(|_| fail(400, "Choose the touch to mark"))?;
+    let (ar, cr, ir) = (&a, &c, &input);
+    let r = audit::tx(&a, || async move {
+        let (a, c) = (ar, cr);
+        let tid = c.tenant();
+        let r = get_record(a, tid, "products", c.param("id")).await?;
+        if !r.stocks.iter().any(|s| s.touch_bps == ir.touch_bps) {
+            return Err(biz("That touch holds no stock now; refresh and try again"));
+        }
+        let filter = doc! {"_id": &r.id, "tid": tid, "is_delete": {"$ne": true}, "stk.touch": ir.touch_bps};
+        let at = now().bson();
+        let update = if ir.finished { doc! {"$unset": {"stk.$.unf": ""}, "$set": {"u_at": at}} } else { doc! {"$set": {"stk.$.unf": true, "u_at": at}} };
+        col(a, "products").update_one(filter, update).await?;
+        let after = get_record(a, tid, "products", &r.id).await?;
+        let detail = format!("{}: stock{} marked {}", r.code, crate::commodities::metals::touch_at(ir.touch_bps), if ir.finished { "finished" } else { "unfinished" });
+        // Listed with the stock changes, on the product's History tab.
+        ch(a, c, "adjusted stock", "products", &r.id, &detail, Some(&r), Some(&after)).await?;
+        Ok::<_, E>(after)
+    })
+    .await?;
+    ok(200, if input.finished { "Marked finished" } else { "Marked unfinished" }, &r)
+}
+
 // ----- retail bills' payments -----
 
 /// rupees writes paise as Indian rupees for a message: ₹12,34,567.50.

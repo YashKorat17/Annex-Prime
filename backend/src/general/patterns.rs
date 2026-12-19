@@ -166,7 +166,7 @@ pub fn multiplier(list: &[Pattern]) -> Option<Multiplier> {
         for p in &fest {
             if let SlotFn::Festival(fi) = p.slot {
                 let def = &FESTIVALS[fi];
-                for &fd in &def.days {
+                for fd in days_of(fi) {
                     for edge in [fd + def.from, fd + def.to] {
                         let (y, m, _) = ymd_of_day(edge);
                         months.push((y * 12 + m as i32, y, m));
@@ -221,7 +221,7 @@ impl Pattern {
             SlotFn::Yearly => month_of(day) as isize,
             SlotFn::Festival(fi) => {
                 let f = &FESTIVALS[fi];
-                if let Some(o) = festival_offset(f, day) {
+                if let Some(o) = festival_offset(fi, day) {
                     (o - f.from) as isize
                 } else {
                     -1
@@ -265,17 +265,17 @@ struct FestivalDef {
     name: &'static str,
     from: i32,
     to: i32,
-    dates: [&'static str; 7],
-    days: [i32; 7],
+    dates: &'static [&'static str],
+    days: &'static [i32],
 }
 
-const FESTIVALS: [FestivalDef; 6] = [
+const FESTIVALS: [FestivalDef; 12] = [
     FestivalDef {
         id: "diwali",
         name: "Dhanteras and Diwali",
         from: -3,
         to: 1,
-        dates: [
+        dates: &[
             "2021-11-04",
             "2022-10-24",
             "2023-11-12",
@@ -284,7 +284,7 @@ const FESTIVALS: [FestivalDef; 6] = [
             "2026-11-08",
             "2027-10-29",
         ],
-        days: [
+        days: &[
             civil_day(2021, 11, 4),
             civil_day(2022, 10, 24),
             civil_day(2023, 11, 12),
@@ -299,7 +299,7 @@ const FESTIVALS: [FestivalDef; 6] = [
         name: "Akshaya Tritiya",
         from: -2,
         to: 1,
-        dates: [
+        dates: &[
             "2021-05-14",
             "2022-05-03",
             "2023-04-22",
@@ -308,7 +308,7 @@ const FESTIVALS: [FestivalDef; 6] = [
             "2026-04-19",
             "2027-05-09",
         ],
-        days: [
+        days: &[
             civil_day(2021, 5, 14),
             civil_day(2022, 5, 3),
             civil_day(2023, 4, 22),
@@ -323,7 +323,7 @@ const FESTIVALS: [FestivalDef; 6] = [
         name: "Navratri and Dussehra",
         from: 0,
         to: 9,
-        dates: [
+        dates: &[
             "2021-10-07",
             "2022-09-26",
             "2023-10-15",
@@ -332,7 +332,7 @@ const FESTIVALS: [FestivalDef; 6] = [
             "2026-10-11",
             "2027-09-30",
         ],
-        days: [
+        days: &[
             civil_day(2021, 10, 7),
             civil_day(2022, 9, 26),
             civil_day(2023, 10, 15),
@@ -347,7 +347,7 @@ const FESTIVALS: [FestivalDef; 6] = [
         name: "Karva Chauth",
         from: -3,
         to: 0,
-        dates: [
+        dates: &[
             "2021-10-24",
             "2022-10-13",
             "2023-11-01",
@@ -356,7 +356,7 @@ const FESTIVALS: [FestivalDef; 6] = [
             "2026-10-29",
             "2027-10-18",
         ],
-        days: [
+        days: &[
             civil_day(2021, 10, 24),
             civil_day(2022, 10, 13),
             civil_day(2023, 11, 1),
@@ -371,7 +371,7 @@ const FESTIVALS: [FestivalDef; 6] = [
         name: "Raksha Bandhan",
         from: -3,
         to: 0,
-        dates: [
+        dates: &[
             "2021-08-22",
             "2022-08-11",
             "2023-08-30",
@@ -380,7 +380,7 @@ const FESTIVALS: [FestivalDef; 6] = [
             "2026-08-28",
             "2027-08-17",
         ],
-        days: [
+        days: &[
             civil_day(2021, 8, 22),
             civil_day(2022, 8, 11),
             civil_day(2023, 8, 30),
@@ -395,7 +395,7 @@ const FESTIVALS: [FestivalDef; 6] = [
         name: "Gudi Padwa and Ugadi",
         from: -1,
         to: 0,
-        dates: [
+        dates: &[
             "2021-04-13",
             "2022-04-02",
             "2023-03-22",
@@ -404,7 +404,7 @@ const FESTIVALS: [FestivalDef; 6] = [
             "2026-03-19",
             "2027-04-07",
         ],
-        days: [
+        days: &[
             civil_day(2021, 4, 13),
             civil_day(2022, 4, 2),
             civil_day(2023, 3, 22),
@@ -414,11 +414,115 @@ const FESTIVALS: [FestivalDef; 6] = [
             civil_day(2027, 4, 7),
         ],
     },
+    // v1.76: festivals whose dates come from the public India holiday calendar the server reads once a day
+    // (deepdive.rs, set_fetched_festivals); those of a fixed date are in the table too.
+    FestivalDef { id: "holi", name: "Holi", from: -2, to: 0, dates: &[], days: &[] },
+    FestivalDef { id: "ganesh-chaturthi", name: "Ganesh Chaturthi", from: -2, to: 1, dates: &[], days: &[] },
+    FestivalDef { id: "onam", name: "Onam", from: -3, to: 0, dates: &[], days: &[] },
+    FestivalDef { id: "eid", name: "Eid ul-Fitr", from: -3, to: 0, dates: &[], days: &[] },
+    FestivalDef {
+        id: "sankranti",
+        name: "Makar Sankranti and Pongal",
+        from: -1,
+        to: 1,
+        dates: &[],
+        days: &[],
+    },
+    FestivalDef {
+        id: "christmas",
+        name: "Christmas and New Year",
+        from: -4,
+        to: 7,
+        dates: &["2021-12-25", "2022-12-25", "2023-12-25", "2024-12-25", "2025-12-25", "2026-12-25", "2027-12-25", "2028-12-25", "2029-12-25"],
+        days: &[
+            civil_day(2021, 12, 25),
+            civil_day(2022, 12, 25),
+            civil_day(2023, 12, 25),
+            civil_day(2024, 12, 25),
+            civil_day(2025, 12, 25),
+            civil_day(2026, 12, 25),
+            civil_day(2027, 12, 25),
+            civil_day(2028, 12, 25),
+            civil_day(2029, 12, 25),
+        ],
+    },
 ];
 
+/// FETCHED holds each festival's dates read from the public India holiday calendar (deepdive.rs, once a day), by
+/// its place in FESTIVALS: they add the years and the festivals the table above does not hold, so the forecast
+/// keeps seeing the festivals ahead.
+static FETCHED: std::sync::LazyLock<parking_lot::RwLock<Vec<Vec<i32>>>> = std::sync::LazyLock::new(|| parking_lot::RwLock::new(vec![Vec::new(); FESTIVALS.len()]));
+
+/// festival_for names the festival a holiday calendar's entry is, and how many days its own date is from the date
+/// the festival counts from: Dussehra closes Navratri, 9 days after its first; Dhanteras is 2 days before Diwali.
+pub fn festival_for(summary: &str) -> Option<(&'static str, i32)> {
+    let s = summary.to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|x| s.contains(x));
+    Some(if has(&["dhanteras"]) {
+        ("diwali", 2)
+    } else if has(&["diwali", "deepavali"]) && !has(&["day after", "bhai"]) {
+        ("diwali", 0)
+    } else if has(&["akshaya tritiya", "akha teej"]) {
+        ("akshaya-tritiya", 0)
+    } else if has(&["dussehra", "vijaya dashami", "vijayadashami"]) {
+        ("navratri", -9)
+    } else if has(&["karva chauth", "karwa chauth", "karaka chaturthi"]) {
+        ("karva-chauth", 0)
+    } else if has(&["raksha bandhan", "rakhi"]) {
+        ("raksha-bandhan", 0)
+    } else if has(&["ugadi", "gudi padwa"]) {
+        ("gudi-padwa", 0)
+    } else if has(&["holi"]) && !has(&["holika"]) {
+        ("holi", 0)
+    } else if has(&["ganesh chaturthi", "vinayaka chaturthi", "ganesha chaturthi"]) {
+        ("ganesh-chaturthi", 0)
+    } else if has(&["onam"]) {
+        ("onam", 0)
+    } else if has(&["eid ul-fitr", "id-ul-fitr", "eid al-fitr", "ramzan id", "eid-ul-fitr"]) {
+        ("eid", 0)
+    } else if has(&["makar sankranti", "pongal"]) {
+        ("sankranti", 0)
+    } else {
+        return None;
+    })
+}
+
+/// set_fetched_festivals keeps the dates read from the holiday calendar: (festival id, day number of the date it
+/// counts from). An unknown id is left out.
+pub fn set_fetched_festivals(dates: &[(String, i32)]) {
+    let mut next = vec![Vec::new(); FESTIVALS.len()];
+    for (id, d) in dates {
+        if let Some(fi) = FESTIVALS.iter().position(|f| f.id == id) {
+            next[fi].push(*d);
+        }
+    }
+    *FETCHED.write() = next;
+}
+
+/// days_of is every date of a festival, the table's and the fetched, each once, in order. Dates within a week of
+/// one another are the same festival (calendars differ by a day).
+pub fn days_of(fi: usize) -> Vec<i32> {
+    let mut all: Vec<i32> = FESTIVALS[fi].days.to_vec();
+    if let Some(more) = FETCHED.read().get(fi) {
+        for &d in more {
+            if !all.iter().any(|x| (x - d).abs() <= 7) {
+                all.push(d);
+            }
+        }
+    }
+    all.sort_unstable();
+    all
+}
+
+/// festival_days is every festival's id, name, window and dates, for the Deep Dive's calendar.
+pub fn festival_days() -> Vec<(&'static str, &'static str, i32, i32, Vec<i32>)> {
+    FESTIVALS.iter().enumerate().map(|(fi, f)| (f.id, f.name, f.from, f.to, days_of(fi))).collect()
+}
+
 #[inline]
-fn festival_offset(f: &FestivalDef, day: i32) -> Option<i32> {
-    f.days
+fn festival_offset(fi: usize, day: i32) -> Option<i32> {
+    let f = &FESTIVALS[fi];
+    days_of(fi)
         .iter()
         .map(|&d| day - d)
         .find(|&o| o >= f.from && o <= f.to)
@@ -426,7 +530,7 @@ fn festival_offset(f: &FestivalDef, day: i32) -> Option<i32> {
 
 #[inline]
 fn festival_on(day: i32) -> bool {
-    FESTIVALS.iter().any(|f| festival_offset(f, day).is_some())
+    (0..FESTIVALS.len()).any(|fi| festival_offset(fi, day).is_some())
 }
 
 struct Series<'a> {
@@ -833,10 +937,12 @@ fn festivals_pattern(s: &Series<'_>, base: Option<&Pattern>) -> Vec<Pattern> {
         let mut seen = Vec::new();
         let mut years = Vec::new();
         let mut next = String::new();
-        for (&ds, &d) in f.dates.iter().zip(&f.days) {
+        for d in days_of(fi) {
+            // The table's own spelling of a date it holds; a fetched one is written out.
+            let ds = f.dates.iter().zip(f.days).find(|(_, &x)| x == d).map_or_else(|| day_string(d), |(s, _)| (*s).to_string());
             if d + f.to >= end {
                 if next.is_empty() {
-                    next = ds.to_string();
+                    next = ds;
                 }
                 continue;
             }
@@ -845,7 +951,7 @@ fn festivals_pattern(s: &Series<'_>, base: Option<&Pattern>) -> Vec<Pattern> {
                 continue;
             }
             seen.push(i);
-            years.push(&ds[..4]);
+            years.push(ds[..4].to_string());
         }
         if seen.is_empty() {
             continue;
@@ -1126,7 +1232,7 @@ mod tests {
     #[test]
     fn test_const_festival_days_match_date_strings() {
         for f in &FESTIVALS {
-            for (d_str, &day_val) in f.dates.iter().zip(&f.days) {
+            for (d_str, &day_val) in f.dates.iter().zip(f.days) {
                 assert_eq!(
                     day_number(d_str),
                     Some(day_val),

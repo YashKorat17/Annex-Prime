@@ -5,6 +5,32 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.76', date: '2026-12-19',
+  changes: [
+   'Racks suggest a refill from a temporary rack at the nearest touch of the same range when the same touch is not there (91.7 for a sold 91.6), and say which rack to take it from.',
+   'A rack line whose stock reaches zero leaves the rack by itself, after a refill, a shift or a sale.',
+   'Racks list the stock that sits on no rack, temporary rack or box, with the rack that already keeps that product; Place puts it there.',
+   'Rack pages, refills and the rack scanner show each product by its name as it is now, so a renamed product shows its new name at once.',
+   'Scanning a rack on a bill shows every product on it with each touch and its weight. Right-click or long-press a line to remove it from the rack and from stock.',
+   'A product\'s stock at one touch can be marked unfinished: it is listed apart under Unfinished goods and is not offered on bills until marked finished.',
+   'A product\'s stock at one touch can be deleted from its menu on the product page; racks holding it are emptied of it too.',
+   'The product list marks trending categories with an arrow: those selling well above their own last 12 weeks.',
+   'Search finds a record with all the words typed, in any order: "milan chain 1 line 24m" finds "24m 1 line milan chain", and stray letters no longer match.',
+   'Profit counts fine the same way on invoices and retail bills: (touch + wastage) sold less (touch + wastage) bought. Retail profit shows its fine and its rupees.',
+   'The profit forecast no longer runs far above what your sales have earned: it is held to your own margin of the last six months.',
+   'Statistics has a Deep Dive: customers who come back for the same product and touch and when each is due, how your sales move with MCX prices, festivals ahead with their past lift, trending categories, and the news.',
+   'The Deep Dive reads the news once a day, gold and silver and also the whole market, business and politics of India and the world, and weighs every word by how MCX moved after it.',
+   'Festival dates come from the India holiday calendar each day, so forecasts know Diwali, Akshaya Tritiya and the others in every year ahead.',
+   'Bills and payments open with only what every bill needs. Customer details, notes, balance before and after, phone or camera scan, rate by and take from rack show with a click or Alt+Shift+C, D, B, H, T, K (Alt+Shift+A all), and stay as you leave them.',
+   'Press ? on a bill or payment for the shortcuts of that page.',
+   'The weight check takes OK even when the weights do not match; the difference is shown.',
+   'Going Back returns to the page as you left it, scrolled where you were, without loading the list again unless something changed.',
+   'Weight ranges are set on Generate code only; the product form no longer shows them.',
+   'Melting shows what each metal, fine or alloy row does to the mix as it is added, and the inputs by kind with what comes from fine stock.',
+   'Invoice and payment PDFs show the balance after the bill and the live fine with its date and time; the balance before is left out.',
+  ],
+ },
+ {
   version: '1.75', date: '2026-12-18',
   changes: [
    'AnnexOne keeps its data in MongoDB now, with indexes made for how each list and search reads it. Everything you had moves across as it is.',

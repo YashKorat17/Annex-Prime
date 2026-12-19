@@ -472,76 +472,28 @@ impl AiBook {
         String::new()
     }
 
+    /// bill_profit is a bill's profit in money and in fine, by the same formula as Statistics' profit
+    /// (summary::eval_line_profit), so the profit predicted learns from the profit shown. v1.76: it had its own
+    /// formula, which divided the products' rates (₹ a gram) as if they were a kg's: the cost came out a thousandth
+    /// of what it was, so nearly every rupee billed counted as profit and the prediction ran far too high.
     pub fn bill_profit(&self, r: &Record) -> (f64, f64, bool) {
         let sgn = sale_sign(r);
         if sgn == 0.0 || r.is_settle {
             return (0.0, 0.0, false);
         }
-        let mut amount = 0i64;
-        let mut fine = 0i64;
-        let mut any = false;
-        let cost_by = |rate_type: &str, net_wt: i64, pieces: i64, rate: i64| -> i64 {
-            match rate_type {
-                "qty" | "piece" if net_wt == 0 && pieces > 0 => pieces * rate,
-                "qty" => (net_wt * rate + 500) / 1000,
-                _ => (net_wt * rate + 500_000) / 1_000_000,
-            }
-        };
+        let retail = r.kind == "retail" || r.type_field == "retail";
+        let (mut amount, mut fine, mut any) = (0i64, 0i64, false);
         for l in &r.lines {
             let Some(&p_idx) = self.by_product.get(&l.product_id) else { continue };
             let p = &self.products[p_idx];
-            let net_wt = l.net_mg();
-            if self.imitation {
-                let s_rate = first_nonzero(&[p.profit_sale_rate_paise, self.metal_def.sale_rate_paise, p.sale_rate_paise]);
-                let p_rate = first_nonzero(&[p.profit_purchase_rate_paise, self.metal_def.purchase_rate_paise, p.purchase_rate_paise]);
-                let bill_rate = if l.rate_paise != 0 { l.rate_paise } else { s_rate };
-                if bill_rate == 0 && p_rate == 0 {
-                    continue;
-                }
-                let sold = if l.amount_paise != 0 { l.amount_paise } else { (net_wt * bill_rate + 500_000) / 1_000_000 } - l.discount_paise;
-                let cost = match l.rate_type.as_str() {
-                    "qty" | "piece" if net_wt == 0 && l.pieces > 0 => l.pieces * p_rate,
-                    "qty" => (net_wt * p_rate + 500) / 1000,
-                    _ => (net_wt * p_rate + 500_000) / 1_000_000,
-                };
-                amount += sold - cost;
-                any = true;
-            } else if l.rate_type == "retail" {
-                let sold_rate = retail_rate(l);
-                let p_wst = first_nonzero(&[p.profit_purchase_wastage_bps, self.metal_def.purchase_wastage_bps, p.purchase_wastage_bps]);
-                let touch = l.stock_touch();
-                let f_rate = rate_milli_of(l.fine_rate_paise, l.fine_rate_milli);
-                if touch > 0 && f_rate > 0 {
-                    let bought_rate = (f_rate * (touch + p_wst) + 5000) / 10000;
-                    let val = if l.retail_unit == "fixed" {
-                        l.amount_paise - (net_wt * bought_rate + 5000) / 10000 - l.discount_paise
-                    } else {
-                        let labour = if l.amount_paise > 0 { l.amount_paise - (net_wt * sold_rate + 5000) / 10000 } else { 0 };
-                        ((net_wt * (sold_rate - bought_rate) + 5000) / 10000) + labour - l.discount_paise
-                    };
-                    amount += val;
-                    any = true;
-                }
-            } else {
-                let s_rate = first_nonzero(&[p.profit_sale_rate_paise, self.metal_def.sale_rate_paise, p.sale_rate_paise]);
-                let p_rate = first_nonzero(&[p.profit_purchase_rate_paise, self.metal_def.purchase_rate_paise, p.purchase_rate_paise]);
-                let s_wst = first_nonzero(&[p.profit_sale_wastage_bps, self.metal_def.sale_wastage_bps, p.sale_wastage_bps]);
-                let p_wst = first_nonzero(&[p.profit_purchase_wastage_bps, self.metal_def.purchase_wastage_bps, p.purchase_wastage_bps]);
-                if s_rate == 0 && p_rate == 0 && s_wst == 0 && p_wst == 0 {
-                    continue;
-                }
-                let touch = l.stock_touch();
-                let bill_rate = if l.rate_paise != 0 { l.rate_paise } else { s_rate };
-                let bill_wst = if l.wastage_bps != 0 { l.wastage_bps } else { s_wst };
-                let cost_paise = cost_by(&l.rate_type, net_wt, l.pieces, p_rate);
-                let sold_amt = if l.amount_paise != 0 { l.amount_paise } else { cost_by(&l.rate_type, net_wt, l.pieces, bill_rate) } - l.discount_paise;
-                amount += sold_amt - cost_paise;
-                let sold_fine = if l.fine_mg != 0 { l.fine_mg } else { (net_wt * (touch + bill_wst) + 5000) / 10000 };
-                fine += sold_fine - (net_wt * (touch + p_wst) + 5000) / 10000;
+            let lp = super::summary::eval_line_profit(self.imitation, &self.metal_def, p, l, retail, sgn as i64);
+            if lp.amount != 0 || lp.retail != 0 || lp.fine != 0 {
                 any = true;
             }
+            amount += lp.amount + lp.retail;
+            fine += lp.fine;
         }
-        (sgn * amount as f64, sgn * fine as f64, any)
+        (amount as f64, fine as f64, any)
     }
 
     pub fn profit_daily_series(&self) -> (FxHashMap<i32, f64>, FxHashMap<i32, f64>) {
@@ -683,7 +635,6 @@ pub fn measure_outcome(
 
 #[inline] pub fn first_nonzero(vals: &[i64]) -> i64 { vals.iter().copied().find(|&v| v != 0).unwrap_or(0) }
 #[inline] pub fn rate_milli_of(paise: i64, milli: i64) -> i64 { if milli != 0 { milli } else { paise * 10 } }
-#[inline] pub fn retail_rate(l: &Line) -> i64 { (rate_milli_of(l.fine_rate_paise, l.fine_rate_milli) * (l.touch_bps + l.wastage_bps) + 5000) / 10000 }
 
 pub fn rate_basis(company: &Company, template_id: &str) -> (bool, bool) {
     company

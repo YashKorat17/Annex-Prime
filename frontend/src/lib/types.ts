@@ -33,7 +33,8 @@ export interface RetailPrice { wastageBps: number; ratePaise: number; rateMilli?
 export interface ProductSell { noLinks?: boolean; piecePaise?: number; blocks?: SellBlock[]; variants?: SellVariant[]; photos?: Record<string, string> }
 // addedAt: when weight last came in; bills suggest the latest touch first. An imitation metal's product has one line at touch 0
 // holding weight and pieces; precious metals hold no pieces.
-export interface Stock { touchBps: number; weightMg: number; pieces?: number; addedAt?: string }
+// unfinished: stock at that touch still being made; it stays off bills and racks until marked finished.
+export interface Stock { touchBps: number; weightMg: number; pieces?: number; addedAt?: string; unfinished?: boolean }
 export interface RackItem extends Omit<Stock,'addedAt'> { productId: string; productName: string }
 // One edit for many products: fields left out stay as they are.
 // group is the product or rack group; blank takes them out of their group. Racks take only this.

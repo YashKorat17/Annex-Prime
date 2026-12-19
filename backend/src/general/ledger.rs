@@ -153,7 +153,7 @@ pub async fn move_stock_known(a: &A, tid: &str, product_id: &str, cur: Option<&R
     }
     let mut filter = doc! {"stk.touch": {"$ne": touch}};
     filter.extend(base);
-    let line = to_bson(&Stock { touch_bps: touch, weight_mg: delta, pieces: pcs, added_at: Time::from(at) });
+    let line = to_bson(&Stock { touch_bps: touch, weight_mg: delta, pieces: pcs, added_at: Time::from(at), ..Default::default() });
     let res = products.update_one(filter, doc! {"$push": {"stk": {"$each": [line], "$sort": {"touch": 1}}}, "$set": {"u_at": at}}).await?;
     Ok(res.modified == 1)
 }

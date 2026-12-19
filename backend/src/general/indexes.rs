@@ -400,6 +400,10 @@ pub async fn ensure_indexes(a: &A) -> anyhow::Result<()> {
         ("fc_predictions", IndexModel::new(doc! {"tid": 1, "c": 1, "st": 1, "hit": 1})),
         ("metal_rates", IndexModel::new(doc! {"src": 1, "day": 1, "at": -1})),
         ("metal_rates", IndexModel::new(doc! {"exp": 1}).ttl(0)),
+        // Deep Dive (deepdive.rs): the news read once a day, by day (every topic counts); a company's stored answers
+        // are found by _id, and worked out again by when they were (at).
+        ("news", IndexModel::new(doc! {"day": -1})),
+        ("deepdive", IndexModel::new(doc! {"at": 1})),
     ];
     for (name, model) in stats {
         if let Err(e) = a.stats.collection(name).indexes().create_one(model).await {

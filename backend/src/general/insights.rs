@@ -1532,6 +1532,50 @@ fn to_forecast_input(f: &SalesForecast) -> ForecastInput {
     }
 }
 
+/// past_margin is profit over sales of the last 180 days, both in money; None when either is not above zero.
+fn past_margin(profit: &FxHashMap<i32, f64>, sales: &FxHashMap<i32, f64>, today: i32) -> Option<f64> {
+    let since = today - 180;
+    let p: f64 = profit.iter().filter(|(d, _)| **d >= since).map(|(_, v)| *v).sum();
+    let s: f64 = sales.iter().filter(|(d, _)| **d >= since).map(|(_, v)| *v).sum();
+    (p > 0.0 && s > 0.0).then(|| (p / s).min(1.0))
+}
+
+/// cap_profit scales a profit forecast down wherever it is above the sales forecast times the margin (and 25%):
+/// each day, the next 7, 30 and 90 days and the months ahead. Without a margin it is left as it is.
+fn cap_profit(pf: &mut SalesForecast, sales: &SalesForecast, margin: Option<f64>) {
+    let Some(m) = margin else { return };
+    let room = m * 1.25;
+    let by_date: FxHashMap<&str, f64> = sales.days.iter().map(|d| (d.date.as_str(), d.value)).collect();
+    for d in &mut pf.days {
+        if let Some(&sv) = by_date.get(d.date.as_str()) {
+            let top = (sv * room).max(0.0);
+            if d.value > top {
+                let k = if d.value > 0.0 { top / d.value } else { 0.0 };
+                (d.value, d.low, d.high) = (top, d.low * k, d.high * k);
+            }
+        }
+    }
+    for (r, s) in [(&mut pf.next7, &sales.next7), (&mut pf.next30, &sales.next30), (&mut pf.next90, &sales.next90)] {
+        let top = (s.value * room).max(0.0);
+        if r.value > top {
+            let k = if r.value > 0.0 { top / r.value } else { 0.0 };
+            (r.value, r.low, r.high) = (top, r.low * k, r.high * k);
+        }
+    }
+    let months: FxHashMap<&str, f64> = sales.months.iter().filter_map(|x| Some((x.month.as_str(), x.forecast?))).collect();
+    for x in &mut pf.months {
+        if let (Some(f), Some(&sv)) = (x.forecast, months.get(x.month.as_str())) {
+            let top = (sv * room).max(0.0);
+            if f > top {
+                let k = if f > 0.0 { top / f } else { 0.0 };
+                x.forecast = Some(top);
+                x.low = x.low.map(|v| v * k);
+                x.high = x.high.map(|v| v * k);
+            }
+        }
+    }
+}
+
 pub fn profit_series_with_summary(b: &AiBook) -> (FxHashMap<i32, f64>, FxHashMap<i32, f64>, i32, f64, f64) {
     let (amt_all, fine_all) = b.profit_daily_series();
     let end = b.today - 1;
@@ -1632,6 +1676,12 @@ pub async fn compute_insights(
         })
     });
 
+    // v1.76: the profit forecast is held to the shop's own margin. Its series is learned alone and can run away from
+    // the sales it comes from (a few rich days, a trend carried too far); profit cannot be more of the sales than it
+    // has been, so wherever it goes past the sales forecast times the margin of the last 180 days (with 25% room)
+    // it is scaled back to it.
+    let margin = past_margin(&p_amt_day, &sales_by_day[0], b.today);
+    cap_profit(&mut pf_amt, &f_amt, margin);
     let season = ahead(f_weight.mult.as_ref(), b.today, 30, 56);
     let (mut demand, rhythms, pay_ins, buy_chances, brief) = tokio::task::block_in_place(|| {
         std::thread::scope(|s| {
@@ -1663,6 +1713,7 @@ pub async fn compute_insights(
     profit_forecast.insert("amount".into(), pf_amt);
 
     if let (Some(mut f_fine), Some(mut pf_fine)) = (f_fine_opt, pf_fine_opt) {
+        cap_profit(&mut pf_fine, &f_fine, past_margin(&p_fine_day, &sales_by_day[2], b.today));
         raw_forecast.insert("fine".into(), apply_forecast_calibration(&mut f_fine, calibration_for(&cal, "sales_forecast", "fine")));
         forecast.insert("fine".into(), f_fine);
         raw_profit_forecast.insert("fine".into(), apply_forecast_calibration(&mut pf_fine, calibration_for(&cal, "profit", "fine")));

@@ -3,11 +3,12 @@
 // Each table maps a stored (bson) field to the JSON name the API answers it with, and how to read its value.
 use crate::general::rowjson::{F, T};
 
-pub static STOCK: [F; 4] = [
+pub static STOCK: [F; 5] = [
     F { b: "touch", j: "touchBps", t: T::Plain },
     F { b: "wt", j: "weightMg", t: T::Plain },
     F { b: "pcs", j: "pieces", t: T::Plain },
     F { b: "at", j: "addedAt", t: T::Time },
+    F { b: "unf", j: "unfinished", t: T::Plain },
 ];
 pub static RACKITEM: [F; 4] = [
     F { b: "pro_id", j: "productId", t: T::Plain },

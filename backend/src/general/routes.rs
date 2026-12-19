@@ -7,7 +7,7 @@ use axum::http::Method;
 use super::guard::{G, OWN_RECORD, OWN_SETTLE};
 use crate::commodities::market;
 use super::web::{by_part, h, part, Routes};
-use super::{aes_pages, ai, apis, auth, backup, block, chat, follows, posts, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
+use super::{aes_pages, ai, apis, auth, backup, block, chat, deepdive, follows, posts, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
 
 /// auth_limit is the sign-in page's limit: every call that tries a password, code or M-Pin counts on it.
 fn auth_limit() -> G {
@@ -80,6 +80,7 @@ pub fn router(a: &A) -> axum::Router {
     r.api(post.clone(), "/api/records/:kind/:id/issue", one(), h(record_ops::issue_invoice));
     r.api(post.clone(), "/api/records/:kind/:id/convert", one(), h(record_ops::convert_to_invoice));
     r.api(post.clone(), "/api/records/:kind/:id/stock", one(), h(record_ops::adjust_stock));
+    r.api(post.clone(), "/api/records/:kind/:id/finish", one(), h(record_ops::finish_stock));
     r.api(post.clone(), "/api/records/:kind/:id/pay", one(), h(record_ops::pay_retail));
     r.api(delete.clone(), "/api/records/:kind/:id/pay/:pid", one(), h(record_ops::unpay_retail));
     r.api(post.clone(), "/api/records/:kind/:id/comments", one(), h(ledger::add_comment));
@@ -165,6 +166,10 @@ pub fn router(a: &A) -> axum::Router {
 
     // AnnexOne AI's reorders become purchase orders, one per supplier (ai.rs); the insights are the analytics modules'.
     r.api(post.clone(), "/api/ai/reorder", vec![G::Rate("ai", 30, 60), G::Seated, G::Rate("ai-send", 20, 600)], h(ai::ai_send_reorder));
+    // Statistics → Deep Dive (deepdive.rs): repeat orders, MCX price and demand, festivals, trending categories and the
+    // market news, as stored by the background rounds; the product list marks the trending categories.
+    r.api(get.clone(), "/api/ai/deepdive", vec![G::Rate("ai", 30, 60), G::Seated], h(deepdive::get_deep_dive));
+    r.api(get.clone(), "/api/page/products/trending", vec![G::Permit("products")], h(deepdive::get_trending));
 
     // The root console (root.rs). RootOnly lets in the root account alone, signed in on master (password and emailed
     // code), in its registered company (anyone else hears Not found and gets suspicious points); every route but the

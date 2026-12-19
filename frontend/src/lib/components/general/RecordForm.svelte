@@ -4,7 +4,7 @@
  import { toast } from 'svelte-sonner';
  import * as Tabs from '$lib/components/ui/tabs';
  import * as Dialog from '$lib/components/ui/dialog';
- import { Store, Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown, Phone, Mail, CheckCircle2, Sparkles, Check } from '@lucide/svelte';
+ import { Store, Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown, Phone, Mail, CheckCircle2, Sparkles, Check, Keyboard as KeyboardIcon, SlidersHorizontal } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
@@ -371,9 +371,11 @@
    toast.error(portCheckError);
    return;
   }
+  // A reading that does not match is kept and shown with the difference: OK still closes the check, as the person may
+  // know why (a tag left on, a piece weighed apart).
   if (Math.abs(r.weightMg - netTotal) > 10) {
-   portCheckMg = null;
-   portCheckError = `Weight mismatch: Real total is ${unitWeight(netTotal, weightCheckUnit)}, port gave ${unitWeight(r.weightMg, weightCheckUnit)}. Removed.`;
+   portCheckMg = r.weightMg;
+   portCheckError = `Weight mismatch: real total is ${unitWeight(netTotal, weightCheckUnit)}, port gave ${unitWeight(r.weightMg, weightCheckUnit)} (${r.weightMg > netTotal ? '+' : '−'}${unitWeight(Math.abs(r.weightMg - netTotal), weightCheckUnit)}).`;
    toast.error(portCheckError);
    return;
   }
@@ -382,12 +384,9 @@
   toast.success(`Total weight matched: ${unitWeight(r.weightMg, weightCheckUnit)}`, { duration: 1500 });
  }
  function confirmWeightCheck() {
-  if (!weightCheckMatch) {
-   fetchPortTotalWeight();
-   return;
-  }
   weightCheckOpen = false;
-  toast.success('Total weight verified');
+  if (weightCheckMatch) toast.success('Total weight verified');
+  else if (portCheckMg !== null) toast.warning(`Closed with a mismatch of ${unitWeight(Math.abs(portCheckMg - netTotal), weightCheckUnit)}`);
  }
  let docSign=$derived(invoiceSign[invType]??1);
  let projected=$derived(customer?basePaise+docSign*total:0);
@@ -418,7 +417,9 @@
  const heaviestRack=(touchBps:number)=>racks.map(r=>({r,held:r.rackItems.find(i=>i.productId===lineProduct&&i.touchBps===touchBps)?.weightMg??0})).filter(x=>x.held).sort((a,b)=>b.held-a.held)[0]?.r;
  // Touches to offer: the lines of the rack chosen by hand, otherwise all the product's stock.
  let onRack=$derived(lineRack&&!rackAuto?racks.find(r=>r.id===lineRack)?.rackItems.filter(i=>i.productId===lineProduct)??[]:[]);
- let touches=$derived(suggestTouches<Stock>(onRack.length?onRack:product?.stocks??[]));
+ // Unfinished stock (still being made) is not offered on bills: only finished touches are suggested.
+ let finishedHere=$derived((product?.stocks??[]).filter(s=>!s.unfinished));
+ let touches=$derived(suggestTouches<Stock>(onRack.length?onRack:finishedHere));
  let touchPicks=$derived(touches.sorted.slice(0,touches.top));
  // Picking a touch on a bill that takes stock out picks the stock line: changing the billed touch after it still takes from that line.
  function pickTouch(s?:Stock){lineTouch=s?s.touchBps/100:undefined;lineStockTouch=s&&!stockIn&&entry!=='tax'?s.touchBps/100:undefined;if(s&&takesRack&&(rackAuto||!lineRack)){lineRack=heaviestRack(s.touchBps)?.id||'';rackAuto=!!lineRack}}
@@ -719,7 +720,7 @@
     const items=(res.data??[]).filter(l=>l.tag&&lineTag!==l.tag&&!lines.some(x=>x.tag===l.tag)&&!scanQueue.some(q=>q.tag===l.tag));
     if(!items.length){toast.info(`No active pieces in that weight range of ${p.name}`);return}
     for(const l of items){
-     const touch=l.touchBps||s.touchBps||(p.stocks[0]?.touchBps??0);
+     const touch=l.touchBps||s.touchBps||((p.stocks.find(x=>!x.unfinished)??p.stocks[0])?.touchBps??0);
      if(imit||touch>0){
       const rateType=entry==='retail'?'retail':entry==='tax'?'qty':'weight';
       lines.push({...priceLine(p,{rackId:s.rackId||nextRack,touchBps:imit?0:touch,stockTouchBps:imit?0:touch,weightMg:l.netMg,bags:[],wastageBps:entry==='tax'||imit?0:p.saleWastageBps,rateType,pieces:1,ratePaise:entry==='tax'?p.saleRatePaise:lastRate(p.id,rateType),fineRatePaise:entry==='retail'?Math.round((lineFineRate||0)*100):0,hsn:entry==='tax'?p.hsn:'',taxBps:entry==='tax'?p.taxBps:0}),tag:l.tag});
@@ -745,14 +746,39 @@
  // Shortcuts: Alt+S or Ctrl+Enter saves; F2 product, F4 party, F8 phone scanning; Alt+L or Alt+A adds the line, Alt+D removes the
  // line being edited (else the last), Alt+N clears the line entry for a new line, Alt+C (retail) turns a price at touch + wastage into the fine rate; work: Alt+A adds a row, Alt+D removes the last;
  // payments: Alt+1, 2, 3 add a cash, fine or fine cut row; payments and metal stock: Alt+Shift+R switches direction (Alt+R alone opens the MCX rates, App.svelte).
+ // Minimal screens: a bill or payment shows what every one needs; the rest shows when its shortcut is pressed (or its chip
+ // clicked), and stays shown or hidden on this device for this kind of record. Hidden parts stay in the form, so what
+ // they hold is saved all the same. Notes already written show on their own.
+ type Extra='customer'|'notes'|'balance'|'scan'|'rate'|'rack';
+ const extraList:[Extra,string,string][]=[['customer','KeyC','Customer details'],['notes','KeyD','Notes'],['balance','KeyB','Balance before and after'],['scan','KeyH','Scan by phone or camera'],['rate','KeyT','Rate by'],['rack','KeyK','Take from rack']];
+ const extrasKey=`annex-extras-${kind}`;
+ let extras=$state<Record<Extra,boolean>>((()=>{let x:Partial<Record<Extra,boolean>>={};try{x=JSON.parse(localStorage.getItem(extrasKey)??'{}')}catch{/* nothing kept */}
+  return {customer:!!x.customer,notes:!!x.notes||!!start.notes,balance:!!x.balance,scan:!!x.scan,rate:!!x.rate,rack:!!x.rack}})());
+ const keepExtras=()=>{try{localStorage.setItem(extrasKey,JSON.stringify(extras))}catch{/* private mode */}};
+ function toggleExtra(x:Extra|'all'){if(x==='all'){const on=!extraList.every(([k])=>extras[k]);for(const [k] of extraList)extras[k]=on}else extras[x]=!extras[x];keepExtras()}
+ let extrasHere=$derived(isDocument||kind==='payments');
+ let shortcutsOpen=$state(false);
+ // This page's shortcuts, for its dialog (? or the Shortcuts button): what each key does on this form.
+ let pageKeys=$derived<[string,string][]>([
+  ...(isDocument?[['F2','Product search'],['F4','Customer or supplier'],['Enter','Add the line'],['Alt+L','Add the line'],['Alt+D','Remove the line being edited (else the last)'],['Alt+N','Clear the line entry for a new line'],['Shift+Enter / Alt+U','A product not in your list'],['F8','Scan with phone'],['F9 / Alt+W','Scale weight'],['F10','Scale settings']] as [string,string][]:[]),
+  ...(kind==='invoices'&&!imit?[['Alt+F','Customer fine and its past changes']] as [string,string][]:[]),
+  ...(entry==='retail'?[['Alt+C','Price at touch + wastage into the fine rate']] as [string,string][]:[]),
+  ...(kind==='payments'?[['F4','Customer or vendor'],['Alt+1','Cash row'],['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+Shift+R','Received or paid']] as [string,string][]:[]),
+  ...(extrasHere?[...extraList.map(([,code,label])=>[`Alt+Shift+${code.slice(3)}`,`Show or hide: ${label}`] as [string,string]),['Alt+Shift+A','Show or hide every extra field']] as [string,string][]:[]),
+  ['Alt+S / Ctrl+Enter','Save'],['?','This list'],
+ ]);
  function keys(e:KeyboardEvent){
   if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();formEl?.requestSubmit();return}
   const hit=(test:boolean,run:()=>void)=>{if(!test)return false;e.preventDefault();run();return true};
   if(e.key==='F2'&&hit(isDocument,()=>focusField('input[aria-label="Product"]')))return;
   if(e.key==='F4'&&hit(isDocument||kind==='payments',()=>focusField('input[aria-label="Customer"],input[aria-label="Supplier"],input[aria-label="Vendor"]')))return;
-  if(e.key==='F8'&&hit(isDocument,()=>pairing=!pairing))return;
+  if(e.key==='F8'&&hit(isDocument,()=>{extras.scan=true;pairing=!pairing}))return;
   if(e.key==='F9'&&hit(hasScaleBar,()=>weightCheckOpen?fetchPortTotalWeight():applyScaleWeight()))return;
+  // ? on a form (not while typing) lists this form's shortcuts, before the app's own list.
+  if(e.key==='?'&&extrasHere&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!(e.target as HTMLElement).closest?.('input,textarea,select,[contenteditable]')){e.preventDefault();e.stopImmediatePropagation();shortcutsOpen=true;return}
   if(!e.altKey||e.ctrlKey||e.metaKey)return;
+  // Alt+Shift+letter shows or hides one extra part of a bill or payment (Alt+Shift+A all of them).
+  if(e.shiftKey&&extrasHere){const x=e.code==='KeyA'?'all':extraList.find(([,code])=>code===e.code)?.[0];if(x&&hit(true,()=>toggleExtra(x)))return}
   if((e.code==='KeyW'||e.key==='w'||e.key==='W')&&hit(hasScaleBar,applyScaleWeight))return;
   if(e.code==='KeyS'&&!e.shiftKey&&hit(true,()=>formEl?.requestSubmit()))return;
   if((e.code==='KeyL'||e.code==='KeyA')&&hit(isDocument,addLine))return;
@@ -972,7 +998,7 @@
 {#snippet worked(label:string,value:string)}<div class="field"><span class="label">{label}</span><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 font-medium tabular-nums">{value}</div></div>{/snippet}
 {#snippet productField()}<div class="field col-span-full"><span class="label">{entry==='tax'?'Name':'Product'}</span><Combobox label="Product" placeholder={boxes.length?'Name, code, QR code or a box':'Name, code or QR code'} options={boxOptions.length?[...productOptions,...boxOptions]:productOptions} search={productSearch} rank={wanted} bind:value={lineProduct} typed={lineProduct?undefined:lineDescription} shape={titleWords} free={typeProduct} code={labelTyped} onchange={pickLine}/></div>{/snippet}
 {#snippet touchChips()}{#if touchPicks.length}<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Suggested touches"><span class="label">{onRack.length?`On ${racks.find(r=>r.id===lineRack)?.name}`:'In stock'}:</span>{#each touchPicks as s}{@const tag=touchTag(touches,s)}{@const rack=takesRack&&!onRack.length?heaviestRack(s.touchBps):undefined}<Button type="button" size="sm" variant={lineStock===s.touchBps?'default':'outline'} class="h-auto py-1 tabular-nums" onclick={()=>pickTouch(s)}>{s.touchBps?`${percent(s.touchBps)} · ${grams(s.weightMg)}`:qtyLabel(s.weightMg,s.pieces)}{rack?` · ${rack.name}`:''}{tag?` · ${tag}`:''}</Button>{/each}{#if touches.sorted.length>touches.top}<span class="label">+{touches.sorted.length-touches.top} more in the Touch list</span>{/if}</div>{:else if !product&&!productOptions.length}<p class="label">No {recordMetal.toLowerCase()} products yet. Add one under Products, or switch metal in the header.</p>{/if}{#if lineRanges.length}<p class="label tabular-nums">{stockIn?'Goes to':'Comes from'} range group{lineRanges.length===1?'':'s'} {lineRanges.join(', ')} at {percent(lineStock)}</p>{/if}{/snippet}
-{#snippet rackField(wide=false)}<!-- wide: two columns of a row of narrow fields, as its search and its buttons need the room. -->{#if (kind==='invoices'||kind==='estimates')&&!isRetail}<RackPicker class={wide?'col-span-2':''} label={stockIn?'Store on rack':'Take from rack'} choices={rackChoices} bind:value={lineRack} onchange={()=>{rackAuto=false;if(takesRack&&lineRack&&touchPicks[0])pickTouch(touchPicks[0])}}/>{/if}{/snippet}
+{#snippet rackField(wide=false)}<!-- wide: two columns of a row of narrow fields, as its search and its buttons need the room. -->{#if (kind==='invoices'||kind==='estimates')&&!isRetail&&extras.rack}<RackPicker class={wide?'col-span-2':''} label={stockIn?'Store on rack':'Take from rack'} choices={rackChoices} bind:value={lineRack} onchange={()=>{rackAuto=false;if(takesRack&&lineRack&&touchPicks[0])pickTouch(touchPicks[0])}}/>{/if}{/snippet}
 {#snippet stockPurity()}<label class="field"><span class="label">{stockIn?'Stored in stock at (%)':'Taken from stock at (%)'}</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" placeholder={lineTouch?String(lineTouch):'Same as touch'} bind:value={lineStockTouch}/></label>{/snippet}
 {#snippet employeeField()}<div class="field"><span class="label">Employee: search by name, phone or code</span><Combobox label="Employee" placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId} onchange={pickEmployee}/></div>
  {#if customer}<dl class="grid gap-1.5 rounded-md bg-muted px-3 py-2.5"><div class="sum-row"><dt>Balance now</dt><dd>{owed(basePaise,money)}</dd></div><div class="sum-row font-semibold"><dt>After this {kind==='wages'?'payment':'work'}</dt><dd>{owed(afterWork,money)}</dd></div>{#if showEmpWeight}<div class="sum-row border-t pt-1.5"><dt>Weight now ({recordMetal.toLowerCase()})</dt><dd>{owed(baseFine,grams)}</dd></div><div class="sum-row font-semibold"><dt>Weight after this {kind==='wages'?'payment':'work'}</dt><dd>{owed(afterEmpFine,grams)}</dd></div>{/if}</dl>
@@ -1005,6 +1031,12 @@
   {/if}
   {#if shortLines}<p class="flex w-full flex-wrap items-center gap-1.5 rounded-md border border-amber-600/60 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900" role="alert"><TriangleAlert class="size-4 shrink-0"/>Not enough stock for {shortLines} line{shortLines===1?'':'s'}. <a class="underline" href="#stock-short" onclick={e=>{e.preventDefault();document.getElementById('stock-short')?.scrollIntoView({behavior:'smooth',block:'center'})}}>Add it under Lines</a> or change {shortLines===1?'that line':'those lines'}.</p>{/if}
  </div>
+ <!-- The extra parts of a bill or payment, shown or hidden by a click or their Alt+Shift shortcut; ? lists every shortcut. -->
+ {#if extrasHere}<div class="no-print flex flex-wrap items-center gap-1.5 text-xs" data-page-keys>
+  <SlidersHorizontal class="size-3.5 text-muted-foreground"/><span class="label">Show</span>
+  {#each extraList as [x,code,label] (x)}{#if !(x==='rack'&&!(kind==='invoices'||kind==='estimates'))&&!(x==='scan'&&!isDocument)&&!(x==='rate'&&!isDocument)}<button type="button" class={['rounded-full border px-2 py-0.5',extras[x]?'border-black bg-black text-white':'text-muted-foreground hover:text-black']} aria-pressed={extras[x]} title={`Alt+Shift+${code.slice(3)}`} onclick={()=>toggleExtra(x)}>{label}</button>{/if}{/each}
+  <button type="button" class="ml-1 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-muted-foreground hover:text-black" onclick={()=>shortcutsOpen=true}><KeyboardIcon class="size-3.5"/>Shortcuts <kbd>?</kbd></button>
+ </div>{/if}
  {#if hasScaleBar && hasFeature('printing')}<ScaleBar onF9={applyScaleWeight} unit={wUnit} allowPieces={isDocument || (kind === 'racks' && counts.pieces) || (kind === 'products' && imit) || (kind === 'works' && hasPieces(workType))} />{/if}
  {#if kind==='customers'}
   <div class="grid gap-4 md:grid-cols-2">
@@ -1163,41 +1195,8 @@
      {#if images.length<8}<label class="text-muted-foreground grid size-20 cursor-pointer place-items-center rounded border border-dashed hover:bg-muted"><ImagePlus class="size-5"/><span class="sr-only">Add images</span><input type="file" accept="image/*" multiple class="sr-only" onchange={upload} disabled={uploading}/></label>{/if}
     </div>{#if uploading}<span class="label tabular-nums" aria-live="polite">Uploading {Math.min(upDone+1,upAll)} of {upAll}…</span>{/if}
    </section>
-   <section class="form-card md:col-span-2">{@render head(Scale,'Weight ranges (informational)',`Group generated barcode pieces by net weight (${wUnit}) and size. Used only for your information; never affects stock or billing.`)}
-    <div class="grid gap-3">
-     <div class="flex flex-wrap items-center gap-2">
-      <span class="label">Range type</span>
-      <ToggleGroup.Root type="single" variant="outline" size="sm" value={rangeType} onValueChange={v=>{if(v)rangeType=v as RangeType}} aria-label="Range type">
-       <ToggleGroup.Item value="weight_to_sizes" class="px-3">Weight → Sizes</ToggleGroup.Item>
-       <ToggleGroup.Item value="size_to_weights" class="px-3">Size → Weights</ToggleGroup.Item>
-      </ToggleGroup.Root>
-      <span class="label text-xs">{rangeType==='weight_to_sizes'?'One weight range has multiple sizes':'One size has multiple weights or weight ranges'}</span>
-     </div>
-     {#each weightRanges as wr, i (wr.id)}
-      {#if rangeType==='weight_to_sizes'}
-       <div class="grid gap-2 sm:grid-cols-[1fr_6.5rem_6.5rem_1fr_auto] sm:items-end">
-        <label class="field"><span class="label">Name (optional)</span><Input maxlength={80} placeholder="e.g. Small, 0–5 g" bind:value={wr.name}/></label>
-        <label class="field"><span class="label">Min ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="0" bind:value={wr.min}/></label>
-        <label class="field"><span class="label">Max ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="No limit" bind:value={wr.max}/></label>
-        <label class="field"><span class="label">Sizes (comma separated)</span><Input maxlength={200} placeholder="e.g. 16 in, 18 in, 20 in" bind:value={wr.sizesText}/></label>
-        <Button type="button" variant="ghost" size="icon" aria-label="Remove weight range" onclick={()=>weightRanges.splice(i,1)}><Trash2/></Button>
-       </div>
-      {:else}
-       <div class="grid gap-2 sm:grid-cols-[8rem_1fr_6.5rem_6.5rem_auto] sm:items-end">
-        <label class="field"><span class="label">Size</span><Input maxlength={24} placeholder="e.g. 18 in" bind:value={wr.size}/></label>
-        <label class="field"><span class="label">Label (optional)</span><Input maxlength={80} placeholder="e.g. 8 g or Heavy" bind:value={wr.name}/></label>
-        <label class="field"><span class="label">Min / Wt ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="0" bind:value={wr.min}/></label>
-        <label class="field"><span class="label">Max ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="No limit" bind:value={wr.max}/></label>
-        <div class="flex items-center gap-1">
-         <Button type="button" variant="outline" size="sm" class="h-9 px-2 text-xs" title="Add another weight for this same size" onclick={()=>weightRanges.splice(i+1,0,{id:crypto.randomUUID(),name:'',min:undefined,max:undefined,size:wr.size,sizesText:''})}><Plus class="size-3.5"/></Button>
-         <Button type="button" variant="ghost" size="icon" aria-label="Remove weight range" onclick={()=>weightRanges.splice(i,1)}><Trash2/></Button>
-        </div>
-       </div>
-      {/if}
-     {/each}
-     <Button type="button" variant="outline" size="sm" class="justify-self-start" onclick={()=>weightRanges.push({id:crypto.randomUUID(),name:'',min:undefined,max:undefined,size:'',sizesText:''})}><Plus data-icon="inline-start"/>{rangeType==='size_to_weights'?'Add size & weight':'Add weight range'}</Button>
-    </div>
-   </section>
+   <!-- Weight ranges are set on Generate code (ProductLabels.svelte), where the barcode pieces they group are made; the
+   product form keeps the ones it has as they are. -->
    <section class="form-card md:col-span-2">{@render head(Store,'Retail price','What a retail bill starts a line of this product with: wastage on the touch, and labour a gram or a piece, or a fixed price a piece. Statistics counts retail profit against the purchase rate and wastage.')}<RetailPriceEditor bind:value={retailForm} {imit}/>
    </section>
    <section class="form-card">{@render head(StickyNote,'Product details')}<Textarea name="notes" aria-label="Product details" maxlength={2000} rows={3} value={start.notes}/></section>
@@ -1310,17 +1309,17 @@
       </div>
       {#if kind==='retail'&&cities.length}<datalist id="retail-cities">{#each cities as c (c)}<option value={c}></option>{/each}</datalist>{/if}
       {#if customer}<Button variant="link" size="sm" class="h-auto p-0 text-current underline label justify-self-start" onclick={()=>{customerId='';shopper=fromCustomer()}}>New customer instead</Button>{/if}
-     {:else if customer}{@render partyFacts(customer)}{/if}
+     {:else if customer&&extras.customer}{@render partyFacts(customer)}{/if}
      <div class="grid-form"><label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label>{#if !isRetail}<label class="field"><span class="label">{kind==='estimates'?'Valid until':kind==='orders'?'Delivery due':'Due date'}</span><Input name="dueDate" type="date" value={start.dueDate}/></label>{/if}
       {#if kind==='orders'&&hasFeature('reminders')}<label class="flex items-start gap-2 self-end pb-2 text-sm"><Checkbox name="remind" class="mt-0.5" checked={!!start.remind}/><span><span class="font-medium">Remind me on the delivery date</span><span class="label block">Annex Reminder keeps it in step with this order and closes it once the order is completed, invoiced or cancelled.</span></span></label>{/if}</div>
     </section>
     <!-- Enter inside line entry must not submit the whole document. -->
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <section class={['form-card',editIndex>=0&&'border-black']} role="group" aria-label={editIndex>=0?'Edit a line':'Add a line'} onkeydown={lineKey}>
-     <div class="flex flex-wrap items-start justify-between gap-3"><div class="min-w-52 flex-1">{@render head(editIndex>=0?Pencil:ScanLine,editIndex>=0?`Edit line ${editIndex+1}`:entry==='full'?'Add a line':'Add a product',editIndex>=0?'Change its values, then Update line (or Enter).':`Search or scan a ${recordMetal.toLowerCase()} product. Enter adds the line.`)}</div><ScanPanel target="doc" label={`${kind==='invoices'?(invoiceTypes[invType]||'Sales').toLowerCase()+' invoice':kindLabels[kind].one.toLowerCase()}${editing?' '+start.code:''} · ${recordMetal}`} {records} metal={recordMetal} {onscan} bind:pairing/></div>
+     <div class="flex flex-wrap items-start justify-between gap-3"><div class="min-w-52 flex-1">{@render head(editIndex>=0?Pencil:ScanLine,editIndex>=0?`Edit line ${editIndex+1}`:entry==='full'?'Add a line':'Add a product',editIndex>=0?'Change its values, then Update line (or Enter).':`Search or scan a ${recordMetal.toLowerCase()} product. Enter adds the line.`)}</div>{#if extras.scan}<ScanPanel target="doc" label={`${kind==='invoices'?(invoiceTypes[invType]||'Sales').toLowerCase()+' invoice':kindLabels[kind].one.toLowerCase()}${editing?' '+start.code:''} · ${recordMetal}`} {records} metal={recordMetal} {onscan} bind:pairing/>{/if}</div>
      {#if boxNote}<p class="rounded-md bg-muted px-3 py-2">{boxNote} <Button variant="link" size="sm" class="h-auto p-0 text-current underline" onclick={()=>boxNote=''}>hide</Button></p>{/if}
      {#if scanQueue.length||nextRack}<p class="label flex flex-wrap gap-x-4">{#if nextRack}<span>New lines go on rack <strong>{racks.find(r=>r.id===nextRack)?.name}</strong> · <Button variant="link" size="sm" class="h-auto p-0 text-current underline" onclick={()=>{nextRack='';lineRack=''}}>clear</Button></span>{/if}{#if scanQueue.length}<span>Waiting: {scanQueue.map(q=>products.find(p=>p.id===q.productId)?.name).join(', ')} · <Button variant="link" size="sm" class="h-auto p-0 text-current underline" onclick={()=>scanQueue=[]}>clear</Button></span>{/if}</p>{/if}
-     <datalist id="line-touches">{#each product?.stocks??[] as s}<option value={s.touchBps/100}>{grams(s.weightMg)} in stock</option>{/each}</datalist>
+     <datalist id="line-touches">{#each finishedHere as s}<option value={s.touchBps/100}>{grams(s.weightMg)} in stock</option>{/each}</datalist>
      {#if entry==='tax'}
       <div class="grid grid-cols-2 gap-3 @lg:grid-cols-3 @2xl:grid-cols-5">
        {@render productField()}
@@ -1353,7 +1352,7 @@
        <label class="field"><span class="label">Wstg (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={lineWastage}/></label>
        {@render worked('Rate fine (₹ / g)',draft?money(retailRate(draft)):'—')}
        {#if product?.retail?.variants?.length}<label class="field"><span class="label">Variant</span><NativeSelect class="w-full" value={lineVariant} onchange={e=>pickVariant(e.currentTarget.value)}><option value="">Its own price</option>{#each product.retail.variants as v (v.id)}<option value={v.id}>{v.name}</option>{/each}</NativeSelect></label>{/if}
-       <label class="field"><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={lineRetailUnit}>{#each retailUnits as [value,label] (value)}<option {value}>{value===''?'Labour ₹ a gram':value==='pc'?'Labour ₹ a piece':label}</option>{/each}</NativeSelect></label>
+       <label class="field" class:hidden={!extras.rate}><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={lineRetailUnit}>{#each retailUnits as [value,label] (value)}<option {value}>{value===''?'Labour ₹ a gram':value==='pc'?'Labour ₹ a piece':label}</option>{/each}</NativeSelect></label>
        {#if lineRetailUnit}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces}/></label>{/if}
        <label class="field"><span class="label">{lineRetailUnit==='fixed'?'Price (₹ a piece)':lineRetailUnit==='pc'?'Labour (₹ a piece)':'Labour (₹ / g)'}</span><Input type="number" min="0" step="0.001" list="line-rates" bind:value={lineRate}/></label>
        <label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>Fine rate (₹ / g)</span><button type="button" class="ml-1 rounded bg-muted px-1.5 text-[11px] font-medium hover:bg-black hover:text-white" onclick={fineFromPrice} title="The price typed is for touch + wstg: turn it into the 100% fine rate (Alt+C)">To fine (Alt C)</button></span><Input type="number" min="0" step="0.001" title="The current fine rate; it stays for the next line. Typed a price at touch + wstg? Press Alt+C to turn it into the fine rate." bind:value={lineFineRate}/></label>
@@ -1366,7 +1365,7 @@
        {@render productField()}
        <!-- A metal without touch (General) bills by weight or by pieces: the rate type picks which one is entered (always pieces when
             Settings counts it by piece, byPiece). -->
-       {#if imit&&!byPiece}<label class="field"><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={lineRateType} onchange={fillRate}><option value="weight">Weight (₹ per {wUnit})</option><option value="piece">Piece (₹ per piece)</option></NativeSelect></label>{/if}
+       {#if imit&&!byPiece}<label class="field" class:hidden={!extras.rate}><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={lineRateType} onchange={fillRate}><option value="weight">Weight (₹ per {wUnit})</option><option value="piece">Piece (₹ per piece)</option></NativeSelect></label>{/if}
        {#if !byPiece&&(!imit||lineRateType==='weight')}<label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>{!imit&&bagTotalDisplay>0?`Gross (${wUnit})`:`Weight (${wUnit})`}</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min={imit?0:unitStep(wUnit)} step={unitStep(wUnit)} bind:value={lineWeight} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>{/if}
        {#if !imit&&!byPiece&&bagRows.length<=1}<label class="field"><span class="label">Bag ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="0" bind:value={getQuickBag,setQuickBag} onfocus={() => (scaleTarget = { kind: 'doc-bag', index: 0 })}/></label>{/if}
        {#if !imit&&!byPiece}<label class="field"><span class="label">Net ({wUnit})</span><Input type="number" min={unitStep(wUnit)} step={unitStep(wUnit)} bind:value={getNetDisplay,setNetDisplay}/></label>{/if}
@@ -1376,7 +1375,7 @@
       </div>
       {@render touchChips()}
       <div class="grid grid-cols-2 gap-3 @lg:grid-cols-[repeat(auto-fit,minmax(9rem,1fr))]">
-       {#if !imit}{@render stockPurity()}<label class="field"><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={lineRateType} onchange={fillRate}><option value="weight">Weight (₹ per {wUnit})</option><option value="piece">Piece (₹ per piece)</option></NativeSelect></label>{/if}
+       {#if !imit}{@render stockPurity()}<label class="field" class:hidden={!extras.rate}><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={lineRateType} onchange={fillRate}><option value="weight">Weight (₹ per {wUnit})</option><option value="piece">Piece (₹ per piece)</option></NativeSelect></label>{/if}
        {#if lineRateType==='piece'&&!imit}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces}/></label>{/if}
        <label class="field"><span class="label">Rate (₹ per {lineRateType==='piece'?'piece':wUnit})</span><Input type="number" min="0" step={lineRateType==='weight'&&wUnit==='g'?0.0001:0.001} list="line-rates" bind:value={lineRate}/></label>
        {@render rackField(true)}
@@ -1483,7 +1482,7 @@
      {#if lines.length}<div class="-mx-2 overflow-x-auto"><LineTable {lines} style={entry} unit={wUnit} marked={editIndex} warn bind:selected={picked} taxOf={(_,i)=>taxed[i]?.taxPaise??0}>{#snippet actions(i)}<Button type="button" variant="ghost" size="icon-sm" aria-label={`Edit ${lines[i].description}`} title="Edit this line" onclick={()=>editLine(i)}><Pencil/></Button><Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${lines[i].description}`} title="Remove this line" onclick={()=>removeLine(i)}><Trash2/></Button>{/snippet}</LineTable></div>{:else}<p class="label rounded-md border border-dashed px-3 py-6 text-center">No lines yet. Add a product above.</p>{/if}
      {#if issuing&&shortages.length}<StockShortages {shortages} unit={wUnit} imitation={imit} code={start.code} {store} onedit={editLine}/>{/if}
     </section>
-    <section class="form-card">{@render head(StickyNote,'Notes')}<Textarea name="notes" aria-label="Notes" maxlength={2000} rows={2} value={start.notes}/></section>
+    <section class={['form-card',!extras.notes&&'hidden']}>{@render head(StickyNote,'Notes')}<Textarea name="notes" aria-label="Notes" maxlength={2000} rows={2} value={start.notes}/></section>
    </div>
    <aside class="form-card xl:sticky xl:top-20">{@render head(Wallet,'Summary')}
     <dl class="grid gap-1.5">
@@ -1501,7 +1500,7 @@
       <div class="sum-row"><dt>{invType==='sales_return'?`Commission taken back from ${partner.name}`:`Commission to ${partner.name}`}</dt><dd>{money(billCommission)}</dd></div>
       <p class="label">Of the bill before tax. It goes on {partner.name}'s balance as their own entry, and follows this bill when it changes.</p>{/if}
     </div>{/if}
-    {#if (kind==='invoices'||kind==='estimates')&&customer}<BalanceChange fine={!imit} entry={kind==='estimates'?'On convert (estimate)':own?'This bill (edited)':'This bill'} metal={recordMetal} beforePaise={basePaise} afterPaise={projected} beforeFineMg={baseFine} afterFineMg={baseFine+docSign*lineFine} at={start.balance?.at}/>
+    {#if (kind==='invoices'||kind==='estimates')&&customer&&extras.balance}<BalanceChange fine={!imit} entry={kind==='estimates'?'On convert (estimate)':own?'This bill (edited)':'This bill'} metal={recordMetal} beforePaise={basePaise} afterPaise={projected} beforeFineMg={baseFine} afterFineMg={baseFine+docSign*lineFine} at={start.balance?.at}/>
      {#if kind==='invoices'&&!imit}<FineActivity kind="customers" id={customer.id} metal={recordMetal} partyName={customer.name} fallbackFineMg={fineOf(customer,recordMetal)} docFineAt={start.balance?.at??''} refreshKey={`${customer.rev??''}:${start.rev??''}`} lazy bind:modalOpen={fineModalOpen} shortcut="Alt+F" onLiveFine={mg=>{if(customer&&mg!==fineOf(customer,recordMetal))void store?.refresh()}}/>{/if}
     {:else if (kind==='invoices'||kind==='estimates')&&!isRetail}<p class="label">Choose the {isVendor?'supplier':'customer'} to see their balance{imit?'':' and fine'}{kind==='estimates'?' when converted':''}.</p>{/if}
     <p class="label">{entry==='full'?`Amount = net (${wUnit}) × rate per ${wUnit}, or pieces × rate. `:''}{isRetail?'Saving issues the bill and removes stock, then asks how it was paid: cash or UPI. ':''}{isRetail?'':kind==='invoices'&&own?'This invoice is issued: saving reverses its stock and balance and posts the corrected one.':kind==='invoices'?`Saving issues it at once: it ${docSign>0?`removes stock and adds the ${entry==='tax'||imit?'':'fine and '}amount to`:`adds stock and takes the ${entry==='tax'||imit?'':'fine and '}amount off`} the ${isVendor?'supplier':'customer'}'s balance.`:kind==='orders'?'An order changes no stock or balance. When it is ready, invoice it to make a draft sales invoice from these lines.':`An estimate changes no stock or customer balance until it is converted to an invoice (converting it ${docSign>0?'takes stock out and adds to':'brings stock in and takes off'} their balance, and removes the estimate).`}{entry==='tax'?' A With Tax bill is in rupees, so no fine moves.':''}</p>
@@ -1545,7 +1544,7 @@
      </div>
      {#if payable.length&&cashPaise>0}<label class="field"><span class="label">Cash against {direction==='paid'?'purchase':'sales'} invoice (optional)</span><NativeSelect class="w-full" bind:value={invoiceId} onchange={()=>linkChosen=true}><option value="">Not linked</option>{#each payable as inv}<option value={inv.id}>{inv.code} · due {money(due(inv))}</option>{/each}</NativeSelect></label>{/if}
     </section>
-    <section class="form-card">{@render head(StickyNote,'Notes')}<Textarea name="notes" aria-label="Notes" maxlength={2000} rows={2} value={start.notes}/></section>
+    <section class={['form-card',!extras.notes&&'hidden']}>{@render head(StickyNote,'Notes')}<Textarea name="notes" aria-label="Notes" maxlength={2000} rows={2} value={start.notes}/></section>
    </div>
    <aside class="form-card xl:sticky xl:top-20">{@render head(ReceiptText,'Summary')}
     <dl class="grid gap-1.5">
@@ -1554,7 +1553,7 @@
      <div class="sum-row"><dt>Fine cut{cutMg?` · ${grams(cutMg)}`:''}</dt><dd>{cutMg?money(cutPaise):'—'}</dd></div>{/if}
     </dl>
     {#if anyMinus}<p class="flex items-start gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800" role="alert"><TriangleAlert class="mt-0.5 size-4 shrink-0"/>This payment has minus rows: they go the other way. Check them before saving.</p>{/if}
-    {#if customer}<BalanceChange fine={!imit} entry={own?'This payment (edited)':'This payment'} metal={recordMetal} beforePaise={basePaise} afterPaise={afterPaise} beforeFineMg={baseFine} afterFineMg={afterFine} at={start.balance?.at}/>
+    {#if customer&&extras.balance}<BalanceChange fine={!imit} entry={own?'This payment (edited)':'This payment'} metal={recordMetal} beforePaise={basePaise} afterPaise={afterPaise} beforeFineMg={baseFine} afterFineMg={afterFine} at={start.balance?.at}/>
      {#if !imit}<FineActivity kind="customers" id={customer.id} metal={recordMetal} partyName={customer.name} fallbackFineMg={fineOf(customer,recordMetal)} docFineAt={start.balance?.at??''} refreshKey={`${customer.rev??''}:${start.rev??''}`} lazy bind:modalOpen={fineModalOpen} shortcut="Alt+F" onLiveFine={mg=>{if(customer&&mg!==fineOf(customer,recordMetal))void store?.refresh()}}/>{/if}
     {:else}<p class="label">Choose the {isVendor?'vendor':'customer'} to see their balance before and after.</p>{/if}
     <p class="label">{direction==='paid'?'Cash and fine paid lower what you owe them.':'Cash and fine received lower what they owe.'} A fine cut takes its fine off the fine balance and puts its amount (fine × rate) on the ₹ balance.</p>
@@ -1680,8 +1679,13 @@
    <Button type="button" variant="outline" onclick={fetchPortTotalWeight}><Scale data-icon="inline-start"/>Get weight (F9)</Button>
    <div class="flex gap-2">
     <Button type="button" variant="ghost" onclick={() => weightCheckOpen = false}>Cancel</Button>
-    <Button type="button" onclick={confirmWeightCheck} disabled={!weightCheckMatch}><Check data-icon="inline-start"/>OK</Button>
+    <Button type="button" onclick={confirmWeightCheck}><Check data-icon="inline-start"/>OK</Button>
    </div>
   </Dialog.Footer>
  </Dialog.Content>
 </Dialog.Root>
+
+<!-- This form's shortcuts (? or the Shortcuts button). -->
+<Dialog.Root bind:open={shortcutsOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-md"><Dialog.Header><Dialog.Title>Shortcuts on this page</Dialog.Title><Dialog.Description>{editing?'Editing':'New'} {kindLabels[kind].one.toLowerCase()}. Alt+Shift shortcuts show or hide the extra parts; what they hold is saved either way.</Dialog.Description></Dialog.Header>
+ <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">{#each pageKeys as [k,v] (k+v)}<dt><kbd class="rounded border bg-muted px-1.5 py-0.5 font-mono text-xs whitespace-nowrap">{k}</kbd></dt><dd>{v}{#if v.startsWith('Show or hide: ')}{@const x=extraList.find(([,,l])=>v.endsWith(l))?.[0]}{#if x}<span class="label"> · {extras[x]?'shown':'hidden'}</span>{/if}{/if}</dd>{/each}</dl>
+</Dialog.Content></Dialog.Root>

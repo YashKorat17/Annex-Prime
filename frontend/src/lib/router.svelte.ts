@@ -6,13 +6,20 @@ export const route = $state({ path: location.pathname, query: new URLSearchParam
 export const navHistory = $state<string[]>([location.pathname + location.search + location.hash]);
 function sync() { route.path = location.pathname; route.query = new URLSearchParams(location.search); route.hash = location.hash; }
 export const canGoBack = () => navHistory.length > 1;
+// Back returns to a page as it was left: each address keeps how far it was scrolled, put back once the page has drawn
+// (its lists come from memory or the page cache, so nothing reloads the whole page; fresh data only follows a change).
+const scrolled = new Map<string, number>();
+const here = () => location.pathname + location.search + location.hash;
+const keepScroll = () => { scrolled.set(here(), scrollY); if (scrolled.size > 200) scrolled.delete(scrolled.keys().next().value!); };
+function restoreScroll(at: string) { const y = scrolled.get(at) ?? 0; requestAnimationFrame(() => { scrollTo(0, y); if (y) setTimeout(() => { if (here() === at && Math.abs(scrollY - y) > 4) scrollTo(0, y); }, 150); }); }
 export function goBack(fallback = '/') {
  if (navHistory.length > 1) {
+  keepScroll();
   navHistory.pop();
   const prev = navHistory[navHistory.length - 1];
   history.replaceState(null, '', prev);
   sync();
-  scrollTo(0, 0);
+  restoreScroll(prev);
   return;
  }
  go(fallback);
@@ -30,6 +37,7 @@ export function go(to: string, replace = false) {
  const samePage = url.pathname === location.pathname && url.search === location.search;
  if (url.pathname + url.search + url.hash !== location.pathname + location.search + location.hash) {
   const next = url.pathname + url.search + url.hash;
+  keepScroll();
   history[replace ? 'replaceState' : 'pushState'](null, '', next);
   if (replace) navHistory[navHistory.length - 1] = next;
   else navHistory.push(next);
@@ -40,11 +48,17 @@ export function go(to: string, replace = false) {
 }
 addEventListener('popstate', () => {
  const cur = location.pathname + location.search + location.hash;
+ // The page being left keeps its scroll too (the browser's own Back or Forward).
+ const left = navHistory[navHistory.length - 1];
+ if (left && left !== cur) scrolled.set(left, scrollY);
  if (navHistory.length > 1 && navHistory[navHistory.length - 2] === cur) navHistory.pop();
  else if (navHistory[navHistory.length - 1] !== cur) navHistory.push(cur);
  sync();
  if (location.hash) toHash(location.hash, false);
+ else restoreScroll(cur);
 });
+// The browser's own scroll restoring would jump before the page has drawn; the app puts it back itself.
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 // Customers' pages are another app (main.ts): a link from one app to the other loads it whole; a link inside the app it is in
 // stays in it. A shop's own web address is the public app alone.
 const publicPath = /^\/(help|share)(\/|$)/;

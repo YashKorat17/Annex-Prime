@@ -1,3 +1,8 @@
+<script module lang="ts">
+ // The server pages last read, by list and request: a list opened again (Back, or its link) shows at once from here, and
+ // is asked for again only when a record has changed since or it is over 30 seconds old.
+ export const pageCache=new Map<string,{at:number;records:unknown;reply:unknown}>();
+</script>
 <script lang="ts">
  import { fit } from '$lib/fit';
  import { untrack } from 'svelte';
@@ -5,7 +10,7 @@
  import * as Table from '$lib/components/ui/table';
  import * as Tabs from '$lib/components/ui/tabs';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
- import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText, ArrowRight, Globe } from '@lucide/svelte';
+ import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText, ArrowRight, Globe, TrendingUp } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { printRackSheets, getLabelSize } from '$lib/labels';
  import { recordMenu } from '$lib/rowmenu';
@@ -73,7 +78,9 @@
   if(kind==='invoices')p.set('stage',invoiceStage);if(kind==='orders'){p.set('side',orderSide);p.set('progress',orderProgress)}if(kind==='products')p.set('category',catTab);if(kind==='customers')p.set('sort',custSort);
   if(hasPeriod){if(dateRange.from)p.set('from',dateRange.from);if(dateRange.to)p.set('to',dateRange.to)}return p};
  // Asked again when the request changes or any record changes here or elsewhere (records moves with every save and live update).
- $effect(()=>{if(!server)return;const p=srvQuery().toString();void records;const n=++srvAsk;const t=setTimeout(()=>api<PageReply>(`/page/${kind}?${p}`).then(r=>{if(n===srvAsk){const data=r.data.map(normalize);srv={...r,data};srvError='';for(const x of data)seenRows[x.id]=x}}).catch(e=>{if(n===srvAsk)srvError=(e as Error).message}),query.trim()?250:0);return()=>clearTimeout(t)});
+ $effect(()=>{if(!server)return;const p=srvQuery().toString();void records;const key=`${kind}?${p}`,hit=pageCache.get(key);
+  if(hit){const reply=hit.reply as PageReply;untrack(()=>{srv=reply;srvError=''});if(hit.records===records&&Date.now()-hit.at<30_000)return}
+  const n=++srvAsk;const t=setTimeout(()=>api<PageReply>(`/page/${kind}?${p}`).then(r=>{if(n===srvAsk){const data=r.data.map(normalize);srv={...r,data};pageCache.set(key,{at:Date.now(),records:untrack(()=>records),reply:srv});if(pageCache.size>40)pageCache.delete(pageCache.keys().next().value!);srvError='';for(const x of data)seenRows[x.id]=x}}).catch(e=>{if(n===srvAsk)srvError=(e as Error).message}),query.trim()?250:0);return()=>clearTimeout(t)});
  // Every listed row (all its pages), for an export, the printed list, labels or a bulk edit of all listed.
  async function srvAll(){return (await api<PageReply>(`/page/${kind}?${srvQuery({all:'1',page:'1'}).toString()}`)).data.map(normalize)}
  // Lists that still work in memory load the lists they read the first time they open (v1.69: only those).
@@ -102,6 +109,13 @@
  const lowRack=(x:ERPRecord)=>isLowRack(x,settings);
  const statusOf=(x:ERPRecord)=>kind==='products'?(isLow(x)?'low':'ok'):kind==='customers'?(overLimit(x)?'over':'active'):kind==='commodities'?x.direction:kind==='invoices'?(x.payState??payState(x,records)):lowRack(x)?'low':x.status;
  const text=(x:ERPRecord)=>`${x.name} ${x.code} ${x.rackItems.map(i=>i.productName).join(' ')} ${x.customerName} ${x.businessName} ${x.phones.join(' ')} ${x.email} ${x.category} ${x.group} ${x.hsn} ${x.qrCode}`.toLowerCase();
+ // Trending categories (Statistics → Deep Dive, worked out in the background): those selling well above their own last
+ // 12 weeks get an arrow beside their name. Asked once as the page opens, never waited for.
+ let trending=$state(new Map<string,number>());
+ $effect(()=>{if(kind!=='products')return;const m=metal;let gone=false;
+  api<{data:{category:string;ratio:number}[]}>(`/page/products/trending?metal=${encodeURIComponent(m)}`).then(r=>{if(!gone)trending=new Map((r.data??[]).map(x=>[x.category.trim().toLowerCase(),x.ratio]))}).catch(()=>{});
+  return()=>{gone=true}});
+ const trendOf=(c:string)=>trending.get(c.trim().toLowerCase());
  // Products: category-wise tabs in the product table, in the company's category order + any extra categories present on products.
  let catTab=$state('all');
  // Categories are added and edited right here (Add category), and load when the Products page opens, so a new one shows as a tab at once.
@@ -245,7 +259,7 @@
    <div class="flex min-w-0 flex-wrap items-center gap-2">
     {#if !['customers','products','racks'].includes(kind)||['low','over'].includes(statusOf(r))}<Status value={statusOf(r)}/>{/if}
     {#if kind==='customers'}<CreditScore score={r.credit??creditScore(r.id,store.records,undefined,metal)} compact/>{/if}
-    {#if cardLine(r)}<span class="label inline-flex min-w-0 items-center gap-1.5 truncate">{#if kind==='products'&&r.category&&categoryColor(company,r.category)}<span class="size-2 shrink-0 rounded-full" style:background={categoryColor(company,r.category)}></span>{/if}{cardLine(r)}</span>{/if}
+    {#if cardLine(r)}<span class="label inline-flex min-w-0 items-center gap-1.5 truncate">{#if kind==='products'&&r.category&&categoryColor(company,r.category)}<span class="size-2 shrink-0 rounded-full" style:background={categoryColor(company,r.category)}></span>{/if}{cardLine(r)}{#if kind==='products'&&r.category&&trendOf(r.category)}<TrendingUp class="size-3.5 shrink-0 text-emerald-600" aria-label="Trending"/>{/if}</span>{/if}
    </div>
    <div class="relative z-10 flex shrink-0 gap-0.5">
     {#if writable&&canEdit(r)}<Button variant="ghost" size="icon-sm" href={`${view(r)}/edit`} aria-label={`Edit ${r.code}`}><Pencil/></Button>{/if}
@@ -303,7 +317,7 @@
 </div>{/if}
 {#if kind==='products'&&listView==='single'}<Tabs.Root value={catTab} onValueChange={v=>{catTab=v;page=1}} class="mt-3"><Tabs.List variant="line" class="no-print no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Product categories">
  <Tabs.Trigger value="all" class="flex-none shrink-0 px-3 py-2 text-sm font-medium">All ({catAll})</Tabs.Trigger>
- {#each categoryTabs as cat (cat.name)}<Tabs.Trigger value={cat.name} class="flex-none shrink-0 gap-1.5 px-3 py-2 text-sm font-medium">{#if cat.color}<span class="size-2.5 shrink-0 rounded-full" style:background={cat.color}></span>{/if}{cat.name} ({cat.count})</Tabs.Trigger>{/each}
+ {#each categoryTabs as cat (cat.name)}<Tabs.Trigger value={cat.name} class="flex-none shrink-0 gap-1.5 px-3 py-2 text-sm font-medium">{#if cat.color}<span class="size-2.5 shrink-0 rounded-full" style:background={cat.color}></span>{/if}{cat.name} ({cat.count}){#if trendOf(cat.name)}<TrendingUp class="size-3.5 text-emerald-600" aria-label={`Trending: selling ${trendOf(cat.name)?.toFixed(1)}× its usual`}/>{/if}</Tabs.Trigger>{/each}
  {#if uncatCount>0}<Tabs.Trigger value="__none__" class="flex-none shrink-0 px-3 py-2 text-sm font-medium">Uncategorized ({uncatCount})</Tabs.Trigger>{/if}
  {#if writable}<Button variant="ghost" size="sm" class="ml-auto shrink-0" onclick={()=>catOpen=true}><Plus data-icon="inline-start"/>Add category</Button>{/if}
 </Tabs.List></Tabs.Root>{/if}
@@ -339,7 +353,7 @@
   <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<button type="button" class="shrink-0 cursor-zoom-in rounded" aria-label={`See the photos of ${r.name}`} title="See the photos" onclick={()=>viewImages(r.images,0,r.name)}><img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-9 rounded border object-cover"/></button>{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{titleOf(r)}</a>{#if kind==='racks'&&r.box}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Box</span>{/if}{#if kind==='racks'&&r.temp}<span class="ml-1.5 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-300">Temporary</span>{/if}{#if kind==='orders'&&r.invoiceIds?.length&&!r.convertedId}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Part invoiced</span>{/if}{#if isAffiliate(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Affiliate</span>{/if}{#if isSelfEmployee(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Company</span>{/if}<div class="label">{sub(r)}</div></div></div></td>
   {#if kind==='customers'}<td>{#if r.phones.length}{r.phones.join(', ')}{:else}<span class="text-destructive">No phone</span>{/if}</td><td class="max-w-64 truncate">{r.address||'—'}</td>{#if !imit}<td class="num"><Owed value={fineOf(r,metal)} format={grams} amount="text-base"/></td>{/if}<td class="num"><Owed value={balance(r)} format={money}/></td><td><CreditScore score={r.credit??creditScore(r.id,store.records,undefined,metal)} compact/></td>
   {:else if kind==='employees'}<td>{r.phones.join(', ')||'—'}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num"><Owed value={balance(r)} format={money}/></td>{#if empWeight}<td class="num"><Owed value={fineOf(r,metal)} format={grams}/></td>{/if}
-  {:else if kind==='products'}<td><div class="flex items-center gap-1.5">{#if r.category&&categoryColor(company,r.category)}<span class="size-2.5 shrink-0 rounded-full" style:background={categoryColor(company,r.category)}></span>{/if}<span>{r.category||'—'}</span></div><div class="label">{r.hsn?`HSN ${r.hsn}`:''}</div></td><td class="min-w-48">{#each r.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{imit?qtyLabel(s.weightMg,s.pieces):`${percent(s.touchBps)} · ${grams(s.weightMg)}`}</span>{:else}<span class="label">No stock</span>{/each}</td><td class="min-w-32">{#each racksOf(r) as x (x.rack.id)}<a class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name} · {qtyLabel(x.weightMg,x.pieces)}</a>{:else}<span class="label">None</span>{/each}</td>
+  {:else if kind==='products'}<td><div class="flex items-center gap-1.5">{#if r.category&&categoryColor(company,r.category)}<span class="size-2.5 shrink-0 rounded-full" style:background={categoryColor(company,r.category)}></span>{/if}<span>{r.category||'—'}</span>{#if r.category&&trendOf(r.category)}<span class="inline-flex items-center text-emerald-600" title={`Trending: the last 14 days sold ${trendOf(r.category)?.toFixed(1)}× the usual`}><TrendingUp class="size-3.5"/><span class="sr-only">Trending</span></span>{/if}</div><div class="label">{r.hsn?`HSN ${r.hsn}`:''}</div></td><td class="min-w-48">{#each r.stocks as s}<span class={['mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums',s.unfinished&&'border-dashed text-muted-foreground']} title={s.unfinished?'Unfinished goods: off bills until marked finished':undefined}>{imit?qtyLabel(s.weightMg,s.pieces):`${percent(s.touchBps)} · ${grams(s.weightMg)}`}{s.unfinished?' · unfinished':''}</span>{:else}<span class="label">No stock</span>{/each}</td><td class="min-w-32">{#each racksOf(r) as x (x.rack.id)}<a class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name} · {qtyLabel(x.weightMg,x.pieces)}</a>{:else}<span class="label">None</span>{/each}</td>
    <td class="num">{qtyLabel(stockTotal(r),piecesOf(r.stocks))}</td><td class="num">{money(r.saleRatePaise)}</td>
   {:else if kind==='racks'}<td>{r.group||'—'}</td><td class="tabular-nums whitespace-nowrap">{r.qrCode}</td><td class="min-w-48">{#each r.rackItems as i}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{i.productName} · {imit?qtyLabel(i.weightMg,i.pieces):`${percent(i.touchBps)} · ${qtyLabel(i.weightMg,i.pieces)}`}</span>{:else}<span class="label">Empty</span>{/each}</td><td class="num">{qtyLabel(r.weightMg,piecesOf(r.rackItems))}{#if lowRack(r)}<div class="label">Low at {grams(rackLimit(r,settings))}</div>{/if}</td>
   {:else}<td>{kind==='expenses'?r.name:r.customerName||'—'}</td><td class="whitespace-nowrap">{dateLabel(kind==='orders'?r.dueDate:r.date)}</td>{#if lined&&!imit}<td class="num">{grams(docFine(r))}</td>{:else if hasWageWeight}<td class="num">{wageWeight(r)?grams(wageWeight(r)):'—'}{#if r.fineMg}<div class="label">Fine</div>{/if}</td>{/if}<td class={['num',kind==='expenses'&&(r.direction==='income'?'text-emerald-700':'text-red-700')]}>{kind==='payments'?paymentParts(r).map(p=>p.short).join(' + '):kind==='expenses'?`${flowSign(r)}${money(r.amountPaise)}`:money(r.amountPaise)}{#if kind==='invoices'&&r.paidPaise>0&&r.status!=='paid'}<div class="label">{money(r.paidPaise)} paid</div>{/if}</td>
