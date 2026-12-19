@@ -283,7 +283,7 @@
 {#if kind==='invoices'}<ToggleGroup.Root type="single" variant="outline" size="sm" class="no-print mb-3" value={invoiceStage} onValueChange={v=>{if(v){invoiceStage=v;page=1;filter='all'}}} aria-label="Invoice stage">
  {#each [['pending','Pending'],['confirmed','Confirmed'],['all','All']] as [value,text] (value)}<ToggleGroup.Item {value} class="gap-1.5 px-3">{text}{#if value==='pending'}<span class={['rounded-full px-1.5 text-[11px] font-semibold tabular-nums',pendingCount?'bg-amber-500 text-white':'bg-muted text-muted-foreground']}>{pendingCount}</span>{/if}</ToggleGroup.Item>{/each}
 </ToggleGroup.Root>{/if}
-{#if kind==='racks'&&!query.trim()}<RackRefills {store} {metal} {writable}/>{/if}
+{#if kind==='racks'}<RackRefills {store} {metal} {writable} {query}/>{/if}
 {#if listView==='settled'}<Settlements {store} type={kind==='employees'?'employees':'customers'} writable={settleable}/>
 {:else}
 <div class="no-print flex flex-wrap items-center gap-2">

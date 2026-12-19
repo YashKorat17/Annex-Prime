@@ -226,6 +226,8 @@
  const rackUnit=shownUnit();
  // Low rack alert: the default weight; blank is no alert.
  let rackLow=$state<number|undefined>(saved.rackLowMg?toUnit(saved.rackLowMg,rackUnit):undefined);
+ // Nearest touch range (%) for temporary-rack refills; default is 3%.
+ let refillRange=$state<number|undefined>((saved.rackRefillRangeBps&&saved.rackRefillRangeBps>0?saved.rackRefillRangeBps:300)/100);
  // Rack auto-remove: the weight, and 1, 2, 6 or 12 months or a number of days.
  let rackClear=$state(saved.rackClear);let rackGrams=$state<number|undefined>(saved.rackClearMg?toUnit(saved.rackClearMg,rackUnit):undefined);
  let rackTime=$state(saved.rackClearUnit==='days'?'days':String(saved.rackClearAfter));let rackDays=$state<number|undefined>(saved.rackClearUnit==='days'?saved.rackClearAfter:30);
@@ -268,6 +270,8 @@
   if(emails.some(x=>!validEmail(x))||emails.length>5){stop('Enter up to 5 valid email addresses with supported domains (Gmail, Yahoo, Microsoft, anxme.in), separated by commas.');return}
   const days=rackTime==='days';if(rackClear&&(!((rackGrams||0)>=0.001)||(days&&!(Number.isInteger(rackDays)&&rackDays!>=1&&rackDays!<=3650)))){stop('Enter a weight above zero and, for days, 1 to 3650.');return}
   if((rackLow||0)<0){stop('Enter a low rack weight of zero or more.');return}
+  const rfPct=refillRange==null||String(refillRange)===''?3:Number(refillRange);
+  if(!Number.isFinite(rfPct)||rfPct<=0||rfPct>50){stop('Nearest touch range must be between 0.01% and 50%.');return}
   const pDays=prodTime==='days';if(prodClear&&(!((prodGrams||0)>=0.001)||(pDays&&!(Number.isInteger(prodDays)&&prodDays!>=1&&prodDays!<=3650)))){stop('Product auto-remove: enter a weight above zero and, for days, 1 to 3650.');return}
   if(dueOn&&!(Number.isInteger(dueDays)&&dueDays!>=1&&dueDays!<=3650)){stop('Customer dues: enter 1 to 3650 days.');return}
   if((dueRupees||0)<0||(dueGrams||0)<0){stop('Customer dues: enter an amount and fine of zero or more.');return}
@@ -278,7 +282,7 @@
   if(new Set(metals.map(m=>m.name.toLowerCase())).size!==metals.length){stop('Two metals have the same name.');return}
   // A removed metal the app opened in gives way to the first one left.
   const metal=mode==='both'?(metals.some(m=>m.name===opensIn)?opensIn:metals[0].name):mode;if(!metals.some(m=>m.name===metal)){stop('Choose the metal the app opens in from the list.');return}
-  setBusy=true;try{(await store.updateSettings({metal,oneMetal:mode!=='both',weightDecimals:metals[0].decimals,metals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:fromUnit(rackGrams,rackUnit),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months',rackLowMg:fromUnit(rackLow,rackUnit),productClear:prodClear,productClearMg:fromUnit(prodGrams,rackUnit),productClearAfter:pDays?prodDays||30:Number(prodTime),productClearUnit:pDays?'days':'months',aesSendOff:!aesSend,aesReceiveOff:!aesReceive,workDays:workDays||0,workMinutes:Math.round((workHours||0)*60),
+  setBusy=true;try{(await store.updateSettings({metal,oneMetal:mode!=='both',weightDecimals:metals[0].decimals,metals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:fromUnit(rackGrams,rackUnit),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months',rackLowMg:fromUnit(rackLow,rackUnit),rackRefillRangeBps:Math.round(rfPct*100),productClear:prodClear,productClearMg:fromUnit(prodGrams,rackUnit),productClearAfter:pDays?prodDays||30:Number(prodTime),productClearUnit:pDays?'days':'months',aesSendOff:!aesSend,aesReceiveOff:!aesReceive,workDays:workDays||0,workMinutes:Math.round((workHours||0)*60),
    dueAlert:dueOn,dueDays:dueDays||30,dueMinPaise:Math.round((dueRupees||0)*100),dueMinFineMg:Math.round((dueGrams||0)*1000),dueMail,retailNoTax,aesAccept,...(gstOwn?{gst}:{})}));setSaved=true}catch(err){stop((err as Error).message)}finally{setBusy=false}}
  const queueSettings=autosave(saveSettings);
  // Business details, with the bank account and UPI ID that bills, estimates and orders print as Pay to; a bank left blank is none.
@@ -641,6 +645,12 @@
     {@render head('Low rack alert','When a rack’s weight falls to this weight or less, the app asks whether to fill the rack or remove it. Low racks show at the top of every page and first in the rack list, and an email goes to the addresses under Notifications.')}
     <label class="grid max-w-56 gap-1.5"><span class="label">Default low weight ({rackUnit}), blank for no alert</span><Input type="number" min="0" step={unitStep(rackUnit)} bind:value={rackLow} placeholder={rackUnit==='kg'?'0.5':'500'}/></label>
     <span class="label">A rack with its own low weight, set on its form, uses that one instead.</span>
+   </SettingsCard>
+   <SettingsCard>
+    {@render head('Nearest touch range (refills)','When a normal rack is short and no temporary rack has the exact same touch, AnnexOne suggests refilling from a temporary rack holding the same product within this range.')}
+    <label class="grid max-w-56 gap-1.5"><span class="label">Nearest touch range (± %)</span><Input type="number" min="0.01" max="50" step="0.1" bind:value={refillRange} placeholder="3"/></label>
+    {@const rfVal=refillRange&&refillRange>0&&refillRange<=50?refillRange:3}
+    <p class="rounded-md bg-muted px-3 py-2">Example: for 55% touch with range {rfVal}, looks for temporary rack stock between {(Math.max(0,55-rfVal)).toFixed(2).replace(/\.?0+$/,'')}% and {(Math.min(100,55+rfVal)).toFixed(2).replace(/\.?0+$/,'')}% ({(Math.max(0,55-rfVal)).toFixed(2).replace(/\.?0+$/,'')} &le; 55 &le; {(Math.min(100,55+rfVal)).toFixed(2).replace(/\.?0+$/,'')}). Default is 3%.</p>
    </SettingsCard>
    <SettingsCard>
     {@render head('Rack auto-remove','Takes small lines nobody uses off the racks. Only the rack changes: the product keeps its stock, and you can place the weight on a rack again.')}

@@ -388,10 +388,11 @@ export const categoryColor = (c: Pick<Company, 'categoryColors'> | null | undefi
 // How the company works: the metal the app opens in (oneMetal: the only one, with no Gold | Silver switch),
 // decimals for weights, low stock and low rack emails (mailTo empty: the business email), rack auto-remove: lines of
 // rackClearMg or less, unused for rackClearAfter months or days, come off their rack, and rackLowMg: the weight
-// a rack counts as low at unless it has its own (0: no alert). aesSendOff and aesReceiveOff stop invoices going to
+// a rack counts as low at unless it has its own (0: no alert). rackRefillRangeBps: nearest touch range (bps) for
+// temporary-rack refills (0: 300 bps, i.e. ±3%). aesSendOff and aesReceiveOff stop invoices going to
 // and coming from other companies on AnnexOne. metals: every metal and how its weights show, in the company's order. Mirrors the API's settingsOf.
 // workDays and workMinutes: the working month and day a new employee cost estimate starts with (0: 26 days, 8 hours).
-export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: number; metals: MetalSetting[]; lowStockMail: boolean; mailTo: string[]; rackClear: boolean; rackClearMg: number; rackClearAfter: number; rackClearUnit: 'months'|'days'; rackLowMg: number; aesSendOff: boolean; aesReceiveOff: boolean; workDays: number; workMinutes: number;
+export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: number; metals: MetalSetting[]; lowStockMail: boolean; mailTo: string[]; rackClear: boolean; rackClearMg: number; rackClearAfter: number; rackClearUnit: 'months'|'days'; rackLowMg: number; rackRefillRangeBps?: number; aesSendOff: boolean; aesReceiveOff: boolean; workDays: number; workMinutes: number;
  // Customer dues (Settings → Notifications): a customer owing at least dueMinPaise and dueMinFineMg (0: any) whose last payment (with
  // none yet, its first bill) is more than dueDays old gives a notification (dueMail: and an email), again every dueDays. Mirrors the API's Settings.
  dueAlert?: boolean; dueDays?: number; dueMinPaise?: number; dueMinFineMg?: number; dueMail?: boolean;
@@ -406,7 +407,9 @@ export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: num
 // the slab by price (products taxed by price take its low or high slab by one piece's value); itc: a restaurant or caterer takes input tax credit.
 export interface PriceSlab { limitPaise: number; lowBps: number; highBps: number }
 export interface GSTSetup { scheme: ''|'composition'|'none'; taxBps: number; hsn: string; priceSlab?: PriceSlab; itc?: boolean }
-export const settingsOf = (c: Company): Settings => { const metals = metalsOf(c.settings), s = { metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, aesSendOff:false, aesReceiveOff:false, workDays:0, workMinutes:0, dueAlert:false, dueDays:30, dueMinPaise:0, dueMinFineMg:0, dueMail:false, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months' as const, metals }; return metals.some(m => m.name === s.metal) ? s : { ...s, metal: metals[0].name }; };
+export const settingsOf = (c: Company): Settings => { const metals = metalsOf(c.settings), s = { metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, rackRefillRangeBps:0, aesSendOff:false, aesReceiveOff:false, workDays:0, workMinutes:0, dueAlert:false, dueDays:30, dueMinPaise:0, dueMinFineMg:0, dueMail:false, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months' as const, metals }; return metals.some(m => m.name === s.metal) ? s : { ...s, metal: metals[0].name }; };
+// Nearest touch range (bps) used when matching temporary racks to refill a rack line; unset or 0 means ±3% (300 bps).
+export const refillRangeBps = (s?: Partial<Settings>) => s?.rackRefillRangeBps && s.rackRefillRangeBps > 0 ? s.rackRefillRangeBps : 300;
 // A metal and how its weights show: decimals (precision) and the unit lists show them in. Entry and PDFs stay in grams. Mirrors the API's MetalSetting.
 // An imitation metal (Brass) has no touch: no fine, no stock per touch or range groups; its stock and racks hold weight and pieces.
 // Its default profit rate (paise a gram) and profit wastage (bps) are Statistics' profit on a bill line whose product is not

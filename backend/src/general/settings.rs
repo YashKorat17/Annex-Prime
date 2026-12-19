@@ -884,6 +884,7 @@ fn settings_doc_to_json(d: &Document) -> Value {
         "productClearAfter": gi64(d, "pc_n"),
         "productClearUnit": gstr(d, "pc_u"),
         "rackLowMg": gi64(d, "rl_wt"),
+        "rackRefillRangeBps": gi64(d, "rf_bps"),
         "aesSendOff": gbool(d, "aes_s_off"),
         "aesReceiveOff": gbool(d, "aes_r_off"),
         "metals": metals,
@@ -1377,6 +1378,12 @@ async fn update_company_settings(state: &AppState, actor: &AuthedActor, in_v: &V
     set_i(&mut st_doc, "pc_n", pc_n);
     set_s(&mut st_doc, "pc_u", pc_u);
     set_i(&mut st_doc, "rl_wt", in_v.get("rackLowMg").and_then(Value::as_i64).unwrap_or(0));
+    // Nearest-touch range (bps) for temporary-rack refills; 0 means the 3% (300 bps) default.
+    let rf_bps = in_v.get("rackRefillRangeBps").and_then(Value::as_i64).unwrap_or(0);
+    if !(0..=5000).contains(&rf_bps) {
+        return fail_resp(400, "Nearest touch range must be between 0% and 50%");
+    }
+    set_i(&mut st_doc, "rf_bps", rf_bps);
     if in_v.get("aesSendOff").and_then(Value::as_bool).unwrap_or(false) { st_doc.insert("aes_s_off", true); }
     if in_v.get("aesReceiveOff").and_then(Value::as_bool).unwrap_or(false) { st_doc.insert("aes_r_off", true); }
     set_i(&mut st_doc, "e_days", in_v.get("workDays").and_then(Value::as_i64).unwrap_or(0));

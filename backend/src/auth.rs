@@ -799,6 +799,7 @@ pub fn decode_company_bson(raw: &[u8]) -> anyhow::Result<Company> {
                         "c" => if let Some(s) = sv.as_str() { co.default_metal = metal_from_bson(s); },
                         "w_dec" => co.weight_decimals = raw_i64(sv) as i32,
                         "rl_wt" => co.rack_low_mg = raw_i64(sv),
+                        "rf_bps" => co.rack_refill_range_bps = raw_i64(sv),
                         "aes_s_off" => co.aes_send_off = sv.as_bool().unwrap_or(false),
                         "aes_r_off" => co.aes_receive_off = sv.as_bool().unwrap_or(false),
                         "ml_to" => if let Some(arr) = sv.as_array() {

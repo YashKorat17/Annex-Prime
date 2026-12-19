@@ -5,6 +5,15 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.77', date: '2026-12-19',
+  changes: [
+   'A rack page now shows which temporary rack holds stock to refill each short line, with its touch and weight, and lets you refill or dismiss right from the rack.',
+   'Searching on the Racks page keeps matching refill suggestions and loose stock visible instead of hiding them.',
+   'Settings → Racks adds a Nearest touch range (± %, default 3%) for temporary-rack refills: with range 2, a 55% touch matches stock from 53% to 57%.',
+   'Refill suggestions now show an error message if they fail to load instead of hiding silently.',
+  ],
+ },
+ {
   version: '1.76', date: '2026-12-19',
   changes: [
    'Racks suggest a refill from a temporary rack at the nearest touch of the same range when the same touch is not there (91.7 for a sold 91.6), and say which rack to take it from.',

@@ -2000,13 +2000,15 @@ pub async fn shift_rack(State(state): State<Arc<AppState>>, headers: HeaderMap, 
 #[derive(Deserialize)]
 pub struct RefillQuery {
     pub metal: Option<String>,
+    #[serde(rename = "rackId")]
+    pub rack_id: Option<String>,
 }
 
-/// GET /api/records/racks/refill?metal= — what temporary racks can refill: for each normal rack line that holds less
-/// than its refill mark (sold on a bill or trimmed since it was last full), the temporary rack holding the same
-/// product at the same touch, else at the nearest touch of the same range (fromTouchBps), and how much to move (the
-/// shortfall, or what the temporary rack has if less). Only the same product refills a line, and it moves at its own
-/// touch, so the rack's stock stays what the product's stock says.
+/// GET /api/records/racks/refill?metal=&rackId= — what temporary racks can refill: for each normal rack line that holds
+/// less than its refill mark (sold on a bill or trimmed since it was last full), the temporary rack holding the same
+/// product at the same touch, else at the nearest touch within the company's nearest-touch range (fromTouchBps; default
+/// ±3%), and how much to move (the shortfall, or what the temporary rack has if less). Only the same product refills a
+/// line, and it moves at its own touch, so the rack's stock stays what the product's stock says.
 pub async fn rack_refills(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<RefillQuery>) -> Response {
     let actor = match auth_kind(&state, &Method::GET, &headers, "racks", false).await { Ok(a) => a, Err(r) => return r };
     let tid = &actor.tenant_id;
@@ -2015,15 +2017,16 @@ pub async fn rack_refills(State(state): State<Arc<AppState>>, headers: HeaderMap
         Err(e) => return AppErr::Internal(e).into_response("rack_refills"),
     };
     let want = q.metal.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(metal_to_bson).map(String::from);
+    let only_rack = q.rack_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let racks: Vec<&Document> = racks.iter().map(|r| r.as_ref()).filter(|r| want.as_deref().is_none_or(|m| gstr(r, "c") == m)).collect();
     let held = |r: &Document, pid: &str, touch: i64| -> (i64, i64) {
         r.get_array("r_items").ok().and_then(|a| a.iter().filter_map(Bson::as_document).find(|it| gstr(it, "pro_id") == pid && gi64(it, "touch") == touch)).map(|it| (gi64(it, "wt"), gi64(it, "pcs"))).unwrap_or((0, 0))
     };
     let temps: Vec<&Document> = racks.iter().copied().filter(|r| gbool(r, "tmp")).collect();
-    let groups = load_company(&state.db, &state.auth, tid).await.map(|c| c.range_groups).unwrap_or_default();
+    let range_bps = load_company(&state.db, &state.auth, tid).await.map(|c| c.rack_refill_range_bps_or_default()).unwrap_or(300);
     let mut out: Vec<Value> = Vec::new();
     let mut pids: FxHashSet<String> = FxHashSet::default();
-    for r in racks.iter().filter(|r| !gbool(r, "tmp") && !gbool(r, "box")) {
+    for r in racks.iter().filter(|r| !gbool(r, "tmp") && !gbool(r, "box") && only_rack.is_none_or(|id| gstr(r, "_id") == id)) {
         for f in r.get_array("fill").ok().into_iter().flatten().filter_map(Bson::as_document) {
             let (pid, touch) = (gstr(f, "pro_id"), gi64(f, "touch"));
             let (now_w, now_p) = held(r, &pid, touch);
@@ -2032,14 +2035,13 @@ pub async fn rack_refills(State(state): State<Arc<AppState>>, headers: HeaderMap
                 continue;
             }
             // The temporary rack of the same metal with the most of this product at this touch; else the touch of this
-            // product nearest to it on a temporary rack, when one of the product's range groups holds both (or they
-            // are within 3% for a product in none), so a rack sold of 91.6 can be refilled with 91.7.
-            let metal = metal_from_bson(&gstr(r, "c"));
+            // product nearest to it within the company's nearest-touch range (e.g. 53%–57% for 55% at range 2%; default
+            // 3%), so a rack sold of 54.81% can be refilled with 55%.
             let mut best: Option<(&Document, i64, i64, i64)> = None;
             for t in temps.iter().copied().filter(|t| gstr(t, "c") == gstr(r, "c")) {
                 for it in t.get_array("r_items").ok().into_iter().flatten().filter_map(Bson::as_document) {
                     let (tt, tw, tp) = (gi64(it, "touch"), gi64(it, "wt"), gi64(it, "pcs"));
-                    if gstr(it, "pro_id") != pid || (tw <= 0 && tp <= 0) || (tt != touch && !near_touch(&groups, &pid, &metal, touch, tt)) {
+                    if gstr(it, "pro_id") != pid || (tw <= 0 && tp <= 0) || (tt != touch && !near_touch(range_bps, touch, tt)) {
                         continue;
                     }
                     let better = match best {
@@ -2117,9 +2119,9 @@ pub async fn refill_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
     match get_live_doc(&state, &tid, "racks", &from_id).await {
         Ok(Some(t)) if gbool(&t, "tmp") => {
             if from_touch != touch {
-                let groups = load_company(&state.db, &state.auth, &tid).await.map(|c| c.range_groups).unwrap_or_default();
-                if !near_touch(&groups, &pid, &metal_from_bson(&gstr(&t, "c")), touch, from_touch) {
-                    return fail_resp(422, "Refill with the same touch, or one in the same range");
+                let range_bps = load_company(&state.db, &state.auth, &tid).await.map(|c| c.rack_refill_range_bps_or_default()).unwrap_or(300);
+                if !near_touch(range_bps, touch, from_touch) {
+                    return fail_resp(422, &format!("Refill with the same touch, or one within ±{}", touch_label(range_bps)));
                 }
             }
         }
@@ -2143,30 +2145,11 @@ pub async fn refill_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
     ok_val(StatusCode::OK, &format!("Refilled rack {} with {}", gstr(&after_to, "name"), qty_label(wt, pcs)), record_to_json("racks", &after_to, &names))
 }
 
-/// band_of is the touch range a range group counts: its own, else the nearest group above it with one; None: every
-/// touch.
-fn band_of(groups: &[crate::models::RangeGroup], g: &crate::models::RangeGroup) -> Option<(i64, i64)> {
-    let mut g = g;
-    for _ in 0..=6 {
-        if g.max_touch_bps > 0 {
-            return Some((g.min_touch_bps, g.max_touch_bps));
-        }
-        if g.parent.is_empty() {
-            return None;
-        }
-        g = groups.iter().find(|x| x.id == g.parent)?;
-    }
-    None
-}
-
-/// near_touch: two touches of a product are near enough to refill one with the other when one of the product's range
-/// groups holds both; a product in no group with a range takes a touch within 3%.
-fn near_touch(groups: &[crate::models::RangeGroup], pid: &str, metal: &str, a: i64, b: i64) -> bool {
-    let bands: Vec<(i64, i64)> = groups.iter().filter(|g| g.metal == metal && g.product_ids.iter().any(|p| p == pid)).filter_map(|g| band_of(groups, g)).collect();
-    if bands.is_empty() {
-        return (a - b).abs() <= 300;
-    }
-    bands.iter().any(|&(lo, hi)| (lo..=hi).contains(&a) && (lo..=hi).contains(&b))
+/// near_touch: two touches are near enough to refill one with the other when they are within the company's
+/// nearest-touch range (basis points, e.g. 200 for ±2% so 55% matches 53%–57%; default 300 for ±3%).
+#[inline]
+fn near_touch(range_bps: i64, a: i64, b: i64) -> bool {
+    (a - b).abs() <= range_bps
 }
 
 /// ease_fill lowers a rack's refill mark of a product line by what was refilled at another touch, never below what

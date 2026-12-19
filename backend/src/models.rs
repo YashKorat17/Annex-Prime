@@ -254,6 +254,8 @@ pub struct Company {
     pub weight_decimals: i32,
     pub mail_to: Vec<String>,
     pub rack_low_mg: i64,
+    /// Nearest touch range (basis points) for temporary-rack refills; 0 uses the 3% (300 bps) default.
+    pub rack_refill_range_bps: i64,
     pub aes_send_off: bool,
     pub aes_receive_off: bool,
     pub metals: Vec<MetalSetting>,
@@ -263,6 +265,11 @@ pub struct Company {
 }
 
 impl Company {
+    /// rack_refill_range_bps_or_default is the nearest-touch range in basis points for temporary-rack refills (default 3%).
+    pub fn rack_refill_range_bps_or_default(&self) -> i64 {
+        if self.rack_refill_range_bps > 0 { self.rack_refill_range_bps } else { 300 }
+    }
+
     pub fn stock_mg(&self, metal: &str) -> i64 {
         match metal {
             "Gold" => self.gold_mg,

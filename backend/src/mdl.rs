@@ -186,6 +186,7 @@ model! {
         product_clear_after: i64 => "pc_n" o, "productClearAfter";
         product_clear_unit: String => "pc_u" o, "productClearUnit";
         rack_low_mg: i64 => "rl_wt" o, "rackLowMg";
+        rack_refill_range_bps: i64 => "rf_bps" o, "rackRefillRangeBps";
         aes_send_off: bool => "aes_s_off" o, "aesSendOff";
         aes_receive_off: bool => "aes_r_off" o, "aesReceiveOff";
         metals: Vec<MetalSetting> => "metals" o, "metals";
