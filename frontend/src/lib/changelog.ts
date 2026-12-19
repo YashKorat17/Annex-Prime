@@ -5,6 +5,12 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.78', date: '2026-12-19',
+  changes: [
+   'Trending categories are now updated directly in the database once a day in the background and delivered with the categories API, so the Products page no longer makes a separate request for them.',
+  ],
+ },
+ {
   version: '1.77', date: '2026-12-19',
   changes: [
    'A rack page now shows which temporary rack holds stock to refill each short line, with its touch and weight, and lets you refill or dismiss right from the rack.',

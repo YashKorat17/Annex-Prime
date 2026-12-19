@@ -107,6 +107,7 @@ model! {
         blocked_devices: Vec<String> => "block_dev" o, "-";
         categories: Vec<String> => "cats" o, "-";
         category_colors: BTreeMap<String, String> => "cat_clr" o, "categoryColors" o;
+        trending_categories: BTreeMap<String, BTreeMap<String, f64>> => "cat_trend" o, "trendingCategories" o;
         categories_set: bool => "cats_set" o, "-";
         categories_at: Option<Time> => "cats_at" o, "-";
         verified: bool => "verified" o, "verified" o;

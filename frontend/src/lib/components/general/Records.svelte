@@ -109,12 +109,8 @@
  const lowRack=(x:ERPRecord)=>isLowRack(x,settings);
  const statusOf=(x:ERPRecord)=>kind==='products'?(isLow(x)?'low':'ok'):kind==='customers'?(overLimit(x)?'over':'active'):kind==='commodities'?x.direction:kind==='invoices'?(x.payState??payState(x,records)):lowRack(x)?'low':x.status;
  const text=(x:ERPRecord)=>`${x.name} ${x.code} ${x.rackItems.map(i=>i.productName).join(' ')} ${x.customerName} ${x.businessName} ${x.phones.join(' ')} ${x.email} ${x.category} ${x.group} ${x.hsn} ${x.qrCode}`.toLowerCase();
- // Trending categories (Statistics → Deep Dive, worked out in the background): those selling well above their own last
- // 12 weeks get an arrow beside their name. Asked once as the page opens, never waited for.
- let trending=$state(new Map<string,number>());
- $effect(()=>{if(kind!=='products')return;const m=metal;let gone=false;
-  api<{data:{category:string;ratio:number}[]}>(`/page/products/trending?metal=${encodeURIComponent(m)}`).then(r=>{if(!gone)trending=new Map((r.data??[]).map(x=>[x.category.trim().toLowerCase(),x.ratio]))}).catch(()=>{});
-  return()=>{gone=true}});
+ // Trending categories are updated daily in the background onto the company doc and delivered by /api/categories (no extra fetch).
+ let trending=$derived.by(()=>{const m=company.trendingCategories?.[metal]??{};return new Map(Object.entries(m).map(([k,v])=>[k.trim().toLowerCase(),v]))});
  const trendOf=(c:string)=>trending.get(c.trim().toLowerCase());
  // Products: category-wise tabs in the product table, in the company's category order + any extra categories present on products.
  let catTab=$state('all');

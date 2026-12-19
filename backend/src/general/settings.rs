@@ -654,6 +654,9 @@ pub fn company_doc_to_json(d: &Document) -> Value {
         for (k, v) in cc { if let Some(s) = v.as_str() { cm.insert(k.clone(), json!(s)); } }
         if !cm.is_empty() { m.insert("categoryColors".into(), Value::Object(cm)); }
     }
+    if let Some(tc) = trending_categories_json(d) {
+        m.insert("trendingCategories".into(), tc);
+    }
     if gbool(d, "verified") { m.insert("verified".into(), json!(true)); }
     Value::Object(m)
 }
@@ -1604,14 +1607,36 @@ async fn save_range_group(state: &AppState, actor: &AuthedActor, body: &Value) -
     ok_val(StatusCode::OK, &msg, company_doc_to_json(&after))
 }
 
-/// GET /api/categories
+/// trending_categories_json reads the background-updated trending categories map from a company document
+/// (`cat_trend`: metal -> category -> ratio).
+pub fn trending_categories_json(d: &Document) -> Option<Value> {
+    let ct = d.get_document("cat_trend").ok()?;
+    let mut metals = Map::new();
+    for (metal, mv) in ct {
+        let Some(md) = mv.as_document() else { continue };
+        let mut cats = Map::new();
+        for (cat, cv) in md {
+            let ratio = cv.as_f64().or_else(|| cv.as_i64().map(|n| n as f64)).or_else(|| cv.as_i32().map(f64::from)).unwrap_or(0.0);
+            if ratio > 0.0 {
+                cats.insert(cat.clone(), json!(ratio));
+            }
+        }
+        if !cats.is_empty() {
+            metals.insert(metal.clone(), Value::Object(cats));
+        }
+    }
+    (!metals.is_empty()).then_some(Value::Object(metals))
+}
+
+/// GET /api/categories — returns the company's categories and the trending categories updated daily in the background.
 pub async fn list_categories(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (actor, _, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
     let tid = &actor.tenant_id;
-    let list: Vec<String> = if let Ok(Some((co, _))) = state.db.get_doc(&state.db.main_db, "companies", tid).await {
+    let co_doc = state.db.get_doc(&state.db.main_db, "companies", tid).await.ok().flatten().map(|(d, _)| d);
+    let list: Vec<String> = if let Some(co) = co_doc.as_ref() {
         let saved: Vec<String> = co.get_array("cats").ok().map(|a| a.iter().filter_map(Bson::as_str).map(String::from).collect()).unwrap_or_default();
-        if gbool(&co, "cats_set") || !saved.is_empty() {
+        if gbool(co, "cats_set") || !saved.is_empty() {
             saved
         } else {
             let mut out = Vec::new();
@@ -1629,7 +1654,8 @@ pub async fn list_categories(State(state): State<Arc<AppState>>, headers: Header
             out
         }
     } else { Vec::new() };
-    ok_val(StatusCode::OK, &format!("{} categories", list.len()), list)
+    let trending = co_doc.as_ref().and_then(trending_categories_json).unwrap_or_else(|| json!({}));
+    (StatusCode::OK, Json(json!({ "message": format!("{} categories", list.len()), "data": list, "trending": trending }))).into_response()
 }
 
 /// PUT /api/categories

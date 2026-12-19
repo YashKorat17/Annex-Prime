@@ -43,7 +43,7 @@ use super::patterns::{festival_days, festival_for, set_fetched_festivals};
 use super::util::{ist, now};
 use super::web::{fail, ok, Ctx, Res};
 use super::A;
-use crate::commodities::metals::{is_imitation, known_metal, settings_for};
+use crate::commodities::metals::{is_imitation, known_metal, metals_of, settings_for};
 use crate::db::FindOpts;
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -270,25 +270,24 @@ pub async fn get_deep_dive(a: A, c: Ctx) -> Res {
     ok(200, "Deep Dive", &dd)
 }
 
-/// get_trending: GET /api/page/products/trending?metal= lists the categories selling well above their usual, from
-/// the stored Deep Dive (worked out in the background); none until it has been worked out once.
+/// get_trending: GET /api/page/products/trending?metal= reads the trending categories stored on the company document
+/// by the daily background job (kept alongside /api/categories for compatibility; the app reads /api/categories).
 pub async fn get_trending(a: A, c: Ctx) -> Res {
-    let (metal, imit) = metal_of(&a, &c).await?;
+    let (metal, _) = metal_of(&a, &c).await?;
     let tid = c.tenant().to_string();
-    let d = match stored_any(&a, &tid, &metal).await {
-        Some(d) => d,
-        None => {
-            // Worked out once in the background, so the product list never waits for it.
-            let (a2, t2, m2) = (a.clone(), tid.clone(), metal.clone());
-            tokio::spawn(async move {
-                if let Ok(d) = work_out(&a2, &t2, &m2, imit).await {
-                    keep(&a2, &t2, &m2, &d).await;
+    let mut out: Vec<TrendCat> = Vec::new();
+    if let Ok(Some(co)) = a.db.collection("companies").find_one(doc! {"_id": &tid}, FindOpts::new().projection(doc! {"cat_trend": 1})).await {
+        if let Some(md) = co.get_document("cat_trend").ok().and_then(|ct| ct.get_document(&metal).ok()) {
+            for (cat, v) in md {
+                let ratio = v.as_f64().or_else(|| v.as_i64().map(|n| n as f64)).or_else(|| v.as_i32().map(f64::from)).unwrap_or(0.0);
+                if ratio > 0.0 {
+                    out.push(TrendCat { category: cat.clone(), ratio, ..Default::default() });
                 }
-            });
-            DeepDive::default()
+            }
         }
-    };
-    ok(200, "Trending categories", &d.trending)
+    }
+    out.sort_by(|x, y| y.ratio.total_cmp(&x.ratio));
+    ok(200, "Trending categories", &out)
 }
 
 fn key_of(tid: &str, metal: &str) -> String {
@@ -305,13 +304,7 @@ async fn stored(a: &A, tid: &str, metal: &str) -> Option<DeepDive> {
     serde_json::from_str(d.get_str("data").ok()?).ok()
 }
 
-/// stored_any is the last Deep Dive stored, whenever it was.
-async fn stored_any(a: &A, tid: &str, metal: &str) -> Option<DeepDive> {
-    let d = a.stats.collection("deepdive").find_one(doc! {"_id": key_of(tid, metal)}, FindOpts::new()).await.ok()??;
-    serde_json::from_str(d.get_str("data").ok()?).ok()
-}
-
-/// keep stores a Deep Dive (its news left out: that is read fresh).
+/// keep stores a Deep Dive (its news left out: that is read fresh) and syncs trending categories onto the company.
 async fn keep(a: &A, tid: &str, metal: &str, d: &DeepDive) {
     let mut d = d.clone();
     d.news = None;
@@ -320,6 +313,79 @@ async fn keep(a: &A, tid: &str, metal: &str, d: &DeepDive) {
     if let Err(e) = a.stats.collection("deepdive").upsert_one(doc! {"_id": key_of(tid, metal)}, doc! {"$set": set}).await {
         tracing::warn!("deep dive store {tid}: {e}");
     }
+    save_trending(a, tid, metal, &d.trending).await;
+}
+
+/// save_trending writes one metal's trending categories directly onto `companies.cat_trend` so GET /api/categories
+/// and company payloads serve them with zero extra API calls. Skips the write when nothing changed.
+async fn save_trending(a: &A, tid: &str, metal: &str, rows: &[TrendCat]) {
+    let col = a.db.collection("companies");
+    let Ok(Some(co)) = col.find_one(doc! {"_id": tid}, FindOpts::new().projection(doc! {"cat_trend": 1})).await else { return };
+    let mut all = co.get_document("cat_trend").cloned().unwrap_or_default();
+    let mut next = bson::Document::new();
+    for t in rows {
+        if !t.category.is_empty() && t.ratio > 0.0 {
+            next.insert(&t.category, t.ratio);
+        }
+    }
+    let prev = all.get_document(metal).ok();
+    let same = match prev {
+        Some(p) => *p == next,
+        None => next.is_empty(),
+    };
+    if same {
+        return;
+    }
+    if next.is_empty() {
+        all.remove(metal);
+    } else {
+        all.insert(metal, next);
+    }
+    let update = if all.is_empty() {
+        doc! {"$unset": {"cat_trend": ""}, "$set": {"cat_trend_at": now().bson()}}
+    } else {
+        doc! {"$set": {"cat_trend": all, "cat_trend_at": now().bson()}}
+    };
+    if let Err(e) = col.update_one(doc! {"_id": tid}, update).await {
+        tracing::warn!("trending store {tid} {metal}: {e}");
+        return;
+    }
+    a.old.auth.hot_companies.remove(tid);
+    a.old.redis.publish_changed(tid, "company", "", false);
+}
+
+/// update_trending_for computes a single company and metal's trending categories and saves them to the company doc.
+async fn update_trending_for(a: &A, tid: &str, metal: &str, imit: bool) -> anyhow::Result<()> {
+    let live = live_book(&a.old, tid, metal, imit).await?;
+    let cats: HashMap<String, String> = super::pages::list(&a.old, tid, "products")
+        .await
+        .map(|rows| rows.iter().map(|d| (d.get_str("_id").unwrap_or_default().to_string(), d.get_str("cat").unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" "))).collect())
+        .unwrap_or_default();
+    let rows = trending(&live.book, imit, &cats);
+    save_trending(a, tid, metal, &rows).await;
+    Ok(())
+}
+
+/// refresh_all_trending walks every active company once a day and updates `companies.cat_trend` for each metal it keeps.
+async fn refresh_all_trending(a: &A) {
+    let Ok(cos) = a.db.collection("companies").find(doc! {"del_at": {"$exists": false}}, FindOpts::new().projection(doc! {"_id": 1}).limit(50_000)).await else { return };
+    for co in cos {
+        if a.quit.is_cancelled() {
+            return;
+        }
+        let Ok(tid) = co.get_str("_id") else { continue };
+        let Ok(s) = settings_for(a, tid).await else { continue };
+        for m in metals_of(&s) {
+            if a.quit.is_cancelled() {
+                return;
+            }
+            if let Err(e) = update_trending_for(a, tid, &m.name, is_imitation(&s, &m.name)).await {
+                tracing::warn!("trending {tid} {}: {e}", m.name);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    tracing::info!("trending categories: daily refresh done");
 }
 
 /// work_out works a company's Deep Dive out from its books, the MCX closes and the festival calendar.
@@ -1189,6 +1255,12 @@ async fn round(a: A) {
                 tracing::warn!("news weights {sym}: {e}");
             }
         }
+    }
+    // Trending categories: updated directly on each company document once a day (first run starts at once if never run).
+    let last_t = jobs.find_one(doc! {"_id": "trending_daily"}, FindOpts::new()).await.ok().flatten().and_then(|d| d.get_str("day").ok().map(String::from)).unwrap_or_default();
+    if last_t != today && (n.hour() >= 6 || last_t.is_empty()) {
+        let _ = jobs.upsert_one(doc! {"_id": "trending_daily"}, doc! {"$set": {"day": &today, "at": now().bson()}}).await;
+        refresh_all_trending(&a).await;
     }
     // The Deep Dives stored for an earlier half day, worked out again one company at a time; one not asked for in
     // 30 days is left (it is worked out when next asked for).

@@ -160,7 +160,11 @@ export class WorkspaceStore {
  // Deleting one of the account's companies: the password emails a code; the password and the code delete it for good.
  deleteFirmCode(id: string, password: string) { return api<Reply>(`/firms/${id}/delete`, 'POST', { password }); }
  async deleteFirm(id: string, password: string, code: string) { const reply = await api<Reply>(`/firms/${id}/delete`, 'POST', { password, code }); await this.loadFirms(); return reply; }
- async loadCategories() { this.categories = (await api<Reply<string[]>>('/categories')).data ?? []; }
+ async loadCategories() {
+  const reply = await api<Reply<string[]> & { trending?: Record<string, Record<string, number>> }>('/categories');
+  this.categories = reply.data ?? [];
+  if (reply.trending) this.company = { ...this.company, trendingCategories: reply.trending };
+ }
  // Root alone (the API checks): the list in its order.
  async saveCategories(list: string[], colors: Record<string, string> = this.company.categoryColors ?? {}) {
   const reply = await api<Reply<string[]>>('/categories', 'PUT', { categories: list, colors });
