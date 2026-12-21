@@ -198,15 +198,18 @@
  async function saveProductDefaults(item: MissingProductRow) {
   if (!canEditProducts) return;
   const d = draftFor(item);
+  // A figure the product has of its own wins over Statistics' copy (v1.80), so the copy is cleared, never saved: a
+  // saved copy once hid the product's later purchase wastage, and would come back if the product's were cleared.
+  const pick = (k: keyof ProdDraft, max = Infinity) => item.own?.includes(k) ? 0 : Math.min(max, Math.max(0, Math.round((Number(d[k]) || 0) * 100)));
   const edit: BulkEdit = {
    ids: [item.id],
-   profitSaleRatePaise: Math.max(0, Math.round((Number(d.saleRate) || 0) * 100)),
-   profitPurchaseRatePaise: Math.max(0, Math.round((Number(d.buyRate) || 0) * 100)),
+   profitSaleRatePaise: pick('saleRate'),
+   profitPurchaseRatePaise: pick('buyRate'),
    ...(imit
     ? {}
     : {
-       profitSaleWastageBps: Math.min(10000, Math.max(0, Math.round((Number(d.saleWstg) || 0) * 100))),
-       profitPurchaseWastageBps: Math.min(10000, Math.max(0, Math.round((Number(d.buyWstg) || 0) * 100))),
+       profitSaleWastageBps: pick('saleWstg', 10000),
+       profitPurchaseWastageBps: pick('buyWstg', 10000),
       }),
   };
   savingProd[item.id] = true;
@@ -490,7 +493,7 @@
       <AlertTriangle class="size-4 shrink-0 text-amber-700" />
       <span>{missingProducts.length} product{missingProducts.length === 1 ? '' : 's'} missing own {imit ? 'rate' : 'wastage or rate'}</span>
      </div>
-     <span class="label w-full">Rates and wastages set here count profit only: the products, and what bills fill in, stay as they are.</span>
+     <span class="label w-full">Rates and wastages set here count profit only, where the product has none of its own: the products, and what bills fill in, stay as they are.</span>
      <div class="flex flex-wrap items-center gap-2">
       {@render toggle('Show missing', [['sold', 'Sold in range'], ['all', 'All products']], missingScope, v => (missingScope = v as 'sold' | 'all'))}
      </div>
@@ -541,11 +544,11 @@
             {#if item.uncounted.length}Not counted: {item.uncounted.join(', ')}{:else if item.coveredByGeneral}Using General defaults{/if}
            </div>
           </td>
-          <td class="num"><Input class="ml-auto h-8 w-24 text-right" type="number" min="0" step="0.01" disabled={!canEditProducts} value={d.saleRate ?? ''} placeholder={metalDef.saleRatePaise ? String(metalDef.saleRatePaise / 100) : '0'} oninput={e => patchDraft(item, { saleRate: e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value) })} /></td>
-          <td class="num"><Input class="ml-auto h-8 w-24 text-right" type="number" min="0" step="0.01" disabled={!canEditProducts} value={d.buyRate ?? ''} placeholder={metalDef.purchaseRatePaise ? String(metalDef.purchaseRatePaise / 100) : '0'} oninput={e => patchDraft(item, { buyRate: e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value) })} /></td>
+          <td class="num"><Input class="ml-auto h-8 w-24 text-right" type="number" min="0" step="0.01" disabled={!canEditProducts || item.own?.includes('saleRate')} title={item.own?.includes('saleRate') ? "The product's own figure: change it on the product" : undefined} value={d.saleRate ?? ''} placeholder={metalDef.saleRatePaise ? String(metalDef.saleRatePaise / 100) : '0'} oninput={e => patchDraft(item, { saleRate: e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value) })} /></td>
+          <td class="num"><Input class="ml-auto h-8 w-24 text-right" type="number" min="0" step="0.01" disabled={!canEditProducts || item.own?.includes('buyRate')} title={item.own?.includes('buyRate') ? "The product's own figure: change it on the product" : undefined} value={d.buyRate ?? ''} placeholder={metalDef.purchaseRatePaise ? String(metalDef.purchaseRatePaise / 100) : '0'} oninput={e => patchDraft(item, { buyRate: e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value) })} /></td>
           {#if !imit}
-           <td class="num"><Input class="ml-auto h-8 w-20 text-right" type="number" min="0" max="100" step="0.01" disabled={!canEditProducts} value={d.saleWstg ?? ''} placeholder={metalDef.saleWastageBps ? String(metalDef.saleWastageBps / 100) : '0'} oninput={e => patchDraft(item, { saleWstg: e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value) })} /></td>
-           <td class="num"><Input class="ml-auto h-8 w-20 text-right" type="number" min="0" max="100" step="0.01" disabled={!canEditProducts} value={d.buyWstg ?? ''} placeholder={metalDef.purchaseWastageBps ? String(metalDef.purchaseWastageBps / 100) : '0'} oninput={e => patchDraft(item, { buyWstg: e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value) })} /></td>
+           <td class="num"><Input class="ml-auto h-8 w-20 text-right" type="number" min="0" max="100" step="0.01" disabled={!canEditProducts || item.own?.includes('saleWstg')} title={item.own?.includes('saleWstg') ? "The product's own figure: change it on the product" : undefined} value={d.saleWstg ?? ''} placeholder={metalDef.saleWastageBps ? String(metalDef.saleWastageBps / 100) : '0'} oninput={e => patchDraft(item, { saleWstg: e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value) })} /></td>
+           <td class="num"><Input class="ml-auto h-8 w-20 text-right" type="number" min="0" max="100" step="0.01" disabled={!canEditProducts || item.own?.includes('buyWstg')} title={item.own?.includes('buyWstg') ? "The product's own figure: change it on the product" : undefined} value={d.buyWstg ?? ''} placeholder={metalDef.purchaseWastageBps ? String(metalDef.purchaseWastageBps / 100) : '0'} oninput={e => patchDraft(item, { buyWstg: e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value) })} /></td>
           {/if}
           <td class="pr-4 text-right">
            {#if canEditProducts}

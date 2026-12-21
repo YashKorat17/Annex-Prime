@@ -5,6 +5,14 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.80', date: '2026-12-21',
+  changes: [
+   'Statistics counts fine profit with the product\'s own purchase wastage and rates. Rates and wastages set in Statistics only fill in what a product has none of, so an old one saved there no longer hides the product\'s purchase wastage.',
+   'Fine profit on a sales invoice line is now net weight × ((touch + wastage) − (stock touch + purchase wastage)), not the bill\'s fine rounded to whole grams.',
+   'In Statistics, the missing rates list locks a rate or wastage the product already has: change it on the product.',
+  ],
+ },
+ {
   version: '1.79', date: '2026-12-21',
   changes: [
    'The low racks alert marks a rack that a temporary rack can refill with a refill icon and the temporary rack\'s name; the header button shows the icon too.',

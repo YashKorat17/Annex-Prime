@@ -201,6 +201,8 @@ export interface MissingProductRow {
   purchaseRatePaise: number;
   saleWastageBps: number;
   purchaseWastageBps: number;
+  /** The figures the product has of its own (saleRate, buyRate, saleWstg, buyWstg): they win over Statistics' own. */
+  own?: string[];
 }
 
 export interface WorkProfitRow {

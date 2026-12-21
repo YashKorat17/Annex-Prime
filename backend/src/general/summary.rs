@@ -63,6 +63,8 @@ pub struct MissingProductRow {
     pub purchase_rate_paise: i64,
     pub sale_wastage_bps: i64,
     pub purchase_wastage_bps: i64,
+    /// the figures the product has of its own (saleRate, buyRate, saleWstg, buyWstg): they win over Statistics' own
+    pub own: Vec<&'static str>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -286,10 +288,12 @@ pub(crate) fn eval_line_profit(
     retail: bool,
     sign_x: i64,
 ) -> LineProfitOut {
-    let own_sale_rate = if p.profit_sale_rate_paise != 0 { p.profit_sale_rate_paise } else { p.sale_rate_paise };
-    let own_buy_rate = if p.profit_purchase_rate_paise != 0 { p.profit_purchase_rate_paise } else { p.purchase_rate_paise };
-    let own_sale_w_prod = if p.profit_sale_wastage_bps != 0 { p.profit_sale_wastage_bps } else { p.sale_wastage_bps };
-    let own_buy_w = if p.profit_purchase_wastage_bps != 0 { p.profit_purchase_wastage_bps } else { p.purchase_wastage_bps };
+    // v1.80: the product's own rates and wastages first; those Statistics set for profit only fill what the product
+    // lacks. A copy saved there once went on hiding the product's later figures (4.5% purchase wastage over its 4%).
+    let own_sale_rate = if p.sale_rate_paise != 0 { p.sale_rate_paise } else { p.profit_sale_rate_paise };
+    let own_buy_rate = if p.purchase_rate_paise != 0 { p.purchase_rate_paise } else { p.profit_purchase_rate_paise };
+    let own_sale_w_prod = if p.sale_wastage_bps != 0 { p.sale_wastage_bps } else { p.profit_sale_wastage_bps };
+    let own_buy_w = if p.purchase_wastage_bps != 0 { p.purchase_wastage_bps } else { p.profit_purchase_wastage_bps };
     let own_sale_w = if l.wastage_bps != 0 { l.wastage_bps } else { own_sale_w_prod };
 
     let metal_line = !imit
@@ -312,7 +316,9 @@ pub(crate) fn eval_line_profit(
     // none is a cost of none, not a reason to leave the line out, which hid most of the fine profit before).
     let wastage = metal_line && buy_touch > 0;
     let net_f = l.net_weight_mg as f64;
-    let sold_fine = if !retail && l.fine_mg > 0 {
+    // v1.80: sold is the net weight at the line's touch and wastage, as the cost is worked, not the bill's fine rounded
+    // to the metal's decimals (half a gram of silver either way a line). A line with no touch keeps its own fine.
+    let sold_fine = if !retail && sale_touch == 0 && l.fine_mg > 0 {
         l.fine_mg as f64
     } else {
         net_f * (sale_touch + l.wastage_bps) as f64 / 10000.0
@@ -870,10 +876,22 @@ pub fn build_statistics_summary(book: &AiBook, params: &SummaryParams) -> Statis
         {
             continue;
         }
-        let sr = if p.profit_sale_rate_paise != 0 { p.profit_sale_rate_paise } else { p.sale_rate_paise };
-        let br = if p.profit_purchase_rate_paise != 0 { p.profit_purchase_rate_paise } else { p.purchase_rate_paise };
-        let sw = if p.profit_sale_wastage_bps != 0 { p.profit_sale_wastage_bps } else { p.sale_wastage_bps };
-        let bw = if p.profit_purchase_wastage_bps != 0 { p.profit_purchase_wastage_bps } else { p.purchase_wastage_bps };
+        // The figures profit works from: the product's own first, else those set here for profit (as eval_line_profit).
+        let sr = if p.sale_rate_paise != 0 { p.sale_rate_paise } else { p.profit_sale_rate_paise };
+        let br = if p.purchase_rate_paise != 0 { p.purchase_rate_paise } else { p.profit_purchase_rate_paise };
+        let sw = if p.sale_wastage_bps != 0 { p.sale_wastage_bps } else { p.profit_sale_wastage_bps };
+        let bw = if p.purchase_wastage_bps != 0 { p.purchase_wastage_bps } else { p.profit_purchase_wastage_bps };
+        // Which of them are the product's own: Statistics cannot change those, only the product can.
+        let own: Vec<&'static str> = [
+            ("saleRate", p.sale_rate_paise),
+            ("buyRate", p.purchase_rate_paise),
+            ("saleWstg", p.sale_wastage_bps),
+            ("buyWstg", p.purchase_wastage_bps),
+        ]
+        .into_iter()
+        .filter(|&(_, v)| v != 0)
+        .map(|(k, _)| k)
+        .collect();
         let mut tags = Vec::new();
         if sr == 0 { tags.push("No sale rate".to_string()); }
         if br == 0 { tags.push("No purchase rate".to_string()); }
@@ -902,6 +920,7 @@ pub fn build_statistics_summary(book: &AiBook, params: &SummaryParams) -> Statis
             purchase_rate_paise: br,
             sale_wastage_bps: sw,
             purchase_wastage_bps: bw,
+            own,
         });
     }
     missing_products.sort_by(|a, b| b.sold_mg.cmp(&a.sold_mg).then_with(|| a.name.cmp(&b.name)));

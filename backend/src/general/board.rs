@@ -8,9 +8,9 @@
 //!
 //! Gold and silver are counted in fine (pure metal), not money:
 //!   - Invoice profit (wholesale) = fine sold − fine it cost, a line at a time:
-//!     fine sold = net weight × (invoice touch + invoice wastage)   (the line's own fine when it has one)
+//!     fine sold = net weight × (invoice touch + invoice wastage)   (the line's own fine only when it has no touch)
 //!     fine cost = net weight × (touch taken from stock + purchase wastage)
-//!     where purchase wastage is the product's profit purchase wastage, else its purchase wastage.
+//!     where purchase wastage is the product's purchase wastage, else the one Statistics set for its profit.
 //!   - Retail profit (v1.72): a retail bill is priced in rupees, so it is money, in two parts. The metal: net weight
 //!     × ((retail touch + retail wastage) − (stock touch taken + product's purchase wastage)) at the bill's fine rate.
 //!     The rate: what the line charged besides its metal (its rate a gram or a piece, less its discount) − net weight
@@ -214,9 +214,11 @@ fn line_profit(book: &AiBook, retail: bool, l: &Line) -> LineProfit {
         out.cost_fine = out.sale_fine - out.fine;
         return out;
     };
-    // The product's own purchase wastage and rate: those set for Statistics first, else its purchase figures.
-    let p_wst = first_nonzero(&[p.profit_purchase_wastage_bps, p.purchase_wastage_bps]);
-    let p_rate = first_nonzero(&[p.profit_purchase_rate_paise, p.purchase_rate_paise]);
+    // The product's own purchase wastage and rate: its purchase figures first, else those set for Statistics.
+    // v1.80: the product's own figures win. Statistics' figures only fill what the product lacks: a copy saved there
+    // once (4.5%) went on hiding the product's later purchase wastage (4%), and the fine profit came out short.
+    let p_wst = first_nonzero(&[p.purchase_wastage_bps, p.profit_purchase_wastage_bps]);
+    let p_rate = first_nonzero(&[p.purchase_rate_paise, p.profit_purchase_rate_paise]);
     if book.imitation {
         out.labour_paise = sold - cost_by(&l.rate_type, net, l.pieces, p_rate);
         return out;
@@ -240,7 +242,9 @@ fn line_profit(book: &AiBook, retail: bool, l: &Line) -> LineProfit {
         out.labour_paise = sold - cost_by("qty", net, l.pieces, p_rate);
         return out;
     }
-    out.sale_fine = if l.fine_mg > 0 { l.fine_mg } else { mul_div(net, l.touch_bps + l.wastage_bps, 1, 10_000) };
+    // Fine sold is the net weight at the line's touch and wastage, as the cost is worked, not the bill's fine rounded
+    // to the metal's decimals (half a gram of silver either way a line). A line with no touch keeps its own fine.
+    out.sale_fine = if l.touch_bps > 0 { mul_div(net, l.touch_bps + l.wastage_bps, 1, 10_000) } else { l.fine_mg };
     out.cost_fine = mul_div(net, l.stock_touch() + p_wst, 1, 10_000);
     out.fine = out.sale_fine - out.cost_fine;
     // Labour on a wholesale line (a rate a gram or a piece) is money earned beside the fine.
