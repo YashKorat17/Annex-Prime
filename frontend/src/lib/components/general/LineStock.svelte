@@ -1,7 +1,8 @@
 <script lang="ts">
- import { Layers, Plus, Trash2 } from '@lucide/svelte';
+ import { ChevronDown, Layers, Plus, Trash2 } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import * as Collapsible from '$lib/components/ui/collapsible';
  import * as ContextMenu from '$lib/components/ui/context-menu';
  import { api, type Reply } from '$lib/api';
  import { percent, qtyLabel, suggestTouches, type ERPRecord, type RackItem, type Stock } from '$lib/types';
@@ -38,6 +39,19 @@
  const at = (t: number) => imit || !t ? '' : ` at ${percent(t)}`;
  const label = (x: { touchBps: number; weightMg: number; pieces?: number }) => imit || !x.touchBps ? qtyLabel(x.weightMg, x.pieces ?? 0) : `${percent(x.touchBps)} · ${qtyLabel(x.weightMg, x.pieces ?? 0)}`;
  const tag = (s: Stock) => [s === picks.latest && 'Latest', s === picks.heaviest && 'Highest weight'].filter(Boolean).join(' · ');
+ // v1.81: the racks and every touch fold away (closed at first, and as the user left it last time on this device), so a
+ // bill shows only Latest, Highest weight and the touch the line took. The touch taken shows on its rack when it has one,
+ // and only when it is neither Latest nor Highest weight (those chips light up for it already).
+ const openKey = 'annexprime:line-stock-open';
+ let open = $state((() => { try { return localStorage.getItem(openKey) === '1'; } catch { return false; } })());
+ const setOpen = (v: boolean) => { open = v; try { localStorage.setItem(openKey, v ? '1' : '0'); } catch { /* private mode */ } };
+ let taken = $derived.by(() => {
+  if (!touch || touch === picks.latest?.touchBps || touch === picks.heaviest?.touchBps) return undefined;
+  const h = rack ? held.find(x => x.rack.id === rack && x.line.touchBps === touch) : undefined;
+  if (h) return { h, s: undefined };
+  const s = stocks.find(x => x.touchBps === touch);
+  return s ? { h: undefined, s } : undefined;
+ });
  let busy = $state(false);
  // Through the store when there is one, so the lists (and this panel) show the stock as it is after.
  async function call(path: string, body: unknown) {
@@ -75,12 +89,16 @@
 {/snippet}
 
 {#if stocks.length}
-<section class="grid gap-2 rounded-md border p-2.5 text-sm" aria-label={`Stock of ${product.name}`}>
+<section class="rounded-md border p-2.5 text-sm" aria-label={`Stock of ${product.name}`}>
+ <Collapsible.Root bind:open={() => open, setOpen} class="grid gap-2">
  <div class="flex flex-wrap items-center gap-1.5">
   <span class="font-medium">In stock <span class="tabular-nums">{qtyLabel(total.mg, total.pcs)}</span></span>
   {#if picks.latest}<span class="label">· Latest</span>{@render chip(picks.latest, undefined, tag(picks.latest).replace(/^Latest( · )?/, ''), undefined, '')}{/if}
   {#if picks.heaviest && picks.heaviest !== picks.latest}<span class="label">· Highest weight</span>{@render chip(picks.heaviest, undefined, '', undefined, '')}{/if}
+  {#if !open && taken}<span class="label">· Taken</span>{#if taken.h}{@const h = taken.h}{@render chip(h.line, h.rack.id, h.rack.name, canRack ? () => dropRackLine(h.rack, h.line) : undefined, `Delete from rack ${h.rack.name} and stock`)}{:else if taken.s}{@render chip(taken.s, undefined, '', undefined, '')}{/if}{/if}
+  <Collapsible.Trigger type="button" class="label ml-auto inline-flex cursor-pointer items-center gap-1 hover:text-foreground"><ChevronDown class="size-3.5 transition-transform {open ? 'rotate-180' : ''}"/>{open ? 'Show less' : rackCount ? `Racks and all touches (${rackCount} rack${rackCount === 1 ? '' : 's'})` : 'All touches'}</Collapsible.Trigger>
  </div>
+ <Collapsible.Content class="grid gap-2">
  {#each groups as g, gi (g.name)}
   {@const list = shownRacks(g, gi)}
   {#if list.length}
@@ -102,5 +120,7 @@
    <div class="flex flex-wrap items-center gap-1.5 {held.length ? 'pl-5' : ''}">{#each loose.slice(0, all ? loose.length : 8) as s (s.touchBps)}{@render chip(s, held.length ? '' : undefined, '', canStock && held.length ? () => dropLoose(s) : undefined, 'Delete what is on no rack from stock')}{/each}{#if !all && loose.length > 8}<Button type="button" variant="link" size="sm" class="h-auto p-0" onclick={() => all = true}>+{loose.length - 8} more</Button>{/if}</div>
   </div>
  {/if}
+ </Collapsible.Content>
+ </Collapsible.Root>
 </section>
 {/if}

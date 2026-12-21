@@ -5,6 +5,12 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.81', date: '2026-12-21',
+  changes: [
+   'A product\'s stock on an invoice or estimate line now folds away: it shows only the Latest and Highest weight touches, and the touch the line took. Open it to see every rack group, rack and touch; it stays as you left it.',
+  ],
+ },
+ {
   version: '1.80', date: '2026-12-21',
   changes: [
    'Statistics counts fine profit with the product\'s own purchase wastage and rates. Rates and wastages set in Statistics only fill in what a product has none of, so an old one saved there no longer hides the product\'s purchase wastage.',
