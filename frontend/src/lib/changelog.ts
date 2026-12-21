@@ -5,6 +5,15 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.79', date: '2026-12-21',
+  changes: [
+   'The low racks alert marks a rack that a temporary rack can refill with a refill icon and the temporary rack\'s name; the header button shows the icon too.',
+   'Picking a product on an invoice or estimate shows its stock: the total, the latest and the highest weight, then each rack group with its racks and their touches, and what is on no rack. Click one to take that touch and rack.',
+   'Right-click or long-press a stock line there to add it to the bill or delete it from stock: from one rack, from what is on no rack, or the whole touch.',
+   'Invoice PDFs and delivery slips print each line\'s bags as the number of bags and the weight of one bag (2 x 0.050), not only their total weight.',
+  ],
+ },
+ {
   version: '1.78', date: '2026-12-19',
   changes: [
    'Trending categories are now updated directly in the database once a day in the background and delivered with the categories API, so the Products page no longer makes a separate request for them.',

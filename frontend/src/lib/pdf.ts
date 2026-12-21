@@ -31,6 +31,12 @@ const dateTime = (value?: string) => { if (!value) return ''; const d = new Date
 const weight = weightNumber;
 const signedWeight = (mg: number) => mg ? `${mg > 0 ? '+' : '-'}${weight(Math.abs(mg))}` : '-';
 const pct = (bps: number) => `${pctFormat.format(bps / 100)}%`;
+// A line's bags as they were weighed: one row each, its number of bags and the weight of one bag ("2 x 0.050"), so a bill
+// shows the bags themselves rather than only their total weight. A line saved with a count but no rows prints its total.
+const bagRows = (l: ERPRecord['lines'][number], wu: (mg: number) => string) => {
+  const rows = (l.bags ?? []).filter(b => b.count > 0);
+  return rows.length ? rows.map(b => `${b.count} x ${wu(b.bagWeightMg)}`).join('\n') : l.bagCount ? `${l.bagCount} / ${wu(l.bagWeightMg)}` : '-';
+};
 const fileName = (name: string) => `AnnexOne-${name.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/-+/g, '-').slice(0, 100)}.pdf`;
 const businessToday = () => todayFormat.format(new Date());
 const plural = (n: number, word: string) => `${countFormat.format(n)} ${word}${n === 1 ? '' : 's'}`;
@@ -349,7 +355,8 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
         ['Description', 36, l => safeText(`${l.label || l.description}${l.label ? ` (${l.description})` : ''}\n${l.metal}${show.has('hsn') && l.hsn ? ` / HSN ${l.hsn}` : ''}${l.note ? `\n${l.note}` : ''}`)],
         ...(noWeight ? [] : [[`Weight (${unit})`, 18, l => imitation && !l.weightMg ? '-' : wu(l.weightMg)] as Column]),
         // A metal without touch (General) has no bags, so its lines print no bags and no net beside the weight.
-        ...(show.has('bags') && !imitation ? [['Bags', 20, l => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} / ${wu(l.bagWeightMg)}` : '-'] as Column] : []),
+        // v1.79: each bag row as its number of bags and the weight of one bag, not only the bags' total weight.
+        ...(show.has('bags') && !imitation ? [[`Bags (no. x ${unit})`, 20, l => bagRows(l, wu)] as Column] : []),
         ...(imitation ? [] : [[`Net (${unit})`, 18, l => wu(l.netWeightMg || l.weightMg)] as Column]),
         ...(imitation ? [['Pieces', 18, l => l.pieces ? String(l.pieces) : '-'] as Column] : [['Touch + wstg', 24, l => `${pct(l.touchBps)}${l.touchToBps ? ` - ${pct(l.touchToBps)}` : ''} + ${pct(l.wastageBps)}`], [`Fine (${unit})`, 18, l => wu(l.fineMg)]] as Column[]),
         [noWeight ? 'Rate (INR)' : `Rate (INR / ${unit})`, 22, l => l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : unitRateText(l.ratePaise, unit)], ['Amount (INR)', 20, l => amount(l.amountPaise)],
@@ -924,7 +931,7 @@ async function drawDeliverySlipPDFPages(record: ERPRecord, company: Company, rec
       ['#', 8, l => String(lines.indexOf(l) + 1), ''],
       ['Item', 40, l => safeText(`${l.label || l.description || 'Item'}${l.label && l.description ? ` (${l.description})` : ''}${show.has('hsn') && l.hsn ? `\nHSN ${l.hsn}` : ''}`), 'Total'],
       ...(noWeight ? [] : [[`Weight (${unit})`, 22, l => imitation && !l.weightMg ? '-' : wu(l.weightMg), wu(sum(l => l.weightMg))] as Column]),
-      ...(show.has('bags') && !imitation ? [['Bags', 22, l => l.bagCount ? `${l.bagCount} / ${wu(l.bagWeightMg)}` : '-', String(sum(l => l.bagCount) || '-')] as Column] : []),
+      ...(show.has('bags') && !imitation ? [[`Bags (no. x ${unit})`, 22, l => bagRows(l, wu), String(sum(l => l.bagCount) || '-')] as Column] : []),
       ...(noWeight || imitation ? [] : [[`Net (${unit})`, 22, l => wu(l.netWeightMg || l.weightMg), wu(sum(l => l.netWeightMg || l.weightMg))] as Column]),
       ...(counted ? [['Pieces', 16, l => l.pieces ? countFormat.format(l.pieces) : '-', sum(l => l.pieces) ? countFormat.format(sum(l => l.pieces)) : '-'] as Column] : []),
       ...(touch ? [['Touch', 18, l => l.touchBps ? pct(l.touchBps) : '-', '']] as Column[] : []),
