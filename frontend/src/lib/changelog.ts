@@ -5,6 +5,14 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.83', date: '2026-12-22',
+  changes: [
+   'A work with Remove the weight from stock ticked now takes only the weight you enter for each product off its stock. A product\'s return weight is kept on the work and no longer changes stock. A work saved before this follows the new rule once you edit and save it.',
+   'When a work\'s product does not have enough stock, the form shows how much is short and lets you add that stock right there, as an invoice does.',
+   'Products saved in your database show a green database icon in the product list, in the box once picked, and on the lines of a bill, on works, invoices, estimates, orders and retail bills. A name you only typed has no icon.',
+  ],
+ },
+ {
   version: '1.82', date: '2026-12-22',
   changes: [
    'CAD Designer is a page of its own in the sidebar: designs as pictures with their code, category, weight, size and diamonds, in folders, with a New and a Downloaded list. The files stay in Storage and count to its space.',

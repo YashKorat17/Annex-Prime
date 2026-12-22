@@ -106,9 +106,9 @@ export interface ERPRecord {
  // Works: the weight that came back and weight − return weight. The employee of a work or work payment is in customerId and customerName; a work's type is in type
  // and the company template it was entered from in templateId. A pieces work has pieceRows; any work may have workItems (the products the employee took,
  // picked from products or typed by name); a difference work keeps weight − return in fineMg. removeStock: the work took its picked products' weights off
- // stock. open: unfinished, what it is paid on not filled in yet (see workOpen); doneDate: the day it came back (blank while unfinished, or entered finished).
+ // stock; stockFull: their whole weights (since v1.83), where an older work took weight − return of a row with a return weight. open: unfinished, what it is paid on not filled in yet (see workOpen); doneDate: the day it came back (blank while unfinished, or entered finished).
  // Employees: templateIds, the templates they work on (none: all of them).
- returnMg?: number; netMg?: number; templateId?: string; templateIds?: string[]; pieceRows?: WorkPiece[]; workItems?: WorkItem[]; removeStock?: boolean; open?: boolean; doneDate?: string;
+ returnMg?: number; netMg?: number; templateId?: string; templateIds?: string[]; pieceRows?: WorkPiece[]; workItems?: WorkItem[]; removeStock?: boolean; stockFull?: boolean; open?: boolean; doneDate?: string;
  // Employees: an affiliate partner (employeeType 'affiliate') earns commission on the bills and works that name them: affInvoiceBps of a
  // bill's value before tax unless the bill sets its own, and per work template a percent of the work's amount or a fixed amount (affWorks).
  // Bills (invoices, retail) and works: the partner (affiliateId), the percent (affiliateBps) and the commission the API worked out

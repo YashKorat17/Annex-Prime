@@ -1,6 +1,6 @@
 <script lang="ts">
  import { Combobox } from 'bits-ui';
- import { Check, ChevronsUpDown } from '@lucide/svelte';
+ import { Check, ChevronsUpDown, DatabaseCheck } from '@lucide/svelte';
  // Searchable picker. `text` is what each option is searched by (name, phone, code, QR…);
  // an exact QR or code typed by a barcode scanner is listed first, so Enter picks it.
  // `search` (the API's vector search, spelling-tolerant) returns option values best first; they follow the
@@ -8,7 +8,9 @@
  // `free`: what is typed may be kept as it is (a work's product that is not in products): the list ends with "Use …", which hands the text
  // to free; `typed` is that text, shown in the box while no option is picked.
  // `code`: Enter on text that is a product's label code (a barcode scanner types it) hands it over first; true: it was one, and the box clears.
- type Option = { value: string; label: string; hint?: string; text: string; exact?: string[]; searchOnly?: boolean };
+ // db: the option is a product saved in the company's products. A picker that also takes typed names (bills and works) marks these with
+ // an icon, in the list and in the box once picked, so a name that is only typed is told apart: it has none.
+ type Option = { value: string; label: string; hint?: string; text: string; exact?: string[]; searchOnly?: boolean; db?: boolean };
  // `shape`: how a free text is kept (a product typed on a bill: each word's first letter capital), so "Use …" shows it as it is saved.
  // `rank`: how much an option is wanted (a product: how often it was searched for and picked, then how often billed);
  // among equally close matches, and in the list before anything is typed, the most wanted go first.
@@ -28,6 +30,8 @@
    const parts=name.split(/[\s·,/-]+/);if(words.every(w=>parts.some(p=>p.startsWith(w))))return 3;if(words.every(w=>o.text.toLowerCase().includes(w)))return 4;return found.has(o.value)?5:-1};
   return options.map(o=>({o,s:step(o)})).filter(x=>x.s>=0).sort((a,b)=>a.s-b.s||(a.s===5?found.get(a.o.value)!-found.get(b.o.value)!:want(b.o)-want(a.o)||a.o.label.length-b.o.label.length)).slice(0,50).map(x=>x.o)});
  let selected=$derived(options.find(o=>o.value===value));
+ // The icon in the box goes while another name is being typed over the picked product.
+ let inDb=$derived(!!selected?.db&&!query);
  // Offered while the text is not exactly an option's name.
  let freeText=$derived(free&&query.trim()&&!options.some(o=>o.label.toLowerCase()===query.trim().toLowerCase())?(shape?.(query.trim())??query.trim()):'');
  // A value cleared from outside (a line just added) empties the box too; the library keeps the last text.
@@ -80,9 +84,11 @@
   }
  }
 </script>
+{#snippet dbIcon(cls: string)}<span class={cls} role="img" aria-label="Saved in your products" title="Saved in your products"><DatabaseCheck class="size-4 text-emerald-700"/></span>{/snippet}
 <Combobox.Root type="single" bind:value bind:open={() => open, setOpen} items={options} inputValue={selected?.label??typed??''} onValueChange={v=>{const q=query.trim()||pendingFree.trim();query='';pendingFree='';dirty=false;if(v===freeValue){value='';free?.(q);return}onchange?.(v)}} onOpenChangeComplete={o=>{if(!o){commitPending();query=''}}}>
  <div class="relative" bind:this={wrap}>
-  <Combobox.Input bind:ref={box} aria-label={label} {placeholder} class={['border-input h-9 w-full rounded-md border bg-white pr-8 pl-2.5 text-sm shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/30', freeText && 'pr-28']} oninput={e=>{query=e.currentTarget.value;pendingFree=query;dirty=true;open=true}} onkeydown={onInputKeyDown} onblur={left}/>
+  <Combobox.Input bind:ref={box} aria-label={label} {placeholder} class={['border-input h-9 w-full rounded-md border bg-white pr-8 text-sm shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/30', inDb ? 'pl-8' : 'pl-2.5', freeText && 'pr-28']} oninput={e=>{query=e.currentTarget.value;pendingFree=query;dirty=true;open=true}} onkeydown={onInputKeyDown} onblur={left}/>
+  {#if inDb}{@render dbIcon('absolute top-0 left-2.5 grid h-9 place-items-center')}{/if}
   {#if freeText}
    <button type="button" class="absolute top-1.5 right-8 flex h-6 items-center gap-1 rounded bg-muted px-1.5 text-xs font-medium text-foreground hover:bg-muted/80" title="Use typed custom name (Shift+Enter or Alt+U)" onclick={e=>{e.preventDefault();e.stopPropagation();applyFree()}}>
     <span class="max-w-20 truncate">Use “{freeText}”</span>
@@ -104,7 +110,7 @@
    {/if}
    {#each shown as o (o.value)}
     <Combobox.Item value={o.value} label={o.label} class="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 data-highlighted:bg-muted">
-     {#snippet children({selected})}<Check class={['size-4 shrink-0',!selected&&'invisible']}/><span class="min-w-0"><span class="block truncate">{o.label}</span>{#if o.hint}<span class="label block truncate">{o.hint}</span>{/if}</span>{/snippet}
+     {#snippet children({selected})}<Check class={['size-4 shrink-0',!selected&&'invisible']}/><span class="min-w-0 flex-1"><span class="block truncate">{o.label}</span>{#if o.hint}<span class="label block truncate">{o.hint}</span>{/if}</span>{#if o.db}{@render dbIcon('shrink-0')}{/if}{/snippet}
     </Combobox.Item>
    {:else}{#if !freeText}<p class="label px-2 py-2">{pending?'Searching…':'No matches.'}</p>{/if}{/each}
   </Combobox.Content>

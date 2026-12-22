@@ -1,6 +1,7 @@
 // What a bill that takes stock out (a sale, a purchase return, a retail bill) would take that is not there: a product's stock at a
 // touch holding less than its lines take, or a line's rack holding less of it. Issuing such a bill is refused by the API ("Insufficient
 // stock for …", "Rack … holds …"), so the invoice form warns line by line and lets stock or the rack be filled from there (StockShortages).
+// A work that takes its products off stock is checked the same way (workShortages), by product and touch alone: it names no rack.
 // Mirrors the API's applyInvoice: stock moves by net weight at the line's stock touch, an imitation metal's by pieces too; a rack moves
 // what it counts (rackHolds), and a precious metal's pieces on a rack are its own count, which a bill takes no more of than it holds.
 import { invoiceSign, rackHolds, type ERPRecord, type Line } from './types';
@@ -22,6 +23,21 @@ const add = (m: Map<string, Qty>, key: string, mg: number, pcs: number, line = -
   m.set(key, q);
 };
 const stockTouch = (l: Line) => l.stockTouchBps || l.touchBps;
+
+/** The shortfalls of a work that removes its picked products' weights from stock. rows: its product rows as the form shows them (lines
+ * counts them from 0); one typed by name, or a precious metal's with no touch yet, takes nothing. given: what the saved work already
+ * took, by product|touch, which the API puts back before an edit takes the new weights. */
+export function workShortages(rows: { productId: string; touchBps: number; weightMg: number }[], products: ERPRecord[], imitation: boolean, given: Record<string, number> = {}): Shortage[] {
+  const need = new Map<string, Qty>(), out: Shortage[] = [];
+  rows.forEach((r, i) => { if (r.productId && r.weightMg > 0 && (imitation || r.touchBps > 0)) add(need, `${r.productId}|${r.touchBps}`, r.weightMg, 0, i); });
+  for (const [key, q] of need) {
+    const [id, touch] = key.split('|'), touchBps = Number(touch), product = products.find(p => p.id === id && !p.is_delete);
+    if (!product) continue; // deleted since: no stock moves
+    const haveMg = (product.stocks.find(s => s.touchBps === touchBps)?.weightMg ?? 0) + (given[key] ?? 0), shortMg = q.mg - haveMg;
+    if (shortMg > 0) out.push({ key, product, touchBps, lines: q.lines, needMg: q.mg, haveMg, shortMg, needPcs: 0, havePcs: 0, shortPcs: 0, freeMg: 0, freePcs: 0 });
+  }
+  return out;
+}
 
 /** The shortfalls of a bill of `type` with these lines. posted: the bill as saved, when an edit reverses it first. */
 export function stockShortages(lines: Line[], records: ERPRecord[], type: string, imitation: boolean, posted?: Posted): Shortage[] {

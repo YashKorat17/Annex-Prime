@@ -610,6 +610,9 @@ model! {
         piece_rows: Vec<WorkPiece> => "w_pcs" o, "pieceRows" o;
         work_items: Vec<WorkItem> => "w_items" o, "workItems" o;
         remove_stock: bool => "rm_stk" o, "removeStock" o;
+        // Works saved since v1.83: stock gave each product's whole given weight, whatever return weight its row has.
+        // Without it, a row with a return weight took only given − returned, so that is what goes back when it is undone.
+        stock_full: bool => "stk_full" o, "stockFull" o;
         open: bool => "open" o, "open" o;
         done_date: String => "dn_d" o, "doneDate" o;
         due_sent: String => "due_ntf" o, "-";

@@ -96,6 +96,7 @@ pub async fn create_record(a: A, c: Ctx) -> Res {
         r.piece_rows.clear();
         r.work_items.clear();
         r.remove_stock = false;
+        r.stock_full = false;
     }
     if kind != "customers" {
         r.username.clear();

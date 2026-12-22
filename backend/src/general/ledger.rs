@@ -1150,9 +1150,9 @@ pub async fn work_stock(a: &A, c: &Ctx, r: &Record, dir: i64) -> Result<(), E> {
             continue;
         }
         let (mut take, mut item_reason) = (p.weight_mg, reason.to_string());
-        if p.has_return {
-            // When a product-wise return weight is given, return_mg is the new remaining weight and only the
-            // difference (given weight - return weight) adjusts product stock with an automatic reason.
+        if p.has_return && !r.stock_full {
+            // A work saved before v1.83 took only the difference (given weight - return weight) of a product with a
+            // return weight, so the same difference is what goes back.
             take = p.weight_mg - p.return_mg;
             if dir > 0 {
                 item_reason = format!("work difference (given {}, returned {})", qty_label(p.weight_mg, 0), qty_label(p.return_mg, 0));

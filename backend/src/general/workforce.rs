@@ -230,6 +230,7 @@ fn record_to_json(kind: &str, d: &Document, emp_names: &FxHashMap<String, String
     push_i(&mut m, "rateMilli", "rate_m");
     push_i(&mut m, "amountPaise", "amt");
     push_b(&mut m, "removeStock", "rm_stk");
+    push_b(&mut m, "stockFull", "stk_full");
     push_b(&mut m, "open", "open");
     push_s(&mut m, "affiliateId", "aff_id");
     push_i(&mut m, "affiliateBps", "aff_bps");
@@ -999,8 +1000,13 @@ fn price_work(co: &Company, metal: &str, b: &mut WorkBody) -> Result<(i64, i64, 
     Ok((amt, fine, open))
 }
 
+/// Takes each picked product's given weight off its stock at the row's touch (dir 1), or puts it back (dir -1), when the
+/// work says to remove it from stock. Only the weight typed on the row moves: a return weight is kept on the work and
+/// never changes stock. Works saved before v1.83 (no stk_full) took given − returned on a row with a return weight, so
+/// undoing one of those puts back that difference and not the whole weight.
 async fn apply_work_stock(state: &AppState, actor: &AuthedActor, wdoc: &Document, dir: i64) -> Result<(), AppErr> {
     if !gbool(wdoc, "rm_stk") { return Ok(()); }
+    let full = gbool(wdoc, "stk_full");
     let tid = &actor.tenant_id;
     let Ok(items) = wdoc.get_array("w_items") else { return Ok(()) };
     for iv in items {
@@ -1009,7 +1015,7 @@ async fn apply_work_stock(state: &AppState, actor: &AuthedActor, wdoc: &Document
         if pid.is_empty() { continue; }
         let wt = gi64(it, "wt");
         let touch = gi64(it, "touch");
-        let take = if gbool(it, "hret") { wt - gi64(it, "ret") } else { wt };
+        let take = if !full && gbool(it, "hret") { wt - gi64(it, "ret") } else { wt };
         if take == 0 { continue; }
         if !can_write(&actor.role, "products") {
             return Err(AppErr::Biz("Your role cannot change product stock: untick Remove the weight from stock".into()));
@@ -1437,6 +1443,7 @@ async fn fill_work_doc(state: &AppState, tid: &str, co: &Company, d: &mut Docume
     set_i(d, "rate_m", body.rate_milli);
     set_i(d, "amt", amt);
     set_b(d, "rm_stk", body.remove_stock);
+    set_b(d, "stk_full", body.remove_stock);
     set_b(d, "open", open);
     set_s(d, "aff_id", &aff_id);
     set_i(d, "aff_bps", aff_bps);
