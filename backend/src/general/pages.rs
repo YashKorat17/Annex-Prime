@@ -570,7 +570,7 @@ async fn company_names(state: &AppState, docs: &[Document]) -> FxHashMap<String,
     }
     if let Ok(rows) = state.db.batch_get_docs(&state.db.main_db, "companies", &ids).await {
         for (_, raw, _) in rows {
-            if let Ok(d) = bson::from_slice::<Document>(&raw) {
+            if let Ok(d) = bson::deserialize_from_slice::<Document>(&raw) {
                 out.insert(gstr(&d, "_id"), gstr(&d, "name"));
             }
         }

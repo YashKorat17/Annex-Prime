@@ -1976,7 +1976,7 @@ async fn fc_evaluate(
         let (Some(from), Some(to)) = (day_number(&d.from), day_number(&d.to)) else {
             continue;
         };
-        let Ok(mut bdoc) = bson::from_slice::<Document>(&raw) else {
+        let Ok(mut bdoc) = bson::deserialize_from_slice::<Document>(&raw) else {
             continue;
         };
         let (act, known) = match d.kind.as_str() {

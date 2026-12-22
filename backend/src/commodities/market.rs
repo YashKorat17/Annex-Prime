@@ -453,7 +453,7 @@ async fn keep_quote(a: &A, sym: &str, data: &serde_json::Map<String, Value>) {
         _ => 0,
     };
     let at = if epoch > 0 { Time::from_ms(epoch) } else { at_now };
-    let d = bson::to_bson(data).unwrap_or(Bson::Null);
+    let d = bson::serialize_to_bson(data).unwrap_or(Bson::Null);
     let res = a
         .db
         .collection("mcx_quotes")

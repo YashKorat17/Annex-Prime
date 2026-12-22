@@ -226,7 +226,7 @@ impl DocDb {
                 };
                 for elem in rd.iter_elements() {
                     let elem = elem?;
-                    match elem.key() {
+                    match elem.key().as_str() {
                         "expiries" => if let Ok(RawBsonRef::Array(a)) = elem.value() { push_strs(a, &mut out.expiries); },
                         "add" => if let Ok(RawBsonRef::Array(a)) = elem.value() { push_strs(a, &mut out.added); },
                         "del" => if let Ok(RawBsonRef::Array(a)) = elem.value() { push_strs(a, &mut out.removed); },
@@ -249,7 +249,7 @@ impl DocDb {
             if let Ok(rd) = RawDocument::from_bytes(&raw) {
                 let (mut day, mut expiry, mut close_paise) = (String::new(), String::new(), 0i64);
                 for elem in rd.iter_elements().flatten() {
-                    match elem.key() {
+                    match elem.key().as_str() {
                         "day" => if let Ok(RawBsonRef::String(s)) = elem.value() { day = s.to_string(); },
                         "exp" => if let Ok(RawBsonRef::String(s)) = elem.value() { expiry = s.to_string(); },
                         "c" => if let Ok(v) = elem.value() { close_paise = raw_i64(v); },
@@ -274,7 +274,7 @@ impl DocDb {
             if let Ok(rd) = RawDocument::from_bytes(&raw) {
                 let (mut expiry, mut at, mut price_paise) = (String::new(), None, 0i64);
                 for elem in rd.iter_elements().flatten() {
-                    match elem.key() {
+                    match elem.key().as_str() {
                         "exp" => if let Ok(RawBsonRef::String(s)) = elem.value() { expiry = s.to_string(); },
                         "at" => if let Ok(v) = elem.value() { at = raw_dt(v); },
                         "px" => if let Ok(v) = elem.value() { price_paise = raw_i64(v); },
@@ -468,7 +468,7 @@ impl DocDb {
                 let (mut doc_tid, mut doc_c, mut series, mut pid, mut first) = ("", "", "", "", "");
                 for elem in rd.iter_elements().flatten() {
                     if let Ok(RawBsonRef::String(s)) = elem.value() {
-                        match elem.key() {
+                        match elem.key().as_str() {
                             "tid" => doc_tid = s,
                             "c" => doc_c = s,
                             "series" => series = s,
@@ -495,7 +495,7 @@ impl DocDb {
             if let Ok(rd) = RawDocument::from_bytes(&raw) {
                 let (mut doc_tid, mut doc_c, mut series, mut pid, mut day, mut status, mut gain) = ("", "", "", "", "", "", 0.0);
                 for elem in rd.iter_elements().flatten() {
-                    match elem.key() {
+                    match elem.key().as_str() {
                         "tid" => if let Ok(RawBsonRef::String(s)) = elem.value() { doc_tid = s; },
                         "c" => if let Ok(RawBsonRef::String(s)) = elem.value() { doc_c = s; },
                         "series" => if let Ok(RawBsonRef::String(s)) = elem.value() { series = s; },
@@ -607,7 +607,7 @@ impl DocDb {
                 let coll = coll.clone();
                 async move {
                     let Some(id) = id_of(&id_key) else { return Ok(()) };
-                    let old: Document = bson::from_slice(&old_raw)?;
+                    let old: Document = bson::deserialize_from_slice(&old_raw)?;
                     let next = with_id_bson(&id, &new_doc);
                     coll.replace_one(doc! {"_id": id, "$expr": {"$eq": ["$$ROOT", {"$literal": old}]}}, next).await?;
                     Ok::<(), anyhow::Error>(())
@@ -628,7 +628,7 @@ impl DocDb {
         let Some((raw, ver, _)) = self.get_doc_raw(dbn, col, &encode_str_key(id)).await? else {
             return Ok(None);
         };
-        Ok(Some((bson::from_slice(&raw)?, ver)))
+        Ok(Some((bson::deserialize_from_slice(&raw)?, ver)))
     }
 
     /// insert_doc adds a document under its ID; a taken ID or unique value fails as "duplicate key error on col.index".
@@ -687,7 +687,7 @@ impl DocDb {
         let q = with_filter(q, &spec.filter());
         let mut cur = self.raw(dbn, col).find(q).sort(doc! {"_id": 1}).limit(64).await?;
         while let Some(raw) = cur.try_next().await? {
-            let doc: Document = bson::from_slice(raw.as_bytes())?;
+            let doc: Document = bson::deserialize_from_slice(raw.as_bytes())?;
             if unique_keys(col, &doc).iter().any(|(n, k)| n == idx_name && k.as_slice() == uk) {
                 let ver = ver_of(raw.as_bytes());
                 return Ok(Some((doc, ver)));
@@ -762,7 +762,7 @@ impl DocDb {
         let rows = self.find_by_tid(dbn, col, tid).await?;
         let mut out = Vec::with_capacity(rows.len());
         for (_, raw, ver) in rows {
-            if let Ok(doc) = bson::from_slice::<Document>(&raw) {
+            if let Ok(doc) = bson::deserialize_from_slice::<Document>(&raw) {
                 out.push((doc, ver));
             }
         }
@@ -818,7 +818,7 @@ impl DocDb {
         // (the final order breaks ties by key); the first one past it ends the read.
         let mut edge: Option<Vec<u8>> = None;
         while let Some(raw) = cur.try_next().await? {
-            let Ok(doc) = bson::from_slice::<Document>(raw.as_bytes()) else { continue };
+            let Ok(doc) = bson::deserialize_from_slice::<Document>(raw.as_bytes()) else { continue };
             let Some(id) = doc.get("_id") else { continue };
             let key = key_of(id);
             let mut mine: Vec<Vec<u8>> = sh.entries(&doc, &key).into_iter().filter(|(p, c)| entry_in(&sh, &r, p, c)).map(|(_, c)| c).collect();
@@ -1285,7 +1285,7 @@ pub fn decode_prediction_bson(raw: &[u8]) -> Result<AiPredictionDoc> {
     let mut has_cat = false;
     for elem in rd.iter_elements() {
         let elem = elem?;
-        let key = elem.key();
+        let key = elem.key().as_str();
         let val = elem.value()?;
         match key {
             "_id" => if let Some(s) = val.as_str() { out.id = s.to_string(); },
@@ -1345,7 +1345,7 @@ pub fn decode_fc_pred_bson(raw: &[u8]) -> Result<FcPredDoc> {
     };
     for elem in rd.iter_elements() {
         let elem = elem?;
-        let key = elem.key();
+        let key = elem.key().as_str();
         let val = elem.value()?;
         match key {
             "_id" => if let Some(s) = val.as_str() { out.id = s.to_string(); },

@@ -939,7 +939,7 @@ fn festivals_pattern(s: &Series<'_>, base: Option<&Pattern>) -> Vec<Pattern> {
         let mut next = String::new();
         for d in days_of(fi) {
             // The table's own spelling of a date it holds; a fetched one is written out.
-            let ds = f.dates.iter().zip(f.days).find(|(_, &x)| x == d).map_or_else(|| day_string(d), |(s, _)| (*s).to_string());
+            let ds = f.dates.iter().zip(f.days).find(|&(_, &x)| x == d).map_or_else(|| day_string(d), |(s, _)| (*s).to_string());
             if d + f.to >= end {
                 if next.is_empty() {
                     next = ds;

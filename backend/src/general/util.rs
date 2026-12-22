@@ -1,7 +1,6 @@
 //! Small helpers every module uses: tokens and hashes, device cookies and names, text tidying, India's day.
 
 use chrono::{DateTime, FixedOffset, TimeZone, Utc};
-use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 
 use super::web::Ctx;
@@ -12,7 +11,7 @@ use crate::mdl::User;
 /// random_token is 32 random bytes as 64 hex characters: sessions, CSRF tokens, links.
 pub fn random_token() -> String {
     let mut b = [0u8; 32];
-    OsRng.fill_bytes(&mut b);
+    getrandom::fill(&mut b).expect("the system has random numbers");
     hex::encode(b)
 }
 

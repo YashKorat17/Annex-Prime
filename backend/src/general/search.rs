@@ -1,4 +1,4 @@
-//! Search: a searchable copy of every live record in Redis 8.10 RediSearch hashes (rs:rec:<db>:<id>), so caching,
+//! Search: a searchable copy of every live record in Redis 8.12 RediSearch hashes (rs:rec:<db>:<id>), so caching,
 //! pub/sub, sessions and BM25/fuzzy search all run inside one Redis. Saves reach it through a queue after the
 //! request; a company whose update failed is resynced later (heal_dirty), and the whole index when it went stale.
 //! Without Redis (USE_REDIS=no) every search reads MongoDB.
@@ -478,7 +478,7 @@ async fn sync_company(a: &A, tid: &str, total: &mut usize) -> anyhow::Result<()>
 pub async fn sync_search_index(a: &A) {
     let ix = index(a);
     if ix.off {
-        tracing::info!("search: Redis 8.10 RediSearch is off (USE_REDIS=no), using MongoDB search");
+        tracing::info!("search: Redis 8.12 RediSearch is off (USE_REDIS=no), using MongoDB search");
         return;
     }
     let Ok(_lock) = ix.syncing.try_lock() else {
@@ -490,7 +490,7 @@ pub async fn sync_search_index(a: &A) {
         Err(e) => {
             ix.failed();
             ix.stale.store(true, Ordering::Relaxed);
-            tracing::warn!("search: Redis 8.10 RediSearch unavailable, using MongoDB search: {e}");
+            tracing::warn!("search: Redis 8.12 RediSearch unavailable, using MongoDB search: {e}");
             return;
         }
     };
@@ -524,7 +524,7 @@ pub async fn sync_search_index(a: &A) {
         return;
     }
     let _ = a.db.collection("meta").upsert_one(doc! {"_id": SEARCH_SYNC_META}, doc! {"$set": {"at": now().bson(), "n": total as i64}}).await;
-    tracing::info!("search: {total} records synced to Redis 8.10 RediSearch");
+    tracing::info!("search: {total} records synced to Redis 8.12 RediSearch");
 }
 
 /// heal_dirty resyncs the companies whose updates failed, twenty at a time, while RediSearch answers.
@@ -799,7 +799,7 @@ pub async fn search_records(a: A, c: Ctx) -> Res {
         Ok(ids) => ids.clone(),
         Err(e) => {
             if !e.is::<SearchDown>() {
-                tracing::warn!("search: Redis 8.10 RediSearch failed, using MongoDB fallback: {e}");
+                tracing::warn!("search: Redis 8.12 RediSearch failed, using MongoDB fallback: {e}");
             }
             engine = "mongodb";
             Vec::new()

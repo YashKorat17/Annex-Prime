@@ -5,6 +5,12 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.87', date: '2026-12-22',
+  changes: [
+   'AnnexOne runs on newer software underneath: the latest versions of the libraries, language tools, video converter and search store it is built with. Your records, passwords and M-Pins stay as they are.',
+  ],
+ },
+ {
   version: '1.86', date: '2026-12-22',
   changes: [
    'Search (Ctrl+K): the grey letters that finish your word now sit level with what you typed, and belong to the highlighted result. Passing the mouse over the list no longer changes them.',

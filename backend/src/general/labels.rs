@@ -1030,7 +1030,7 @@ pub async fn remove_product_labels(
             .await
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|(_, raw, _)| bson::from_slice::<Document>(&raw).ok())
+            .filter_map(|(_, raw, _)| bson::deserialize_from_slice::<Document>(&raw).ok())
             .filter(|d| d.get_str("tid").ok() == Some(tid.as_str()) && d.get_str("pro_id").ok() == Some(pid))
             .collect()
     } else {

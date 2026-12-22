@@ -661,7 +661,7 @@ async fn keep(a: &A, tid: &str, metal: &str, m: &Method, s: &Sheet) -> anyhow::R
         set.insert("chart", doc! {"title": &c.title, "xs": c.xs.clone(), "series": series});
     }
     let mut hash = FxHasher::default();
-    hash.write(&bson::to_vec(&set)?);
+    hash.write(&bson::serialize_to_vec(&set)?);
     let hash = hash.finish() as i64;
     let id = doc! {"_id": format!("{tid}:{metal}")};
     let held = col.find_one(id.clone(), FindOpts::new().projection(doc! {"h": 1})).await?;

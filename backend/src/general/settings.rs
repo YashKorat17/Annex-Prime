@@ -12,11 +12,10 @@ use base64::Engine as _;
 use bson::{doc, Bson, DateTime as BsonDateTime, Document};
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use p256::ecdsa::signature::Verifier as _;
 use p256::ecdsa::{Signature, VerifyingKey};
 use p256::pkcs8::DecodePublicKey as _;
-use rand_core::{OsRng, RngCore};
 use rustc_hash::FxHashSet;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -369,7 +368,7 @@ async fn send_otp_code(state: &Arc<AppState>, purpose: &str, email: &str) -> Res
     }
     let code = {
         let mut buf = [0u8; 4];
-        OsRng.fill_bytes(&mut buf);
+        getrandom::fill(&mut buf).expect("the system has random numbers");
         format!("{:06}", u32::from_be_bytes(buf) % 1_000_000)
     };
     let Some(client) = state.redis.client.as_ref() else {
@@ -934,7 +933,7 @@ pub async fn firm_companies(state: &AppState, user_doc: &Document) -> Vec<Docume
     let rows = state.db.batch_get_docs(&state.db.main_db, "companies", &keys).await.unwrap_or_default();
     let mut by_id = BTreeMap::new();
     for (_, raw, _) in rows {
-        if let Ok(d) = bson::from_slice::<Document>(&raw) {
+        if let Ok(d) = bson::deserialize_from_slice::<Document>(&raw) {
             by_id.insert(gstr(&d, "_id"), d);
         }
     }
@@ -997,7 +996,7 @@ async fn valid_images(state: &AppState, tid: &str, ids: &[String]) -> Result<(),
     if uniq.len() != ids.len() { return Err(AppErr::Biz("An image is missing; upload it again".into())); }
     let keys: Vec<Vec<u8>> = ids.iter().map(|id| encode_str_key(id)).collect();
     let rows = state.db.batch_get_docs(&state.db.files_db, "images", &keys).await?;
-    let cnt = rows.into_iter().filter(|(_, raw, _)| bson::from_slice::<Document>(raw).ok().is_some_and(|d| gstr(&d, "tid") == tid)).count();
+    let cnt = rows.into_iter().filter(|(_, raw, _)| bson::deserialize_from_slice::<Document>(raw).ok().is_some_and(|d| gstr(&d, "tid") == tid)).count();
     if cnt != ids.len() {
         return Err(AppErr::Biz("An image is missing; upload it again".into()));
     }
@@ -2561,7 +2560,7 @@ pub async fn set_pin(State(state): State<Arc<AppState>>, headers: HeaderMap, Jso
         let cid = gstr(p_co, "_id");
         let pk = format!("{}:{cid}", sess.device);
         let mut salt = [0u8; 16];
-        OsRng.fill_bytes(&mut salt);
+        getrandom::fill(&mut salt).expect("the system has random numbers");
         let h = pin_hash(&secret, &sess.device, &cid, pin, &salt);
         let pdoc = doc! {
             "_id": &pk, "dev": &sess.device, "ref": new_uuid(), "uid": &actor.user_id, "tid": &cid,

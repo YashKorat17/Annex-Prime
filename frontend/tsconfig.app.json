@@ -1,5 +1,7 @@
 {
   "extends": "@tsconfig/svelte/tsconfig.json",
+  // TypeScript 7 reads .svelte files only through Svelte's content mapper.
+  "contentMappers": [{ "package": "@sveltejs/ts-content-mapper" }],
   "compilerOptions": {
     "paths": { "$lib": ["./src/lib"], "$lib/*": ["./src/lib/*"] },
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo",

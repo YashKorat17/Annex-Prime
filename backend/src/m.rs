@@ -302,22 +302,22 @@ macro_rules! model {
 
 /// to_doc encodes a model with its stored names.
 pub fn to_doc<T: Serialize>(v: &T) -> Document {
-    with_bson(|| bson::to_document(v).unwrap_or_default())
+    with_bson(|| bson::serialize_to_document(v).unwrap_or_default())
 }
 
 /// to_bson encodes a value with stored names.
 pub fn to_bson<T: Serialize>(v: &T) -> Bson {
-    with_bson(|| bson::to_bson(v).unwrap_or(Bson::Null))
+    with_bson(|| bson::serialize_to_bson(v).unwrap_or(Bson::Null))
 }
 
 /// from_doc decodes a stored document into a model.
 pub fn from_doc<T: DeserializeOwned>(d: Document) -> anyhow::Result<T> {
-    Ok(with_bson(|| bson::from_document(d))?)
+    Ok(with_bson(|| bson::deserialize_from_document(d))?)
 }
 
 /// from_raw decodes stored bytes into a model.
 pub fn from_raw<T: DeserializeOwned>(raw: &[u8]) -> anyhow::Result<T> {
-    Ok(with_bson(|| bson::from_slice(raw))?)
+    Ok(with_bson(|| bson::deserialize_from_slice(raw))?)
 }
 
 /// json is a value's API JSON.

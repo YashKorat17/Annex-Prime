@@ -670,7 +670,7 @@ fn backup_size(z: &mut Archive) -> anyhow::Result<()> {
     for i in 0..z.len() {
         let f = z.by_index_raw(i)?;
         total += f.size();
-        if total > MAX_BACKUP_BYTES || (f.name().ends_with(".jsonl") && f.size() > MAX_BACKUP_DOCS) {
+        if total > MAX_BACKUP_BYTES || (f.name()?.ends_with(".jsonl") && f.size() > MAX_BACKUP_DOCS) {
             anyhow::bail!("the backup unpacks to more than this server accepts");
         }
     }
@@ -801,7 +801,7 @@ async fn restore_database(a: &A, path: &Path) -> anyhow::Result<(BTreeMap<String
     let mut names = Vec::new();
     for i in 0..z.len() {
         let f = z.by_index_raw(i)?;
-        if let Some(name) = f.name().strip_suffix(".jsonl") {
+        if let Some(name) = f.name()?.strip_suffix(".jsonl") {
             if !name.contains('/') && valid_collection(name) && !NOT_BACKED_UP.contains(&name) {
                 if !home.contains_key(name) && m.databases.is_none() {
                     home.insert(name.to_string(), db_of(a, name).clone());
@@ -910,7 +910,7 @@ fn uploads_in(z: &mut Archive) -> anyhow::Result<Vec<usize>> {
     let mut uploads = Vec::new();
     for i in 0..z.len() {
         let f = z.by_index_raw(i)?;
-        if let Some(rel) = f.name().strip_prefix("uploads/") {
+        if let Some(rel) = f.name()?.strip_prefix("uploads/") {
             if rel.ends_with('/') {
                 continue;
             }
@@ -928,7 +928,7 @@ fn uploads_in(z: &mut Archive) -> anyhow::Result<Vec<usize>> {
 fn put_uploads(a: &A, z: &mut Archive, uploads: Vec<usize>, counts: &mut BTreeMap<String, i64>) -> anyhow::Result<()> {
     for i in uploads {
         let mut f = z.by_index(i)?;
-        let rel = f.name().trim_start_matches("uploads/").to_string();
+        let rel = f.name()?.trim_start_matches("uploads/").to_string();
         let key = if unpack(&mut f, &upload_path(a, &rel))? { "uploads" } else { "missingFiles" };
         *counts.entry(key.into()).or_insert(0) += 1;
     }

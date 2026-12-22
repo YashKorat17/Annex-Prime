@@ -8,7 +8,6 @@ use lettre::message::{Attachment, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::{Credentials, Mechanism};
 use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
-use rand_core::RngCore;
 use serde::Deserialize;
 
 use super::util::{cmp_or, sha256_hex, spawn};
@@ -140,7 +139,7 @@ pub async fn new_code(a: &A, purpose: &str, email: &str) -> Result<String, CodeE
     // Rejection sampling keeps every code equally likely.
     let zone = u64::MAX - u64::MAX % limit;
     let n = loop {
-        let x = rand_core::OsRng.next_u64();
+        let x = getrandom::u64().expect("the system has random numbers");
         if x < zone {
             break x % limit;
         }

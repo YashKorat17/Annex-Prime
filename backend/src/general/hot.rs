@@ -84,7 +84,7 @@ struct ListShard {
 
 #[derive(Default, Clone)]
 struct Stamp {
-    gen: u64,
+    generation: u64,
     val: String,
     until: Option<Instant>,
 }
@@ -152,14 +152,14 @@ impl ListCache {
     pub fn bump(&self, tid: &str) {
         let mut st = self.stamps[shard_of(tid)].write();
         let e = st.entry(tid.to_string()).or_default();
-        e.gen += 1;
+        e.generation += 1;
         e.val.clear();
         e.until = None;
     }
 
     pub fn current_gen(&self, tid: &str) -> u64 {
         let cg = self.clear_gen.load(Ordering::Acquire);
-        cg ^ self.stamps[shard_of(tid)].read().get(tid).map(|e| e.gen).unwrap_or(0)
+        cg ^ self.stamps[shard_of(tid)].read().get(tid).map(|e| e.generation).unwrap_or(0)
     }
 
     /// cached_stamp is the company's list version as read from Redis a moment ago.
@@ -167,14 +167,14 @@ impl ListCache {
         let cg = self.clear_gen.load(Ordering::Acquire);
         let st = self.stamps[shard_of(tid)].read();
         let e = st.get(tid)?;
-        (!e.val.is_empty() && e.until.is_some_and(|u| Instant::now() < u)).then(|| (e.val.clone(), cg ^ e.gen))
+        (!e.val.is_empty() && e.until.is_some_and(|u| Instant::now() < u)).then(|| (e.val.clone(), cg ^ e.generation))
     }
 
     pub fn store_stamp(&self, tid: &str, val: &str, gen_before: u64) {
         let cg = self.clear_gen.load(Ordering::Acquire);
         let mut st = self.stamps[shard_of(tid)].write();
         let e = st.entry(tid.to_string()).or_default();
-        if cg ^ e.gen == gen_before {
+        if cg ^ e.generation == gen_before {
             e.val = val.to_string();
             e.until = Some(Instant::now() + LOCAL_STAMP_TTL);
         }

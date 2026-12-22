@@ -499,7 +499,7 @@ async fn read_access(db: &DocDb, auth: &AuthState, tid: &str) -> anyhow::Result<
             let mut s = SubRec { plan: String::new(), full: false, free: false, ends_at: None };
             for elem in rd.iter_elements() {
                 let elem = elem?;
-                match elem.key() {
+                match elem.key().as_str() {
                     "plan" => if let Ok(RawBsonRef::String(v)) = elem.value() { s.plan = v.to_string(); },
                     "full" => if let Ok(RawBsonRef::Boolean(v)) = elem.value() { s.full = v; },
                     "free" => if let Ok(RawBsonRef::Boolean(v)) = elem.value() { s.free = v; },
@@ -566,7 +566,7 @@ fn decode_plan_bson(raw: &[u8]) -> anyhow::Result<PlanRec> {
     };
     for elem in rd.iter_elements() {
         let elem = elem?;
-        let key = elem.key();
+        let key = elem.key().as_str();
         let val = elem.value()?;
         match key {
             "_id" => if let Some(s) = val.as_str() { out.id = s.to_string(); },
@@ -738,7 +738,7 @@ fn decode_user_bson(raw: &[u8]) -> anyhow::Result<User> {
     let mut u = User::default();
     for elem in rd.iter_elements() {
         let elem = elem?;
-        let key = elem.key();
+        let key = elem.key().as_str();
         if key == "del_at" {
             u.deleted = elem.element_type() == ElementType::DateTime;
             continue;
@@ -775,7 +775,7 @@ pub fn decode_company_bson(raw: &[u8]) -> anyhow::Result<Company> {
     let mut co = Company::default();
     for elem in rd.iter_elements() {
         let elem = elem?;
-        let key = elem.key();
+        let key = elem.key().as_str();
         match key {
             "_id" => if let Ok(RawBsonRef::String(s)) = elem.value() { co.id = s.to_string(); },
             "name" => if let Ok(RawBsonRef::String(s)) = elem.value() { co.name = s.to_string(); },
@@ -795,7 +795,7 @@ pub fn decode_company_bson(raw: &[u8]) -> anyhow::Result<Company> {
                 for se in set.iter_elements() {
                     let se = se?;
                     let sv = se.value()?;
-                    match se.key() {
+                    match se.key().as_str() {
                         "c" => if let Some(s) = sv.as_str() { co.default_metal = metal_from_bson(s); },
                         "w_dec" => co.weight_decimals = raw_i64(sv) as i32,
                         "rl_wt" => co.rack_low_mg = raw_i64(sv),
@@ -816,7 +816,7 @@ pub fn decode_company_bson(raw: &[u8]) -> anyhow::Result<Company> {
                                     for me in md.iter_elements() {
                                         let me = me?;
                                         let mv = me.value()?;
-                                        match me.key() {
+                                        match me.key().as_str() {
                                             "name" => if let Some(s) = mv.as_str() { m.name = s.to_string(); },
                                             "type" => if let Some(s) = mv.as_str() { m.kind = s.to_string(); },
                                             "unit" => if let Some(s) = mv.as_str() { m.unit = s.to_string(); },
@@ -845,7 +845,7 @@ pub fn decode_company_bson(raw: &[u8]) -> anyhow::Result<Company> {
                         for te in td.iter_elements() {
                             let te = te?;
                             let tv = te.value()?;
-                            match te.key() {
+                            match te.key().as_str() {
                                 "id" => if let Some(s) = tv.as_str() { t.id = s.to_string(); },
                                 "name" => if let Some(s) = tv.as_str() { t.name = s.to_string(); },
                                 "type" => if let Some(s) = tv.as_str() { t.kind = s.to_string(); },
@@ -864,7 +864,7 @@ pub fn decode_company_bson(raw: &[u8]) -> anyhow::Result<Company> {
                         for ge in gd.iter_elements() {
                             let ge = ge?;
                             let gv = ge.value()?;
-                            match ge.key() {
+                            match ge.key().as_str() {
                                 "id" => if let Some(s) = gv.as_str() { g.id = s.to_string(); },
                                 "name" => if let Some(s) = gv.as_str() { g.name = s.to_string(); },
                                 "c" => if let Some(s) = gv.as_str() { g.metal = metal_from_bson(s); },

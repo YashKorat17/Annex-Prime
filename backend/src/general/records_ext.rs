@@ -228,7 +228,7 @@ pub async fn batch_names(state: &AppState, tid: &str, col: &str, ids: FxHashSet<
     let keys: Vec<Vec<u8>> = ids.into_iter().map(|id| encode_str_key(&id)).collect();
     if let Ok(rows) = state.db.batch_get_docs(&state.db.main_db, col, &keys).await {
         for (_, raw, _) in rows {
-            if let Ok(d) = bson::from_slice::<Document>(&raw) {
+            if let Ok(d) = bson::deserialize_from_slice::<Document>(&raw) {
                 if d.get_str("tid").ok() == Some(tid) {
                     out.insert(gstr(&d, "_id"), gstr(&d, "name"));
                 }
@@ -533,7 +533,7 @@ async fn records_by_id_map(state: &AppState, tid: &str, col: &str, ids: &[String
     let keys: Vec<Vec<u8>> = ids.iter().filter(|id| !id.is_empty() && seen.insert((*id).clone())).map(|id| encode_str_key(id)).collect();
     if let Ok(rows) = state.db.batch_get_docs(&state.db.main_db, col, &keys).await {
         for (_, raw, _) in rows {
-            if let Ok(d) = bson::from_slice::<Document>(&raw) {
+            if let Ok(d) = bson::deserialize_from_slice::<Document>(&raw) {
                 if d.get_str("tid").ok() == Some(tid) && is_live(&d) {
                     out.insert(gstr(&d, "_id"), d);
                 }

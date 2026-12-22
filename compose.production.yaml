@@ -1,5 +1,5 @@
 # AnnexOne on a real server (a Linux machine with Docker): the app (one Rust server: the API and the built app), MongoDB
-# 9.0, Redis 8.10 (with built-in RediSearch/VectorSets/JSON replacing Qdrant) and Caddy (HTTPS for DOMAIN).
+# 9.0, Redis 8.12 (with built-in RediSearch/VectorSets/JSON replacing Qdrant) and Caddy (HTTPS for DOMAIN).
 # 1. Point DOMAIN's DNS at the server, and master.DOMAIN too (the root account's master console), and open ports 80 and 443.
 #    DOMAIN_MART is AnnexMart's old address (annexmart.anxme.in), which Caddy only sends on to DOMAIN.
 # 2. Copy the project and its .env to the server (README, Configuration, names every setting),
@@ -24,7 +24,7 @@ services:
       MART_DATABASE: annexmart
       FILES_DATABASE: annexfiles
       STATS_DATABASE: statistics
-      # This deployment runs Redis 8.10 (sessions, limits, pub/sub, and RediSearch replacing Qdrant).
+      # This deployment runs Redis 8.12 (sessions, limits, pub/sub, and RediSearch replacing Qdrant).
       USE_REDIS: "yes"
       REDIS_ADDR: redis:6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
@@ -93,10 +93,10 @@ services:
       start_interval: 2s
     volumes: [mongodb_data:/data/db]
     networks: [internal]
-  # Redis 8.10 holds expiring sessions/limits/locks AND durable RediSearch hashes (rs:rec:*), replacing Qdrant.
+  # Redis 8.12 holds expiring sessions/limits/locks AND durable RediSearch hashes (rs:rec:*), replacing Qdrant.
   # volatile-lru drops only expiring keys when memory reaches 512 MB so search hashes remain intact.
   redis:
-    image: redis:8.10-alpine
+    image: redis:8.12-alpine
     restart: unless-stopped
     command: [redis-server, --appendonly, "yes", --maxmemory, 512mb, --maxmemory-policy, volatile-lru, --requirepass, "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
     mem_limit: 1g

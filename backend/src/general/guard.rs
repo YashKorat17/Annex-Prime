@@ -727,7 +727,7 @@ pub async fn active_user(a: &A, id: &str, tid: &str) -> Result<User, Option<crat
         None => {
             let found: Option<User> = a.db.collection("users").find_one_as(doc! {"_id": id}, FindOpts::new().projection(doc! {"pwd_h": 0})).await.map_err(Some)?;
             let Some(x) = found else { return Err(None) };
-            let raw = bson::to_vec(&crate::m::to_doc(&x)).unwrap_or_default();
+            let raw = bson::serialize_to_vec(&crate::m::to_doc(&x)).unwrap_or_default();
             let _ = a.kv.one(Op::Set(key.clone(), raw, Some(USER_TTL))).await;
             a.hot.users.put(&key, x.clone());
             x

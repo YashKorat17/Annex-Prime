@@ -1092,7 +1092,7 @@ pub async fn list_printing_devices(State(state): State<Arc<AppState>>, headers: 
     let u_rows = u_rows.unwrap_or_default();
     let mut unames = std::collections::HashMap::new();
     for (_, raw, _) in u_rows {
-        if let Ok(u) = bson::from_slice::<Document>(&raw) { unames.insert(gstr(&u, "_id"), gstr(&u, "name")); }
+        if let Ok(u) = bson::deserialize_from_slice::<Document>(&raw) { unames.insert(gstr(&u, "_id"), gstr(&u, "name")); }
     }
     let out: Vec<Value> = devs.iter().enumerate().map(|(i, d)| {
         let nm = unames.get(&gstr(d, "uid")).map(String::as_str).unwrap_or("");

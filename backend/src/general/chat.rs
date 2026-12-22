@@ -20,7 +20,6 @@ use axum::response::{IntoResponse, Response};
 use bson::{doc, Document};
 use futures::{StreamExt, TryStreamExt};
 use hmac::{Hmac, Mac};
-use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -130,7 +129,7 @@ model! {
 fn chat_cipher(a: &A) -> &'static Aes256Gcm {
     static CIPHER: OnceLock<Aes256Gcm> = OnceLock::new();
     CIPHER.get_or_init(|| {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&a.pin_secret).expect("HMAC takes a key of any length");
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&a.pin_secret).expect("HMAC takes a key of any length");
         mac.update(b"annexprime chat messages v1");
         Aes256Gcm::new_from_slice(&mac.finalize().into_bytes()).expect("HMAC-SHA256 gives a 32-byte key")
     })
@@ -144,8 +143,8 @@ fn seal(a: &A, id: &str, text: &str) -> Result<Option<bson::Binary>, aes_gcm::Er
         return Ok(None);
     }
     let mut nonce = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut nonce);
-    let sealed = chat_cipher(a).encrypt(Nonce::from_slice(&nonce), Payload { msg: text.as_bytes(), aad: id.as_bytes() })?;
+    getrandom::fill(&mut nonce).expect("the system has random numbers");
+    let sealed = chat_cipher(a).encrypt(&Nonce::from(nonce), Payload { msg: text.as_bytes(), aad: id.as_bytes() })?;
     let mut bytes = nonce.to_vec();
     bytes.extend_from_slice(&sealed);
     Ok(Some(bson::Binary { subtype: bson::spec::BinarySubtype::Generic, bytes }))
@@ -153,10 +152,8 @@ fn seal(a: &A, id: &str, text: &str) -> Result<Option<bson::Binary>, aes_gcm::Er
 
 fn unseal(a: &A, id: &str, sealed: &Option<bson::Binary>) -> String {
     let Some(sealed) = sealed.as_ref().map(|b| b.bytes.as_slice()).filter(|b| !b.is_empty()) else { return String::new() };
-    if sealed.len() < NONCE_LEN {
-        return String::new();
-    }
-    match chat_cipher(a).decrypt(Nonce::from_slice(&sealed[..NONCE_LEN]), Payload { msg: &sealed[NONCE_LEN..], aad: id.as_bytes() }) {
+    let Some(nonce) = sealed.first_chunk::<NONCE_LEN>() else { return String::new() };
+    match chat_cipher(a).decrypt(&Nonce::from(*nonce), Payload { msg: &sealed[NONCE_LEN..], aad: id.as_bytes() }) {
         Ok(plain) => String::from_utf8_lossy(&plain).into_owned(),
         Err(e) => {
             tracing::warn!("chat: message {id} does not open: {e}");

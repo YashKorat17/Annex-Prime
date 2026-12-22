@@ -502,8 +502,8 @@ fn price_buying(cx: &Cx) -> Sheet {
         }
         s.row(&party.key, d);
     }
-    let falls = s.rows.iter().filter(|(_, d)| d.get_str("lean") == Ok("When it falls")).count();
-    let rises = s.rows.iter().filter(|(_, d)| d.get_str("lean") == Ok("When it rises")).count();
+    let falls = s.rows.iter().filter(|(_, d)| d.get_str("lean").is_ok_and(|v| v == "When it falls")).count();
+    let rises = s.rows.iter().filter(|(_, d)| d.get_str("lean").is_ok_and(|v| v == "When it rises")).count();
     s.rows.sort_by(|a, b| (num(&b.1, "n") >= 4.0).cmp(&(num(&a.1, "n") >= 4.0)).then((num(&b.1, "fell") / num(&b.1, "rose").max(0.01)).total_cmp(&(num(&a.1, "fell") / num(&a.1, "rose").max(0.01)))).then(a.0.cmp(&b.0)));
     // The whole shop first: every customer's own figure begins at it.
     let mut d = cells(&shop);

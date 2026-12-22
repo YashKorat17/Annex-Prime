@@ -1,7 +1,7 @@
 [package]
 name = "annexprime"
 version = "1.68.0"
-edition = "2021"
+edition = "2024"
 description = "AnnexOne's API: the whole server (records, bills, payments, stock, AES, AnnexMart, statistics and predictions, files) on Axum and MongoDB"
 
 [lints.rust]
@@ -13,47 +13,49 @@ warnings = "deny"
 too_many_arguments = "allow"
 type_complexity = "allow"
 needless_range_loop = "allow"
+# Edition 2024 lets every nested `if let` be joined with `&&`; the code keeps them nested.
+collapsible_if = "allow"
 
 [dependencies]
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 anyhow = "1"
-argon2 = "0.5"
+argon2 = "0.6"
 axum = { version = "0.8", features = ["multipart"] }
-base64 = "0.22"
-bcrypt = "0.17"
-bson = { version = "2.15", features = ["chrono-0_4"] }
+base64 = "0.23"
+bcrypt = "0.19"
+bson = { version = "3.1", features = ["serde", "serde_json-1", "chrono-0_4"] }
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 dashmap = "6"
-parking_lot = "0.12"
+parking_lot = "0.13"
 regex = "1"
 futures = "0.3"
 hex = "0.4"
-hmac = "0.12"
+hmac = "0.13"
 http = "1"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls", "hostname"] }
 multer = "3"
 mimalloc = { version = "0.1", default-features = false }
 # MongoDB is reached on compose's private network by name, so the driver goes without SRV lookups (dns-resolver);
-# compat-3-0-0 keeps it on bson 2, as the rest of the server. It cannot build without TLS: rustls-tls brings aws-lc,
+# bson-3 puts it on the same bson as the rest of the server. It cannot build without TLS: rustls-tls brings aws-lc,
 # a C library, which the image's build stage compiles (with linux-headers, see the Dockerfile).
-mongodb = { version = "3.11", default-features = false, features = ["compat-3-0-0", "rustls-tls"] }
-p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
-rand_core = { version = "0.6", features = ["getrandom"] }
+mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls"] }
+p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
+getrandom = "0.4"
 redis = { version = "1", features = ["tokio-comp", "connection-manager"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 serde_path_to_error = "0.1"
 flate2 = "1"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 http-body-util = "0.1"
-sha2 = "0.10"
+sha2 = "0.11"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal", "fs", "io-util", "process"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = { version = "0.7", features = ["io", "rt"] }
-tower-http = { version = "0.6", features = ["compression-gzip", "limit", "timeout", "catch-panic"] }
+tower-http = { version = "0.7", features = ["compression-gzip", "limit", "timeout", "catch-panic"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 urlencoding = "2"

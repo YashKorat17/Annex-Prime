@@ -16,7 +16,7 @@ services:
       start_interval: 2s
     restart: unless-stopped
   redis:
-    image: redis:8.10-alpine
+    image: redis:8.12-alpine
     # Capped like production (compose.production.yaml): past 256 MB the least used expiring keys go first.
     command: [redis-server, --appendonly, "yes", --bind, 0.0.0.0, --protected-mode, "yes", --maxmemory, 256mb, --maxmemory-policy, volatile-lru, --requirepass, "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
     environment:

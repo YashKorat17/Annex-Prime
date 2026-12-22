@@ -24,7 +24,7 @@ COPY VERSION /src/VERSION
 RUN touch src/main.rs && cargo build --release --locked && mkdir -p /out/data/uploads /out/data/downloads /out/data/backups /out/data/logs && cp target/release/annexprime /out/annexprime
 
 FROM gcr.io/distroless/static-debian13:nonroot
-COPY --from=mwader/static-ffmpeg:7.1 /ffmpeg /usr/local/bin/ffmpeg
+COPY --from=mwader/static-ffmpeg:9.1 /ffmpeg /usr/local/bin/ffmpeg
 COPY --from=api /out/annexprime /app/annexprime
 # Uploaded files and backups live in the /data volume, owned by the image's non-root user.
 COPY --from=api --chown=65532:65532 /out/data /data

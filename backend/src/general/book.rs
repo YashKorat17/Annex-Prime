@@ -715,7 +715,7 @@ pub fn decode_record_bson(kind: &str, raw: &[u8], filter_metal_bson: Option<&str
     let mut rec_m_bson = "";
     for elem in rd.iter_elements() {
         let elem = elem?;
-        match elem.key() {
+        match elem.key().as_str() {
             "is_delete" if elem.element_type() == ElementType::Boolean => {
                 if elem.value()?.as_bool().unwrap_or(false) {
                     return Ok(Record { is_delete: true, ..Default::default() });
@@ -736,7 +736,7 @@ pub fn decode_record_bson(kind: &str, raw: &[u8], filter_metal_bson: Option<&str
     let mut rec = Record { kind: kind.to_string(), ..Default::default() };
     for elem in rd.iter_elements() {
         let elem = elem?;
-        let key = elem.key();
+        let key = elem.key().as_str();
         let val = elem.value()?;
         match key {
             "_id" => if let Some(s) = val.as_str() { rec.id = s.to_string(); },
@@ -803,7 +803,7 @@ pub fn decode_record_bson(kind: &str, raw: &[u8], filter_metal_bson: Option<&str
                         for le in ld.iter_elements() {
                             let le = le?;
                             let lv = le.value()?;
-                            match le.key() {
+                            match le.key().as_str() {
                                 "pro_id" => if let Some(s) = lv.as_str() { l.product_id = s.to_string(); },
                                 "desc" => if let Some(s) = lv.as_str() { l.description = s.to_string(); },
                                 "c" => if let Some(s) = lv.as_str() { l.metal = metal_from_bson(s); },
@@ -837,7 +837,7 @@ pub fn decode_record_bson(kind: &str, raw: &[u8], filter_metal_bson: Option<&str
                     if let Ok(RawBsonRef::Document(rp)) = item {
                         for pe in rp.iter_elements() {
                             let pe = pe?;
-                            match pe.key() {
+                            match pe.key().as_str() {
                                 "date" => if let Ok(RawBsonRef::String(s)) = pe.value() { rec.pay_dates.push(s.to_string()); },
                                 "parts" => if let Ok(RawBsonRef::Array(sp)) = pe.value() { push_pay_parts(sp, &mut rec.parts)?; },
                                 _ => {}
@@ -853,7 +853,7 @@ pub fn decode_record_bson(kind: &str, raw: &[u8], filter_metal_bson: Option<&str
                         for se in sd.iter_elements() {
                             let se = se?;
                             let sv = se.value()?;
-                            match se.key() {
+                            match se.key().as_str() {
                                 "touch" => st.touch_bps = raw_i64(sv),
                                 "wt" => st.weight_mg = raw_i64(sv),
                                 "at" => if let Some(dt) = raw_dt(sv) { st.added_at = dt.to_rfc3339(); },
@@ -871,7 +871,7 @@ pub fn decode_record_bson(kind: &str, raw: &[u8], filter_metal_bson: Option<&str
                         for pe in pd.iter_elements() {
                             let pe = pe?;
                             let pv = pe.value()?;
-                            match pe.key() {
+                            match pe.key().as_str() {
                                 "id" => if let Some(s) = pv.as_str() { step.id = s.to_string(); },
                                 "name" => if let Some(s) = pv.as_str() { step.name = s.to_string(); },
                                 "tpl" => if let Some(s) = pv.as_str() { step.template_id = s.to_string(); },
@@ -897,7 +897,7 @@ pub fn decode_record_bson(kind: &str, raw: &[u8], filter_metal_bson: Option<&str
                         for we in wd.iter_elements() {
                             let we = we?;
                             let wv = we.value()?;
-                            match we.key() {
+                            match we.key().as_str() {
                                 "pcs" => wp.pieces = raw_i64(wv),
                                 "wt" => wp.weight_mg = raw_i64(wv),
                                 "c_rate" => wp.customer_rate = raw_i64(wv),
@@ -922,7 +922,7 @@ fn push_pay_parts(arr: &bson::raw::RawArray, parts: &mut Vec<PayPart>) -> Result
             for pe in pd.iter_elements() {
                 let pe = pe?;
                 let pv = pe.value()?;
-                match pe.key() {
+                match pe.key().as_str() {
                     "mode" => if let Some(s) = pv.as_str() { p.mode = s.to_string(); },
                     "method" => if let Some(s) = pv.as_str() { p.method = s.to_string(); },
                     "rate" => p.rate_paise = raw_i64(pv),

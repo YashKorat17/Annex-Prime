@@ -126,7 +126,7 @@ where
             let now = BsonDateTime::now();
             let mut eval_updates = Vec::with_capacity(pending.len());
             for (id_key, raw, ver, p) in pending {
-                let Ok(mut doc) = bson::from_slice::<Document>(&raw) else {
+                let Ok(mut doc) = bson::deserialize_from_slice::<Document>(&raw) else {
                     continue;
                 };
                 match measure_outcome(

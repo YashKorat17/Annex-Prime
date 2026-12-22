@@ -63,7 +63,6 @@ impl Config {
 
     /// load reads the settings, or says what is wrong with them.
     pub fn load() -> anyhow::Result<Self> {
-        load_dotenv_if_present();
         let prod = env_str("APP_ENV", "") == "production";
         let (database, files_database, stats_database, mart_database, backup_dir, log_dir) = if prod {
             (
@@ -196,7 +195,7 @@ fn read_version() -> String {
 }
 
 /// Local configuration never overrides values supplied by the deployment environment.
-fn load_dotenv_if_present() {
+pub fn load_dotenv_if_present() {
     for path in ["../.env", ".env"] {
         if !Path::new(path).exists() {
             continue;
@@ -210,7 +209,8 @@ fn load_dotenv_if_present() {
                         v = &v[1..v.len() - 1];
                     }
                     if !k.is_empty() && !k.contains(char::is_whitespace) && env::var_os(k).is_none() {
-                        env::set_var(k, v);
+                        // SAFETY: main calls this before the runtime starts, while there is only one thread.
+                        unsafe { env::set_var(k, v) };
                     }
                 }
             }

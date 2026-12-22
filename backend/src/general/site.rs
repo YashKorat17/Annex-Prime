@@ -160,7 +160,15 @@ async fn sum_of(path: &Path, size: u64, at: SystemTime) -> std::io::Result<Strin
     let sum = tokio::task::spawn_blocking(move || {
         let mut f = std::fs::File::open(&p)?;
         let mut h = Sha256::new();
-        std::io::copy(&mut f, &mut h)?;
+        // Read in pieces: the digest takes bytes, not a writer.
+        let mut buf = vec![0u8; 64 << 10];
+        loop {
+            let n = std::io::Read::read(&mut f, &mut buf)?;
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+        }
         Ok::<_, std::io::Error>(hex::encode(h.finalize()))
     })
     .await

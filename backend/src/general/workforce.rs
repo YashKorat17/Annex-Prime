@@ -304,7 +304,7 @@ async fn batch_emp_names(state: &AppState, tid: &str, docs: &[Document]) -> FxHa
     if keys.is_empty() { return out; }
     if let Ok(rows) = state.db.batch_get_docs(&state.db.main_db, "employees", &keys).await {
         for (_, raw, _) in rows {
-            if let Ok(d) = bson::from_slice::<Document>(&raw) {
+            if let Ok(d) = bson::deserialize_from_slice::<Document>(&raw) {
                 if d.get_str("tid").ok() == Some(tid) {
                     out.insert(gstr(&d, "_id"), gstr(&d, "name"));
                 }

@@ -40,8 +40,14 @@ use crate::general::handlers::{
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+// .env is read before the runtime starts its threads: setting the environment is only safe while one thread runs.
+fn main() -> anyhow::Result<()> {
+    config::load_dotenv_if_present();
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn serve() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

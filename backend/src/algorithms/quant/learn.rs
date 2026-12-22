@@ -356,7 +356,7 @@ pub fn learn_stock(weekly: &[f64], lost: f64, fixed: f64, seed: u64) -> StockPol
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, &a)| a > 0)
+        .find(|&(_, &a)| a > 0)
         .map_or(0.0, |(s, _)| round_to(s as f64 * unit, 2));
     StockPolicy {
         unit: round_to(unit, 2),

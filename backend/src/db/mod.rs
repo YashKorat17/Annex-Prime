@@ -27,7 +27,6 @@ use futures::stream::{self, StreamExt, TryStreamExt};
 use mongodb::error::{ErrorKind, WriteFailure, TRANSIENT_TRANSACTION_ERROR, UNKNOWN_TRANSACTION_COMMIT_RESULT};
 use mongodb::options::ReturnDocument;
 use mongodb::ClientSession;
-use rand_core::RngCore;
 use rustc_hash::FxHashMap;
 use serde::de::DeserializeOwned;
 
@@ -156,7 +155,7 @@ macro_rules! with_session {
 }
 
 fn jitter_ms() -> u64 {
-    5 + (rand_core::OsRng.next_u32() % 25) as u64
+    5 + (getrandom::u32().expect("the system has random numbers") % 25) as u64
 }
 
 /// The client: one MongoDB client (its connection pool) for every database.
@@ -354,15 +353,15 @@ impl Found {
     pub fn into_doc(self) -> DbResult<Document> {
         match (self.doc, self.raw) {
             (Some(d), _) => Ok(d),
-            (None, Some(r)) => bson::from_slice(&r).map_err(DbError::db),
+            (None, Some(r)) => bson::deserialize_from_slice(&r).map_err(DbError::db),
             _ => Ok(Document::new()),
         }
     }
     pub fn decode<T: DeserializeOwned>(&self) -> DbResult<T> {
         mode::with_bson(|| match (&self.raw, &self.doc) {
-            (Some(r), _) => bson::from_slice(r).map_err(DbError::db),
-            (None, Some(d)) => bson::from_document(d.clone()).map_err(DbError::db),
-            _ => bson::from_document(Document::new()).map_err(DbError::db),
+            (Some(r), _) => bson::deserialize_from_slice(r).map_err(DbError::db),
+            (None, Some(d)) => bson::deserialize_from_document(d.clone()).map_err(DbError::db),
+            _ => bson::deserialize_from_document(Document::new()).map_err(DbError::db),
         })
     }
 }

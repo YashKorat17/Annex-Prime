@@ -1074,22 +1074,22 @@ async fn list_stamp(a: &A, tid: &str, kind: &str) -> Result<(String, u64, Time),
     if let Some((v, g)) = a.lists.cached_stamp(tid) {
         return Ok((v, g, Time::default()));
     }
-    let gen = a.lists.current_gen(tid);
+    let generation = a.lists.current_gen(tid);
     let key = super::live::list_ver_key(a, tid);
     use crate::kv::Op;
     if let Ok(v) = a.kv.run(vec![Op::Get(key.clone())]).await {
         let got = v.into_iter().next().and_then(|x| x.string()).unwrap_or_default();
         if !got.is_empty() {
             let stamp = format!("v:{got}");
-            a.lists.store_stamp(tid, &stamp, gen);
-            return Ok((stamp, gen, Time::default()));
+            a.lists.store_stamp(tid, &stamp, generation);
+            return Ok((stamp, generation, Time::default()));
         }
         if let Ok(v) = a.kv.run(vec![Op::SetNx(key.clone(), b"1".to_vec(), Some(std::time::Duration::from_secs(30 * 24 * 3600))), Op::Get(key)]).await {
             let got = v.into_iter().nth(1).and_then(|x| x.string()).unwrap_or_default();
             if !got.is_empty() {
                 let stamp = format!("v:{got}");
-                a.lists.store_stamp(tid, &stamp, gen);
-                return Ok((stamp, gen, Time::default()));
+                a.lists.store_stamp(tid, &stamp, generation);
+                return Ok((stamp, generation, Time::default()));
             }
         }
     }
@@ -1106,7 +1106,7 @@ async fn list_stamp(a: &A, tid: &str, kind: &str) -> Result<(String, u64, Time),
             newest = at;
         }
     }
-    Ok((format!("[{}]", parts.join(" ")), gen, newest))
+    Ok((format!("[{}]", parts.join(" ")), generation, newest))
 }
 
 /// held_list answers a list's first page from the copy held, gzipped, until the company's lists change: the app asks
@@ -1120,7 +1120,7 @@ where
         return None;
     }
     let tid = c.tenant();
-    let (stamp, gen, newest) = list_stamp(a, tid, kind).await.ok()?;
+    let (stamp, generation, newest) = list_stamp(a, tid, kind).await.ok()?;
     if let Some(gz) = a.lists.get(key, &stamp) {
         return Some(Ok(gz_reply(gz)));
     }
@@ -1142,7 +1142,7 @@ where
     use std::io::Write;
     let _ = z.write_all(&raw);
     let gz = Bytes::from(z.finish().unwrap_or_default());
-    if a.lists.current_gen(tid) == gen && (newest.is_zero() || super::util::now().ms() - newest.ms() > SYNC_OVERLAP_MS) {
+    if a.lists.current_gen(tid) == generation && (newest.is_zero() || super::util::now().ms() - newest.ms() > SYNC_OVERLAP_MS) {
         a.lists.put(key, &stamp, gz.clone());
     }
     Some(Ok(gz_reply(gz)))
