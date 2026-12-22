@@ -5,6 +5,13 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.86', date: '2026-12-22',
+  changes: [
+   'Search (Ctrl+K): the grey letters that finish your word now sit level with what you typed, and belong to the highlighted result. Passing the mouse over the list no longer changes them.',
+   'On phones and tablets search no longer shows the grey letters: tap the result instead.',
+  ],
+ },
+ {
   version: '1.85', date: '2026-12-22',
   changes: [
    'Statistics has a new Layers tab, in three steps: Data, what is gathered; Relations, how it hangs together; and Predictions, what comes next and how far off it was. Each step has a database of its own and is built from the one before it.',

@@ -63,21 +63,26 @@
  let faint=$derived(q.trim()?faintScores(hits.map(h=>h.score??1)):hits.map(()=>false));
  $effect(()=>{const t=q.trim();if(!t){found=[];return}const timer=setTimeout(()=>store.search(t).then(r=>{if(q.trim()===t)found=r.slice(0,12)}).catch(()=>found=[]),250);return()=>clearTimeout(timer)});
  $effect(()=>{if(!open)scanning=false});
- // Autocomplete as you type (v1.84), as Spotlight does: the rest of the nearest result's name (or code) that begins with what
- // is typed stands greyed after the caret; Tab, → or End takes it, a tap on it does on a phone. Only while the caret is at the
- // end and the text fits the box, so the grey letters always sit right after the typed ones. Nothing is offered once the text
- // is a result's whole name or code: a scanner that ends a code with Tab must not turn PRD-1 into PRD-10.
- let box=$state<HTMLInputElement|null>(null);let tail=$state(false);
+ // Autocomplete as you type (v1.84), as Spotlight does: the rest of a result's name (or code) that begins with what is typed
+ // stands greyed after the caret; Tab, → or End takes it. Only the row the keyboard is on is offered, so the grey letters name
+ // what is highlighted and a passing mouse does not change them (v1.86). Only while the caret is at the end and the text fits
+ // the box, so the grey letters always sit right after the typed ones. Nothing is offered once the text is a result's whole
+ // name or code: a scanner that ends a code with Tab must not turn PRD-1 into PRD-10. None on touch screens: the results are
+ // right there to tap. The grey field holds only the letters not typed yet, after an unseen copy of the typed ones that sets
+ // where it starts. It is a field like the real one, so both set their letters on the same line in every browser (text in a
+ // div sat a pixel high).
+ let box=$state<HTMLInputElement|null>(null);let tail=$state(false);let keyed=$state(0);
+ const touch=matchMedia('(pointer: coarse)').matches;
  const place=()=>{const el=box;tail=!!el&&el.selectionStart===el.value.length&&el.selectionEnd===el.value.length&&el.scrollWidth<=el.clientWidth+1};
- let whole=$derived.by(()=>{const t=q.toLowerCase();if(!t.trim()||!tail)return '';
-  const names=[hits[active],...hits].flatMap(h=>h?[h.title,h.code??'']:[]);
-  if(names.some(n=>n.toLowerCase()===t.trim()))return '';
-  return names.find(n=>n.length>q.length&&n.slice(0,q.length).toLowerCase()===t)??''});
- async function complete(){if(!whole)return;q=whole;active=0;await tick();box?.focus();box?.setSelectionRange(q.length,q.length);place()}
+ let whole=$derived.by(()=>{const t=q.toLowerCase();if(touch||!t.trim()||!tail)return '';
+  const named=(h:Hit)=>[h.title,h.code??''];
+  if(hits.some(h=>named(h).some(n=>n.toLowerCase()===t.trim())))return '';
+  const h=hits[keyed];return (h?named(h):[]).find(n=>n.length>q.length&&n.slice(0,q.length).toLowerCase()===t)??''});
+ async function complete(){if(!whole)return;q=whole;active=keyed=0;await tick();box?.focus();box?.setSelectionRange(q.length,q.length);place()}
  function choose(h:Hit){open=false;q='';found=[];go(h.href)}
  function key(e:KeyboardEvent){
   if(whole&&!e.isComposing&&!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&(e.key==='Tab'||e.key==='ArrowRight'||e.key==='End')){e.preventDefault();void complete()}
-  else if((e.key==='ArrowDown'||e.key==='ArrowUp')&&hits.length){e.preventDefault();active=(active+(e.key==='ArrowDown'?1:-1)+hits.length)%hits.length;document.getElementById(`hit-${active}`)?.scrollIntoView({block:'nearest'})}
+  else if((e.key==='ArrowDown'||e.key==='ArrowUp')&&hits.length){e.preventDefault();active=keyed=(active+(e.key==='ArrowDown'?1:-1)+hits.length)%hits.length;document.getElementById(`hit-${active}`)?.scrollIntoView({block:'nearest'})}
   // A scanner types a label's code and Enter: the label opens, not the nearest match.
   else if(e.key==='Enter'){e.preventDefault();const t=q.trim();if(readLabelCode(t).base!==t||!hits[active])void lookup(t);else choose(hits[active])}
  }
@@ -89,12 +94,13 @@
    const p=store.view.find(own)??store.records.find(own)??(await store.search(base).catch(()=>[] as ERPRecord[])).find(own);
    if(p){open=false;q='';found=[];go(`/products/${p.id}${label.touchBps?`?touch=${label.touchBps}`:''}`);return}}
   const exact=local.find(same)??(await store.search(text).catch(e=>{toast.error((e as Error).message);return [] as ERPRecord[]})).find(same);if(exact)choose(hitOf(exact))}
- function scanned(text:string){scanning=false;tail=false;q=text;active=0;void lookup(text)}
+ function scanned(text:string){scanning=false;tail=false;q=text;active=keyed=0;void lookup(text)}
 </script>
 
 <Dialog.Root bind:open><Dialog.Content class="gap-3 sm:max-w-2xl"><Dialog.Header><Dialog.Title>Search</Dialog.Title><Dialog.Description>Pages, settings, customers, products, racks, invoices and every other record, in both metals. Scan a QR label to open it.</Dialog.Description></Dialog.Header>
- <div class="flex gap-2"><div class="relative flex-1"><Search class="text-muted-foreground pointer-events-none absolute top-2.5 left-2.5 size-4"/><Input class="pl-8" aria-label="Search everything" aria-autocomplete="inline" autocomplete="off" autocapitalize="none" spellcheck={false} placeholder="Page, name, code, QR code, phone, GSTIN…" bind:value={q} bind:ref={box} oninput={()=>{active=0;place()}} onkeydown={key} onkeyup={place} onclick={place} onfocus={place}/>
-  {#if whole}<div class="pointer-events-none absolute inset-x-0 top-0 flex h-9 items-center overflow-hidden border border-transparent pr-2.5 pl-8 text-base whitespace-pre pointer-coarse:h-10 md:text-sm" translate="no" aria-hidden="true"><span class="invisible shrink-0">{q}</span><button type="button" tabindex={-1} class="text-muted-foreground/70 min-w-0 truncate whitespace-pre pointer-coarse:pointer-events-auto" onmousedown={e=>e.preventDefault()} onclick={()=>void complete()}>{whole.slice(q.length)}</button></div>{/if}</div><Button variant="outline" onclick={()=>scanning=!scanning}><ScanLine data-icon="inline-start"/>{scanning?'Stop':'Scan'}</Button></div>
+ <div class="flex gap-2"><div class="relative flex-1">
+  {#if whole}<div class="pointer-events-none absolute inset-0 flex overflow-hidden rounded-md border-x border-transparent bg-white pr-2.5 pl-8 text-base md:text-sm" translate="no" aria-hidden="true"><span class="invisible shrink-0 whitespace-pre">{q}</span><Input class="text-muted-foreground/70 flex-1 rounded-none border-x-0 border-transparent px-0 shadow-none" value={whole.slice(q.length)} readonly tabindex={-1}/></div>{/if}
+  <Search class="text-muted-foreground pointer-events-none absolute top-2.5 left-2.5 size-4"/><Input class="relative pl-8" style={whole?'background-color:transparent !important':undefined} aria-label="Search everything" aria-autocomplete="inline" autocomplete="off" autocapitalize="none" spellcheck={false} placeholder="Page, name, code, QR code, phone, GSTIN…" bind:value={q} bind:ref={box} oninput={()=>{active=keyed=0;place()}} onkeydown={key} onkeyup={place} onclick={place} onfocus={place}/></div><Button variant="outline" onclick={()=>scanning=!scanning}><ScanLine data-icon="inline-start"/>{scanning?'Stop':'Scan'}</Button></div>
  {#if scanning}{#await import('./QrScanner.svelte') then { default: QrScanner }}<QrScanner onscan={scanned}/>{/await}{/if}
  <ul class="-mx-2 grid max-h-[55vh] content-start gap-0.5 overflow-y-auto px-2" aria-label="Results">
   {#each hits as h,i (h.key)}
@@ -108,5 +114,5 @@
    </button></li>
   {:else}{#if q.trim()}<li class="label px-2 py-8 text-center">Nothing matches “{q.trim()}”.</li>{/if}{/each}
  </ul>
- <p class="label hidden gap-4 border-t pt-3 sm:flex"><span>Tab complete</span><span>↑ ↓ move</span><span>Enter open</span><span>Esc close</span></p>
+ <p class="label hidden gap-4 border-t pt-3 sm:flex">{#if !touch}<span>Tab complete</span>{/if}<span>↑ ↓ move</span><span>Enter open</span><span>Esc close</span></p>
 </Dialog.Content></Dialog.Root>
