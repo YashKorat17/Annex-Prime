@@ -21,7 +21,7 @@
  import { layoutLabelsPDF, layoutSvg, type LabelLayout, type LabelVars } from '$lib/layoutlabel';
  import { beep } from '$lib/tone';
  import { titleWords } from '$lib/validate';
- import { blankRecord, canWrite, hasFeature, isImitation, matchWeightRange, mgPer, percent, piecesOf, qtyLabel, rangeTypeLabels, rangeTypeOf, settingsOf, unitOf, toUnit, fromUnit, unitStep, grams, weightRangeText, type DeviceInput, type ERPRecord, type LabelBatch, type ProductLabel, type ProductLabelSummary, type RackQty, type RangeType, type WeightRange, type WeightUnit } from '$lib/types';
+ import { bagWeight, blankRecord, canWrite, hasFeature, isImitation, matchWeightRange, mgPer, percent, piecesOf, qtyLabel, rangeTypeLabels, rangeTypeOf, settingsOf, unitOf, toUnit, fromUnit, unitStep, grams, weightRangeText, type DeviceInput, type ERPRecord, type LabelBatch, type ProductLabel, type ProductLabelSummary, type RackQty, type RangeType, type WeightRange, type WeightUnit } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import type { ProductLabelSpec } from '$lib/pdf';
  // Generate Barcode: QR labels for products, optionally stored into a Box/Rack, with automatic Weight Range matching.
@@ -1327,7 +1327,7 @@
          {:else}
           {#if !imit}<Table.Cell class="text-right tabular-nums">{lbl.touchBps ? percent(lbl.touchBps) : '—'}</Table.Cell>{/if}
           <Table.Cell class="text-right tabular-nums">{lbl.grossMg ? grams(lbl.grossMg) : '—'}</Table.Cell>
-          <Table.Cell class="text-right tabular-nums">{lbl.bagMg ? grams(lbl.bagMg) : '—'}</Table.Cell>
+          <Table.Cell class="text-right tabular-nums">{lbl.bagMg ? bagWeight(lbl.bagMg) : '—'}</Table.Cell>
           <Table.Cell class="text-right font-medium tabular-nums">{grams(lbl.netMg)}</Table.Cell>
           <Table.Cell>{lbl.size || '—'}</Table.Cell>
           {#if canStock}

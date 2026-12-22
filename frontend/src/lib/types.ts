@@ -833,7 +833,11 @@ export const moneyRate = (paise = 0, milli = 0) => { const m = rateMilliOf(paise
 // weightNumber is always grams (inputs and PDFs); grams() shows the metal's unit, g or kg.
 const decimalFormat = (d: number) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d });
 let weightUnit: 'g'|'kg' = 'g', weightFormat = decimalFormat(3);
-export const setWeightFormat = (m: Pick<MetalSetting,'decimals'|'unit'>) => { weightUnit = m.unit; weightFormat = decimalFormat(m.decimals); };
+// A bag's weight shows every decimal it was weighed to, down to the milligram, however few the metal's weights show: a 5.5 g bag
+// of a metal shown in whole grams reads 5.5, not 6.
+const bagFormat = (d: number, most: number) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: Math.min(d || 0, most), maximumFractionDigits: most });
+let bagFormats = { g: bagFormat(3, 3), kg: bagFormat(3, 6) };
+export const setWeightFormat = (m: Pick<MetalSetting,'decimals'|'unit'>) => { weightUnit = m.unit; weightFormat = decimalFormat(m.decimals); bagFormats = { g: bagFormat(m.decimals, 3), kg: bagFormat(m.decimals, 6) }; };
 // Fine is kept to the decimals a metal's weights show (Settings → Metal and weights): 3 decimals of a gram is 1 mg, 0 decimals
 // of a gram 1 g, 0 decimals of a kg 1 kg. Bills and payments round each line's and row's fine to it, so what they show adds up
 // to their totals and to the balance. Mirrors the API's fineStep and roundFine; setFineSteps keeps the company's.
@@ -864,6 +868,9 @@ export const fromUnit = (v: number | undefined, u: WeightUnit) => Math.round((v 
 // A weight in unit u with the company's decimals, without the unit (a table names it in its head), and with it.
 export const weightIn = (mg: number, u: WeightUnit) => fixed(mg / mgPer(u));
 export const unitWeight = (mg: number, u: WeightUnit) => `${weightIn(mg, u)} ${u}`;
+// A bag's weight in unit u with all its decimals (bagFormats), without the unit and with it (the unit of the metal the app is in).
+export const bagIn = (mg: number, u: WeightUnit) => bagFormats[u].format(mg / mgPer(u));
+export const bagWeight = (mg: number, u: WeightUnit = weightUnit) => `${bagIn(mg, u)} ${u}`;
 // The smallest step an input in unit u takes: a milligram.
 export const unitStep = (u: WeightUnit) => u === 'kg' ? 0.000001 : 0.001;
 // Labour by weight: kept in paise a kg; in rupees per unit u for an input, and back.
@@ -912,7 +919,14 @@ export const nearness = (q: string, text: string) => { const words = searchToken
 export const searchScore = (r: ERPRecord, q: string) => { const t = q.trim().toLowerCase(); if (!t || (r.code ?? '').toLowerCase() === t || (r.qrCode ?? '').toLowerCase() === t) return 1; return nearness(t, searchWords(r)); };
 // Which results of a search are dimmed: those under 60% near, but never the nearest of all, which always shows in full.
 export const faintScores = (scores: number[]) => { const best = scores.indexOf(Math.max(...scores)); return scores.map((s, i) => s < 0.6 && i !== best); };
-export const normalize = (r: ERPRecord): ERPRecord => ({ ...zeroRecord(r.kind), ...r, phones: r.phones ?? [], images: r.images ?? [], stocks: r.stocks ?? [], rackItems: r.rackItems ?? [], lines: (r.lines ?? []).map(l => ({ ...l, bags: l.bags ?? [], netWeightMg: l.netWeightMg || l.weightMg, rateType: l.rateType || 'weight', rackId: l.rackId ?? '', rackName: l.rackName ?? '' })), comments: r.comments ?? [], type: r.type || blankRecord(r.kind).type, parts: r.parts?.length ? r.parts : legacyParts(r), ...(r.kind === 'retail' ? { customerName: r.name, type: 'retail', pays: r.pays ?? [] } : {}),
+// A line's bag rows. A line that holds only their total (how many bags, and the weight of them all) gets rows that add up to it, an
+// even share each and the odd milligrams on the first ones, so its bags show when it is edited and still come off its weight.
+export const bagsOf = (l: { bags?: Bag[] | null; bagCount?: number; bagWeightMg?: number }): Bag[] => {
+ if (l.bags?.length || !l.bagCount) return (l.bags ?? []).map(b => ({ count: b.count || 0, bagWeightMg: b.bagWeightMg || 0 }));
+ const total = l.bagWeightMg || 0, each = Math.floor(total / l.bagCount), odd = total % l.bagCount;
+ return [{ count: odd, bagWeightMg: each + 1 }, { count: l.bagCount - odd, bagWeightMg: each }].filter(b => b.count > 0);
+};
+export const normalize = (r: ERPRecord): ERPRecord => ({ ...zeroRecord(r.kind), ...r, phones: r.phones ?? [], images: r.images ?? [], stocks: r.stocks ?? [], rackItems: r.rackItems ?? [], lines: (r.lines ?? []).map(l => ({ ...l, bags: bagsOf(l), netWeightMg: l.netWeightMg || l.weightMg, rateType: l.rateType || 'weight', rackId: l.rackId ?? '', rackName: l.rackName ?? '' })), comments: r.comments ?? [], type: r.type || blankRecord(r.kind).type, parts: r.parts?.length ? r.parts : legacyParts(r), ...(r.kind === 'retail' ? { customerName: r.name, type: 'retail', pays: r.pays ?? [] } : {}),
  // The API leaves an empty list out of what it stores, so it comes back as null: a marginer's group without lines, an estimate without works.
  ...(r.marginers ? { marginers: r.marginers.map(m => ({ ...m, notes: m.notes ?? '', groups: (m.groups ?? []).map(g => ({ ...g, lines: g.lines ?? [] })) })) } : {}),
  ...(r.employeeCosts ? { employeeCosts: r.employeeCosts.map(e => ({ ...e, notes: e.notes ?? '', costs: e.costs ?? [], outputs: e.outputs ?? [] })) } : {}) });
@@ -1162,7 +1176,7 @@ export function gstRows(lines: Line[], igst: boolean) {
  for (const l of lines) if (l.taxPaise) slabs.set(l.taxBps, (slabs.get(l.taxBps) ?? 0) + l.taxPaise);
  return [...slabs].flatMap(([bps, paise]) => igst ? [{ label: `IGST ${percent(bps)}`, paise }] : [{ label: `CGST ${percent(bps / 2)}`, paise: Math.round(paise / 2) }, { label: `SGST ${percent(bps / 2)}`, paise: paise - Math.round(paise / 2) }]);
 }
-export const bagsLabel = (l: Line) => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} · ${grams(l.bagWeightMg)}` : '—';
+export const bagsLabel = (l: Line) => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} · ${bagWeight(l.bagWeightMg)}` : '—';
 // Balances are positive when the party owes us: receivable; negative when we owe them: payable.
 // A customer's limits in one metal: the amount limits (₹, shared by every metal) and that metal's fine limits; 0 is none.
 export const limitsOf = (c: Pick<ERPRecord,'creditLimitPaise'|'debitLimitPaise'|'creditFineMg'|'debitFineMg'>, metal: string) => ({ creditPaise: c.creditLimitPaise || 0, debitPaise: c.debitLimitPaise || 0, creditFineMg: c.creditFineMg?.[metal] ?? 0, debitFineMg: c.debitFineMg?.[metal] ?? 0 });

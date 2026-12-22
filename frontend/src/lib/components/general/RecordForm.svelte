@@ -18,6 +18,7 @@
  import { retailBuyers, buyerByPhone, type RetailBuyer } from '$lib/retailbuyers';
  import ScanPanel from './ScanPanel.svelte';
  import RackPicker from './RackPicker.svelte';
+ import GoToRack from './GoToRack.svelte';
  import LineStock from './LineStock.svelte';
  import RetailPriceEditor, { toRows as retailRows, toPrice as retailPriceOf } from './RetailPriceEditor.svelte';
  import WorkProducts, { type WorkRow } from './WorkProducts.svelte';
@@ -36,7 +37,7 @@
  import { buildMetalStatement } from '$lib/statement';
  import { findLabel, type Scan } from '$lib/scan';
  import { viewImages } from '$lib/imageview.svelte';
- import { wageWeight, limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type ProductLabel, type ProductLabelSummary, type RangeType, type Stock, rangeTypeLabels, rangeTypeOf, matchWeightRange, canWrite, weightRangeText, hasFeature, canLiveRate, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee } from '$lib/types';
+ import { bagWeight, wageWeight, limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type ProductLabel, type ProductLabelSummary, type RangeType, type Stock, rangeTypeLabels, rangeTypeOf, matchWeightRange, canWrite, weightRangeText, hasFeature, canLiveRate, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import { gstOf, industryOf, lineSlab, slabLabel, taxFree } from '$lib/industry';
  import { stockShortages, workShortages } from '$lib/stockcheck';
@@ -134,7 +135,11 @@
  // An order's line may carry the name the party knows the product by, a comment for them and, with touch, the touch it may go up to
  // (Touch to Touch up to: a range), all printed on the order and its slip.
  let lineLabel=$state('');let lineNote=$state('');let lineTouchTo=$state<number|undefined>();
- let lineProduct=$state('');let lineDescription=$state('');let lineWeight=$state<number|undefined>();let bagRows=$state<{count?:number;bag?:number}[]>([{}]);
+ let lineProduct=$state('');let lineDescription=$state('');let lineWeight=$state<number|undefined>();
+ // The line's bag rows, each with a key of its own: a line opened to edit gets fresh rows, so the fields of the first one never keep
+ // the blank they showed before the line was opened.
+ let bagKey=0;const bagRow=(count?:number,bag?:number)=>({key:++bagKey,count,bag});
+ let bagRows=$state<{key:number;count?:number;bag?:number}[]>([bagRow()]);
  // editIndex: the line being changed in the line entry, or −1 while adding a new one.
  let editIndex=$state(-1);
  let lineTouch=$state<number|undefined>();let lineWastage=$state<number|undefined>();let lineRack=$state('');let lineRateType=$state<'weight'|'piece'>(byPiece?'piece':'weight');let lineRetailUnit=$state<RetailUnit>('');let lineVariant=$state('');let lineRate=$state<number|undefined>();let linePieces=$state<number|undefined>();
@@ -437,11 +442,13 @@
  function typedTouch(e:Event){const t=(e.currentTarget as HTMLInputElement).valueAsNumber;if(!stockIn&&product?.stocks.some(s=>s.touchBps===Math.round(t*100)))lineStockTouch=t}
  // Each bag row is a number of bags and the weight of one bag; their total is deducted from the weight.
  const lineInput=():LineInput=>{const lr=rateSplit(lineRate),fr=rateSplit(lineFineRate);return {description:product?product.name:lineDescription,metal:recordMetal,rackId:isRetail?'':lineRack,rackName:isRetail?'':racks.find(r=>r.id===lineRack)?.name||'',stockTouchBps:entry!=='tax'&&lineStockTouch&&lineStockTouch!==lineTouch?Math.round(lineStockTouch*100):0,touchBps:imit?0:Math.round((lineTouch||0)*100),weightMg:imit&&entry==='full'&&lineRateType==='piece'?0:entry==='full'?fromUnit(lineWeight,wUnit):Math.round((lineWeight||0)*1000),bags:!imit?bagRows.filter(b=>b.count||b.bag).map(b=>({count:Math.round(b.count||0),bagWeightMg:fromUnit(b.bag,entry==='full'?wUnit:'g')})):[],wastageBps:entry==='tax'||imit?0:Math.round((lineWastage||0)*100),rateType:entry==='retail'?'retail':entry==='tax'?'qty':lineRateType,pieces:imit&&entry==='full'&&lineRateType==='weight'?0:entry==='full'||imit||(entry==='retail'&&lineRetailUnit)?Math.round(linePieces||0):0,retailUnit:entry==='retail'?lineRetailUnit:undefined,ratePaise:entry==='full'&&lineRateType==='weight'?rateFromUnit(lineRate,wUnit):lr.paise,...(entry==='full'&&lineRateType==='weight'||!lr.milli?{}:{rateMilli:lr.milli}),fineRatePaise:isRetail&&!imit?fr.paise:0,...(isRetail&&!imit&&fr.milli?{fineRateMilli:fr.milli}:{}),hsn:lineHsn.trim(),taxBps:Math.round((lineGst||0)*100)}};
+ // Weights typed in kg keep six decimals, a milligram, and those in grams three.
+ let bagPlaces=$derived(entry==='full'&&wUnit==='kg'?6:3);
  let bagTotalDisplay=$derived(bagRows.reduce((s,b)=>s+(b.count||0)*(b.bag||0),0));
- const getQuickBag=()=>bagRows.length===1?bagRows[0].bag:Number(bagTotalDisplay.toFixed(3));
- const setQuickBag=(v:number|undefined)=>{if(v===undefined||v===null||Number.isNaN(v)||v<=0)bagRows=[{}];else bagRows=[{count:bagRows.length===1&&bagRows[0].count?bagRows[0].count:1,bag:v}]};
- const getNetDisplay=()=>lineWeight===undefined&&!bagTotalDisplay?undefined:Number(Math.max(0,(lineWeight||0)-bagTotalDisplay).toFixed(3));
- const setNetDisplay=(v:number|undefined)=>{if(v===undefined||v===null||Number.isNaN(v))lineWeight=bagTotalDisplay>0?Number(bagTotalDisplay.toFixed(3)):undefined;else lineWeight=Number((Math.max(0,v)+bagTotalDisplay).toFixed(6))};
+ const getQuickBag=()=>bagRows.length===1?bagRows[0].bag:Number(bagTotalDisplay.toFixed(bagPlaces));
+ const setQuickBag=(v:number|undefined)=>{if(v===undefined||v===null||Number.isNaN(v)||v<=0)bagRows=[bagRow()];else bagRows=[bagRow(bagRows.length===1&&bagRows[0].count?bagRows[0].count:1,v)]};
+ const getNetDisplay=()=>lineWeight===undefined&&!bagTotalDisplay?undefined:Number(Math.max(0,(lineWeight||0)-bagTotalDisplay).toFixed(bagPlaces));
+ const setNetDisplay=(v:number|undefined)=>{if(v===undefined||v===null||Number.isNaN(v))lineWeight=bagTotalDisplay>0?Number(bagTotalDisplay.toFixed(bagPlaces)):undefined;else lineWeight=Number((Math.max(0,v)+bagTotalDisplay).toFixed(6))};
  let hasLineProd=$derived(!!product||!!lineDescription.trim());
  let draft=$derived(hasLineProd&&(lineWeight||(imit&&linePieces))?priceLine(product??{name:lineDescription,metal:recordMetal,hsn:lineHsn,taxBps:Math.round((lineGst||0)*100)},lineInput()):undefined);
  // Bills that take stock out warn before saving when the stock line holds too little.
@@ -669,7 +676,7 @@
  let suggestedRange=$derived(product&&hasSavedBarcodes&&!lineTag&&!lineTags.length&&(draft?.netWeightMg??0)>0?matchWeightRange(product,draft!.netWeightMg):undefined);
  async function loadRangeLabels(rid:string){if(!product)return;rangeLabelsBusy=true;selectedRangeLabelIds=[];try{const res=await api<{data:ProductLabel[]}>(`/labels?productId=${encodeURIComponent(product.id)}&rangeId=${encodeURIComponent(rid||'_all')}&limit=200`);rangeLabels=res.data??[]}catch{rangeLabels=[]}finally{rangeLabelsBusy=false}}
  async function removeLabelsNow(ids?:string[]){if(!product)return;try{const body=ids?.length?{productId:product.id,ids}:{productId:product.id,rangeId:lineRemoveRangeId||'_all',count:lineRemoveCount};const res=await api<{message:string}>('/labels/remove','POST',body);toast.success(res.message);if(!ids?.length){lineRemoveCount=0;lineRemoveRangeId=''}else{selectedRangeLabelIds=selectedRangeLabelIds.filter(id=>!ids.includes(id))}refreshProductLabels(product.id,true);if(rangeListOpen)await loadRangeLabels(lineRemoveRangeId)}catch(e){toast.error((e as Error).message)}}
- function useSavedLabelOnLine(lbl:ProductLabel){if(!product)return;const u=entry==='full'?wUnit:'g';const g=lbl.grossMg||(lbl.netMg+(lbl.bagMg??0)),b=lbl.bagMg??0;if(!lineTag&&!lineTags.length&&!lineWeight){lineWeight=entry==='full'?toUnit(g,wUnit):g/1000;if(b>0){bagRows=[{count:1,bag:entry==='full'?toUnit(b,u):b/1000}];bagsOpen=true}if(lbl.touchBps&&!imit){lineTouch=lbl.touchBps/100;if(!stockIn&&entry!=='tax')lineStockTouch=lineTouch}}if(!lineTag&&!lineTags.length)lineTag=lbl.tag;else if(lineTag!==lbl.tag&&!lineTags.includes(lbl.tag))lineTags=[...lineTags,lbl.tag];lineRemoveRangeId='';lineRemoveCount=0;toast.success(`Selected label ${lbl.tag}`)}
+ function useSavedLabelOnLine(lbl:ProductLabel){if(!product)return;const u=entry==='full'?wUnit:'g';const g=lbl.grossMg||(lbl.netMg+(lbl.bagMg??0)),b=lbl.bagMg??0;if(!lineTag&&!lineTags.length&&!lineWeight){lineWeight=entry==='full'?toUnit(g,wUnit):g/1000;if(b>0){bagRows=[bagRow(1,entry==='full'?toUnit(b,u):b/1000)];bagsOpen=true}if(lbl.touchBps&&!imit){lineTouch=lbl.touchBps/100;if(!stockIn&&entry!=='tax')lineStockTouch=lineTouch}}if(!lineTag&&!lineTags.length)lineTag=lbl.tag;else if(lineTag!==lbl.tag&&!lineTags.includes(lbl.tag))lineTags=[...lineTags,lbl.tag];lineRemoveRangeId='';lineRemoveCount=0;toast.success(`Selected label ${lbl.tag}`)}
  // Purchases use the product's purchase wastage and rate; sales and sales returns its sale ones. Its HSN and GST fill a With Tax line.
  function pickProduct(){lineDescription='';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=false;selectedRangeLabelIds=[];if(!stockIn&&lineProduct&&lineRack&&!racks.find(r=>r.id===lineRack)?.rackItems.some(i=>i.productId===lineProduct&&(i.weightMg>0||(i.pieces??0)>0))){lineRack='';rackAuto=false}pickTouch(touchPicks[0]);const buying=invType.startsWith('purchase');lineWastage=product?(buying?product.purchaseWastageBps:product.saleWastageBps)/100:undefined;
   if(product&&entry==='tax'){lineHsn=product.hsn;lineGst=product.taxBps/100;lineRate=(buying?product.purchaseRatePaise:product.saleRatePaise)/100||undefined}
@@ -692,13 +699,13 @@
   const u=entry==='full'?wUnit:'g';
   const gross=s.grossMg||(s.bagMg&&s.weightMg?s.weightMg+s.bagMg:s.weightMg||0),bag=s.bagMg||0;
   if(gross&&!byPiece)lineWeight=entry==='full'?toUnit(gross,wUnit):gross/1000;
-  if(bag>0&&!imit&&!byPiece){bagRows=[{count:1,bag:entry==='full'?toUnit(bag,wUnit):bag/1000}];bagsOpen=true}
+  if(bag>0&&!imit&&!byPiece){bagRows=[bagRow(1,entry==='full'?toUnit(bag,wUnit):bag/1000)];bagsOpen=true}
   if(s.tag&&!s.grossMg&&!s.bagMg&&!byPiece){
    void api<{data:ProductLabel[]}>(`/labels?productId=${encodeURIComponent(s.productId)}&tag=${encodeURIComponent(s.tag)}&limit=1`).then(res=>{
     const lbl=res.data?.[0];if(!lbl||lineProduct!==s.productId||lineTag!==s.tag)return;
     const g=lbl.grossMg||(lbl.netMg+(lbl.bagMg??0)),b=lbl.bagMg??0;
     if(g>0)lineWeight=entry==='full'?toUnit(g,wUnit):g/1000;
-    if(b>0&&!imit){bagRows=[{count:1,bag:entry==='full'?toUnit(b,u):b/1000}];bagsOpen=true}
+    if(b>0&&!imit){bagRows=[bagRow(1,entry==='full'?toUnit(b,u):b/1000)];bagsOpen=true}
    }).catch(()=>{});
   }
   if(s.pieces){linePieces=s.pieces;if(!imit&&entry==='full'&&!s.weightMg&&!s.grossMg){lineRateType='piece';fillRate()}}}
@@ -822,7 +829,7 @@
  // Enter in a line field adds the line; Enter in the product search picks it, and on a bag weight adds a bag row.
  function lineKey(e:KeyboardEvent){const t=e.target as HTMLElement;if(e.key!=='Enter'||t.tagName!=='INPUT')return;e.preventDefault();if(t.getAttribute('role')!=='combobox'&&!t.closest('[data-bags]'))addLine()}
  // Enter on a bag weight moves to the next bag row, adding one at the end, so typing keeps flowing.
- async function bagKey(e:KeyboardEvent,i:number){if(e.key!=='Enter')return;e.preventDefault();if(i===bagRows.length-1)bagRows.push({});await tick();document.querySelectorAll<HTMLInputElement>('[data-bag-count]')[i+1]?.focus()}
+ async function bagEnter(e:KeyboardEvent,i:number){if(e.key!=='Enter')return;e.preventDefault();if(i===bagRows.length-1)bagRows.push(bagRow());await tick();document.querySelectorAll<HTMLInputElement>('[data-bag-count]')[i+1]?.focus()}
  function addLine(){
   const input=lineInput();
   const hasProd=!!product||!!lineDescription.trim();
@@ -855,12 +862,13 @@
   clearLine();formError='';
   const next=scanQueue.shift();if(next)loadScan(next);else setTimeout(()=>focusField('input[aria-label="Product"]'));
  }
- function clearLine(){lineTag='';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=false;selectedRangeLabelIds=[];lineLabel='';lineNote='';lineTouchTo=undefined;lineProduct='';lineDescription='';lineWeight=undefined;bagRows=[{}];bagsOpen=false;lineTouch=undefined;lineStockTouch=undefined;lineWastage=undefined;lineRate=undefined;linePieces=undefined;lineHsn='';lineGst=undefined;lineRack=nextRack;rackAuto=false;editIndex=-1;lineRetailUnit='';lineVariant=''}
+ function clearLine(){lineTag='';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=false;selectedRangeLabelIds=[];lineLabel='';lineNote='';lineTouchTo=undefined;lineProduct='';lineDescription='';lineWeight=undefined;bagRows=[bagRow()];bagsOpen=false;lineTouch=undefined;lineStockTouch=undefined;lineWastage=undefined;lineRate=undefined;linePieces=undefined;lineHsn='';lineGst=undefined;lineRack=nextRack;rackAuto=false;editIndex=-1;lineRetailUnit='';lineVariant=''}
  // Edit puts a line's values back into the line entry; "Update line" puts it back in its place.
- function editLine(i:number){const l=lines[i];editIndex=i;lineTag=l.tag??'';lineTags=[...(l.tags??[])];lineRemoveRangeId=l.rangeId??'';lineRemoveCount=l.rangeRemoveCount??0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=!!(l.rangeId||l.tags?.length);selectedRangeLabelIds=[];lineLabel=l.label??'';lineNote=l.note??'';lineTouchTo=l.touchToBps?l.touchToBps/100:undefined;lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');const u=lineUnit(l.rateType);lineWeight=toUnit(l.weightMg,u);bagRows=l.bags.length?l.bags.map(b=>({count:b.count,bag:toUnit(b.bagWeightMg,u)})):[{}];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?(l.rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100):undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRetailUnit=l.retailUnit??'';lineVariant='';lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
+ function editLine(i:number){const l=lines[i];editIndex=i;lineTag=l.tag??'';lineTags=[...(l.tags??[])];lineRemoveRangeId=l.rangeId??'';lineRemoveCount=l.rangeRemoveCount??0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=!!(l.rangeId||l.tags?.length);selectedRangeLabelIds=[];lineLabel=l.label??'';lineNote=l.note??'';lineTouchTo=l.touchToBps?l.touchToBps/100:undefined;lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');const u=lineUnit(l.rateType);lineWeight=toUnit(l.weightMg,u);bagRows=l.bags.length?l.bags.map(b=>bagRow(b.count,toUnit(b.bagWeightMg,u))):[bagRow()];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?(l.rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100):undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRetailUnit=l.retailUnit??'';lineVariant='';lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  function removeLine(i:number){lines.splice(i,1);picked=[];if(i===editIndex)clearLine();else if(i<editIndex)editIndex--}
  // Lines ticked in the table change together: removed, or given one wastage, rate or touch (blank leaves it as it is). Each is
- // priced again as Add line would, keeping its label, note and the stock touch it takes from.
+ // priced again as Add line would, keeping its label, note and the stock touch it takes from. A purchase or a sales return brings
+ // stock in, so there the stock, and the rack it goes on, follow the new touch, unless the line names a stock touch of its own.
  let picked=$state<number[]>([]);let bulkWst=$state<number>();let bulkRate=$state<number>();let bulkTouch=$state<number>();
  const bulkRateOf=(l:Line,v:number)=>l.rateType==='weight'?rateFromUnit(v,wUnit):Math.round(v*100);
  function applyBulk(){
@@ -872,9 +880,19 @@
   if((wst!==undefined&&(wst<0||wst>10000))||(touch!==undefined&&(touch<1||touch>10000))||(rate!==undefined&&rate<0)){toast.error('Wastage is 0–100%, touch 0.01–100%, and a rate cannot be negative.');return}
   for(const i of picked){const l=lines[i];if(!l)continue;const p=products.find(x=>x.id===l.productId);
    const stockAt=l.stockTouchBps||l.touchBps;const t=touch??l.touchBps;
-   const input={...l,wastageBps:l.rateType==='qty'||imit?l.wastageBps:(wst??l.wastageBps),touchBps:t,stockTouchBps:l.rateType!=='qty'&&touch!==undefined&&stockAt!==t?stockAt:l.stockTouchBps??0,ratePaise:rate===undefined?l.ratePaise:bulkRateOf(l,rate)};
+   const input={...l,wastageBps:l.rateType==='qty'||imit?l.wastageBps:(wst??l.wastageBps),touchBps:t,stockTouchBps:!stockIn&&l.rateType!=='qty'&&touch!==undefined&&stockAt!==t?stockAt:l.stockTouchBps??0,ratePaise:rate===undefined?l.ratePaise:bulkRateOf(l,rate)};
    lines[i]={...priceLine(p??{id:'',name:l.description,metal:l.metal,hsn:l.hsn,taxBps:l.taxBps},input),label:l.label,note:l.note,touchToBps:l.touchToBps,lowFor:l.lowFor,tag:l.tag}}
   toast.success(`${picked.length} line${picked.length===1?'':'s'} changed`);bulkWst=bulkRate=bulkTouch=undefined;
+ }
+ // The ticked lines of a purchase or a sales return go on a rack, temporary or normal (GoToRack). Here the lines only note it, at the
+ // touch they have: a Pending invoice leaves stock and racks alone until it is confirmed, and confirming it (or saving one already
+ // confirmed) puts each line's weight in stock and on its rack at its stock touch. A product that is only typed has no stock to place.
+ function goToRack(rack:ERPRecord){
+  const go=picked.filter(i=>lines[i]?.productId),typed=picked.length-go.length;
+  for(const i of go)lines[i]={...lines[i],rackId:rack.id,rackName:rack.name};
+  if(go.length)toast.success(`${go.length} product${go.length===1?'':'s'} go${go.length===1?'es':''} on ${rack.name} ${posted?'when you save':kind==='estimates'?'once the estimate becomes an invoice':'once the invoice is confirmed'}`);
+  if(typed)toast.warning(`${typed} line${typed===1?' is':'s are'} not in your products, so no rack takes ${typed===1?'it':'them'}`);
+  if(go.length)picked=[];
  }
  function deleteBulk(){if(!picked.length)return;const n=picked.length;const keep=new Set(picked);lines=lines.filter((_,i)=>!keep.has(i));picked=[];clearLine();toast.success(`${n} line${n===1?'':'s'} removed`)}
  // A line with no wastage or no rate is allowed, but it says so (and its cells show red in the table).
@@ -1401,12 +1419,12 @@
       {#if !imit}<details class="rounded-md border" data-bags bind:open={bagsOpen}>
        <summary class="flex cursor-pointer items-center justify-between gap-2 px-3 py-2 font-medium">Bags<span class="label font-normal tabular-nums">{draft?.bagCount?bagsLabel(draft):'Deducted from the weight'}</span></summary>
        <div class="grid gap-2 border-t p-3">
-        {#each bagRows as b,i}<div class="grid grid-cols-[1fr_1fr_auto] items-center gap-2 @md:grid-cols-[1fr_1fr_6rem_auto]">
+        {#each bagRows as b,i (b.key)}<div class="grid grid-cols-[1fr_1fr_auto] items-center gap-2 @md:grid-cols-[1fr_1fr_6rem_auto]">
          <Input data-bag-count aria-label={`Bag row ${i+1}: bags`} type="number" min="1" step="1" placeholder="Bags" bind:value={b.count}/>
-         <Input aria-label={`Bag row ${i+1}: weight of one bag (${wUnit})`} type="number" min="0" step={unitStep(wUnit)} placeholder={`Bag weight ${wUnit}`} bind:value={b.bag} onfocus={() => (scaleTarget = { kind: 'doc-bag', index: i })} onkeydown={e=>bagKey(e,i)}/>
-         <span class="label text-right tabular-nums @max-md:hidden">{b.count&&b.bag?`= ${unitWeight(Math.round(b.count)*fromUnit(b.bag,wUnit),wUnit)}`:''}</span>
+         <Input aria-label={`Bag row ${i+1}: weight of one bag (${wUnit})`} type="number" min="0" step={unitStep(wUnit)} placeholder={`Bag weight ${wUnit}`} bind:value={b.bag} onfocus={() => (scaleTarget = { kind: 'doc-bag', index: i })} onkeydown={e=>bagEnter(e,i)}/>
+         <span class="label text-right tabular-nums @max-md:hidden">{b.count&&b.bag?`= ${bagWeight(Math.round(b.count)*fromUnit(b.bag,wUnit),wUnit)}`:''}</span>
          <Button type="button" variant="ghost" size="icon" aria-label={`Remove bag row ${i+1}`} disabled={bagRows.length===1} onclick={()=>bagRows.splice(i,1)}><Trash2/></Button></div>{/each}
-        <Button type="button" variant="outline" size="sm" class="justify-self-start" onclick={()=>bagRows.push({})}><Plus data-icon="inline-start"/>Add bag row</Button>
+        <Button type="button" variant="outline" size="sm" class="justify-self-start" onclick={()=>bagRows.push(bagRow())}><Plus data-icon="inline-start"/>Add bag row</Button>
        </div>
       </details>{/if}
      {/if}
@@ -1468,7 +1486,7 @@
             <div class="flex flex-wrap items-center justify-between gap-2 border-b py-1 text-xs last:border-b-0 tabular-nums">
              <label class="flex cursor-pointer items-center gap-2">
               <Checkbox checked={selectedRangeLabelIds.includes(lbl.id)} onCheckedChange={v=>{selectedRangeLabelIds=v?[...selectedRangeLabelIds,lbl.id]:selectedRangeLabelIds.filter(x=>x!==lbl.id)}}/>
-              <span><code>{lbl.tag}</code> · Net {grams(lbl.netMg)}{lbl.grossMg?` (G ${grams(lbl.grossMg)}${lbl.bagMg?` − Bag ${grams(lbl.bagMg)}`:''})`:''}{lbl.touchBps?` · ${percent(lbl.touchBps)}`:''}{lbl.size?` · ${lbl.size}`:''}</span>
+              <span><code>{lbl.tag}</code> · Net {grams(lbl.netMg)}{lbl.grossMg?` (G ${grams(lbl.grossMg)}${lbl.bagMg?` − Bag ${bagWeight(lbl.bagMg)}`:''})`:''}{lbl.touchBps?` · ${percent(lbl.touchBps)}`:''}{lbl.size?` · ${lbl.size}`:''}</span>
              </label>
              <span class="flex items-center gap-1">
               <Button type="button" size="sm" variant="outline" class="h-6 px-2 text-xs" onclick={()=>useSavedLabelOnLine(lbl)}>Use on line</Button>
@@ -1496,6 +1514,7 @@
       <Button type="button" size="sm" onclick={applyBulk}><Check data-icon="inline-start"/>Apply</Button>
       <Button type="button" size="sm" variant="destructive" onclick={deleteBulk}><Trash2 data-icon="inline-start"/>Delete {picked.length}</Button>
       <Button type="button" size="sm" variant="ghost" onclick={()=>picked=[]}>Clear</Button>
+      {#if (kind==='invoices'||kind==='estimates')&&stockIn}<GoToRack {racks} onmove={goToRack}/>{/if}
      </div>{/if}
      {#if lines.length}<div class="-mx-2 overflow-x-auto"><LineTable {lines} style={entry} unit={wUnit} marked={editIndex} warn saved={savedLine} bind:selected={picked} taxOf={(_,i)=>taxed[i]?.taxPaise??0}>{#snippet actions(i)}<Button type="button" variant="ghost" size="icon-sm" aria-label={`Edit ${lines[i].description}`} title="Edit this line" onclick={()=>editLine(i)}><Pencil/></Button><Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${lines[i].description}`} title="Remove this line" onclick={()=>removeLine(i)}><Trash2/></Button>{/snippet}</LineTable></div>{:else}<p class="label rounded-md border border-dashed px-3 py-6 text-center">No lines yet. Add a product above.</p>{/if}
      {#if issuing&&shortages.length}<StockShortages {shortages} unit={wUnit} imitation={imit} code={start.code} {store} onedit={editLine}/>{/if}

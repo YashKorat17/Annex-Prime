@@ -78,6 +78,7 @@ pub fn router(a: &A) -> axum::Router {
     r.api(patch.clone(), "/api/records/:kind/:id", one(), h(record_ops::update_record));
     r.api(delete.clone(), "/api/records/:kind/:id", one(), h(record_ops::archive_record));
     r.api(post.clone(), "/api/records/:kind/:id/issue", one(), h(record_ops::issue_invoice));
+    r.api(post.clone(), "/api/records/:kind/:id/rack", one(), h(record_ops::store_on_rack));
     r.api(post.clone(), "/api/records/:kind/:id/convert", one(), h(record_ops::convert_to_invoice));
     r.api(post.clone(), "/api/records/:kind/:id/stock", one(), h(record_ops::adjust_stock));
     r.api(post.clone(), "/api/records/:kind/:id/finish", one(), h(record_ops::finish_stock));

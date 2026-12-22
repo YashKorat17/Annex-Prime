@@ -23,6 +23,7 @@
  import BalanceChange from './BalanceChange.svelte';
  import FineActivity from '../commodities/FineActivity.svelte';
  import LineTable from './LineTable.svelte';
+ import GoToRack from './GoToRack.svelte';
  import StockShortages from './StockShortages.svelte';
  import { stockShortages } from '$lib/stockcheck';
  import PayDialog from './PayDialog.svelte';
@@ -48,7 +49,7 @@
  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
  import { go, route } from '$lib/router.svelte';
  import { downloadBarcode, downloadQr, printBarcodeLabels, printLabels, productLabel, printRackSheets, getLabelSize, touchCode } from '$lib/labels';
- import { wageNote, wageWeight, unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, today, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, refillRangeBps, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, rangeTypeLabels, rangeTypeOf, weightRangeText, type Audit, type ERPRecord, type Company, type LabelBatch, type Metal, type ProductLabel, type ProductLabelSummary, type Stock, type WeightRange } from '$lib/types';
+ import { bagWeight, invoiceSign, wageNote, wageWeight, unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, today, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, refillRangeBps, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, rangeTypeLabels, rangeTypeOf, weightRangeText, type Audit, type ERPRecord, type Company, type LabelBatch, type Metal, type ProductLabel, type ProductLabelSummary, type Stock, type WeightRange } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'finish'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  // A product's page prints its QR code or barcode; Generate Barcode lives on its own page (/products/:id/generate-code).
@@ -182,6 +183,13 @@
  const initials=(name:string)=>name.split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0]).join('').toUpperCase()||'?';
  let subtotal=$derived(r.lines.reduce((s,x)=>s+x.amountPaise,0));
  let hasLines=$derived(['invoices','retail','estimates','orders'].includes(r.kind)&&r.lines.length>0);
+ // The products of a purchase or a sales return, ticked in its lines, go on a temporary or normal rack. A Pending invoice only notes
+ // the rack, its touch as it is; a confirmed one moves the stock it brought in there at once (the API's store_on_rack).
+ let toRack=$derived(r.kind==='invoices'&&writable&&(invoiceSign[r.type||'sales']??1)<0);
+ let rackLines=$state<number[]>([]);let rackBusy=$state(false);
+ let billRacks=$derived(toRack?records.filter(x=>x.kind==='racks'&&x.metal===r.metal):[]);
+ $effect(()=>{if(rackLines.length)untrack(()=>void store.need(['racks']).catch(e=>toast.error((e as Error).message)))});
+ async function goToRack(rack:ERPRecord){rackBusy=true;try{const res=await store.after(api<Reply>(`/records/invoices/${r.id}/rack`,'POST',{lines:$state.snapshot(rackLines),rackId:rack.id}));toast.success(res.message);rackLines=[]}catch(e){toast.error((e as Error).message)}finally{rackBusy=false}}
  let converted=$derived(r.convertedId?records.find(x=>x.id===r.convertedId):undefined);
  let payment=$derived(r.paymentId?records.find(x=>x.id===r.paymentId):undefined);
  // A customer's latest bills and payments in the metal the app works in, and the works of their processes charged to their account.
@@ -539,7 +547,7 @@
             <div class="flex flex-wrap items-center justify-between gap-2 rounded border bg-white px-2.5 py-1 text-xs tabular-nums">
              <label class="flex cursor-pointer items-center gap-2">
               {#if writable}<Checkbox checked={selectedRangeIds.includes(lbl.id)} onCheckedChange={v=>selectedRangeIds=v?[...selectedRangeIds,lbl.id]:selectedRangeIds.filter(x=>x!==lbl.id)}/>{/if}
-              <span><code>{lbl.tag}</code> · Net {grams(lbl.netMg)}{lbl.grossMg?` (G ${grams(lbl.grossMg)}${lbl.bagMg?` − Bag ${grams(lbl.bagMg)}`:''})`:''}{lbl.touchBps?` · ${percent(lbl.touchBps)}`:''}{lbl.size?` · Size ${lbl.size}`:''}</span>
+              <span><code>{lbl.tag}</code> · Net {grams(lbl.netMg)}{lbl.grossMg?` (G ${grams(lbl.grossMg)}${lbl.bagMg?` − Bag ${bagWeight(lbl.bagMg)}`:''})`:''}{lbl.touchBps?` · ${percent(lbl.touchBps)}`:''}{lbl.size?` · Size ${lbl.size}`:''}</span>
              </label>
              {#if writable}<Button type="button" size="sm" variant="ghost" class="h-6 px-2 text-destructive" onclick={()=>void removeRangeLabel(lbl)}><Trash2 class="size-3.5"/>Remove</Button>{/if}
             </div>
@@ -606,7 +614,7 @@
                 {:else}
                  <label class="flex cursor-pointer items-center gap-2">
                   {#if writable}<Checkbox checked={selectedBatchLblIds.includes(lbl.id)} onCheckedChange={v=>selectedBatchLblIds=v?[...selectedBatchLblIds,lbl.id]:selectedBatchLblIds.filter(x=>x!==lbl.id)}/>{/if}
-                  <span><code>{lbl.tag}</code> · Net {grams(lbl.netMg)}{lbl.grossMg?` (G ${grams(lbl.grossMg)}${lbl.bagMg?` − Bag ${grams(lbl.bagMg)}`:''})`:''}{lbl.size?` · Size ${lbl.size}`:''}</span>
+                  <span><code>{lbl.tag}</code> · Net {grams(lbl.netMg)}{lbl.grossMg?` (G ${grams(lbl.grossMg)}${lbl.bagMg?` − Bag ${bagWeight(lbl.bagMg)}`:''})`:''}{lbl.size?` · Size ${lbl.size}`:''}</span>
                  </label>
                  {#if writable}
                   <span class="flex items-center gap-1">
@@ -718,7 +726,10 @@
    {#if r.aesTo}<div><dt>Annex Ecosystem</dt><dd>Sent to {r.aesName}</dd></div>{/if}
    {#if r.affiliateId}{@const p=records.find(x=>x.id===r.affiliateId)}<div><dt>Affiliate partner</dt><dd>{#if p}<a class="hover:underline" href={`/employees/${p.id}`}>{p.name}</a>{:else}A removed partner{/if} · {percent(r.affiliateBps??0)} = {money(Math.abs(r.affiliatePaise??0))}{(r.affiliatePaise??0)<0?' taken back':''}</dd></div>{/if}</dl>
   {#if r.aesTo&&store&&(r.kind==='invoices'||r.kind==='orders')}<AesAccept {store} id={r.id} code={r.code} accept={r.aesAccept} buyer={false} other={r.aesName||r.customerName} {writable}/>{/if}
-  {#if hasLines}<div class="overflow-x-auto rounded-md border px-2"><LineTable lines={r.lines} style={lineStyle(r)} unit={unitOf(settings,r.metal)}/></div>
+  {#if hasLines}{#if toRack&&rackLines.length}<div class="no-print grid gap-2 rounded-md border bg-muted/50 p-2">
+   <div class="flex flex-wrap items-center gap-2"><span class="text-sm font-medium">{rackLines.length} selected</span><span class="label text-sm">{r.status==='draft'?'Pending: the rack is noted now; stock and rack change when you confirm the invoice.':'Confirmed: their stock moves to the rack now, at the touch it is stored at.'}</span><Button type="button" size="sm" variant="ghost" class="ml-auto" onclick={()=>rackLines=[]}>Clear</Button></div>
+   <GoToRack racks={billRacks} busy={busy||rackBusy} onmove={goToRack}/></div>{/if}
+  <div class="overflow-x-auto rounded-md border px-2"><LineTable lines={r.lines} style={lineStyle(r)} unit={unitOf(settings,r.metal)} bind:selected={()=>toRack?rackLines:undefined,v=>rackLines=v??[]}/></div>
   <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
    {#if fine}<div class="flex justify-between"><dt>Fine</dt><dd>{fine}</dd></div>{/if}
    <div class="flex justify-between"><dt>Subtotal</dt><dd>{money(subtotal)}</dd></div>

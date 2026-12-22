@@ -12,10 +12,10 @@ use super::aes::{aes_converted, aes_source, ask_customer, emit_delivered, emit_s
 use super::audit;
 use super::guard::require_write;
 use super::ledger::{
-    book_metal, ch, change_stock, commission_fixed, invoice_sign, move_metal, post_invoice, post_payment, post_work, price_affiliate, signed_metal, singular, sync_commission, type_of, unpost_invoice,
-    unpost_payment, work_stock, AFFILIATE_KINDS,
+    book_metal, ch, change_stock, commission_fixed, held_on, invoice_sign, move_metal, move_rack, post_invoice, post_payment, post_work, price_affiliate, rack_lines, signed_metal, singular, stock_at,
+    sync_commission, type_of, unpost_invoice, unpost_payment, work_stock, AFFILIATE_KINDS,
 };
-use crate::commodities::metals::{check_metal, is_imitation, purity_rules, settings_for, valid_touch, LINE_KINDS, MAX_WEIGHT, METAL_KINDS};
+use crate::commodities::metals::{check_metal, is_imitation, purity_rules, rack_holds, settings_for, valid_touch, LINE_KINDS, MAX_WEIGHT, METAL_KINDS};
 use super::records::*;
 use super::store::{col, find_records, get_record, index_records, merge, named, save_new_record, save_record, with_names};
 use super::util::{group_path, new_id, now, spawn, title_words, today};
@@ -1243,6 +1243,138 @@ pub async fn issue_invoice(a: A, c: Ctx) -> Res {
     index_records(&a, &commission);
     emit_shared(&a, "", &issued);
     super::web::done(200, "Invoice issued. Stock and the customer balance are posted.")
+}
+
+/// store_on_rack: POST /records/invoices/:id/rack {lines, rackId} puts the chosen lines (their places on the bill) of a
+/// purchase or a sales return on a temporary or normal rack. A Pending invoice only notes the rack: its touches, the
+/// stock and the racks stay as they are until it is confirmed (post_invoice). On a confirmed one the stock the line
+/// brought in moves to the rack at the touch it is stored at, off the rack it was on; the product's stock and the
+/// supplier's balance stay the same, so a bill that is paid or partly sold can still move. What was sold, or sits on
+/// another rack, does not move.
+pub async fn store_on_rack(a: A, c: Ctx) -> Res {
+    if c.param("kind") != "invoices" {
+        return Err(fail(404, "Unsupported action"));
+    }
+    require_write(&c, "invoices")?;
+    #[derive(serde::Deserialize, Default)]
+    #[serde(rename_all = "camelCase", default)]
+    struct In {
+        lines: Vec<usize>,
+        rack_id: String,
+    }
+    let mut input: In = c.bind("Invalid rack")?;
+    input.lines.sort_unstable();
+    input.lines.dedup();
+    if input.lines.is_empty() || input.lines.len() > 100 || input.rack_id.is_empty() {
+        return Err(fail(400, "Choose the products and the rack they go on"));
+    }
+    let _lock = a.lock_record(c.param("id")).await;
+    let (ar, cr, inr) = (&a, &c, &input);
+    let (saved, rack_name, put, left) = audit::tx(&a, || async move {
+        let (a, c) = (ar, cr);
+        let tid = c.tenant();
+        let before = get_record(a, tid, "invoices", c.param("id")).await?;
+        if invoice_sign(type_of(&before.kind_type)) >= 0 {
+            return Err(biz("Only a purchase or a sales return puts its products on a rack"));
+        }
+        let rack = get_record(a, tid, "racks", &inr.rack_id).await.map_err(|_| biz("A selected rack is unavailable"))?;
+        if rack.metal != before.metal {
+            return Err(biz(format!("Rack {} holds {}, not {}", rack.name, rack.metal, before.metal)));
+        }
+        let s = settings_for(a, tid).await?;
+        let imitation = is_imitation(&s, before.metal.as_str());
+        let (by_weight, by_pieces) = rack_holds(&rack, imitation);
+        let mut after = before.clone();
+        let (mut put, mut left) = (0usize, Vec::<String>::new());
+        for &i in &inr.lines {
+            let Some(line) = before.lines.get(i) else {
+                return Err(biz("The invoice changed meanwhile; open it again"));
+            };
+            // A line only typed, or whose product is gone, has no stock to place.
+            let product = match line.product_id.as_str() {
+                "" => None,
+                id => get_record(a, tid, "products", id).await.ok(),
+            };
+            let Some(product) = product else {
+                left.push(line.description.clone());
+                continue;
+            };
+            if line.rack_id == rack.id {
+                continue;
+            }
+            if before.status != "draft" {
+                let touch = line.stock_touch();
+                let detail = format!("{} · {} to rack {}", before.code, product.code, rack.name);
+                let net = if line.net_weight_mg == 0 && !imitation { line.weight_mg } else { line.net_weight_mg };
+                let (mut wt, mut pcs) = (net, line.pieces);
+                // What is still on the rack it was on comes off that one.
+                let mut off = None;
+                if !line.rack_id.is_empty() {
+                    if let Ok(old) = get_record(a, tid, "racks", &line.rack_id).await {
+                        let (old_weight, old_pieces) = rack_holds(&old, imitation);
+                        let held = held_on(&old, &product.id, touch);
+                        if old_weight {
+                            wt = wt.min(held.weight_mg);
+                        }
+                        if old_pieces {
+                            pcs = pcs.min(held.pieces);
+                        }
+                        off = Some((old.id, if old_weight { wt } else { 0 }, if old_pieces { pcs } else { 0 }));
+                    }
+                }
+                let (off_wt, off_pcs) = off.as_ref().map_or((0, 0), |o| (o.1, o.2));
+                // Racks never hold more than the stock: only what no other rack holds can go on this one. A precious
+                // metal's pieces are the rack's own count, not stock, so they have no such bound.
+                let (_, racked) = rack_lines(a, tid, &product.id, touch).await?;
+                let stock = stock_at(&product, touch);
+                wt = if by_weight { wt.min(stock.weight_mg - racked.weight_mg + off_wt).max(0) } else { 0 };
+                pcs = if !by_pieces {
+                    0
+                } else if imitation {
+                    pcs.min(stock.pieces - racked.pieces + off_pcs).max(0)
+                } else {
+                    pcs
+                };
+                // Nothing left to place, so the line stays where it is. A precious metal's rack that counts weight takes
+                // no pieces of a line whose weight is gone.
+                if (wt == 0 && pcs == 0) || (wt == 0 && by_weight && !imitation) {
+                    left.push(product.name.clone());
+                    continue;
+                }
+                if let Some((old, w, p)) = &off {
+                    if *w > 0 || *p > 0 {
+                        move_rack(a, c, old, &product.id, touch, -w, -p, &detail).await?;
+                    }
+                }
+                move_rack(a, c, &rack.id, &product.id, touch, wt, pcs, &detail).await?;
+            }
+            after.lines[i].rack_id = rack.id.clone();
+            put += 1;
+        }
+        if put == 0 {
+            return Err(biz(if left.is_empty() {
+                format!("Those products are already on {}", rack.name)
+            } else {
+                format!("Nothing to put on {}: {} was sold, is on another rack or is not in your products", rack.name, left.join(", "))
+            }));
+        }
+        after.updated_at = now();
+        col(a, "invoices").update_one(doc! {"_id": &after.id, "tid": tid}, doc! {"$set": {"lines": crate::m::to_bson(&after.lines), "u_at": after.updated_at.bson()}}).await?;
+        ch(a, c, "put on a rack", "invoices", &after.id, &format!("{} · {put} to rack {}", after.code, rack.name), Some(&before), Some(&after)).await?;
+        Ok::<_, E>((after, rack.name, put, left))
+    })
+    .await?;
+    let noun = if put == 1 { "product" } else { "products" };
+    let mut message = if saved.status == "draft" {
+        format!("{put} {noun} will go on {rack_name} when {} is confirmed", saved.code)
+    } else {
+        format!("{put} {noun} put on {rack_name}")
+    };
+    if !left.is_empty() {
+        message += &format!(". Not moved: {} (sold, on another rack or not in your products)", left.join(", "));
+    }
+    let saved = named(&a, saved).await;
+    ok(200, &message, &saved)
 }
 
 /// convert_to_invoice: POST /records/:kind/:id/convert turns a draft estimate, or an order still open (open, in

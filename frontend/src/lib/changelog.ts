@@ -5,6 +5,16 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.89', date: '2026-12-22',
+  changes: [
+   'Bag weights keep their decimals: a 5.5 g bag shows as 5.5 on invoice PDFs, delivery slips, bills and labels, also when the metal shows its weights in whole grams. Weights entered in kg keep them too.',
+   'Invoice and payment PDFs show the balance and the fine before the document again, beside the balance and the fine after it. They were left out since version 1.76.',
+   'Purchase invoices: tick several products and send them to a temporary rack or a rack in one go, while making the invoice or later on its page. On a Pending invoice only the rack is noted; when you confirm it, the stock and the rack are updated at each product\'s touch. On a confirmed invoice the stock moves to the rack at once.',
+   'Changing the touch of several ticked lines on a purchase now changes the touch their stock and rack are kept at too.',
+   'Editing a saved product line with several bags shows every bag row again, the first one too.',
+  ],
+ },
+ {
   version: '1.87', date: '2026-12-22',
   changes: [
    'AnnexOne runs on newer software underneath: the latest versions of the libraries, language tools, video converter and search store it is built with. Your records, passwords and M-Pins stay as they are.',

@@ -2,7 +2,7 @@ import { preparing } from './waiting.svelte';
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import { drawQr as drawQR, pdfCodeLook } from './codes';
-import { wageNote, wageWeight, forPage, forPDF, logoOf, pageOfRecord, billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fineOf, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type CodeLook, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
+import { bagIn, type WeightUnit, wageNote, wageWeight, forPage, forPDF, logoOf, pageOfRecord, billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fineOf, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type CodeLook, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
 import { byNeed, lowNeed, lowTree, needWords, type LowGroup, type LowRow } from './lowstock.ts';
@@ -33,9 +33,10 @@ const signedWeight = (mg: number) => mg ? `${mg > 0 ? '+' : '-'}${weight(Math.ab
 const pct = (bps: number) => `${pctFormat.format(bps / 100)}%`;
 // A line's bags as they were weighed: one row each, its number of bags and the weight of one bag ("2 x 0.050"), so a bill
 // shows the bags themselves rather than only their total weight. A line saved with a count but no rows prints its total.
-const bagRows = (l: ERPRecord['lines'][number], wu: (mg: number) => string) => {
+// v1.89: a bag's weight prints with all its decimals (bagIn), however few the metal's other weights show.
+const bagRows = (l: ERPRecord['lines'][number], unit: WeightUnit) => {
   const rows = (l.bags ?? []).filter(b => b.count > 0);
-  return rows.length ? rows.map(b => `${b.count} x ${wu(b.bagWeightMg)}`).join('\n') : l.bagCount ? `${l.bagCount} / ${wu(l.bagWeightMg)}` : '-';
+  return rows.length ? rows.map(b => `${b.count} x ${bagIn(b.bagWeightMg, unit)}`).join('\n') : l.bagCount ? `${l.bagCount} / ${bagIn(l.bagWeightMg, unit)}` : '-';
 };
 const fileName = (name: string) => `AnnexOne-${name.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/-+/g, '-').slice(0, 100)}.pdf`;
 const businessToday = () => todayFormat.format(new Date());
@@ -326,18 +327,18 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
         }
         return startY;
       }
-      // v1.76: the balance after this document, and the live fine now with its date and time; the balance before is
-      // left out (it is the after of the document before, and two columns of it read as one too many).
+      // The amount and the fine before this document and after it, side by side, and the live fine now with its date and
+      // time. v1.76 left the before out; v1.89 prints it again, so the paper shows what the document itself changed.
       const savedAt = dateTime(r.balance.at);
-      return table({ startY: startY + gap(5), head: [[savedAt ? `PARTY BALANCE (${savedAt})` : 'PARTY BALANCE', 'AFTER']], pageBreak: 'avoid',
+      return table({ startY: startY + gap(5), head: [[savedAt ? `PARTY BALANCE (${savedAt})` : 'PARTY BALANCE', { content: 'BEFORE', styles: { halign: 'right' as const } }, { content: 'AFTER', styles: { halign: 'right' as const } }]], pageBreak: 'avoid',
         body: [
-          ['Amount (INR)', owedText(r.balance.afterPaise, amount)],
+          ['Amount (INR)', owedText(r.balance.beforePaise, amount), owedText(r.balance.afterPaise, amount)],
           ...(imitation ? [] : [
-            [`Fine ${r.metal.toLowerCase()} after (${unit})`, owedText(r.balance.afterFineMg, wu)],
-            [{ content: `Live fine ${r.metal.toLowerCase()} (${unit}) · ${liveAt}`, styles: { fontStyle: 'bold' as const } }, { content: owedText(liveFineMg, wu), styles: { fontStyle: 'bold' as const } }],
+            [`Fine ${r.metal.toLowerCase()} (${unit})`, owedText(r.balance.beforeFineMg, wu), owedText(r.balance.afterFineMg, wu)],
+            [{ content: `Live fine ${r.metal.toLowerCase()} (${unit}) · ${liveAt}`, colSpan: 2, styles: { fontStyle: 'bold' as const } }, { content: owedText(liveFineMg, wu), styles: { fontStyle: 'bold' as const } }],
           ]),
         ],
-        columnStyles: { 0: { cellWidth: w(126) }, 1: { cellWidth: w(50), halign: 'right' } } });
+        columnStyles: { 0: { cellWidth: w(80) }, 1: { cellWidth: w(48), halign: 'right' }, 2: { cellWidth: w(48), halign: 'right' } } });
     };
     if (record.kind === 'invoices' || record.kind === 'retail' || record.kind === 'estimates' || (record.kind === 'orders' && record.lines?.length)) {
       // Bag details and HSN codes print only when chosen; the description takes their room.
@@ -356,7 +357,7 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
         ...(noWeight ? [] : [[`Weight (${unit})`, 18, l => imitation && !l.weightMg ? '-' : wu(l.weightMg)] as Column]),
         // A metal without touch (General) has no bags, so its lines print no bags and no net beside the weight.
         // v1.79: each bag row as its number of bags and the weight of one bag, not only the bags' total weight.
-        ...(show.has('bags') && !imitation ? [[`Bags (no. x ${unit})`, 20, l => bagRows(l, wu)] as Column] : []),
+        ...(show.has('bags') && !imitation ? [[`Bags (no. x ${unit})`, 20, l => bagRows(l, unit)] as Column] : []),
         ...(imitation ? [] : [[`Net (${unit})`, 18, l => wu(l.netWeightMg || l.weightMg)] as Column]),
         ...(imitation ? [['Pieces', 18, l => l.pieces ? String(l.pieces) : '-'] as Column] : [['Touch + wstg', 24, l => `${pct(l.touchBps)}${l.touchToBps ? ` - ${pct(l.touchToBps)}` : ''} + ${pct(l.wastageBps)}`], [`Fine (${unit})`, 18, l => wu(l.fineMg)]] as Column[]),
         [noWeight ? 'Rate (INR)' : `Rate (INR / ${unit})`, 22, l => l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : unitRateText(l.ratePaise, unit)], ['Amount (INR)', 20, l => amount(l.amountPaise)],
@@ -931,7 +932,7 @@ async function drawDeliverySlipPDFPages(record: ERPRecord, company: Company, rec
       ['#', 8, l => String(lines.indexOf(l) + 1), ''],
       ['Item', 40, l => safeText(`${l.label || l.description || 'Item'}${l.label && l.description ? ` (${l.description})` : ''}${show.has('hsn') && l.hsn ? `\nHSN ${l.hsn}` : ''}`), 'Total'],
       ...(noWeight ? [] : [[`Weight (${unit})`, 22, l => imitation && !l.weightMg ? '-' : wu(l.weightMg), wu(sum(l => l.weightMg))] as Column]),
-      ...(show.has('bags') && !imitation ? [[`Bags (no. x ${unit})`, 22, l => bagRows(l, wu), String(sum(l => l.bagCount) || '-')] as Column] : []),
+      ...(show.has('bags') && !imitation ? [[`Bags (no. x ${unit})`, 22, l => bagRows(l, unit), String(sum(l => l.bagCount) || '-')] as Column] : []),
       ...(noWeight || imitation ? [] : [[`Net (${unit})`, 22, l => wu(l.netWeightMg || l.weightMg), wu(sum(l => l.netWeightMg || l.weightMg))] as Column]),
       ...(counted ? [['Pieces', 16, l => l.pieces ? countFormat.format(l.pieces) : '-', sum(l => l.pieces) ? countFormat.format(sum(l => l.pieces)) : '-'] as Column] : []),
       ...(touch ? [['Touch', 18, l => l.touchBps ? pct(l.touchBps) : '-', '']] as Column[] : []),
