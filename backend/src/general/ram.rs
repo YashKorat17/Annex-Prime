@@ -1,7 +1,7 @@
 //! What RAM holds of a company while it is in use (v1.74): its record lists (pages.rs), the books the AI figures are
-//! worked from (board.rs) and its Storage (shelf.rs). Each is read from the database once, then only what changed since.
-//! Nobody asking for IDLE lets go of all of it; a sign-out does after LEAVING, unless somebody else of the company is
-//! still at work and asks meanwhile.
+//! worked from (board.rs), the statistics' layers (layers/mod.rs) and its Storage (shelf.rs). Each is read from the
+//! database once, then only what changed since. Nobody asking for IDLE lets go of all of it; a sign-out does after
+//! LEAVING, unless somebody else of the company is still at work and asks meanwhile.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono::Utc;
 use dashmap::DashMap;
 
-use super::{board, pages, shelf};
+use super::{board, layers, pages, shelf};
 
 const IDLE: Duration = Duration::from_secs(20 * 60);
 const LEAVING: Duration = Duration::from_secs(2 * 60);
@@ -28,6 +28,12 @@ pub fn touch(tid: &str) {
     }
 }
 
+/// in_use says whether anything of a company is held. The daily walk over every company (deepdive.rs) lets go of one that
+/// was not in use as soon as it is done with it: thousands of them would fill the RAM long before IDLE is over.
+pub fn in_use(tid: &str) -> bool {
+    USED.contains_key(tid)
+}
+
 /// leave is a sign-out: the company's data goes soon, unless it is asked for again.
 pub fn leave(tid: &str) {
     if let Some(mut at) = USED.get_mut(tid) {
@@ -44,6 +50,7 @@ pub fn forget(tid: &str) {
     }
     pages::forget(tid);
     board::forget(tid);
+    layers::forget(tid);
     shelf::forget(tid);
 }
 

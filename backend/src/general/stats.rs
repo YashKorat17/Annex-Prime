@@ -71,6 +71,24 @@ fn compute_cal(obs: &[RatioObs]) -> Option<AiCalibration> {
     Some(AiCalibration { bias, scale })
 }
 
+/// reopen_skipped puts the predictions that were wrongly put down as "could not be checked" (book.rs measure_outcome)
+/// back in line, once: each is judged against its own days the next time its company's statistics are opened. It is every
+/// company's by design, as a mend of stored data.
+pub async fn reopen_skipped(a: &super::A) {
+    let (jobs, mark) = (a.pop.collection("dd_jobs"), bson::doc! {"_id": "reopened_v185"});
+    if !matches!(jobs.count_limit(mark.clone(), 1).await, Ok(0)) {
+        return;
+    }
+    let wrong = bson::doc! {"status": "skipped", "kind": {"$in": ["sales_forecast", "profit", "demand"]}};
+    match a.pred.collection("ai_predictions").update_many(wrong, bson::doc! {"$set": {"status": "pending"}, "$unset": {"note": "", "eval_at": ""}}).await {
+        Ok(r) => {
+            tracing::info!("predictions: {} skipped ones wait to be judged again", r.modified);
+            let _ = jobs.upsert_one(mark, bson::doc! {"$set": {"at": BsonDateTime::now()}}).await;
+        }
+        Err(e) => tracing::warn!("predictions: opening the skipped ones again: {e}"),
+    }
+}
+
 pub async fn evaluate_past_predictions<F>(
     db: &DocDb,
     tid: &str,
@@ -93,7 +111,7 @@ where
     .collect();
 
     let mut report = AiStatisticsReport {
-        database: db.stats_db.clone(),
+        database: db.stats_pred_db.clone(),
         empty: true,
         ..Default::default()
     };

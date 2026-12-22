@@ -19,6 +19,8 @@ services:
       MONGODB_URI: mongodb://annexprime:${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}@mongo:27017/?replicaSet=rs0&authSource=admin
       MONGODB_DATABASE: annexprime
       # AnnexMart (posts, reels, follows, chat), the uploads' records and the statistics have databases of their own (v1.39).
+      # The statistics have three, named after this one (v1.85): statistics_data (what is gathered), statistics_relations
+      # (what goes with what) and statistics_predictions (what comes next, and how wrong it was).
       MART_DATABASE: annexmart
       FILES_DATABASE: annexfiles
       STATS_DATABASE: statistics

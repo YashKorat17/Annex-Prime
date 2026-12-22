@@ -1,19 +1,17 @@
 //! Statistics → Deep Dive (v1.76): what a company's own sales show over time, worked out in the background and kept in
-//! the statistics database, so the page reads stored answers and only the live fine is worked out as it is asked for.
+//! the statistics' databases, so the page reads stored answers and only the live fine is worked out as it is asked for.
 //!
-//!   deepdive       _id "tid:Gold", tid, c (metal), slot (the IST date and half day it was worked out for), at, data
-//!                  (DeepDive as JSON text). Worked out when first asked for, then again in the background each half
-//!                  day (morning and afternoon) for the companies that use it.
-//!   festival_days  _id "diwali:2026-11-08", id, day, name (the calendar's own words), at: India's festival dates as the
-//!                  public holiday calendar gives them, read once a day. The same for every company: no tid, by design.
-//!   news           _id (a hash of the link), title, src, link, region (india or global), topic (gold, silver, market,
-//!                  business, politics, world), day (IST), at, words (every word of the headline and every two-word
-//!                  phrase): headlines read once a day, of bullion and of the whole market, business and politics, in
-//!                  India and the world. The same for every company, by design.
-//!   news_model     _id "GOLD" or "SILVER": each word's weight (how much the next-day MCX move was above or below the
-//!                  usual one, in percent, after the days it was in the news, drawn toward a starting guess while it is
-//!                  seldom seen), worked out once a day from every word of every headline.
-//!   dd_jobs        _id "daily": the IST day the once-a-day round last ran, so a restart does not run it again.
+//!   deepdive       (relations) _id "tid:Gold", tid, c (metal), slot (the IST date and half day it was worked out for),
+//!                  at, data (DeepDive as JSON text). Worked out when first asked for, then again in the background each
+//!                  half day (morning and afternoon) for the companies that use it.
+//!   festival_days  (data) _id "diwali:2026-11-08", id, day, name (the calendar's own words), at: India's festival dates
+//!                  as the public holiday calendar gives them, read once a day. The same for every company: no tid, by
+//!                  design.
+//!   dd_jobs        (data) _id "daily" and others: the IST day (or hour) each round last ran, so a restart does not run
+//!                  it again.
+//!
+//! The news and what it is worth are layers/news.rs; the days the markets trade, commodities/calendar.rs. The rounds of
+//! this file (below) read them all, and once a day work out every company's layers (layers/mod.rs).
 //!
 //! What it finds, for one metal:
 //!   - repeat orders: a customer buys a product at a touch, sells it on, and comes back for the same product and touch.
@@ -27,20 +25,18 @@
 //!     weights, and what they point to.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::LazyLock;
 use std::time::Duration;
 
-use bson::{doc, Bson};
-use chrono::{DateTime, Timelike, Utc};
-use regex::Regex;
+use bson::doc;
+use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::board::live_book;
 use super::guard::require_read;
+use super::layers::{self, news};
 use super::book::{day_number, day_string, sale_sign, today_number, AiBook};
 use super::patterns::{festival_days, festival_for, set_fetched_festivals};
-use super::util::{ist, now};
+use super::util::{ist, now, spawn};
 use super::web::{fail, ok, Ctx, Res};
 use super::A;
 use crate::commodities::metals::{is_imitation, known_metal, metals_of, settings_for};
@@ -235,7 +231,7 @@ pub struct NewsView {
 // ---------- the page's reads ----------
 
 /// metal_of is the metal asked for (?metal=), if the company keeps it.
-async fn metal_of(a: &A, c: &Ctx) -> Result<(String, bool), axum::response::Response> {
+pub(super) async fn metal_of(a: &A, c: &Ctx) -> Result<(String, bool), axum::response::Response> {
     let s = settings_for(a, c.tenant()).await?;
     let m = c.query("metal").trim().to_string();
     if m.is_empty() || !known_metal(&s, &m) {
@@ -297,7 +293,7 @@ fn key_of(tid: &str, metal: &str) -> String {
 /// stored is the Deep Dive stored for this half day, if there is one.
 async fn stored(a: &A, tid: &str, metal: &str) -> Option<DeepDive> {
     let (_, slot) = crate::cache::ai_slot();
-    let d = a.stats.collection("deepdive").find_one(doc! {"_id": key_of(tid, metal)}, FindOpts::new()).await.ok()??;
+    let d = a.rel.collection("deepdive").find_one(doc! {"_id": key_of(tid, metal)}, FindOpts::new()).await.ok()??;
     if d.get_str("slot").ok() != Some(slot.as_str()) {
         return None;
     }
@@ -310,7 +306,7 @@ async fn keep(a: &A, tid: &str, metal: &str, d: &DeepDive) {
     d.news = None;
     let Ok(data) = serde_json::to_string(&d) else { return };
     let set = doc! {"tid": tid, "c": metal, "slot": &d.slot, "at": now().bson(), "data": data};
-    if let Err(e) = a.stats.collection("deepdive").upsert_one(doc! {"_id": key_of(tid, metal)}, doc! {"$set": set}).await {
+    if let Err(e) = a.rel.collection("deepdive").upsert_one(doc! {"_id": key_of(tid, metal)}, doc! {"$set": set}).await {
         tracing::warn!("deep dive store {tid}: {e}");
     }
     save_trending(a, tid, metal, &d.trending).await;
@@ -366,8 +362,9 @@ async fn update_trending_for(a: &A, tid: &str, metal: &str, imit: bool) -> anyho
     Ok(())
 }
 
-/// refresh_all_trending walks every active company once a day and updates `companies.cat_trend` for each metal it keeps.
-async fn refresh_all_trending(a: &A) {
+/// refresh_companies walks every active company once a day: `companies.cat_trend` for each metal it keeps, and its
+/// layers (layers/mod.rs). Both read the same books, so one walk does what is due of them.
+async fn refresh_companies(a: &A, trends: bool, layered: bool) {
     let Ok(cos) = a.db.collection("companies").find(doc! {"del_at": {"$exists": false}}, FindOpts::new().projection(doc! {"_id": 1}).limit(50_000)).await else { return };
     for co in cos {
         if a.quit.is_cancelled() {
@@ -375,17 +372,29 @@ async fn refresh_all_trending(a: &A) {
         }
         let Ok(tid) = co.get_str("_id") else { continue };
         let Ok(s) = settings_for(a, tid).await else { continue };
+        let in_use = super::ram::in_use(tid);
         for m in metals_of(&s) {
             if a.quit.is_cancelled() {
                 return;
             }
-            if let Err(e) = update_trending_for(a, tid, &m.name, is_imitation(&s, &m.name)).await {
-                tracing::warn!("trending {tid} {}: {e}", m.name);
+            let imit = is_imitation(&s, &m.name);
+            if trends {
+                if let Err(e) = update_trending_for(a, tid, &m.name, imit).await {
+                    tracing::warn!("trending {tid} {}: {e}", m.name);
+                }
+            }
+            if layered {
+                if let Err(e) = layers::daily(a, tid, &m.name, imit).await {
+                    tracing::warn!("layers {tid} {}: {e:#}", m.name);
+                }
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        if !in_use {
+            super::ram::forget(tid);
+        }
     }
-    tracing::info!("trending categories: daily refresh done");
+    tracing::info!("companies: the day's trending categories ({trends}) and layers ({layered}) are done");
 }
 
 /// work_out works a company's Deep Dive out from its books, the MCX closes and the festival calendar.
@@ -420,7 +429,7 @@ async fn work_out(a: &A, tid: &str, metal: &str, imit: bool) -> anyhow::Result<D
 }
 
 /// mcx_closes are a contract's daily closes from a day on (paise a kg), by day number.
-async fn mcx_closes(a: &A, sym: &str, from: i32) -> BTreeMap<i32, i64> {
+pub(super) async fn mcx_closes(a: &A, sym: &str, from: i32) -> BTreeMap<i32, i64> {
     let rows = a.db.collection("mcx_days").find(doc! {"sym": sym, "day": {"$gte": day_string(from)}}, FindOpts::new().projection(doc! {"day": 1, "c": 1})).await.unwrap_or_default();
     let mut out = BTreeMap::new();
     for d in rows {
@@ -433,12 +442,12 @@ async fn mcx_closes(a: &A, sym: &str, from: i32) -> BTreeMap<i32, i64> {
 }
 
 /// line_value is what a sale line counts: its fine on gold and silver, its weight on an imitation metal.
-fn line_value(l: &crate::models::Line, imit: bool) -> i64 {
+pub(super) fn line_value(l: &crate::models::Line, imit: bool) -> i64 {
     if imit { l.net_mg() } else { l.fine_mg_eff() }
 }
 
 /// daily_demand is what was sold each day (sales less returns), by day number.
-fn daily_demand(book: &AiBook, imit: bool) -> BTreeMap<i32, f64> {
+pub(super) fn daily_demand(book: &AiBook, imit: bool) -> BTreeMap<i32, f64> {
     let mut out: BTreeMap<i32, f64> = BTreeMap::new();
     for r in &book.bills {
         let s = sale_sign(r);
@@ -452,7 +461,7 @@ fn daily_demand(book: &AiBook, imit: bool) -> BTreeMap<i32, f64> {
     out
 }
 
-fn median_i(mut v: Vec<i64>) -> i64 {
+pub(super) fn median_i(mut v: Vec<i64>) -> i64 {
     if v.is_empty() {
         return 0;
     }
@@ -461,12 +470,12 @@ fn median_i(mut v: Vec<i64>) -> i64 {
 }
 
 /// price_at is the last close on or before a day, if it is at most 7 days old.
-fn price_at(closes: &BTreeMap<i32, i64>, day: i32) -> Option<f64> {
+pub(super) fn price_at(closes: &BTreeMap<i32, i64>, day: i32) -> Option<f64> {
     closes.range(..=day).next_back().filter(|(d, _)| day - **d <= 7).map(|(_, c)| *c as f64)
 }
 
 /// week_move is MCX's move over the 7 days before a day, in basis points.
-fn week_move(closes: &BTreeMap<i32, i64>, day: i32) -> Option<i64> {
+pub(super) fn week_move(closes: &BTreeMap<i32, i64>, day: i32) -> Option<i64> {
     let (now, then) = (price_at(closes, day)?, price_at(closes, day - 7)?);
     if then > 0.0 {
         Some(((now / then - 1.0) * 10000.0).round() as i64)
@@ -476,7 +485,7 @@ fn week_move(closes: &BTreeMap<i32, i64>, day: i32) -> Option<i64> {
 }
 
 /// bucket_of names a week's move: fell (2% or more down), held, rose (2% or more up).
-fn bucket_of(bps: i64) -> &'static str {
+pub(super) fn bucket_of(bps: i64) -> &'static str {
     if bps <= -200 {
         "fell"
     } else if bps >= 200 {
@@ -625,7 +634,7 @@ fn repeats(book: &AiBook, closes: &BTreeMap<i32, i64>) -> Repeats {
 
 /// open_days are the days of a range the shop sells on: a weekday that holds under a tenth of an ordinary day's sales
 /// (a weekly holiday) is left out, so closed days do not read as days nobody bought.
-fn open_days(daily: &BTreeMap<i32, f64>, from: i32, to: i32) -> Vec<i32> {
+pub(super) fn open_days(daily: &BTreeMap<i32, f64>, from: i32, to: i32) -> Vec<i32> {
     let mut sum = [0.0f64; 7];
     let mut n = [0usize; 7];
     for d in from..=to {
@@ -876,268 +885,22 @@ fn trending(book: &AiBook, imit: bool, cats: &HashMap<String, String>) -> Vec<Tr
 
 // ---------- news ----------
 
-/// FEEDS are the news read once a day: region, topic and the address of the public news feed. Bullion first, then the
-/// whole market, business and politics of India and the world: every headline's words are indexed and weighed, so
-/// news that is not about gold (a war, an election, a budget, the dollar) still counts as far as it moved the price.
-const FEEDS: [(&str, &str, &str); 22] = [
-    ("india", "gold", "https://news.google.com/rss/search?q=gold+price+india&hl=en-IN&gl=IN&ceid=IN:en"),
-    ("india", "gold", "https://news.google.com/rss/search?q=MCX+gold&hl=en-IN&gl=IN&ceid=IN:en"),
-    ("india", "silver", "https://news.google.com/rss/search?q=silver+price+india&hl=en-IN&gl=IN&ceid=IN:en"),
-    ("india", "market", "https://news.google.com/rss/search?q=sensex+nifty+stock+market&hl=en-IN&gl=IN&ceid=IN:en"),
-    ("india", "market", "https://news.google.com/rss/search?q=rupee+RBI+inflation&hl=en-IN&gl=IN&ceid=IN:en"),
-    ("india", "business", "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-IN&gl=IN&ceid=IN:en"),
-    ("india", "business", "https://news.google.com/rss/search?q=india+economy+budget+GST&hl=en-IN&gl=IN&ceid=IN:en"),
-    ("india", "politics", "https://news.google.com/rss/headlines/section/topic/NATION?hl=en-IN&gl=IN&ceid=IN:en"),
-    ("india", "politics", "https://news.google.com/rss/search?q=india+government+election+policy&hl=en-IN&gl=IN&ceid=IN:en"),
-    ("india", "world", "https://news.google.com/rss/headlines/section/topic/WORLD?hl=en-IN&gl=IN&ceid=IN:en"),
-    ("global", "gold", "https://news.google.com/rss/search?q=gold+prices+comex&hl=en-US&gl=US&ceid=US:en"),
-    ("global", "silver", "https://news.google.com/rss/search?q=silver+prices+comex&hl=en-US&gl=US&ceid=US:en"),
-    ("global", "market", "https://news.google.com/rss/search?q=stock+market+wall+street&hl=en-US&gl=US&ceid=US:en"),
-    ("global", "market", "https://news.google.com/rss/search?q=federal+reserve+dollar+inflation&hl=en-US&gl=US&ceid=US:en"),
-    ("global", "market", "https://news.google.com/rss/search?q=oil+prices+opec&hl=en-US&gl=US&ceid=US:en"),
-    ("global", "market", "https://news.google.com/rss/search?q=bond+yields+treasury&hl=en-US&gl=US&ceid=US:en"),
-    ("global", "business", "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-US&gl=US&ceid=US:en"),
-    ("global", "business", "https://news.google.com/rss/search?q=world+economy+recession+tariffs&hl=en-US&gl=US&ceid=US:en"),
-    ("global", "politics", "https://news.google.com/rss/headlines/section/topic/NATION?hl=en-US&gl=US&ceid=US:en"),
-    ("global", "politics", "https://news.google.com/rss/search?q=geopolitical+tension+war+sanctions&hl=en-US&gl=US&ceid=US:en"),
-    ("global", "world", "https://news.google.com/rss/headlines/section/topic/WORLD?hl=en-US&gl=US&ceid=US:en"),
-    ("global", "world", "https://news.google.com/rss/search?q=china+economy+trade&hl=en-US&gl=US&ceid=US:en"),
-];
-
-/// HOLIDAYS is the public India holiday calendar the festival dates come from.
-const HOLIDAYS: &str = "https://calendar.google.com/calendar/ical/en.indian%23holiday%40group.v.calendar.google.com/public/basic.ics";
-
-static ITEM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<item>(.*?)</item>").expect("regex"));
-static TAG_RE: LazyLock<HashMap<&'static str, Regex>> = LazyLock::new(|| {
-    ["title", "link", "pubDate", "source"].into_iter().map(|t| (t, Regex::new(&format!(r"(?s)<{t}[^>]*>(.*?)</{t}>")).expect("regex"))).collect()
-});
-
-/// PRIOR is each word's starting weight (the next-day move it points to, in percent) before the shop's market has
-/// shown its own: what moves bullion as generally understood. The data then draws each away from it.
-const PRIOR: [(&str, f64); 52] = [
-    ("rate cut", 0.4), ("cut", 0.1), ("war", 0.3), ("tension", 0.3), ("tensions", 0.3), ("geopolitical", 0.3), ("safe haven", 0.4),
-    ("haven", 0.3), ("inflation", 0.2), ("weak dollar", 0.3), ("dollar weaken", 0.3), ("rally", 0.3), ("surge", 0.3), ("record", 0.2),
-    ("high", 0.15), ("rise", 0.2), ("gain", 0.2), ("jump", 0.3), ("soar", 0.3), ("buying", 0.2), ("demand", 0.15), ("stimulus", 0.2),
-    ("recession", 0.2), ("crisis", 0.3), ("uncertainty", 0.2), ("duty hike", 0.3), ("central bank", 0.1), ("conflict", 0.3),
-    ("sanction", 0.2), ("attack", 0.3), ("hike", -0.2), ("rate hike", -0.4), ("strong dollar", -0.3), ("dollar strengthen", -0.3),
-    ("selloff", -0.3), ("sell", -0.1), ("slump", -0.3), ("fall", -0.2), ("drop", -0.2), ("plunge", -0.4), ("decline", -0.2),
-    ("profit booking", -0.3), ("ceasefire", -0.3), ("peace", -0.2), ("yield", -0.1), ("tumble", -0.3), ("low", -0.1),
-    ("weak demand", -0.3), ("duty cut", -0.4), ("slip", -0.2), ("ease", -0.1), ("dip", -0.15),
-];
-
-/// SHRINK is how many news days a word's own record counts as much as its starting weight.
-const SHRINK: f64 = 4.0;
-
-fn prior_of(w: &str) -> f64 {
-    PRIOR.iter().find(|(k, _)| *k == w).map_or(0.0, |(_, v)| *v)
-}
-
-/// decode turns a feed's text into plain words: its CDATA, entities and tags gone.
-fn decode(s: &str) -> String {
-    let s = s.trim().trim_start_matches("<![CDATA[").trim_end_matches("]]>");
-    let s = s.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ");
-    static TAGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").expect("regex"));
-    TAGS.replace_all(&s, " ").split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// stem cuts a plural or a third-person s: "falls" is "fall", "rallies" "rally".
-fn stem(w: &str) -> String {
-    if w.len() > 4 && w.ends_with("ies") {
-        return format!("{}y", &w[..w.len() - 3]);
-    }
-    if w.len() > 3 && w.ends_with('s') && !w.ends_with("ss") {
-        return w[..w.len() - 1].to_string();
-    }
-    w.to_string()
-}
-
-/// words_of indexes every word of a headline (a bare number is no word) and every two-word phrase ("rate cut"), each
-/// once. No word is left out by a list: what a word says is learned from the price moves that followed it, and a word
-/// that is in every headline ("the", "gold") learns a weight of about nothing.
-fn words_of(title: &str) -> Vec<String> {
-    let raw: Vec<String> = title.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().any(char::is_alphabetic)).map(stem).collect();
-    let mut out: Vec<String> = Vec::new();
-    for w in &raw {
-        if !out.contains(w) {
-            out.push(w.clone());
-        }
-    }
-    for p in raw.windows(2) {
-        let pair = format!("{} {}", p[0], p[1]);
-        if !out.contains(&pair) {
-            out.push(pair);
-        }
-    }
-    out.truncate(80);
-    out
-}
-
-/// read_news reads the news feeds and keeps the headlines not kept yet; headlines over 400 days old go.
-async fn read_news(a: &A) -> anyhow::Result<usize> {
-    let mut kept = 0usize;
-    let col = a.stats.collection("news");
-    for (region, topic, url) in FEEDS {
-        let text = match a.http.get(url).header("User-Agent", USER_AGENT).timeout(Duration::from_secs(20)).send().await {
-            Ok(r) => match r.error_for_status() {
-                Ok(r) => r.text().await.unwrap_or_default(),
-                Err(e) => {
-                    tracing::warn!("news {url}: {e}");
-                    continue;
-                }
-            },
-            Err(e) => {
-                tracing::warn!("news {url}: {e}");
-                continue;
-            }
-        };
-        for item in ITEM_RE.captures_iter(&text).take(100) {
-            let body = &item[1];
-            let get = |t: &str| TAG_RE.get(t).and_then(|re| re.captures(body)).map(|c| decode(&c[1])).unwrap_or_default();
-            let (title, link, src) = (get("title"), get("link"), get("source"));
-            if title.len() < 10 || link.is_empty() {
-                continue;
-            }
-            let at: DateTime<Utc> = DateTime::parse_from_rfc2822(&get("pubDate")).map(|t| t.with_timezone(&Utc)).unwrap_or_else(|_| Utc::now());
-            let day = at.with_timezone(&ist()).format("%Y-%m-%d").to_string();
-            let id = hex::encode(&Sha256::digest(link.as_bytes())[..12]);
-            let words: Vec<Bson> = words_of(&title).into_iter().map(Bson::String).collect();
-            let set = doc! {"title": &title, "src": &src, "link": &link, "region": region, "topic": topic, "day": &day, "at": bson::DateTime::from_millis(at.timestamp_millis()), "words": words};
-            match col.update_one_opts(doc! {"_id": &id}, doc! {"$setOnInsert": set}, crate::db::UpdateOpts::upsert()).await {
-                Ok(r) if r.upserted > 0 => kept += 1,
-                Ok(_) => {}
-                Err(e) => tracing::warn!("news store: {e}"),
-            }
-        }
-    }
-    let old = Utc::now() - chrono::Duration::days(400);
-    let _ = col.delete_many(doc! {"at": {"$lt": bson::DateTime::from_millis(old.timestamp_millis())}}).await;
-    Ok(kept)
-}
-
-/// learn_news works each word's weight out for a contract, one news day at a time (so a year of headlines is never
-/// in memory at once): for every news day, the move from that day's close to the next trading day's, less the usual
-/// daily move, is added to each word in the day's headlines (every topic); a word's weight is its average, drawn
-/// toward its starting weight while it has been seen on few days. The last 60 news days are then checked: did the
-/// day's score have the next day's move (above or below the usual) right?
-async fn learn_news(a: &A, sym: &str) -> anyhow::Result<()> {
-    let today = today_number();
-    let closes = mcx_closes(a, sym, today - 400).await;
-    let next_move = |d: i32| -> Option<f64> {
-        let (_, &p0) = closes.range(..=d).next_back().filter(|(x, _)| d - **x <= 4)?;
-        let (_, &p1) = closes.range(d + 1..=d + 5).next()?;
-        if p0 > 0 {
-            Some((p1 as f64 / p0 as f64 - 1.0) * 100.0)
-        } else {
-            None
-        }
-    };
-    let days: Vec<(i32, f64)> = (today - 370..today).filter_map(|d| next_move(d).map(|m| (d, m))).collect();
-    if days.is_empty() {
-        return Ok(());
-    }
-    // The usual daily move over the year, so a word is weighed by what it adds to it (a rising year does not make
-    // every word read as good).
-    let base = days.iter().map(|x| x.1).sum::<f64>() / days.len() as f64;
-    let news = a.stats.collection("news");
-    let mut sum: HashMap<String, (f64, usize)> = HashMap::new();
-    let mut recent: Vec<(f64, HashSet<String>)> = Vec::new();
-    let mut seen = 0usize;
-    for (i, &(d, m)) in days.iter().enumerate() {
-        let rows = news.find(doc! {"day": day_string(d)}, FindOpts::new().projection(doc! {"words": 1})).await?;
-        let mut words: HashSet<String> = HashSet::new();
-        for r in &rows {
-            if let Ok(ws) = r.get_array("words") {
-                words.extend(ws.iter().filter_map(Bson::as_str).map(String::from));
-            }
-        }
-        if words.is_empty() {
-            continue;
-        }
-        seen += 1;
-        for w in &words {
-            let e = sum.entry(w.clone()).or_default();
-            e.0 += m - base;
-            e.1 += 1;
-        }
-        if i + 60 >= days.len() {
-            recent.push((m - base, words));
-        }
-    }
-    let weight = |w: &str, s: f64, n: usize| (s + prior_of(w) * SHRINK) / (n as f64 + SHRINK);
-    let mut words: Vec<(String, f64, usize)> = sum.iter().filter(|(_, (_, n))| *n >= 2).map(|(w, (s, n))| (w.clone(), weight(w.as_str(), *s, *n), *n)).collect();
-    for (w, p) in PRIOR {
-        if !sum.contains_key(w) {
-            words.push((w.to_string(), p, 0));
-        }
-    }
-    words.sort_by(|x, y| (y.1.abs() * ((y.2 + 1) as f64).sqrt()).total_cmp(&(x.1.abs() * ((x.2 + 1) as f64).sqrt())));
-    words.truncate(5000);
-    let table: HashMap<&str, f64> = words.iter().map(|(w, x, _)| (w.as_str(), *x)).collect();
-    // The check: each of the last 60 news days scored by its words, against the move that followed (less the usual).
-    let (mut hits, mut checked) = (0usize, 0usize);
-    for (m, ws) in &recent {
-        let xs: Vec<f64> = ws.iter().filter_map(|w| table.get(w.as_str()).copied()).collect();
-        if xs.is_empty() || m.abs() < 0.05 {
-            continue;
-        }
-        let score = xs.iter().sum::<f64>() / xs.len() as f64;
-        checked += 1;
-        if (score > 0.0) == (*m > 0.0) {
-            hits += 1;
-        }
-    }
-    let list: Vec<Bson> = words.iter().map(|(w, x, n)| Bson::Document(doc! {"w": w, "x": (x * 10000.0).round() / 10000.0, "n": *n as i64})).collect();
-    let set = doc! {"words": list, "days": seen as i64, "base": base, "hit": if checked > 0 { hits as f64 / checked as f64 } else { 0.0 }, "checked": checked as i64, "at": now().bson()};
-    a.stats.collection("news_model").upsert_one(doc! {"_id": sym}, doc! {"$set": set}).await?;
-    Ok(())
-}
-
-/// news_view is the news of the last 3 days (every topic), each headline scored by the metal's word weights: what it
-/// points to against the usual next-day move. The most telling headlines are listed first.
+/// news_view is the news of the last 3 days (every topic), each headline scored by the metal's word weights
+/// (layers/news.rs): what it points to against the usual next-day move. The most telling headlines are listed first.
 async fn news_view(a: &A, metal: &str, elasticity: f64) -> Option<NewsView> {
     let sym = match metal {
         "Gold" => "GOLD",
         "Silver" => "SILVER",
         _ => return None,
     };
-    let model = a.stats.collection("news_model").find_one(doc! {"_id": sym}, FindOpts::new()).await.ok().flatten();
-    let mut table: HashMap<String, (f64, usize)> = HashMap::new();
-    let mut view = NewsView { sym: sym.into(), ..Default::default() };
-    if let Some(m) = &model {
-        for w in m.get_array("words").map(|a| a.iter().filter_map(Bson::as_document).cloned().collect::<Vec<_>>()).unwrap_or_default() {
-            let n = w.get_i64("n").unwrap_or(0) as usize;
-            table.insert(w.get_str("w").unwrap_or_default().to_string(), (w.get_f64("x").unwrap_or(0.0), n));
-        }
-        view.days = m.get_i64("days").unwrap_or(0) as usize;
-        view.hit_rate = m.get_f64("hit").unwrap_or(0.0);
-        view.checked = m.get_i64("checked").unwrap_or(0) as usize;
-        view.at = m.get_datetime("at").map(|t| t.to_chrono().to_rfc3339()).unwrap_or_default();
-    }
-    for (w, p) in PRIOR {
-        table.entry(w.to_string()).or_insert((p, 0));
-    }
-    let since = day_string(today_number() - 3);
-    let rows = a.stats.collection("news").find(doc! {"day": {"$gte": &since}}, FindOpts::new().sort(doc! {"day": -1}).limit(400)).await.ok()?;
+    let model = news::model(a, sym, "").await;
+    let today = today_number();
+    let mut view = NewsView { sym: sym.into(), at: model.at.clone(), days: model.periods, hit_rate: model.hit, checked: model.checked, ..Default::default() };
     let mut scores = Vec::new();
-    for d in rows {
-        let words: Vec<String> = d.get_array("words").map(|a| a.iter().filter_map(Bson::as_str).map(String::from).collect()).unwrap_or_default();
-        // A headline says what its most telling words say: the 5 weighed most, either way (the many words that say
-        // little would otherwise wash every headline out to nothing).
-        let mut xs: Vec<f64> = words.iter().filter_map(|w| table.get(w).map(|x| x.0)).collect();
-        xs.sort_by(|x, y| y.abs().total_cmp(&x.abs()));
-        xs.truncate(5);
-        let score = if xs.is_empty() { 0.0 } else { xs.iter().sum::<f64>() / xs.len() as f64 };
+    for h in news::headlines(a, today - 3, today, 1500).await {
+        let score = model.score(&h.words);
         scores.push(score);
-        view.items.push(NewsItem {
-            title: d.get_str("title").unwrap_or_default().into(),
-            src: d.get_str("src").unwrap_or_default().into(),
-            link: d.get_str("link").unwrap_or_default().into(),
-            region: d.get_str("region").unwrap_or_default().into(),
-            topic: d.get_str("topic").unwrap_or_default().into(),
-            day: d.get_str("day").unwrap_or_default().into(),
-            score: (score * 1000.0).round() / 1000.0,
-            mood: mood(score).into(),
-        });
+        view.items.push(NewsItem { title: h.title, src: h.src, link: h.link, region: h.region, topic: h.topic, day: h.day, score: (score * 1000.0).round() / 1000.0, mood: mood(score).into() });
     }
     view.score = if scores.is_empty() { 0.0 } else { (scores.iter().sum::<f64>() / scores.len() as f64 * 1000.0).round() / 1000.0 };
     view.items.sort_by(|x, y| y.score.abs().total_cmp(&x.score.abs()));
@@ -1152,7 +915,7 @@ async fn news_view(a: &A, metal: &str, elasticity: f64) -> Option<NewsView> {
         ("flat", _, _) => "News is mixed: no strong pull on the price either way.".into(),
         _ => "Your sales have not followed the price either way yet.".into(),
     };
-    let mut ws: Vec<NewsWord> = table.into_iter().filter(|(_, (_, n))| *n >= 3).map(|(w, (x, n))| NewsWord { word: w, weight: (x * 1000.0).round() / 1000.0, seen: n }).collect();
+    let mut ws: Vec<NewsWord> = model.words.into_iter().filter(|(w, (_, n))| *n >= 3 && news::tells(w)).map(|(w, (x, n))| NewsWord { word: w, weight: (x * 1000.0).round() / 1000.0, seen: n }).collect();
     ws.sort_by(|x, y| y.weight.total_cmp(&x.weight));
     view.up_words = ws.iter().filter(|w| w.weight > 0.0).take(12).cloned().collect();
     view.down_words = ws.iter().rev().filter(|w| w.weight < 0.0).take(12).cloned().collect();
@@ -1171,12 +934,15 @@ fn mood(score: f64) -> &'static str {
 
 // ---------- festivals' dates ----------
 
+/// HOLIDAYS is the public India holiday calendar the festival dates come from.
+const HOLIDAYS: &str = "https://calendar.google.com/calendar/ical/en.indian%23holiday%40group.v.calendar.google.com/public/basic.ics";
+
 /// read_holidays reads the India holiday calendar and keeps each festival date it names.
 async fn read_holidays(a: &A) -> anyhow::Result<usize> {
     let text = a.http.get(HOLIDAYS).header("User-Agent", USER_AGENT).timeout(Duration::from_secs(20)).send().await?.error_for_status()?.text().await?;
     // A long line goes on in the next one, which starts with a space.
     let text = text.replace("\r\n ", "").replace("\n ", "");
-    let col = a.stats.collection("festival_days");
+    let col = a.pop.collection("festival_days");
     let mut kept = 0usize;
     for ev in text.split("BEGIN:VEVENT").skip(1) {
         let mut day = String::new();
@@ -1203,16 +969,16 @@ async fn read_holidays(a: &A) -> anyhow::Result<usize> {
 
 /// load_holidays hands the stored festival dates to the forecast (patterns.rs).
 async fn load_holidays(a: &A) {
-    let Ok(rows) = a.stats.collection("festival_days").find(doc! {}, FindOpts::new().projection(doc! {"id": 1, "day": 1})).await else { return };
+    let Ok(rows) = a.pop.collection("festival_days").find(doc! {}, FindOpts::new().projection(doc! {"id": 1, "day": 1})).await else { return };
     let dates: Vec<(String, i32)> = rows.iter().filter_map(|d| Some((d.get_str("id").ok()?.to_string(), day_number(d.get_str("day").ok()?)?))).collect();
     set_fetched_festivals(&dates);
 }
 
 // ---------- the background rounds ----------
 
-/// start begins the Deep Dive's background work: the stored festival dates now; then every 30 minutes, once a day
-/// (after 6 in the morning, IST) the holiday calendar, the news and the news weights, and each half day the stored
-/// Deep Dives worked out again for the half day.
+/// start begins the statistics' background work: the stored festival dates now; then, looked at every 30 minutes, the
+/// news once an hour; once a day (after 6 in the morning, IST) the holiday calendar, the days the markets trade, the news
+/// weights and every company's layers; and each half day the stored Deep Dives worked out again for the half day.
 pub fn start(a: &A) {
     let a = a.clone();
     tokio::spawn(async move {
@@ -1236,7 +1002,17 @@ pub fn start(a: &A) {
 async fn round(a: A) {
     let n = Utc::now().with_timezone(&ist());
     let today = n.format("%Y-%m-%d").to_string();
-    let jobs = a.stats.collection("dd_jobs");
+    let jobs = a.pop.collection("dd_jobs");
+    // The news every hour, day and night: a headline is weighed by the hour it came out in.
+    let hour = n.format("%Y-%m-%dT%H").to_string();
+    let last_hour = jobs.find_one(doc! {"_id": "news_hourly"}, FindOpts::new()).await.ok().flatten().and_then(|d| d.get_str("day").ok().map(String::from)).unwrap_or_default();
+    if last_hour != hour {
+        let _ = jobs.upsert_one(doc! {"_id": "news_hourly"}, doc! {"$set": {"day": &hour, "at": now().bson()}}).await;
+        match news::read(&a).await {
+            Ok(k) => tracing::info!("market news: {k} new headlines"),
+            Err(e) => tracing::warn!("market news: {e}"),
+        }
+    }
     let last = jobs.find_one(doc! {"_id": "daily"}, FindOpts::new()).await.ok().flatten().and_then(|d| d.get_str("day").ok().map(String::from)).unwrap_or_default();
     if last != today && n.hour() >= 6 {
         // Taken first, so two servers (or a restart) do not run the day's round twice.
@@ -1246,27 +1022,40 @@ async fn round(a: A) {
             Err(e) => tracing::warn!("festival dates: {e}"),
         }
         load_holidays(&a).await;
-        match read_news(&a).await {
-            Ok(k) => tracing::info!("market news: {k} new headlines"),
-            Err(e) => tracing::warn!("market news: {e}"),
-        }
-        for sym in ["GOLD", "SILVER"] {
-            if let Err(e) = learn_news(&a, sym).await {
-                tracing::warn!("news weights {sym}: {e}");
-            }
+        crate::commodities::calendar::refresh(&a).await;
+        if let Err(e) = news::learn(&a).await {
+            tracing::warn!("news weights: {e}");
         }
     }
-    // Trending categories: updated directly on each company document once a day (first run starts at once if never run).
-    let last_t = jobs.find_one(doc! {"_id": "trending_daily"}, FindOpts::new()).await.ok().flatten().and_then(|d| d.get_str("day").ok().map(String::from)).unwrap_or_default();
-    if last_t != today && (n.hour() >= 6 || last_t.is_empty()) {
-        let _ = jobs.upsert_one(doc! {"_id": "trending_daily"}, doc! {"$set": {"day": &today, "at": now().bson()}}).await;
-        refresh_all_trending(&a).await;
+    // Trending categories (updated directly on each company document) and every company's layers, once a day each; the
+    // first run starts at once if one has never run.
+    let mut due = [false; 2];
+    for (i, id) in ["trending_daily", "layers_daily"].into_iter().enumerate() {
+        let last = jobs.find_one(doc! {"_id": id}, FindOpts::new()).await.ok().flatten().and_then(|d| d.get_str("day").ok().map(String::from)).unwrap_or_default();
+        due[i] = last != today && (n.hour() >= 6 || last.is_empty());
+        if due[i] {
+            let _ = jobs.upsert_one(doc! {"_id": id}, doc! {"$set": {"day": &today, "at": now().bson()}}).await;
+        }
+    }
+    if due[1] {
+        // The price forecast reads the news weights of every time frame: a server that has never made them does so now.
+        if matches!(a.rel.collection("news_model").count_limit(doc! {"_id": "GOLD:7d"}, 1).await, Ok(0)) {
+            if let Err(e) = news::learn(&a).await {
+                tracing::warn!("news weights: {e}");
+            }
+        }
+        layers::market_daily(&a).await;
+    }
+    if due[0] || due[1] {
+        // In a task of its own: with thousands of companies the walk takes hours, and the news is read every hour.
+        let b = a.clone();
+        spawn("companies' daily statistics", async move { refresh_companies(&b, due[0], due[1]).await });
     }
     // The Deep Dives stored for an earlier half day, worked out again one company at a time; one not asked for in
     // 30 days is left (it is worked out when next asked for).
     let (_, slot) = crate::cache::ai_slot();
     let month = Utc::now() - chrono::Duration::days(30);
-    let Ok(rows) = a.stats.collection("deepdive").find(doc! {"slot": {"$ne": &slot}, "at": {"$gte": bson::DateTime::from_millis(month.timestamp_millis())}}, FindOpts::new().projection(doc! {"tid": 1, "c": 1}).limit(2000)).await else { return };
+    let Ok(rows) = a.rel.collection("deepdive").find(doc! {"slot": {"$ne": &slot}, "at": {"$gte": bson::DateTime::from_millis(month.timestamp_millis())}}, FindOpts::new().projection(doc! {"tid": 1, "c": 1}).limit(2000)).await else { return };
     for d in rows {
         if a.quit.is_cancelled() {
             return;

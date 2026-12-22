@@ -51,7 +51,7 @@ async fn main() -> anyhow::Result<()> {
 
     let cfg = Config::load()?;
     tracing::info!(
-        "starting annex_stats (axum) on {} (db={}, stats_db={}, files_db={})",
+        "starting annex_stats (axum) on {} (db={}, statistics={}_*, files_db={})",
         cfg.addr,
         cfg.database,
         cfg.stats_database,
@@ -82,8 +82,6 @@ async fn main() -> anyhow::Result<()> {
     // Background cleaners and reminder schedulers.
     storage::spawn_upload_cleaner(state.clone());
     reminders::spawn_reminder_loops(state.clone());
-    // Metal rates from Aadinath, Pritam and Moneycontrol every five minutes (metalrates.rs).
-    metalrates::spawn_rate_loop(state.clone());
     productclear::spawn_product_clear_loop(state.clone());
 
     let upload_routes = Router::new()
@@ -110,7 +108,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/ai/forecast", get(get_ai_forecast))
         .route("/api/ai/models", get(get_ai_models))
         .route("/api/ai/works", get(get_ai_works))
-        // AI insights v1.66: one live board for every tab, and the five-minute metal rates.
+        // AI insights v1.66: one live board for every tab, and the metal rates of every minute.
         .route("/api/ai/board", get(board::get_board))
         .route("/api/page/{kind}", get(pages::get_page))
         .route("/api/overview", get(pages::get_overview))

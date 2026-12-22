@@ -198,6 +198,8 @@ pub struct AiBook {
     pub invoice_on: FxHashMap<String, i32>,
     pub group_of: FxHashMap<String, String>,
     pub fine_rate: i64,
+    /// what the metal is usually billed at: the middle one of the retail lines' fine rates, in thousandths of a rupee a gram
+    pub usual_rate: i64,
 }
 
 /// Rows is one collection of a company as records, of one metal or of all, in order of their IDs. Read whole once, it
@@ -331,8 +333,10 @@ impl AiBook {
 
         let mut rate_day = String::new();
         let mut fine_rate = 0i64;
+        let mut rates: Vec<i64> = Vec::new();
         for r in ret_recs {
             for l in &r.lines {
+                rates.extend(Some(rate_milli_of(l.fine_rate_paise, l.fine_rate_milli)).filter(|x| *x > 0));
                 if l.fine_rate_paise > 0 && r.date >= rate_day {
                     rate_day = r.date.clone();
                     fine_rate = l.fine_rate_paise;
@@ -342,6 +346,9 @@ impl AiBook {
                 bills.push(r);
             }
         }
+
+        rates.sort_unstable();
+        let usual_rate = rates.get(rates.len() / 2).copied().unwrap_or(0);
 
         let mut cuts: Vec<(String, i64)> = Vec::new();
         for r in &pay_recs {
@@ -399,6 +406,7 @@ impl AiBook {
             invoice_on,
             group_of,
             fine_rate,
+            usual_rate,
         }
     }
 
@@ -616,18 +624,22 @@ pub fn measure_outcome(
     if to_n >= actuals.today {
         return None;
     }
+    // sales_forecast and profit are kinds of their own (stats.rs), whose target says how far they reach: day1 is one
+    // day's, next7 and next30 every day from the one they were made on. Until v1.85 they and demand were not known here,
+    // so they were put down as "could not be checked" and no error was ever learned from them.
     let from_n = match kind {
         "customers" => day_number(made_day)? + 1,
         "sales_day" | "profit_day" => to_n,
+        "sales_forecast" | "profit" if target_id == "day1" => to_n,
         _ => day_number(made_day)?,
     };
     let sum_window = |m: &HashMap<i32, f64>| -> f64 {
         (from_n..=to_n).filter_map(|d| m.get(&d)).sum()
     };
     match kind {
-        "sales_day" | "sales_7" | "sales_30" => actuals.sales_daily.get(measure).map(sum_window),
-        "profit_day" | "profit_7" | "profit_30" => actuals.profit_daily.get(measure).map(sum_window),
-        "demand_30" | "reorder" => Some(actuals.prod_daily.get(target_id).map(sum_window).unwrap_or(0.0)),
+        "sales_day" | "sales_7" | "sales_30" | "sales_forecast" => actuals.sales_daily.get(measure).map(sum_window),
+        "profit_day" | "profit_7" | "profit_30" | "profit" => actuals.profit_daily.get(measure).map(sum_window),
+        "demand_30" | "demand" | "reorder" => Some(actuals.prod_daily.get(target_id).map(sum_window).unwrap_or(0.0)),
         "customers" => Some(sum_window(&actuals.party_sales)),
         _ => None,
     }

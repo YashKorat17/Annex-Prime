@@ -176,6 +176,13 @@ pub(crate) async fn list(state: &AppState, tid: &str, kind: &'static str) -> any
     Ok(list_of(&mut *tenant(state, tid, &[kind]).await?, kind))
 }
 
+/// payers is how each customer pays in one metal, by customer ID, as the customer list shows it (settle.rs payer).
+pub(crate) async fn payers(state: &AppState, tid: &str, metal: &str) -> anyhow::Result<std::collections::HashMap<String, settle::Payer>> {
+    let parties = by_party(&mut *tenant(state, tid, &["invoices", "payments"]).await?);
+    let today = ist_today();
+    Ok(parties.iter().map(|(id, docs)| (id.clone(), settle::payer(docs, metal, &today))).collect())
+}
+
 /// forget lets go of a company's lists, or with no company of all of them.
 pub(crate) fn forget(tid: &str) {
     if tid.is_empty() {

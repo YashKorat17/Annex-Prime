@@ -3,8 +3,9 @@
 //! updates and pipelines the app writes, and its errors (no document, a duplicate key, MongoDB's code 11000, and a
 //! transaction that met another writer).
 //!
-//! Each of the app's databases (the books, AnnexMart, the uploads' records, the statistics) is a MongoDB database, and
-//! each kind of document one of its collections; documents are stored as the app writes them.
+//! Each of the app's databases (the books, AnnexMart, the uploads' records, and the statistics' three: data, relations
+//! and predictions) is a MongoDB database, and each kind of document one of its collections; documents are stored as the
+//! app writes them.
 //!
 //! Transactions. with_transaction starts a MongoDB transaction on a session the calling task holds: every call made
 //! inside it, on any collection of any database, joins that session, so its writes commit together or not at all.

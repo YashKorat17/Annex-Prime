@@ -24,6 +24,22 @@ pub const MART_COLLECTIONS: [&str; 11] = ["biz_blocks", "chat_messages", "chats"
 /// records that point at them; the bytes themselves stay in UPLOAD_DIR.
 pub const FILE_COLLECTIONS: [&str; 6] = ["files", "images", "post_uploads", "printing_files", "storage_items", "storage_uploads"];
 
+/// STATS_RELATIONS and STATS_PREDICTIONS are the collections of the one statistics database from before v1.85 that
+/// belong to its second and third layer now (general/layers); every other one is gathered data, the first layer's.
+const STATS_RELATIONS: [&str; 4] = ["ai_pattern_checks", "ai_patterns", "deepdive", "news_model"];
+const STATS_PREDICTIONS: [&str; 3] = ["ai_predictions", "ai_snapshots", "fc_predictions"];
+
+/// stats_home is the database a collection of that one statistics database lives in now, by its name.
+pub fn stats_home<'a>(a: &'a A, name: &str) -> &'a Database {
+    if STATS_RELATIONS.contains(&name) {
+        &a.rel
+    } else if STATS_PREDICTIONS.contains(&name) {
+        &a.pred
+    } else {
+        &a.pop
+    }
+}
+
 /// db_of is the database a collection lives in: AnnexMart's and the uploads' in their own, the rest in the main one.
 pub fn db_of<'a>(a: &'a A, name: &str) -> &'a Database {
     if MART_COLLECTIONS.contains(&name) {
@@ -526,19 +542,37 @@ pub async fn split_databases(a: &A) {
         if !MART_COLLECTIONS.contains(&name.as_str()) && !FILE_COLLECTIONS.contains(&name.as_str()) {
             continue;
         }
-        let (from, to) = (a.db.collection(&name), col(a, &name));
-        let res = match from.count_limit(doc! {}, 1).await {
-            Ok(0) => {
-                let _ = from.drop().await;
-                continue;
+        move_collection(&a.db.collection(&name), &col(a, &name), &name).await;
+    }
+}
+
+/// split_statistics moves what the one statistics database from before v1.85 holds to its layer's own database, in the
+/// same way: gathered data, relations, predictions. The old database is gone once its last collection has moved.
+pub async fn split_statistics(a: &A) {
+    let old = a.dbc.database(&a.cfg.stats_database);
+    match old.list_collection_names().await {
+        Ok(names) => {
+            for name in names {
+                move_collection(&old.collection(&name), &stats_home(a, &name).collection(&name), &name).await;
             }
-            Ok(_) => merge_collection(&from, &to).await,
-            Err(e) => Err(e),
-        };
-        match res {
-            Ok(()) => tracing::info!("moved {name} to the {} database", to.db_name()),
-            Err(e) => tracing::warn!("moving {name} to the {} database failed; it stays in {} for now: {e}", to.db_name(), a.db.name()),
         }
+        Err(e) => tracing::warn!("moving the statistics to their layers' databases: {e}"),
+    }
+}
+
+/// move_collection moves one collection to another database; one that could not be moved stays, for the next start.
+async fn move_collection(from: &Collection, to: &Collection, name: &str) {
+    let res = match from.count_limit(doc! {}, 1).await {
+        Ok(0) => {
+            let _ = from.drop().await;
+            return;
+        }
+        Ok(_) => merge_collection(from, to).await,
+        Err(e) => Err(e),
+    };
+    match res {
+        Ok(()) => tracing::info!("moved {name} to the {} database", to.db_name()),
+        Err(e) => tracing::warn!("moving {name} to the {} database failed; it stays in {} for now: {e}", to.db_name(), from.db_name()),
     }
 }
 

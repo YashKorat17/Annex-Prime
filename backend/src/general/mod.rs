@@ -31,6 +31,7 @@ pub mod industry;
 pub mod insights;
 pub mod intel;
 pub mod labels;
+pub mod layers;
 pub mod ledger;
 pub mod live;
 pub mod loops;
@@ -116,7 +117,11 @@ pub struct App {
     /// mart holds AnnexMart's collections and files the uploads' (MART_COLLECTIONS, FILE_COLLECTIONS in store.rs).
     pub mart: Database,
     pub files: Database,
-    pub stats: Database,
+    /// The statistics have a database a layer (general/layers): pop holds what is gathered (prices, news, holidays,
+    /// each company's own figures), rel how it hangs together, and pred what comes next and how wrong that was.
+    pub pop: Database,
+    pub rel: Database,
+    pub pred: Database,
     pub kv: RedisCache,
     pub http: reqwest::Client,
     /// old is the state of the modules written before this server (settings, records_ext, desktop…): they share
@@ -186,7 +191,9 @@ impl App {
             db: dbc.database(&cfg.database),
             mart: dbc.database(&cfg.mart_database),
             files: dbc.database(&cfg.files_database),
-            stats: dbc.database(&cfg.stats_database),
+            pop: dbc.database(&cfg.stats_db("data")),
+            rel: dbc.database(&cfg.stats_db("relations")),
+            pred: dbc.database(&cfg.stats_db("predictions")),
             dbc,
             kv: old.redis.clone(),
             http: old.http.clone(),
@@ -304,7 +311,9 @@ pub async fn start(a: &A) -> anyhow::Result<()> {
     // Before the indexes, which would make the new databases' collections: a collection still in the main database is
     // then moved whole, its indexes with it.
     store::split_databases(a).await;
+    store::split_statistics(a).await;
     indexes::ensure_indexes(a).await?;
+    stats::reopen_skipped(a).await;
     // Blocks first: the start-up work below takes a while, and a slow one must not leave blocked devices let in.
     block::load_blocks(a).await;
     auth::claim_root(a).await;
@@ -317,7 +326,10 @@ pub async fn start(a: &A) -> anyhow::Result<()> {
     tokio::spawn(async move { search::sync_search_index(&b).await });
     tokio::spawn(search::heal_loop(a.clone()));
     loops::start_loops(a);
-    // Statistics → Deep Dive: the festival dates and market news once a day, the stored Deep Dives each half day.
+    // Gold, silver and the world's prices every minute, once the statistics' databases hold what the old one did.
+    crate::commodities::metalrates::spawn_rate_loop(a);
+    // Statistics: the festival dates, market days and market news, each company's layers once a day, and the stored Deep
+    // Dives each half day.
     deepdive::start(a);
     ram::sweep();
     crate::commodities::market::auto_mcx(a);

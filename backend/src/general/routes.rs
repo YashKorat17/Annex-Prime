@@ -7,7 +7,7 @@ use axum::http::Method;
 use super::guard::{G, OWN_RECORD, OWN_SETTLE};
 use crate::commodities::market;
 use super::web::{by_part, h, part, Routes};
-use super::{aes_pages, ai, apis, auth, backup, block, chat, deepdive, follows, posts, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
+use super::{aes_pages, ai, apis, auth, backup, block, chat, deepdive, follows, layers, posts, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
 
 /// auth_limit is the sign-in page's limit: every call that tries a password, code or M-Pin counts on it.
 fn auth_limit() -> G {
@@ -170,6 +170,9 @@ pub fn router(a: &A) -> axum::Router {
     // Statistics → Deep Dive (deepdive.rs): repeat orders, MCX price and demand, festivals, trending categories and the
     // market news, as stored by the background rounds; the product list marks the trending categories.
     r.api(get.clone(), "/api/ai/deepdive", vec![G::Rate("ai", 30, 60), G::Seated], h(deepdive::get_deep_dive));
+    // Statistics → Layers (layers/mod.rs): gathered data, relations and predictions, each method with a sheet of its own.
+    r.api(get.clone(), "/api/ai/layers", vec![G::Rate("ai-layers", 90, 60), G::Seated], h(layers::get_layers));
+    r.api(get.clone(), "/api/ai/layers/:id", vec![G::Rate("ai-layers", 90, 60), G::Seated], h(layers::get_layer));
     r.api(get.clone(), "/api/page/products/trending", vec![G::Permit("products")], h(deepdive::get_trending));
 
     // The root console (root.rs). RootOnly lets in the root account alone, signed in on master (password and emailed

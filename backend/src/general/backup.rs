@@ -1,12 +1,13 @@
 //! Backups are of every company's data, and only the root account sees them. A backup is a zip holding manifest.json
 //! and one of two parts: the database, one <collection>.jsonl per collection of every database (MongoDB canonical
-//! extended JSON, so dates survive): the main one, AnnexMart's, the uploads' and the statistics; or the files,
+//! extended JSON, so dates survive): the main one, AnnexMart's, the uploads' and the statistics' three; or the files,
 //! uploads/<path> for every file in UPLOAD_DIR. The automatic daily backup is of the database alone and goes to S3
 //! (s3.rs) when .env holds its keys, the newest five kept; without them it stays on this server. Root downloads either
 //! part on its own.
 //!
 //! Version 5 names each collection's database in its manifest, and one made before v1.73 holds both parts; version 4 is
-//! the main database alone, and restores into the databases each collection lives in now; version 3 is one company's, as
+//! the main database alone, and restores into the databases each collection lives in now, as the statistics of a backup
+//! from before v1.85 (one database then) do into their layers' three; version 3 is one company's, as
 //! backups were made before (BACKUP_DIR/<company>/<id>.zip), and such a backup still restores that company. Older ones
 //! do not restore.
 
@@ -24,7 +25,7 @@ use super::audit;
 use super::files::{upload_path, valid_upload};
 use super::s3::S3;
 use crate::commodities::metals::{known_metal, settings_of, valid_metal_name, RECORD_KINDS};
-use super::store::{col, db_of, read_company, set_fields, FILE_COLLECTIONS};
+use super::store::{col, db_of, read_company, set_fields, stats_home, FILE_COLLECTIONS};
 use super::util::{ist, new_id, now};
 use super::web::{done, fail, list_limit, ok, reply, Ctx, Res, E};
 use super::A;
@@ -45,9 +46,11 @@ const MAX_BACKUP_DOCS: u64 = 1 << 30;
 const MAX_BACKUP_BYTES: u64 = 8 << 30;
 
 /// NOT_BACKED_UP are the collections a backup leaves out: the list of backups itself, M-Pins, whose short PINs
-/// would fall to a guess offline, and the request log, a 90-day trail of every request that would outweigh the data
-/// (its day files keep it); a restore keeps them as they are.
-const NOT_BACKED_UP: [&str; 3] = ["backups", "mpins", "requests"];
+/// would fall to a guess offline, the request log, a 90-day trail of every request that would outweigh the data
+/// (its day files keep it), and the metal prices of every minute, over half a million rows a year of the market's data
+/// and none of a company's (their days are in price_days, and the server's nightly dump holds the minutes); a restore
+/// keeps them as they are.
+const NOT_BACKED_UP: [&str; 4] = ["backups", "metal_rates", "mpins", "requests"];
 
 /// KEPT_HASHES are the collections whose password and M-Pin hashes stay on the server: a backup can be downloaded, and
 /// a hash in it could be cracked offline. A restore keeps the hashes each account and firm has now.
@@ -70,7 +73,7 @@ struct Manifest {
     database: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     collections: Vec<String>,
-    /// Each collection's database by its part: main, mart, files or statistics (version 5).
+    /// Each collection's database by its part: main, mart, files or a layer of the statistics (version 5).
     #[serde(skip_serializing_if = "Option::is_none")]
     databases: Option<BTreeMap<String, Vec<String>>>,
     /// The files in uploads/.
@@ -103,10 +106,15 @@ fn backup_path(a: &A, b: &Backup) -> PathBuf {
     Path::new(&a.cfg.backup_dir).join(dir).join(format!("{}.zip", b.id))
 }
 
-/// parts are the databases a backup holds, by the part of the app each is (its name in the manifest).
-fn parts(a: &A) -> [(&'static str, &Database); 4] {
-    [("main", &a.db), ("mart", &a.mart), ("files", &a.files), ("statistics", &a.stats)]
+/// parts are the databases a backup holds, by the part of the app each is (its name in the manifest). The statistics are
+/// three, one a layer (v1.85).
+fn parts(a: &A) -> [(&'static str, &Database); 6] {
+    [("main", &a.db), ("mart", &a.mart), ("files", &a.files), ("statistics_data", &a.pop), ("statistics_relations", &a.rel), ("statistics_predictions", &a.pred)]
 }
+
+/// ONE_STATISTICS is the part of a backup from before v1.85, whose statistics were one database: restoring it puts each
+/// of its collections into the database of the layer it belongs to now (store.rs stats_home).
+const ONE_STATISTICS: &str = "statistics";
 
 fn part_db<'a>(a: &'a A, part: &str) -> Option<&'a Database> {
     parts(a).into_iter().find(|(p, _)| *p == part).map(|(_, d)| d)
@@ -782,8 +790,9 @@ async fn restore_database(a: &A, path: &Path) -> anyhow::Result<(BTreeMap<String
     let mut home: HashMap<String, Database> = HashMap::new();
     if let Some(dbs) = &m.databases {
         for (part, list) in dbs {
-            if let Some(db) = part_db(a, part) {
-                for name in list {
+            for name in list {
+                let db = if part == ONE_STATISTICS { Some(stats_home(a, name)) } else { part_db(a, part) };
+                if let Some(db) = db {
                     home.insert(name.clone(), db.clone());
                 }
             }

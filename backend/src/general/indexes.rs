@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 use bson::{doc, Bson, Document};
 
 use super::guard::KINDS;
-use super::store::col;
+use super::store::{col, stats_home};
 use super::A;
 use crate::db::IndexModel;
 
@@ -384,9 +384,9 @@ pub async fn ensure_indexes(a: &A) -> anyhow::Result<()> {
             }
         }
     }
-    // The statistics' and predictions' own indexes, in their database: each read names the company and the metal (c),
-    // then its filter and order. metal_rates keeps each source's rates by day, the latest first; MongoDB drops a rate
-    // once its exp time is past (400 days on, as before).
+    // The statistics' own indexes, in their layers' databases (store.rs stats_home): each read of a company's names it and
+    // the metal (c), then its filter and order. metal_rates keeps each source's prices by day, the latest first; MongoDB
+    // drops a price once its exp time is past (60 days for a minute, 400 for every fifth).
     let stats = [
         ("ai_predictions", IndexModel::new(doc! {"tid": 1, "c": 1, "status": 1, "target_day": 1})),
         ("ai_predictions", IndexModel::new(doc! {"tid": 1, "c": 1, "eval_at": -1})),
@@ -400,16 +400,19 @@ pub async fn ensure_indexes(a: &A) -> anyhow::Result<()> {
         ("fc_predictions", IndexModel::new(doc! {"tid": 1, "c": 1, "st": 1, "hit": 1})),
         ("metal_rates", IndexModel::new(doc! {"src": 1, "day": 1, "at": -1})),
         ("metal_rates", IndexModel::new(doc! {"exp": 1}).ttl(0)),
-        // Deep Dive (deepdive.rs): the news read once a day, by day (every topic counts); a company's stored answers
-        // are found by _id, and worked out again by when they were (at).
+        ("price_days", IndexModel::new(doc! {"day": 1})),
+        // The news read every hour (layers/news.rs), by day to learn from and by time to show; a company's stored Deep
+        // Dives (deepdive.rs) are found by _id, and worked out again by when they were (at).
         ("news", IndexModel::new(doc! {"day": -1})),
+        ("news", IndexModel::new(doc! {"at": -1})),
         ("deepdive", IndexModel::new(doc! {"at": 1})),
     ];
     for (name, model) in stats {
-        if let Err(e) = a.stats.collection(name).indexes().create_one(model).await {
+        if let Err(e) = stats_home(a, name).collection(name).indexes().create_one(model).await {
             tracing::warn!("statistics indexes: {e}");
         }
     }
+    super::layers::ensure_indexes(a).await;
     let b = a.clone();
     tokio::spawn(async move { build_indexes(&b, later).await });
     Ok(())

@@ -7,6 +7,8 @@ pub struct Config {
     pub addr: String,
     pub database: String,
     pub files_database: String,
+    /// stats_database is the name the statistics' three databases begin with (stats_db below). It was itself the one
+    /// database of them all before v1.85; store.rs moves what it still holds at start.
     pub stats_database: String,
     /// mart_database holds AnnexMart (posts, reels, follows, chat).
     pub mart_database: String,
@@ -52,6 +54,13 @@ pub struct Config {
 }
 
 impl Config {
+    /// stats_db names one of the statistics' three databases by its layer (general/layers): "data" is what is gathered
+    /// (prices, news, holidays, each company's figures), "relations" how it hangs together, "predictions" what comes
+    /// next and how wrong that was.
+    pub fn stats_db(&self, layer: &str) -> String {
+        format!("{}_{layer}", self.stats_database)
+    }
+
     /// load reads the settings, or says what is wrong with them.
     pub fn load() -> anyhow::Result<Self> {
         load_dotenv_if_present();

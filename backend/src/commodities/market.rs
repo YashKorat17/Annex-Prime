@@ -18,13 +18,15 @@ use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use bson::{doc, Bson, Document};
-use chrono::{Datelike, Months, NaiveDate, TimeZone, Timelike, Utc, Weekday};
+use chrono::{Datelike, Months, NaiveDate, TimeZone, Timelike, Utc};
 use parking_lot::Mutex;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::calendar;
 use crate::general::audit;
+use crate::general::book::{day_string, ist_day_of_millis, today_number};
 use crate::general::util::{ist, now, today};
 use crate::general::web::{fail, ok, Ctx, Res, E};
 use crate::general::A;
@@ -737,17 +739,6 @@ pub async fn root_mcx_default(a: A, c: Ctx) -> Res {
 
 // ----- the price history -----
 
-/// trading says whether MCX is open at t: Monday to Friday, 09:00 to 23:55 IST. Holidays are caught by the quote
-/// itself: its last trade stays old.
-fn trading(t: chrono::DateTime<Utc>) -> bool {
-    let t = t.with_timezone(&ist());
-    if matches!(t.weekday(), Weekday::Sat | Weekday::Sun) {
-        return false;
-    }
-    let m = t.hour() * 60 + t.minute();
-    (9 * 60..=23 * 60 + 55).contains(&m)
-}
-
 /// auto_mcx stores the price every trading hour, and once a day (and at start) fills the history from the charts and
 /// fetches the expiries again, so a new contract shows before one is needed.
 pub fn auto_mcx(a: &A) {
@@ -776,7 +767,9 @@ pub fn auto_mcx(a: &A) {
                 fill_history(&a).await;
             }
             let hour = n.format("%Y-%m-%dT%H").to_string();
-            if !trading(n) || hour == last_hour {
+            // calendar.rs knows MCX's hours and holidays; a halt it does not know of is caught by the quote itself, whose
+            // last trade stays old.
+            if !calendar::mcx_open(n.timestamp_millis()) || hour == last_hour {
                 continue;
             }
             if record_hour(&a).await {
@@ -974,10 +967,8 @@ async fn store_contracts(a: &A, sym: &str, def: &str, mut contracts: Vec<Contrac
     let def_from = (Utc::now().with_timezone(&ist()).date_naive() - chrono::Duration::days(30)).format("%Y-%m-%d").to_string();
     let factor = kg_factor(sym, "");
     let stamp = now();
-    let weekday = |t: i64| {
-        let d = Utc.timestamp_opt(t, 0).single().unwrap_or_default().with_timezone(&ist());
-        !matches!(d.weekday(), Weekday::Sat | Weekday::Sun)
-    };
+    // The days MCX holds a session, by its calendar: a weekend's special ones too (Diwali, the Budget).
+    let session = |t: i64| calendar::is_trading_day(ist_day_of_millis(t * 1000));
     let ist_day = |t: i64| Utc.timestamp_opt(t, 0).single().unwrap_or_default().with_timezone(&ist()).format("%Y-%m-%d").to_string();
     // pick keeps each key from def in the recent window when available, otherwise the nearest eligible contract.
     let pick = |daily: bool| -> HashMap<String, (Candle, String)> {
@@ -988,7 +979,7 @@ async fn store_contracts(a: &A, sym: &str, def: &str, mut contracts: Vec<Contrac
             for b in if daily { &c.daily } else { &c.hourly } {
                 let day = ist_day(b.t);
                 let key = if daily { day.clone() } else { Utc.timestamp_opt(b.t, 0).single().unwrap_or_default().format("%Y-%m-%dT%H").to_string() };
-                if weekday(b.t) && day < c.expiry {
+                if session(b.t) && day < c.expiry {
                     m.insert(key.clone(), *b);
                     keys.insert(key, day);
                 }
@@ -1051,8 +1042,8 @@ async fn store_contracts(a: &A, sym: &str, def: &str, mut contracts: Vec<Contrac
         }
     }
     // A weekend day an earlier version stored from a far contract is not a session: drop it.
-    let today_d = Utc::now().with_timezone(&ist()).date_naive();
-    let weekends: Vec<String> = (0..=400).map(|k| today_d - chrono::Duration::days(k)).filter(|d| matches!(d.weekday(), Weekday::Sat | Weekday::Sun)).map(|d| d.format("%Y-%m-%d").to_string()).collect();
+    let today_n = today_number();
+    let weekends: Vec<String> = (today_n - 400..=today_n).filter(|d| matches!(calendar::weekday(*d), 0 | 6) && !calendar::is_trading_day(*d)).map(day_string).collect();
     a.db.collection("mcx_days").delete_many(doc! {"sym": sym, "src": "hist", "day": {"$in": weekends}}).await?;
     if days.len() + hours.len() > 0 {
         tracing::info!("mcx history {sym}: {} days and {} hours stored from {} contracts", days.len(), hours.len(), contracts.len());

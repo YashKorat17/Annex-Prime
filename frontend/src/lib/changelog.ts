@@ -5,6 +5,21 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.85', date: '2026-12-22',
+  changes: [
+   'Statistics has a new Layers tab, in three steps: Data, what is gathered; Relations, how it hangs together; and Predictions, what comes next and how far off it was. Each step has a database of its own and is built from the one before it.',
+   'Data: how many days each customer takes to pay, who comes back and when, what each customer bought and the profit it brought in 7, 30, 90 and 365 days, how each one buys, the time from an order to its bill, top products and categories, the best months for sales and purchases, profit over time, and when each product ran out and at which nearest touch it was filled again.',
+   'Relations: the category each customer goes for more than everyone does, what a refill does to sales and which customers it brings back, how your sales, your customers and new customers follow the MCX price, what the price did after a buying rush, and what each kind of news and each word was worth for the price, from 1 hour to a week.',
+   'Predictions: the profit of the coming days, the MCX price, which customers are likely to buy, now and if MCX falls or rises, and who will buy if you fill an empty product again. Each prediction is written down, checked when its day comes, and its error corrects the next ones.',
+   'MCX and world prices are stored every minute now, not every five. Outside trading hours they are stored too, marked as not trading; the Market rates chart draws those hours in grey.',
+   'The app knows the trading hours and holidays of MCX, New York, London and Shanghai. Market rates says which are open, when MCX opens or closes next, and which holidays are ahead. Price predictions count trading days only.',
+   'News of India and the world (gold, silver, MCX, markets, business, politics) is weighed against the price 1 hour, 4 hours, a day, 3 days and a week later. A paper\'s own name no longer counts as a word of its news.',
+   'Deep Dive is a tab of Statistics; until now it could not be opened.',
+   'A labour charge typed as a line of a retail bill no longer counts as kilograms of fine profit in Statistics.',
+   'Predictions put down as "could not be checked" since 14 December are checked again.',
+  ],
+ },
+ {
   version: '1.84', date: '2026-12-22',
   changes: [
    'The home page opens faster: who you are, its figures and its code now load together instead of one after another. Until the figures arrive you see grey bars, not zeros, and coming back to Overview shows it at once.',

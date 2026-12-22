@@ -201,10 +201,39 @@ fn day_count(from: &str, to: &str) -> i64 {
     }
 }
 
+/// Payer is how one customer pays in one metal: the days each bill took to be paid off, in the order they were, and
+/// what is still open.
+#[derive(Default, Clone)]
+pub struct Payer {
+    pub took: Vec<i64>,
+    pub open: usize,
+    pub oldest_open: i64,
+    /// days since the last sales bill
+    pub last_sale: Option<i64>,
+}
+
+impl Payer {
+    /// avg is the average days from a sales bill to its last rupee and gram paid.
+    pub fn avg(&self) -> Option<i64> {
+        if self.took.is_empty() { None } else { Some(((self.took.iter().sum::<i64>() as f64) / self.took.len() as f64).round() as i64) }
+    }
+    /// tone is green for 30 days or less, black up to 60, red more, by the average or the oldest open bill.
+    pub fn tone(&self) -> &'static str {
+        let worst = self.avg().unwrap_or(0).max(self.oldest_open);
+        if self.took.is_empty() && self.open == 0 { "none" } else if worst <= 30 { "green" } else if worst <= 60 { "black" } else { "red" }
+    }
+}
+
 /// types.ts creditScore for one customer in one metal: the average days from a sales bill to its last rupee and gram
-/// paid, the oldest bill still open, and the tone (green 30 days or less, black up to 60, red more). `docs` are the
-/// customer's invoices (true) and payments (false), oldest saved first.
+/// paid, the oldest bill still open, and the tone. `docs` are the customer's invoices (true) and payments (false),
+/// oldest saved first.
 pub fn credit_score(docs: &[(bool, Arc<Document>)], metal_name: &str, today: &str) -> Value {
+    let c = payer(docs, metal_name, today);
+    json!({ "avgDays": c.avg(), "paid": c.took.len(), "open": c.open, "oldestOpenDays": c.oldest_open, "lastInvoiceDays": c.last_sale, "tone": c.tone() })
+}
+
+/// payer walks a customer's bills and payments in order, each payment paying the oldest bills first.
+pub fn payer(docs: &[(bool, Arc<Document>)], metal_name: &str, today: &str) -> Payer {
     struct Open {
         date: String,
         paise: i64,
@@ -292,9 +321,10 @@ pub fn credit_score(docs: &[(bool, Arc<Document>)], metal_name: &str, today: &st
             close(&mut open, &mut took, &date);
         }
     }
-    let oldest_open = open.first().map(|b| day_count(&b.date, today)).unwrap_or(0);
-    let avg = if took.is_empty() { None } else { Some(((took.iter().sum::<i64>() as f64) / took.len() as f64).round() as i64) };
-    let worst = avg.unwrap_or(0).max(oldest_open);
-    let tone = if avg.is_none() && open.is_empty() { "none" } else if worst <= 30 { "green" } else if worst <= 60 { "black" } else { "red" };
-    json!({ "avgDays": avg, "paid": took.len(), "open": open.len(), "oldestOpenDays": oldest_open, "lastInvoiceDays": if last_sale.is_empty() { Value::Null } else { json!(day_count(&last_sale, today)) }, "tone": tone })
+    Payer {
+        oldest_open: open.first().map(|b| day_count(&b.date, today)).unwrap_or(0),
+        open: open.len(),
+        took,
+        last_sale: if last_sale.is_empty() { None } else { Some(day_count(&last_sale, today)) },
+    }
 }

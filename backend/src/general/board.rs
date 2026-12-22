@@ -14,7 +14,8 @@
 //!   - Retail profit (v1.72): a retail bill is priced in rupees, so it is money, in two parts. The metal: net weight
 //!     × ((retail touch + retail wastage) − (stock touch taken + product's purchase wastage)) at the bill's fine rate.
 //!     The rate: what the line charged besides its metal (its rate a gram or a piece, less its discount) − net weight
-//!     × the product's purchase rate. It is also shown as fine at that fine rate, so the two can be added.
+//!     × the product's purchase rate. It is also shown as fine at that fine rate, so the two can be added; a charge
+//!     billed as a line (labour at ₹1 a gram) has no metal's rate, so it is turned at the usual one (fine_worth).
 //!   - A line whose product is not among the products (typed on the bill, or since removed) counts the metal's default
 //!     profit (Settings → Metal and weights): net weight × profit wastage (fine, in money at a retail bill's fine rate)
 //!     plus net weight × profit rate, less its discount. Those defaults are the profit itself, not sale or purchase
@@ -135,20 +136,20 @@ pub fn forget(tid: &str) {
 
 /// One line's profit: fine (wholesale), money (retail and labour), and what it was worked from.
 #[derive(Default, Clone, Copy)]
-struct LineProfit {
+pub(super) struct LineProfit {
     weight: i64,
-    sale_fine: i64,
-    cost_fine: i64,
-    fine: i64,
-    retail_paise: i64,
-    retail_fine: i64,
+    pub(super) sale_fine: i64,
+    pub(super) cost_fine: i64,
+    pub(super) fine: i64,
+    pub(super) retail_paise: i64,
+    pub(super) retail_fine: i64,
     // A retail line's profit in its two parts: the metal's (in money at the bill's fine rate) and the rate's.
     retail_metal_paise: i64,
     retail_rate_paise: i64,
-    labour_paise: i64,
-    amount_paise: i64,
+    pub(super) labour_paise: i64,
+    pub(super) amount_paise: i64,
     // A retail line: its fine sold counts in the totals, not in the invoices' fine profit.
-    retail: bool,
+    pub(super) retail: bool,
 }
 
 #[inline]
@@ -178,8 +179,15 @@ fn metal_value(net: i64, f_rate: i64, touch: i64) -> i64 {
     }
 }
 
+/// The rate a retail line's profit in rupees is turned into fine at: the line's own, unless that is no metal's. A charge
+/// billed as a line (250 g of labour at ₹1 a gram) has a rate far below the one the metal is billed at, and turned at it
+/// ₹25,000 would be 25 kg of fine; the usual rate stands in for it.
+fn fine_worth(book: &AiBook, own: i64) -> i64 {
+    if own > 0 && own * 5 < book.usual_rate { book.usual_rate } else { own }
+}
+
 /// A line's profit by the rules at the top of this file. `retail` is a retail bill (priced in rupees).
-fn line_profit(book: &AiBook, retail: bool, l: &Line) -> LineProfit {
+pub(super) fn line_profit(book: &AiBook, retail: bool, l: &Line) -> LineProfit {
     let net = l.net_mg();
     let sold = l.amount_paise - l.discount_paise;
     let mut out = LineProfit { weight: net, amount_paise: sold, ..Default::default() };
@@ -199,7 +207,7 @@ fn line_profit(book: &AiBook, retail: bool, l: &Line) -> LineProfit {
             out.retail_rate_paise = rate_profit;
             out.retail_paise = out.retail_metal_paise + out.retail_rate_paise;
             if f_rate > 0 {
-                out.retail_fine = mul_div(out.retail_paise, 10_000, 1, f_rate);
+                out.retail_fine = mul_div(out.retail_paise, 10_000, 1, fine_worth(book, f_rate));
             }
             out.sale_fine = if l.touch_bps > 0 { mul_div(net, l.touch_bps + l.wastage_bps, 1, 10_000) } else { 0 };
             out.retail = true;
@@ -231,7 +239,7 @@ fn line_profit(book: &AiBook, retail: bool, l: &Line) -> LineProfit {
         out.retail_rate_paise = (sold - metal_sold) - cost_by("qty", net, l.pieces, p_rate);
         out.retail_paise = out.retail_metal_paise + out.retail_rate_paise;
         if f_rate > 0 {
-            out.retail_fine = mul_div(out.retail_paise, 10_000, 1, f_rate);
+            out.retail_fine = mul_div(out.retail_paise, 10_000, 1, fine_worth(book, f_rate));
         }
         out.sale_fine = if touch > 0 { mul_div(net, touch + l.wastage_bps, 1, 10_000) } else { 0 };
         out.retail = true;
@@ -461,7 +469,7 @@ impl Hw {
 }
 
 /// Pearson correlation and least-squares slope of y on x.
-fn corr_slope(xs: &[f64], ys: &[f64]) -> (f64, f64) {
+pub(super) fn corr_slope(xs: &[f64], ys: &[f64]) -> (f64, f64) {
     let n = xs.len().min(ys.len()) as f64;
     if n < 3.0 {
         return (0.0, 0.0);

@@ -12,7 +12,7 @@
  // unit null: the rate is not by weight (₹ a piece), so the box is a plain one. name: sent with its form in the own unit.
  // On a bill's line (data-line-rate) Tab passes the switch by, as lines are entered from the keyboard.
  // label draws the whole field, with extra after its text; without one the caller names the box (aria-label).
- type Props = Omit<HTMLInputAttributes, 'value' | 'type' | 'step' | 'name' | 'class' | 'list'> & {
+ type Props = Omit<HTMLInputAttributes, 'value' | 'type' | 'step' | 'name' | 'class' | 'list' | 'files'> & {
   value?: number; unit?: RateUnit | null; places?: number; name?: string; class?: string; fieldClass?: string; list?: string; label?: string; extra?: Snippet;
  };
  let { value = $bindable(), unit = 'g', places = 3, name, class: className = '', fieldClass = '', list, label = '', extra, onfocus, onblur, ...rest }: Props = $props();

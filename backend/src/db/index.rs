@@ -51,7 +51,9 @@ impl IndexModel {
         if let Some(p) = self.partial.as_ref().filter(|p| !p.is_empty()) {
             o.partial_filter_expression = Some(p.clone());
         }
-        if let Some(t) = self.ttl.filter(|t| *t > 0) {
+        // 0 seconds is a real setting: each document goes at the time its own field names (metal_rates' exp). It was read
+        // as "never" before v1.85, so nothing with such an index was ever dropped.
+        if let Some(t) = self.ttl.filter(|t| *t >= 0) {
             o.expire_after = Some(Duration::from_secs(t as u64));
         }
         let mut m = mongodb::IndexModel::default();

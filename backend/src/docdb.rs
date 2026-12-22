@@ -73,7 +73,10 @@ pub struct DocDb {
     pub mongo: mongodb::Client,
     pub main_db: String,
     pub files_db: String,
-    pub stats_db: String,
+    /// The statistics' databases these reads use: gathered data (metal_rates), relations (ai_patterns) and predictions.
+    pub stats_data_db: String,
+    pub stats_rel_db: String,
+    pub stats_pred_db: String,
     mcx_exp_cache: Arc<DashMap<String, (Instant, McxExpiryDoc), FxBuildHasher>>,
     /// shapes caches each index's shape by "collection/index" (None: an index nothing defines, which holds nothing).
     shapes: Arc<DashMap<String, Option<Arc<Shape>>, FxBuildHasher>>,
@@ -108,7 +111,9 @@ impl DocDb {
             mongo,
             main_db: cfg.database.clone(),
             files_db: cfg.files_database.clone(),
-            stats_db: cfg.stats_database.clone(),
+            stats_data_db: cfg.stats_db("data"),
+            stats_rel_db: cfg.stats_db("relations"),
+            stats_pred_db: cfg.stats_db("predictions"),
             mcx_exp_cache: Arc::new(DashMap::with_hasher_and_shard_amount(FxBuildHasher, 8)),
             shapes: Arc::new(DashMap::with_hasher_and_shard_amount(FxBuildHasher, 16)),
         })
@@ -326,7 +331,7 @@ impl DocDb {
         limit: i32,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>, i64, AiPredictionDoc)>> {
         let q = doc! {"tid": tid, "c": metal_bson, "status": "pending", "target_day": {"$gte": "", "$lt": today_str}};
-        let docs = self.rows(&self.stats_db, "ai_predictions", q, doc! {"target_day": 1, "_id": 1}, Some(i64::from(limit) * 2)).await?;
+        let docs = self.rows(&self.stats_pred_db, "ai_predictions", q, doc! {"target_day": 1, "_id": 1}, Some(i64::from(limit) * 2)).await?;
         let mut out = Vec::new();
         for (k, raw, ver) in docs {
             if let Ok(doc) = decode_prediction_bson(&raw) {
@@ -343,7 +348,7 @@ impl DocDb {
 
     /// find_all_predictions reads a company's predictions of a metal, the newest first.
     pub async fn find_all_predictions(&self, tid: &str, metal_bson: &str, limit: i32) -> Result<Vec<AiPredictionDoc>> {
-        let docs = self.rows(&self.stats_db, "ai_predictions", doc! {"tid": tid, "c": metal_bson}, doc! {"c_at": -1, "_id": 1}, Some(i64::from(limit))).await?;
+        let docs = self.rows(&self.stats_pred_db, "ai_predictions", doc! {"tid": tid, "c": metal_bson}, doc! {"c_at": -1, "_id": 1}, Some(i64::from(limit))).await?;
         let mut out = Vec::with_capacity(docs.len());
         for (_, raw, _) in docs {
             if let Ok(doc) = decode_prediction_bson(&raw) {
@@ -356,11 +361,11 @@ impl DocDb {
     }
 
     pub async fn count_predictions(&self, tid: &str, metal_bson: &str) -> Result<i64> {
-        Ok(self.coll(&self.stats_db, "ai_predictions").count_documents(doc! {"tid": tid, "c": metal_bson}).await? as i64)
+        Ok(self.coll(&self.stats_pred_db, "ai_predictions").count_documents(doc! {"tid": tid, "c": metal_bson}).await? as i64)
     }
 
     pub async fn save_snapshot(&self, snap_id: &str, doc: &Document) -> Result<()> {
-        self.coll(&self.stats_db, "ai_snapshots").replace_one(doc! {"_id": snap_id}, with_id(snap_id, doc)).upsert(true).await?;
+        self.coll(&self.stats_pred_db, "ai_snapshots").replace_one(doc! {"_id": snap_id}, with_id(snap_id, doc)).upsert(true).await?;
         Ok(())
     }
 
@@ -369,7 +374,7 @@ impl DocDb {
         if updates.is_empty() {
             return Ok(());
         }
-        let coll = self.coll(&self.stats_db, "ai_predictions");
+        let coll = self.coll(&self.stats_pred_db, "ai_predictions");
         let futs = stream::iter(updates)
             .map(|u| {
                 let coll = coll.clone();
@@ -393,7 +398,7 @@ impl DocDb {
 
     /// apply_prediction_eval_batch stores each judged prediction, if it is still as it was read.
     pub async fn apply_prediction_eval_batch(&self, updates: Vec<(Vec<u8>, Vec<u8>, i64, Document)>) -> Result<()> {
-        self.cas_batch(&self.stats_db, "ai_predictions", updates, 24).await
+        self.cas_batch(&self.stats_pred_db, "ai_predictions", updates, 24).await
     }
 
     // ---------- Patterns storage (ai_patterns, ai_pattern_checks) ----------
@@ -403,7 +408,7 @@ impl DocDb {
         if items.is_empty() {
             return Ok(());
         }
-        let coll = self.coll(&self.stats_db, "ai_patterns");
+        let coll = self.coll(&self.stats_rel_db, "ai_patterns");
         let futs = stream::iter(items)
             .map(|(id, mut set_doc, first_day)| {
                 let coll = coll.clone();
@@ -436,7 +441,7 @@ impl DocDb {
         if items.is_empty() {
             return Ok(());
         }
-        let coll = self.coll(&self.stats_db, "ai_pattern_checks");
+        let coll = self.coll(&self.stats_rel_db, "ai_pattern_checks");
         let futs = stream::iter(items)
             .map(|(id, doc)| {
                 let coll = coll.clone();
@@ -456,7 +461,7 @@ impl DocDb {
 
     /// find_patterns reads a company's patterns of a metal: (series, pattern ID, the day first seen).
     pub async fn find_patterns(&self, tid: &str, metal_bson: &str) -> Result<Vec<(String, String, String)>> {
-        let docs = self.rows(&self.stats_db, "ai_patterns", doc! {"tid": tid, "c": metal_bson}, doc! {"_id": 1}, None).await?;
+        let docs = self.rows(&self.stats_rel_db, "ai_patterns", doc! {"tid": tid, "c": metal_bson}, doc! {"_id": 1}, None).await?;
         let mut out = Vec::with_capacity(docs.len());
         for (_, raw, _) in docs {
             if let Ok(rd) = RawDocument::from_bytes(&raw) {
@@ -484,7 +489,7 @@ impl DocDb {
     /// find_pattern_checks reads a company's pattern checks of a metal after a day, by day.
     pub async fn find_pattern_checks(&self, tid: &str, metal_bson: &str, after_day: &str) -> Result<Vec<(String, String, String, String, f64)>> {
         let q = doc! {"tid": tid, "c": metal_bson, "day": {"$gt": after_day}};
-        let docs = self.rows(&self.stats_db, "ai_pattern_checks", q, doc! {"day": 1, "_id": 1}, None).await?;
+        let docs = self.rows(&self.stats_rel_db, "ai_pattern_checks", q, doc! {"day": 1, "_id": 1}, None).await?;
         let mut out = Vec::with_capacity(docs.len());
         for (_, raw, _) in docs {
             if let Ok(rd) = RawDocument::from_bytes(&raw) {
@@ -515,7 +520,7 @@ impl DocDb {
     /// find_fc_pending reads a company's forecasts still waiting whose last day has passed.
     pub async fn find_fc_pending(&self, tid: &str, metal_bson: &str, today: &str) -> Result<Vec<(Vec<u8>, Vec<u8>, i64, FcPredDoc)>> {
         let q = doc! {"tid": tid, "c": metal_bson, "st": "pending", "to": {"$gte": "", "$lt": today}};
-        let docs = self.rows(&self.stats_db, "fc_predictions", q, doc! {"to": 1, "_id": 1}, None).await?;
+        let docs = self.rows(&self.stats_pred_db, "fc_predictions", q, doc! {"to": 1, "_id": 1}, None).await?;
         let mut out = Vec::new();
         for (k, raw, ver) in docs {
             if let Ok(doc) = decode_fc_pred_bson(&raw) {
@@ -530,7 +535,7 @@ impl DocDb {
     /// find_fc_done reads a company's judged forecasts, the latest judged first.
     pub async fn find_fc_done(&self, tid: &str, metal_bson: &str, limit: i32) -> Result<Vec<FcPredDoc>> {
         let q = doc! {"tid": tid, "c": metal_bson, "st": "done"};
-        let docs = self.rows(&self.stats_db, "fc_predictions", q, doc! {"e_at": -1, "_id": 1}, Some(i64::from(limit))).await?;
+        let docs = self.rows(&self.stats_pred_db, "fc_predictions", q, doc! {"e_at": -1, "_id": 1}, Some(i64::from(limit))).await?;
         let mut out = Vec::with_capacity(docs.len());
         for (_, raw, _) in docs {
             if let Ok(doc) = decode_fc_pred_bson(&raw) {
@@ -547,12 +552,12 @@ impl DocDb {
         if let Some(hit) = hit_only {
             q.insert("hit", hit);
         }
-        Ok(self.coll(&self.stats_db, "fc_predictions").count_documents(q).await? as i64)
+        Ok(self.coll(&self.stats_pred_db, "fc_predictions").count_documents(q).await? as i64)
     }
 
     /// apply_fc_eval_batch stores each judged forecast, if it is still as it was read.
     pub async fn apply_fc_eval_batch(&self, updates: Vec<(Vec<u8>, Vec<u8>, i64, Document)>) -> Result<()> {
-        self.cas_batch(&self.stats_db, "fc_predictions", updates, 16).await
+        self.cas_batch(&self.stats_pred_db, "fc_predictions", updates, 16).await
     }
 
     /// upsert_fc_pending_batch updates each forecast's figures unless it was already judged, or adds it.
@@ -560,7 +565,7 @@ impl DocDb {
         if items.is_empty() {
             return Ok(());
         }
-        let coll = self.coll(&self.stats_db, "fc_predictions");
+        let coll = self.coll(&self.stats_pred_db, "fc_predictions");
         let futs = stream::iter(items)
             .map(|(id, insert_doc)| {
                 let coll = coll.clone();

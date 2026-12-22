@@ -6,7 +6,8 @@
  import { Input } from '$lib/components/ui/input';
  import { NativeSelect } from '$lib/components/ui/native-select';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
- import { BrainCircuit, CalendarClock, Coins, Gauge, LineChart as ChartIcon, RefreshCw, Sparkles, TrendingDown, TrendingUp, Users } from '@lucide/svelte';
+ import { BrainCircuit, CalendarClock, CalendarOff, Coins, Gauge, Layers, LineChart as ChartIcon, RefreshCw, Sparkles, Telescope, TrendingDown, TrendingUp, Users } from '@lucide/svelte';
+ import { Skeleton } from '$lib/components/ui/skeleton';
  import SeriesChart from './SeriesChart.svelte';
  import { api } from '$lib/api';
  import { route, go } from '$lib/router.svelte';
@@ -15,7 +16,8 @@
  // AnnexOne AI, built again on one live book (stats/src/board.rs): every tab reads the same figures, so a forecast or a
  // profit is the same wherever it shows. The server keeps the book in RAM and builds it again when any bill changes
  // (the company's list version), so the page is live whenever it loads. In gold and silver the main figure is fine;
- // money is shown beside it. Demand, patterns and reordering are the older models, under their own tab.
+ // money is shown beside it. Demand, patterns and reordering are the older models, under their own tab. Layers (what is
+ // gathered, how it hangs together, what comes next) and Deep Dive are pages of their own, with their own reading.
  let {store}:{store:WorkspaceStore}=$props();
  type Tot={count:number;amountPaise:number;fineMg:number;weightMg:number};
  type Acc={key:string;name:string;extra:string;bills:number;lines:number;weightMg:number;saleFineMg:number;costFineMg:number;profitFineMg:number;retailProfitPaise:number;retailProfitFineMg:number;retailMetalPaise:number;retailRatePaise:number;labourPaise:number;amountPaise:number;totalFineMg:number;minTouchBps?:number;maxTouchBps?:number;id?:string;ranges?:Acc[]};
@@ -31,10 +33,12 @@
   invoices:Side;retailBills:Side;daily:Day[];predictions?:Predictions};
  // Invoices and retail bills are different bills with different buyers: each has its own ranges, products and customers (v1.72).
  type Side={ranges:Acc[];customers:Acc[];products:Acc[]};
- type Rates={latest:Record<string,{at:number;spot?:Record<string,{ltp?:number;high?:number;low?:number}>}>;series:Record<string,[number,number][]>;names:Record<string,string>;days:number};
+ // A point is its moment, its price, and whether the market was open (1) or not (0).
+ type Rates={latest:Record<string,{at:number;spot?:Record<string,{ltp?:number;high?:number;low?:number}>}>;series:Record<string,[number,number,number][]>;names:Record<string,string>;days:number;
+  market:{mcx:boolean;world:boolean;turns:number;holiday:string;days:{ex:string;day:string;name:string;closed:boolean;from:number;to:number}[]}};
 
  let full=$derived(fullAi(store.user));
- const allTabs=[['overview','Overview',Sparkles],['profit','Profit & ranges',Coins],['customers','Customers',Users],['predictions','Predictions',CalendarClock],['market','Market rates',ChartIcon],['models','Demand & reorder',BrainCircuit]] as const;
+ const allTabs=[['overview','Overview',Sparkles],['layers','Layers',Layers],['profit','Profit & ranges',Coins],['customers','Customers',Users],['predictions','Predictions',CalendarClock],['market','Market rates',ChartIcon],['deepdive','Deep Dive',Telescope],['models','Demand & reorder',BrainCircuit]] as const;
  type Tab=(typeof allTabs)[number][0];
  // Predictions read every model, so they are for root and the people root lets in, as the Predictions page was.
  let tabs=$derived(allTabs.filter(t=>full||t[0]!=='predictions'));
@@ -42,6 +46,8 @@
  const moved:Record<string,Tab>={forecast:'predictions',statistics:'profit',demand:'models',patterns:'models',reorder:'models'};
  let tab=$derived.by<Tab>(()=>{const q=route.query.get('tab')??'';const t=(moved[q]??q) as Tab;return tabs.some(x=>x[0]===t)?t:'overview'});
  const open=(t:string)=>go(`/ai${t==='overview'?'':`?tab=${t}`}`,true);
+ // These tabs read their own figures over their own time: the period and the board are not theirs.
+ let own=$derived(['layers','market','deepdive','models'].includes(tab));
 
  // The period: this financial year (from 1 April) by default, a preset, or any two dates.
  const fyStart=(d:string)=>{const [y,m]=d.split('-').map(Number);return `${m>=4?y:y-1}-04-01`};
@@ -93,20 +99,28 @@
   return {xs,actual:[...h.map(x=>x.actual),...f.map(()=>null)],tested:[...h.map(x=>bt.get(x.day)??null),...f.map(()=>null)],ahead:[...h.map((_,i)=>i===h.length-1?h[i].actual:null),...f.map(x=>x.value)],low:[...h.map(()=>null),...f.map(x=>x.low)],high:[...h.map(()=>null),...f.map(x=>x.high)]}});
  let bt=$derived(fc?.ready?(fc.backtest??[]):[]);
 
- // Market: the rates kept every five minutes, a day to a month of them.
- let rates=$state<Rates|null>(null);let rateDays=$state('1');let rateKey=$state('gold');let ratesFailed=$state('');
- async function loadRates(){ratesFailed='';try{rates=(await api<{data:Rates}>(`/ai/rates?days=${rateDays}`)).data}catch(e){ratesFailed=(e as Error).message}}
- $effect(()=>{if(tab==='market'){rateDays;untrack(()=>void loadRates())}});
- // Every five minutes while the tab is open, as the server reads them.
- $effect(()=>{if(tab!=='market')return;const t=setInterval(()=>void loadRates(),300_000);return ()=>clearInterval(t)});
- let rateKeys=$derived(rates?Object.keys(rates.names).filter(k=>(rates!.series[k]??[]).length):[]);
- let ratePts=$derived(rates?.series[rateKey]??[]);
+ // Market: the rates kept every minute, a day to a month of the one looked at; the metal's own MCX price first.
+ let rates=$state.raw<Rates|null>(null);let rateDays=$state('1');let rateKey=$state(untrack(()=>/silver/i.test(store.metal)?'mcxsilver':'mcxgold'));let ratesFailed=$state('');let ratesAsked=0;
+ // The answer asked for last is the one shown.
+ async function loadRates(){const n=++ratesAsked;ratesFailed='';try{const d=(await api<{data:Rates}>(`/ai/rates?days=${rateDays}&sym=${rateKey}`)).data;if(n===ratesAsked)rates=d}catch(e){if(n===ratesAsked)ratesFailed=(e as Error).message}}
+ $effect(()=>{if(tab==='market'){rateDays;rateKey;untrack(()=>void loadRates())}});
+ // Every minute while the tab is open and looked at, as the server reads them.
+ $effect(()=>{if(tab!=='market')return;const t=setInterval(()=>{if(!document.hidden)void loadRates()},60_000);return ()=>clearInterval(t)});
+ let ratePts=$derived(rates?.series[rateKey]);
+ // The minutes its market was shut are kept too, but the price only stood still then: they are drawn apart, in grey, each
+ // run of them joined to the open minutes beside it.
+ let ratesOpen=$derived((ratePts??[]).map(p=>p[2]?p[1]:null));
+ let ratesShut=$derived((ratePts??[]).map((p,i,a)=>!p[2]||a[i-1]?.[2]===0||a[i+1]?.[2]===0?p[1]:null));
+ const minute=(m:number)=>`${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`;
+ const cities:Record<string,string>={COMEX:'COMEX (New York)',LONDON:'London',SHANGHAI:'Shanghai'};
  const when=(ms:number)=>new Date(ms).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
  // The latest price of each symbol, from the first source that has it.
  const latestOf=(k:string)=>{if(!rates)return undefined;const sym=k==='mcxgold'?'gold':k==='mcxsilver'?'silver':k;const srcs=k.startsWith('mcx')?['moneycontrol']:['adinath','pritam'];
   for(const s of srcs){const v=rates.latest[s]?.spot?.[sym]?.ltp;if(typeof v==='number')return {v,src:s,at:rates.latest[s].at}}return undefined};
 
  const AiModels=import('./AiInsights.svelte');
+ const StatLayers=()=>import('./StatLayers.svelte');
+ const DeepDive=()=>import('./DeepDive.svelte');
 </script>
 
 {#snippet tile(label:string,value:string,note='',tone='')}<div class="min-w-0 rounded-lg border p-4"><div class="label">{label}</div><div class={['mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]',tone]}>{value}</div>{#if note}<p class="label mt-1 text-xs">{note}</p>{/if}</div>{/snippet}
@@ -131,23 +145,24 @@
   {:else}<tr><td colspan={cols+(people?1:0)} class="label">{people?(kind==='retail'?'No retail buyer in this period.':'No customer bought on an invoice in this period.'):`No ${kind==='retail'?'retail bills':'invoices'} in this period.`}</td></tr>{/each}
  </tbody></Table.Root></div>
 {/snippet}
+{#snippet stand(name:string,open:boolean)}<span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium"><span class={['size-2 rounded-full',open?'bg-emerald-600':'bg-muted-foreground/50']} aria-hidden="true"></span><span translate="no">{name}</span> <span>{open?'Trading':'Not trading'}</span></span>{/snippet}
 {#snippet moveCell(m:Move)}{#if m}<span class={['inline-flex items-center gap-1',m.trend==='rising'?'text-emerald-700':m.trend==='falling'?'text-red-700':'']}>{#if m.trend==='rising'}<TrendingUp class="size-3.5"/>{:else if m.trend==='falling'}<TrendingDown class="size-3.5"/>{/if}{m.trend||'—'}</span>{:else}—{/if}{/snippet}
 
 <section class="grid gap-4">
  <div class="flex flex-wrap items-end justify-between gap-3">
-  <div class="grid gap-0.5"><h2 class="text-xl font-semibold">{full?'AI insights':'Statistics'} · {store.metal}</h2><p class="label text-sm">{board?`${dateLabel(board.from)} – ${dateLabel(board.to)} · live, worked out ${new Date(board.generatedAt).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})}`:'Sales, purchases, profit and what comes next, from your own bills.'}</p></div>
-  <div class="flex flex-wrap items-end gap-2">
+  <div class="grid gap-0.5"><h2 class="text-xl font-semibold">{full?'AI insights':'Statistics'} · {store.metal}</h2><p class="label text-sm">{board&&!own?`${dateLabel(board.from)} – ${dateLabel(board.to)} · live, worked out ${new Date(board.generatedAt).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})}`:'Sales, purchases, profit and what comes next, from your own bills.'}</p></div>
+  {#if !own}<div class="flex flex-wrap items-end gap-2">
    <label class="field"><span class="label">Period</span><NativeSelect value={preset} onchange={e=>pick((e.currentTarget as HTMLSelectElement).value)}><option value="fy">This financial year</option><option value="month">This month</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 12 months</option><option value="custom">Choose dates</option></NativeSelect></label>
    {#if preset==='custom'}<label class="field"><span class="label">From</span><Input type="date" bind:value={from} max={to}/></label><label class="field"><span class="label">To</span><Input type="date" bind:value={to} min={from} max={today()}/></label><Button onclick={()=>load()} disabled={loading||!from||!to}>Show</Button>{/if}
    <Button variant="outline" onclick={()=>load()} disabled={loading} aria-label="Load again"><RefreshCw class={loading?'animate-spin':''}/></Button>
-  </div>
+  </div>{/if}
  </div>
 
  <Tabs.Root value={tab} onValueChange={v=>open(v)} class="grid gap-4">
   <Tabs.List class="flex h-auto w-full justify-start gap-1 overflow-x-auto">{#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} class="shrink-0 gap-1.5"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}</Tabs.List>
 
-  {#if failed&&!board&&tab!=='market'&&tab!=='models'}<div class="grid justify-items-center gap-3 rounded-lg border px-4 py-10 text-center"><p class="font-medium">The figures could not be worked out</p><p class="label">{failed}</p><Button onclick={()=>load()}>Try again</Button></div>
-  {:else if !board&&tab!=='market'&&tab!=='models'}<p class="label rounded-lg border px-4 py-10 text-center">Working out your figures…</p>{/if}
+  {#if failed&&!board&&!own}<div class="grid justify-items-center gap-3 rounded-lg border px-4 py-10 text-center"><p class="font-medium">The figures could not be worked out</p><p class="label">{failed}</p><Button onclick={()=>load()}>Try again</Button></div>
+  {:else if !board&&!own}<p class="label rounded-lg border px-4 py-10 text-center">Working out your figures…</p>{/if}
 
   {#if board}
   <Tabs.Content value="overview" class="grid gap-4">
@@ -241,7 +256,7 @@
    {/if}
    <!-- The metal's price and the market factors: each one's move and how its daily change has shown in the next day's sales. -->
    <div class="grid gap-3 rounded-lg border p-4">
-    {@render head(TrendingUp,`${pred.price.metal} price and sales`,pred.price.source?`${pred.price.source}. A strong effect (20 or more days, correlation 0.2 or more) moves the first forecast days.`:'No price kept yet: the rates are read every 5 minutes from now on.')}
+    {@render head(TrendingUp,`${pred.price.metal} price and sales`,pred.price.source?`${pred.price.source}. A strong effect (20 or more days, correlation 0.2 or more) moves the first forecast days.`:'No price kept yet: the rates are read every minute from now on.')}
     {#if pred.price.points.length}<SeriesChart label={`${pred.price.metal} price`} xs={pred.price.points.map(p=>p.day)} series={[{name:'Close',values:pred.price.points.map(p=>p.close),slot:1}]} format={rupees} dateOf={short} zero={false} height={180}/>{/if}
     <div class="overflow-x-auto"><Table.Root class="data-table w-full"><thead><tr><th>Factor</th><th class="num">Last</th><th class="num">1 day</th><th class="num">7 days</th><th class="num">30 days</th><th>Trend</th><th class="num">Effect on next day's sales</th></tr></thead><tbody>
      {#each [{key:'metal',name:`${pred.price.metal} (forecast price)`,move:pred.price.move,effect:pred.price.effect,days:pred.price.points.length},...pred.factors] as f (f.key)}<tr><td class="font-medium">{f.name}</td><td class="num tabular-nums">{f.move?f.move.last.toLocaleString('en-IN',{maximumFractionDigits:2}):'—'}</td><td class="num">{pct(f.move?.change1Pct)}</td><td class="num">{pct(f.move?.change7Pct)}</td><td class="num">{pct(f.move?.change30Pct)}</td><td>{@render moveCell(f.move)}</td><td class="num">{f.effect.days?`${(f.effect.corr??0).toFixed(2)} over ${f.effect.days} days${f.effect.strong?` · ${pct(f.effect.slopePct,2)} sales per 1% move`:' · not clear'}`:'Too few days'}</td></tr>{/each}
@@ -252,17 +267,32 @@
   {/if}
 
   <Tabs.Content value="market" class="grid gap-4">
-   {@render head(ChartIcon,'Market rates','Read every 5 minutes on the server: MCX gold and silver (Moneycontrol), and gold and silver futures, Comex gold and silver, USD/INR spot and platinum from two bullion feeds (Aadinath, Pritam).')}
+   {@render head(ChartIcon,'Market rates','Read every minute on the server: MCX gold and silver (Moneycontrol), and gold and silver futures, Comex gold and silver, USD/INR spot and platinum from two bullion feeds (Aadinath, Pritam). Outside trading hours the price is kept too, marked as not trading.')}
    {#if ratesFailed&&!rates}<p class="label rounded-lg border px-4 py-8 text-center">{ratesFailed}</p>
    {:else if !rates}<p class="label rounded-lg border px-4 py-8 text-center">Loading rates…</p>
    {:else}
+    <!-- How the markets stand now, and when MCX next opens or closes. -->
+    <div class="flex flex-wrap items-center gap-2 text-sm">{@render stand('MCX',rates.market.mcx)}{@render stand('COMEX',rates.market.world)}{#if rates.market.turns}<span class="label">{rates.market.mcx?'MCX closes':'MCX opens'} {when(rates.market.turns)}</span>{/if}{#if rates.market.holiday}<span class="label">· <span>{rates.market.holiday}</span></span>{/if}</div>
     <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">{#each Object.keys(rates.names) as k (k)}{@const l=latestOf(k)}<button type="button" class={['min-w-0 rounded-lg border p-3 text-left hover:bg-muted',rateKey===k&&'border-foreground']} onclick={()=>rateKey=k}><div class="label truncate text-xs">{rates.names[k]}</div><div class="mt-1 text-lg font-semibold tabular-nums">{l?l.v.toLocaleString('en-IN',{maximumFractionDigits:2}):'—'}</div>{#if l}<div class="label text-[11px]">{l.src} · {when(l.at)}</div>{/if}</button>{/each}</div>
     <div class="grid gap-3 rounded-lg border p-4">
      <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-semibold">{rates.names[rateKey]??rateKey}</h3><ToggleGroup.Root type="single" value={rateDays} onValueChange={v=>{if(v)rateDays=v}} variant="outline"><ToggleGroup.Item value="1">Today</ToggleGroup.Item><ToggleGroup.Item value="7">7 days</ToggleGroup.Item><ToggleGroup.Item value="30">30 days</ToggleGroup.Item></ToggleGroup.Root></div>
-     <SeriesChart label={`${rates.names[rateKey]??rateKey} price`} xs={ratePts.map(p=>String(p[0]))} series={[{name:'Price',values:ratePts.map(p=>p[1]),slot:1}]} format={v=>v.toLocaleString('en-IN',{maximumFractionDigits:2})} dateOf={x=>when(Number(x))} zero={false}/>
-     {#if !rateKeys.length}<p class="label">No rates kept yet: the first are read within 5 minutes of the server starting.</p>{/if}
+     {#if ratePts}<SeriesChart label={`${rates.names[rateKey]??rateKey} price`} xs={ratePts.map(p=>String(p[0]))} series={[{name:'Trading',values:ratesOpen,slot:1},{name:'Not trading',values:ratesShut,slot:0,dashed:true}]} format={v=>v.toLocaleString('en-IN',{maximumFractionDigits:2})} dateOf={x=>when(Number(x))} zero={false}/>
+     {:else}<Skeleton class="h-56 rounded-md"/>{/if}
+     {#if ratePts&&!ratePts.length}<p class="label">No rates kept yet: the first are read within a minute of the server starting.</p>{/if}
     </div>
+    {#if rates.market.days.length}<div class="grid gap-3 rounded-lg border p-4">
+     <div class="flex flex-wrap items-start justify-between gap-2">{@render head(CalendarOff,'Market holidays ahead','The days MCX and the world’s metal markets do not trade as usual. Predictions count trading days only.')}<a class="text-sm underline underline-offset-4" href="/ai?tab=layers&m=market_days">All of them</a></div>
+     <ul class="grid gap-x-6 text-sm sm:grid-cols-2">{#each rates.market.days.slice(0,8) as d (d.ex+d.day)}<li class="flex min-w-0 items-baseline justify-between gap-3 border-b py-1.5"><span class="min-w-0 truncate"><span class="tabular-nums">{`${short(d.day)} · `}</span><span>{d.name}</span></span><span class="label shrink-0 text-xs">{d.ex==='MCX'?'MCX':cities[d.ex]??d.ex} · {d.closed?'Closed':d.to?`${minute(d.from)} – ${minute(d.to)}`:'Holiday'}</span></li>{/each}</ul>
+    </div>{/if}
    {/if}
+  </Tabs.Content>
+
+  <Tabs.Content value="layers">
+   {#if tab==='layers'}{#await StatLayers() then L}<L.default {store}/>{/await}{/if}
+  </Tabs.Content>
+
+  <Tabs.Content value="deepdive">
+   {#if tab==='deepdive'}{#await DeepDive() then D}<D.default {store}/>{/await}{/if}
   </Tabs.Content>
 
   <Tabs.Content value="models">

@@ -9,8 +9,13 @@ description: Design or change AnnexOne data on MongoDB — collections, document
 
 - `backend/src/db` wraps the official MongoDB driver (find, count, distinct, aggregate, insert, update, replace,
   delete, find-one-and-update, bulk writes, indexes, transactions). The databases are `annexprime`, `annexfiles`,
-  `annexmart`, `statistics` (`_dev` ones in development). MongoDB runs as a one-node replica set (rs0), as
-  transactions need one; a transaction joins every call of its task (read the header of `db/mod.rs`).
+  `annexmart` (`_dev` ones in development) and the statistics' three layers: `statistics_data` (`a.pop`: what is
+  gathered, the minute prices, market holidays and news too), `statistics_relations` (`a.rel`) and
+  `statistics_predictions` (`a.pred`). A new statistics method is one entry in `backend/src/general/layers`
+  (`data.rs`, `relate.rs`, `predict.rs`; read the header of `layers/mod.rs`): its collection, index and page follow.
+  Collection names must differ across all databases, as a backup tells collections apart by name. MongoDB runs as a
+  one-node replica set (rs0), as transactions need one; a transaction joins every call of its task (read the header
+  of `db/mod.rs`).
 - The older modules (settings, records_ext, workforce…) read and write the same collections through `docdb.rs`: by
   key, by company, and by index name with byte-key ranges (`docidx.rs` holds those indexes' specs). docdb turns a
   range into a MongoDB query and checks each document against it. An index docdb reads must also exist in MongoDB:

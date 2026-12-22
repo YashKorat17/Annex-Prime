@@ -572,8 +572,8 @@ pub async fn delete_company(a: &A, tid: &str) -> anyhow::Result<()> {
     for id in team.iter().filter_map(|t| t.as_str()) {
         let _ = super::auth::end_sessions(a, id, "").await;
     }
-    // Every database holds some of the company: its books, its AnnexMart side, its uploads and its statistics.
-    for (main, db) in [(true, &a.db), (false, &a.mart), (false, &a.files), (false, &a.stats)] {
+    // Every database holds some of the company: its books, its AnnexMart side, its uploads and its statistics' layers.
+    for (main, db) in [(true, &a.db), (false, &a.mart), (false, &a.files), (false, &a.pop), (false, &a.rel), (false, &a.pred)] {
         for name in db.list_collection_names().await? {
             if main && name == "companies" {
                 continue;
