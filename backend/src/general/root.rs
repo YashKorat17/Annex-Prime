@@ -19,7 +19,9 @@ use super::events::notice;
 use super::files::serve_content;
 use super::guard::{root_unlock_for, root_until, with_hash, KINDS, ROOT_UNLOCK_IDLE};
 use super::plans::{access_changed, access_from, default_plan, forget_all_access, known_feature, Access, FEATURES};
+use super::shelf::shelf_of;
 use super::site::{features_json, read_plans};
+use super::storage::erase;
 use super::store::{col, find_records, read_company, text_filter, with_names};
 use super::util::{account_password, device_name, firm_ids, ist_start, new_id, now, short_text, valid_day};
 use super::web::{biz, db_error, done, fail, ok, reply, Ctx, Res, E};
@@ -829,6 +831,93 @@ pub async fn root_company_data(a: A, c: Ctx) -> Res {
         counts.insert(ROOT_ACTIVITY.into(), n);
     }
     ok(200, &co.name, &json!({"company": api_json(&co), "counts": counts}))
+}
+
+/// root_files: GET /root/companies/:tid/files?q=&sort=size|new&page=&limit=, the files a company keeps in Storage, the
+/// largest or the newest first: each one's name, folder, size and who put it there. What is in them root does not see.
+pub async fn root_files(a: A, c: Ctx) -> Res {
+    let co = root_tenant(&a, &c).await?;
+    let (page, limit) = page_of(&c)?;
+    let q = c.query("q").trim().to_lowercase();
+    let shelf = shelf_of(&a.old, &co.id).await.map_err(|e| files_failed(&e))?;
+    let has = |t: &str| t.to_lowercase().contains(&q);
+    let mut rows: Vec<_> = shelf.all().filter(|x| x.kind == "file" && (q.is_empty() || has(&x.name) || has(&x.created_by_name))).collect();
+    if c.query("sort") == "new" {
+        rows.sort_by_key(|x| std::cmp::Reverse(x.created_at));
+    } else {
+        rows.sort_by_key(|x| std::cmp::Reverse(x.size));
+    }
+    let data: Vec<Value> = rows
+        .iter()
+        .skip(((page - 1) * limit) as usize)
+        .take(limit as usize)
+        .map(|x| {
+            let mut folders: Vec<&str> = shelf.trail(x).skip(1).map(|f| f.name.as_str()).collect();
+            folders.reverse();
+            json!({"id": x.id, "name": x.name, "folder": folders.join(" / "), "size": x.size, "by": x.created_by_name, "createdAt": x.created_at, "private": shelf.closed(x)})
+        })
+        .collect();
+    let total = rows.len();
+    reply(200, &json!({"message": format!("{total} files"), "data": data, "total": total, "page": page, "limit": limit, "usedBytes": shelf.bytes}))
+}
+
+fn files_failed(e: &impl std::fmt::Display) -> Response {
+    tracing::error!("root files: {e}");
+    fail(500, "The company's files could not be read or deleted; try again")
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct DeleteFilesIn {
+    ids: Vec<String>,
+    why: String,
+}
+
+/// root_delete_files: POST /root/companies/:tid/files/delete {ids, why} deletes up to 200 files of any company for good,
+/// whoever put them there. The company reads which and why in its notifications.
+pub async fn root_delete_files(a: A, c: Ctx) -> Res {
+    let i: DeleteFilesIn = c.bind("Choose the files to delete")?;
+    let why = short_text(i.why.trim(), 200);
+    if why.chars().count() < 3 {
+        return Err(fail(400, "Say why, in 3–200 characters: the company reads it"));
+    }
+    if !(1..=200).contains(&i.ids.len()) {
+        return Err(fail(400, "Choose 1 to 200 files"));
+    }
+    let co = root_tenant(&a, &c).await?;
+    let shelf = shelf_of(&a.old, &co.id).await.map_err(|e| files_failed(&e))?;
+    let picked: HashSet<&String> = i.ids.iter().collect();
+    let (mut names, mut bytes) = (Vec::new(), 0);
+    // Only files: a folder is the company's own order of things, and an empty one takes no room.
+    for it in picked.iter().filter_map(|id| shelf.get(id)).filter(|x| x.kind == "file") {
+        match erase(&a.old, &co.id, &shelf, it).await {
+            Ok((_, size)) => {
+                names.push(it.name.clone());
+                bytes += size;
+            }
+            // What went before it is still written down and told below.
+            Err(e) => {
+                let failed = files_failed(&format!("{e:?}"));
+                if names.is_empty() {
+                    return Err(failed);
+                }
+                break;
+            }
+        }
+    }
+    if names.is_empty() {
+        return Err(fail(404, "These files are gone already"));
+    }
+    let n = names.len();
+    let s = if n == 1 { "" } else { "s" };
+    let listed = short_text(&names.join(", "), 300);
+    let (ar, cr, tr, detail) = (&a, &c, &co.id, format!("{n} file{s} of {}: {listed} · {why}", co.name));
+    let dr = &detail;
+    audit::tx(&a, || async move { audit::change(ar, cr, "deleted a company's files", "storage", tr, dr, None, None).await }).await?;
+    let text = format!("AnnexOne deleted {n} file{s} from your Storage: {listed}. Reason: {why}");
+    notice(&a, &co.id, Notice { kind: NOTICE_ACCOUNT.into(), text, link: "/storage".into(), from: "AnnexOne".into(), ..Default::default() }, false).await;
+    live::changed(&a, &co.id, "storage", "");
+    ok(200, &format!("{n} file{s} of {} deleted", co.name), &json!({"files": n, "bytes": bytes}))
 }
 
 /// page_of reads ?page= and ?limit= (1–1000, 1–200).

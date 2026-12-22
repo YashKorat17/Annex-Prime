@@ -5,6 +5,21 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.82', date: '2026-12-22',
+  changes: [
+   'CAD Designer is a page of its own in the sidebar: designs as pictures with their code, category, weight, size and diamonds, in folders, with a New and a Downloaded list. The files stay in Storage and count to its space.',
+   'The CAD Designer has its own design categories: add, rename or remove them under Categories, and upload straight into one. Search finds a design by its name, code, category or stone.',
+   'Under People on the CAD Designer page you make a sign-in for a designer or a viewer: uploads designs, sees and downloads them, only sees them, or opens only the folders you choose.',
+   'What you give a person on a folder or file can end by itself: after 5 minutes, 15 minutes, an hour, a day, 7 or 30 days.',
+   'A file or folder can have several share links, each for a time (from 5 minutes), for one download, or both. Each one can be ended on its own, and the shared page says until when it works.',
+   'Uploads and downloads are faster over long distances: the connection no longer slows down on a line that drops a packet now and then, and CAD files and documents travel packed when that makes them smaller. The upload bar shows about how long is left.',
+   'AnnexOne can delete a file from any business\'s Storage in the master console. The business gets a notification with the file\'s name and the reason.',
+   'Safer: a picture file that carries a script no longer opens as a page, backups ask the root account for its password again, and GSTIN, PAN, PIN code, bank details, tax rates, limits and metal names in Settings are checked before they are saved.',
+   'Windows that were taller than a small laptop\'s screen now scroll, so their title and buttons stay in reach.',
+   'Data of features removed long ago (shopping links, payment links, cloud sites and their orders) was backed up and removed from the server.',
+  ],
+ },
+ {
   version: '1.81', date: '2026-12-21',
   changes: [
    'A product\'s stock on an invoice or estimate line now folds away: it shows only the Latest and Highest weight touches, and the touch the line took. Open it to see every rack group, rack and touch; it stays as you left it.',

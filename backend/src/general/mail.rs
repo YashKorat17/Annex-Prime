@@ -98,11 +98,10 @@ pub fn mask_email(email: &str) -> String {
     if at < 1 {
         return email.to_string();
     }
-    let name = &email[..at];
-    if name.len() <= 2 {
-        return format!("{}****{}", &name[..1], &email[at..]);
-    }
-    format!("{}****{}{}", &name[..1], &name[name.len() - 1..], &email[at..])
+    // By characters, not bytes: an address may hold letters of other scripts.
+    let name: Vec<char> = email[..at].chars().collect();
+    let last = if name.len() <= 2 { String::new() } else { name[name.len() - 1].to_string() };
+    format!("{}****{last}{}", name[0], &email[at..])
 }
 
 /// CodeError is why a code could not be sent, with the status the API answers.

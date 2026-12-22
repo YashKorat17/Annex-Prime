@@ -5,11 +5,17 @@
 //! size X, Y and Z, stones, description and pictures), and is new until somebody who adds no files, the Wax Department
 //! say, takes it. The app makes a design's PDF sheet from its pictures and specs.
 //!
+//! The CAD Designer page (/cad) works in one folder of Storage at Home, "CAD designs" (its document says cad): every file
+//! put there is a design with a code, in one of the company's own CAD categories, which the folder's document keeps.
+//!
+//! What is given may end by itself: a person's right to an item, and a link (Link in shelf.rs), after a time or, for a
+//! file, after one download.
+//!
 //! A large file goes up in parts of 8 MB, several at once and in any order, each written to its place in the file as it
 //! arrives; one that failed is sent again alone.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::SeekFrom;
+use std::io::{SeekFrom, Write as _};
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll};
@@ -17,7 +23,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{Multipart, Path, Query, State};
-use axum::http::header::{ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH, IF_RANGE, RANGE};
+use axum::http::header::{ACCEPT_ENCODING, ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH, IF_RANGE, RANGE};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -30,10 +36,11 @@ use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter};
 use tokio_util::io::ReaderStream;
 
-use super::shelf::{self, grants_doc, int_of, shelf_of, Can, Grant, Level, Shelf, Specs, Stone, StorageItem, Who};
+use super::guard::Zip;
+use super::shelf::{self, grants_doc, int_of, shelf_of, Can, Grant, Level, Link, Shelf, Specs, Stone, StorageItem, Who};
 use super::A;
 use crate::auth::{
-    access_for, authenticate_actor, enforce_csrf, enforce_plan, enforce_public_rate_limit,
+    access_for, authenticate_actor, can_write, enforce_csrf, enforce_plan, enforce_public_rate_limit,
     enforce_rate_limit_named, load_company, storage_owner, tab_header, AuthedActor,
 };
 use crate::db::FindOpts;
@@ -57,6 +64,15 @@ const UPLOAD_LIFE_SECS: i64 = 24 * 3600;
 const DISK_BUF: usize = 512 << 10;
 /// People named on one item at most.
 const MAX_PEOPLE: usize = 200;
+/// Links for a time or for one download that one item has at once, and the longest such a time is (a year), in minutes.
+const MAX_LINKS: usize = 20;
+const MAX_MINUTES: i64 = 365 * 24 * 60;
+/// The CAD Designer's folder at Home, and the categories a company makes for its designs.
+const CAD_FOLDER: &str = "CAD designs";
+const MAX_CAD_CATEGORIES: usize = 200;
+/// A whole download of these sizes is sent packed when that saves enough (packs). A larger file goes as it is, so one that
+/// stopped part-way carries on from there.
+const PACK_SIZES: std::ops::RangeInclusive<u64> = (64 << 10)..=(64 << 20);
 
 static TRANSCODING: LazyLock<DashSet<String, FxBuildHasher>> = LazyLock::new(|| DashSet::with_hasher(FxBuildHasher));
 /// One video is made smaller at a time: ffmpeg on every core made the whole app wait.
@@ -66,10 +82,13 @@ const NOT_HERE: &str = "Item not found";
 const TAKEN: &str = "You have downloaded this file once already. Ask the owner to let you take it again.";
 const ONCE_INLINE: &str = "This file is yours to download once; it does not open here first";
 
+/// storage_mime is a file's kind: what the browser says, when that reads as one (two words around a slash, nothing after
+/// it), else by the file's ending.
 fn storage_mime(name: &str, raw: &str) -> String {
-    let r = raw.trim();
-    if !r.is_empty() && r != "application/octet-stream" {
-        return r.to_string();
+    let r = raw.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    let word = |s: &str| (1..=100).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b));
+    if r != "application/octet-stream" && r.split_once('/').is_some_and(|(a, b)| word(a) && word(b)) {
+        return r;
     }
     match file_ext(name).as_str() {
         ".mp4" | ".m4v" => "video/mp4",
@@ -95,6 +114,8 @@ fn storage_mime(name: &str, raw: &str) -> String {
 #[derive(Deserialize)]
 pub struct ListQuery {
     pub parent: Option<String>,
+    /// A folder: what is searched for, the categories and the new ones are those in it, however deep.
+    pub within: Option<String>,
     pub q: Option<String>,
     pub category: Option<String>,
     pub state: Option<String>,
@@ -121,6 +142,8 @@ pub struct StartUploadBody {
 #[derive(Deserialize)]
 pub struct OffsetQuery {
     pub offset: Option<i64>,
+    /// 1: the part comes packed with gzip.
+    pub gz: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -144,13 +167,34 @@ pub struct ShareBody {
     pub once: bool,
 }
 
-/// PersonIn names one person on an item. again lets a one-time download be taken another time.
+/// LinkBody makes a link for so many minutes (none: no end), for one download, or both; remove is a link's token to end.
+#[derive(Deserialize)]
+pub struct LinkBody {
+    pub minutes: Option<i64>,
+    #[serde(default)]
+    pub once: bool,
+    pub remove: Option<String>,
+}
+
+/// CategoryBody adds a CAD category, or renames it (to), or takes it off the list (remove).
+#[derive(Deserialize)]
+pub struct CategoryBody {
+    pub name: String,
+    pub to: Option<String>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// PersonIn names one person on an item. again lets a one-time download be taken another time. What they are given ends
+/// after minutes from now, or at until, the end it had already; without either it has none.
 #[derive(Deserialize)]
 pub struct PersonIn {
     pub user: String,
     pub level: Level,
     #[serde(default)]
     pub again: bool,
+    pub minutes: Option<i64>,
+    pub until: Option<DateTime<Utc>>,
 }
 
 #[derive(Deserialize)]
@@ -202,6 +246,20 @@ fn room(used: i64, more: i64, limit: i64) -> Result<(), AppErr> {
         return Err(AppErr::TooLarge(format!("Storage limit reached ({} MB). Delete old files or ask root to increase your storage limit.", limit >> 20)));
     }
     Ok(())
+}
+
+/// ends is when something given for so many minutes ends.
+fn ends(minutes: Option<i64>) -> Result<Option<DateTime<Utc>>, AppErr> {
+    match minutes {
+        None | Some(0) => Ok(None),
+        Some(m) if (1..=MAX_MINUTES).contains(&m) => Ok(Some(Utc::now() + chrono::Duration::minutes(m))),
+        Some(_) => Err(AppErr::Bad("Choose a time from one minute to one year".into())),
+    }
+}
+
+/// items is the collection of Storage's items, for what docdb does not do: a link's token among several, and many at once.
+fn items(state: &AppState) -> crate::db::Collection {
+    crate::db::Client::new(state.db.mongo.clone(), &state.cfg.database).database(&state.cfg.files_database).collection("storage_items")
 }
 
 fn not_here() -> AppErr {
@@ -271,7 +329,8 @@ async fn drop_files(state: &AppState, tid: &str, paths: impl IntoIterator<Item =
     }
 }
 
-/// GET /api/storage?parent=&q=&category=&state=new|done — a folder, or what is searched for in all of them.
+/// GET /api/storage?parent=&within=&q=&category=&state=new|done — a folder, or what is searched for in all of them. "cad"
+/// as a folder is the CAD Designer's.
 pub async fn list_storage(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<ListQuery>) -> Response {
     let (actor, who) = match auth_storage(&state, &Method::GET, &headers, "api", 600, 60).await {
         Ok(a) => a,
@@ -284,15 +343,22 @@ pub async fn list_storage(State(state): State<Arc<AppState>>, headers: HeaderMap
 }
 
 async fn list_storage_inner(state: &AppState, tid: &str, who: &Who, q: ListQuery) -> Result<(usize, serde_json::Value), AppErr> {
-    let parent = q.parent.unwrap_or_default().trim().to_string();
     let needle = q.q.unwrap_or_default().trim().to_lowercase();
     let category = q.category.unwrap_or_default().trim().to_lowercase();
     let want = q.state.unwrap_or_default();
     let anywhere = !needle.is_empty() || !category.is_empty() || want == "new" || want == "done";
     let (shelf, limit) = tokio::join!(shelf_of(state, tid), limit_of(state, tid));
     let (shelf, limit) = (shelf?, limit?);
+    let cad = shelf.cad().map(|f| f.id.clone()).unwrap_or_else(|| "cad".into());
+    let folder = |v: Option<String>| match v.unwrap_or_default().trim() {
+        "cad" => cad.clone(),
+        v => v.to_string(),
+    };
+    let (parent, within) = (folder(q.parent), folder(q.within));
+    // Who is given only some folders of the CAD designs finds those on its page, as at Home.
+    let top = parent.is_empty() || (parent == cad && found(&shelf, who, &parent).is_err());
     let mut crumbs = Vec::new();
-    if !parent.is_empty() {
+    if !top {
         let (folder, _) = found(&shelf, who, &parent)?;
         crumbs = shelf.trail(&folder).map(|x| (x, shelf.can(x, who))).take_while(|(_, c)| c.see).map(|(x, c)| x.seen(c, who.boss)).collect();
         crumbs.reverse();
@@ -303,7 +369,7 @@ async fn list_storage_inner(state: &AppState, tid: &str, who: &Who, q: ListQuery
     let mut waiting = 0;
     for it in shelf.all() {
         let can = shelf.can(it, who);
-        if !can.see {
+        if !can.see || (!within.is_empty() && !shelf.trail(it).skip(1).any(|x| x.id == within)) {
             continue;
         }
         let spec = it.specs.as_ref();
@@ -315,14 +381,14 @@ async fn list_storage_inner(state: &AppState, tid: &str, who: &Who, q: ListQuery
         }
         let shown = if anywhere {
             let has = |t: &str| t.to_lowercase().contains(&needle);
-            (needle.is_empty() || has(&it.name) || spec.is_some_and(|s| has(&s.code) || has(&s.category) || has(&s.notes)))
+            (needle.is_empty() || has(&it.name) || spec.is_some_and(|s| has(&s.code) || has(&s.category) || has(&s.notes) || s.stones.iter().any(|t| has(&t.shape) || has(&t.size))))
                 && (category.is_empty() || spec.is_some_and(|s| s.category.to_lowercase() == category))
                 && match want.as_str() {
                     "new" => spec.is_some() && it.downloaded_at.is_none(),
                     "done" => it.downloaded_at.is_some(),
                     _ => true,
                 }
-        } else if parent.is_empty() {
+        } else if top {
             // At Home: what is there, and what the person was given out of a folder they do not see.
             it.parent_id.is_empty() || shelf.get(&it.parent_id).is_none_or(|p| !shelf.can(p, who).see)
         } else {
@@ -403,6 +469,139 @@ async fn add_item(state: &AppState, tid: &str, d: &Document) -> Result<StorageIt
     let put = it.clone();
     shelf::change(tid, |s| s.put(put)).await;
     Ok(it)
+}
+
+/// cad_folder makes the CAD Designer's folder, once for each company. The folder v1.74 made for its designs becomes it.
+async fn cad_folder(state: &AppState, actor: &AuthedActor) -> Result<(), AppErr> {
+    let tid = &actor.tenant_id;
+    let shelf = shelf_of(state, tid).await?;
+    if shelf.cad().is_some() {
+        return Ok(());
+    }
+    let now = bson_now_ms();
+    if let Some(f) = shelf.all().find(|x| x.kind == "folder" && x.parent_id.is_empty() && x.name == CAD_FOLDER) {
+        alter(state, tid, &f.id, |d| {
+            d.extend(doc! {"cad": true, "u_at": now});
+            true
+        })
+        .await?;
+        return Ok(());
+    }
+    // One ID for each company, so two people opening the page together make one folder.
+    let d = doc! {
+        "_id": format!("cad-{tid}"), "tid": tid, "type": "folder", "name": CAD_FOLDER, "cad": true,
+        "c_by": &actor.user_id, "c_by_name": &actor.name, "c_at": now, "u_at": now,
+    };
+    if let Err(e) = add_item(state, tid, &d).await {
+        shelf::forget(tid);
+        if shelf_of(state, tid).await?.cad().is_none() {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// in_cad is every item in the CAD Designer's folder, however deep.
+fn in_cad(shelf: &Shelf) -> impl Iterator<Item = &Arc<StorageItem>> {
+    shelf.all().filter(|x| !x.cad && shelf.trail(x).any(|f| f.cad))
+}
+
+/// cad_categories is the company's CAD categories by name, with how many designs the person sees in each: those made on
+/// the page and those the designs name.
+fn cad_categories(shelf: &Shelf, who: &Who) -> Vec<serde_json::Value> {
+    let saved = shelf.cad().map(|f| f.cats.as_slice()).unwrap_or_default();
+    let mut all: BTreeMap<String, (String, usize)> = saved.iter().map(|c| (c.to_lowercase(), (c.clone(), 0))).collect();
+    for it in in_cad(shelf).filter(|x| shelf.can(x, who).see) {
+        if let Some(s) = it.specs.as_ref().filter(|s| !s.category.is_empty()) {
+            all.entry(s.category.to_lowercase()).or_insert_with(|| (s.category.clone(), 0)).1 += 1;
+        }
+    }
+    all.into_values().map(|(name, count)| serde_json::json!({ "name": name, "count": count })).collect()
+}
+
+/// GET /api/storage/cad — the CAD Designer page: its folder (made when somebody who may add to it first opens the page), its
+/// categories, and what the person may do there.
+pub async fn cad_home(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (actor, who) = match auth_storage(&state, &Method::GET, &headers, "api", 600, 60).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match cad_home_inner(&state, &actor, &who).await {
+        Ok(v) => ok_val(StatusCode::OK, "CAD designs", v),
+        Err(e) => e.into_response("cad_home"),
+    }
+}
+
+async fn cad_home_inner(state: &AppState, actor: &AuthedActor, who: &Who) -> Result<serde_json::Value, AppErr> {
+    if who.boss || who.write || who.cad_write {
+        cad_folder(state, actor).await?;
+    }
+    let shelf = shelf_of(state, &actor.tenant_id).await?;
+    let folder = shelf.cad().and_then(|f| found(&shelf, who, &f.id).ok());
+    Ok(serde_json::json!({
+        "folderId": folder.as_ref().map(|(f, _)| f.id.as_str()).unwrap_or_default(),
+        "designs": in_cad(&shelf).filter(|x| x.kind == "file" && shelf.can(x, who).see).count(),
+        "categories": cad_categories(&shelf, who),
+        "canEdit": folder.is_some_and(|(_, can)| can.write),
+        "canManage": who.boss,
+        "canTeam": who.boss || can_write(&actor.role, "team"),
+    }))
+}
+
+/// PUT /api/storage/cad/categories {name, to, remove} adds a CAD category, renames it with every design in it (onto a name
+/// that is there: the two become one), or takes one no design is in off the list. Answers the list.
+pub async fn cad_category(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<CategoryBody>) -> Response {
+    let (actor, who) = match auth_storage(&state, &Method::PUT, &headers, "api", 600, 60).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match cad_category_inner(&state, &actor, &who, body, &tab_header(&headers)).await {
+        Ok(v) => ok_val(StatusCode::OK, "Categories saved", v),
+        Err(e) => e.into_response("cad_category"),
+    }
+}
+
+async fn cad_category_inner(state: &AppState, actor: &AuthedActor, who: &Who, body: CategoryBody, tab: &str) -> Result<Vec<serde_json::Value>, AppErr> {
+    let tid = &actor.tenant_id;
+    let shelf = shelf_of(state, tid).await?;
+    let cad = changeable(&shelf, who, &shelf.cad().ok_or_else(not_here)?.id)?;
+    let clean = |s: &str| title_words(&clean_storage_name(s));
+    let (name, to) = (clean(&body.name), body.to.as_deref().map(clean));
+    if [Some(&name), to.as_ref()].into_iter().flatten().any(|n| !(1..=60).contains(&n.chars().count())) {
+        return Err(AppErr::Bad("Name the category in 1 to 60 characters".into()));
+    }
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    let held: Vec<&str> = in_cad(&shelf).filter(|x| x.specs.as_ref().is_some_and(|s| same(&s.category, &name))).map(|x| x.id.as_str()).collect();
+    if body.remove && !held.is_empty() {
+        return Err(AppErr::Biz(format!("{} in {name}. Rename the category, or give them another one first.", if held.len() == 1 { "1 design is".into() } else { format!("{} designs are", held.len()) })));
+    }
+    if !body.remove && to.is_none() && cad.cats.len() >= MAX_CAD_CATEGORIES {
+        return Err(AppErr::Conflict(format!("Keep up to {MAX_CAD_CATEGORIES} categories")));
+    }
+    let now = bson_now_ms();
+    alter(state, tid, &cad.id, |d| {
+        let mut cats: Vec<String> = d.get_array("cats").ok().into_iter().flatten().filter_map(Bson::as_str).map(String::from).collect();
+        cats.retain(|c| !same(c, &name) && !to.as_ref().is_some_and(|t| same(c, t)));
+        if !body.remove {
+            cats.push(to.as_ref().unwrap_or(&name).clone());
+        }
+        cats.sort_by_key(|c| c.to_lowercase());
+        d.extend(doc! {"cats": cats, "u_at": now});
+        true
+    })
+    .await?;
+    if let Some(to) = to.as_ref().filter(|_| !held.is_empty()) {
+        items(state).update_many(doc! {"_id": {"$in": &held}, "tid": tid}, doc! {"$set": {"spec.cat": to, "u_at": now}}).await.map_err(|e| AppErr::Internal(e.into()))?;
+        shelf::forget(tid);
+    }
+    state.redis.publish_changed(tid, "storage", tab, false);
+    let did = match &to {
+        Some(to) => format!("{name} is now {to}"),
+        None => name.clone(),
+    };
+    let action = if body.remove { "removed CAD category" } else if to.is_some() { "renamed CAD category" } else { "added CAD category" };
+    spawn_audit(&state.db, actor, action, "storage", &cad.id, &did, "PUT", "/api/storage/cad/categories", None::<&StorageItem>, None::<&StorageItem>);
+    Ok(cad_categories(shelf_of(state, tid).await?.as_ref(), who))
 }
 
 /// Arrived is a file that is whole on the disk, on its way to become an item, or the new file of one (replace).
@@ -488,10 +687,19 @@ async fn save_file(state: &AppState, actor: &AuthedActor, who: &Who, tab: &str, 
     };
     set_opt_str(&mut d, "parent", &f.parent);
     set_opt_str(&mut d, "thumb", thumb_rel);
+    // A file put among the CAD designs is one: it has its code, and is new until somebody takes it.
+    if shelf.get(&f.parent).is_some_and(|p| shelf.trail(p).any(|x| x.cad)) {
+        d.insert("spec", Specs { code: design_code(&f.id), ..Default::default() }.to_doc());
+    }
     let it = add_item(state, tid, &d).await?;
     state.redis.publish_changed(tid, "storage", tab, false);
     spawn_audit(&state.db, actor, "uploaded file", "storage", &it.id, &it.name, "POST", path, None::<&StorageItem>, Some(&it));
     Ok(it)
+}
+
+/// design_code is the code a design gets, from its ID.
+fn design_code(id: &str) -> String {
+    format!("CAD-{}", id.chars().take(8).collect::<String>().to_uppercase())
 }
 
 /// grants_of is the people named on an item's document, to change them in place.
@@ -519,7 +727,49 @@ async fn read_thumb(field: &mut axum::extract::multipart::Field<'_>) -> Option<(
     (!buf.is_empty()).then_some((buf, ext))
 }
 
-/// POST /api/storage/files (multipart form: file, parentId, optional thumb)
+/// Unpack undoes the gzip a browser packed a part or a small file with, to send fewer bytes over a slow line; anything else
+/// passes as it came. What comes out is at most `left` bytes, so a small body cannot grow without end.
+struct Unpack {
+    gz: Option<flate2::write::GzDecoder<Vec<u8>>>,
+    left: usize,
+}
+
+impl Unpack {
+    fn new(gz: bool, most: u64) -> Unpack {
+        Unpack { gz: gz.then(|| flate2::write::GzDecoder::new(Vec::new())), left: most as usize }
+    }
+
+    fn feed(&mut self, chunk: bytes::Bytes) -> Result<bytes::Bytes, AppErr> {
+        let Some(gz) = &mut self.gz else { return Ok(chunk) };
+        let mut out = Vec::new();
+        for piece in chunk.chunks(4096) {
+            gz.write_all(piece).map_err(|_| unpacked_badly())?;
+            out.append(gz.get_mut());
+            if out.len() > self.left {
+                return Err(unpacked_badly());
+            }
+        }
+        self.left -= out.len();
+        Ok(out.into())
+    }
+
+    /// end gives the last bytes, once the packed ones are checked to have arrived whole.
+    fn end(&mut self) -> Result<bytes::Bytes, AppErr> {
+        let Some(gz) = &mut self.gz else { return Ok(bytes::Bytes::new()) };
+        gz.try_finish().map_err(|_| unpacked_badly())?;
+        let out = std::mem::take(gz.get_mut());
+        if out.len() > self.left {
+            return Err(unpacked_badly());
+        }
+        Ok(out.into())
+    }
+}
+
+fn unpacked_badly() -> AppErr {
+    AppErr::Bad("The file arrived damaged; send it again".into())
+}
+
+/// POST /api/storage/files (multipart form: parentId, optional gz=1 (the file comes packed with gzip), file, optional thumb)
 pub async fn upload_storage_file(State(state): State<Arc<AppState>>, headers: HeaderMap, mut mp: Multipart) -> Response {
     let (actor, who) = match auth_storage(&state, &Method::POST, &headers, "api", 600, 60).await {
         Ok(a) => a,
@@ -546,10 +796,12 @@ async fn upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, hea
     let mut f = Arrived { id: new_uuid(), name: String::new(), mime: String::new(), size: 0, rel: String::new(), parent: String::new(), replace: String::new(), thumb: None, at: Utc::now() };
     let broken = |_: axum::extract::multipart::MultipartError| AppErr::Bad("The file arrived incomplete; send it again".into());
     let disk = |e: std::io::Error| AppErr::Internal(e.into());
+    let mut gz = false;
     let read: Result<(), AppErr> = async {
         while let Some(mut field) = mp.next_field().await.map_err(broken)? {
             match field.name().unwrap_or("") {
                 "parentId" => f.parent = field.text().await.map_err(broken)?.trim().to_string(),
+                "gz" => gz = field.text().await.map_err(broken)? == "1",
                 "thumb" => f.thumb = read_thumb(&mut field).await,
                 "file" if f.rel.is_empty() => {
                     let name = clean_file_name(field.file_name().unwrap_or("file"));
@@ -561,13 +813,23 @@ async fn upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, hea
                         tokio::fs::create_dir_all(dir).await.map_err(disk)?;
                     }
                     let mut out = BufWriter::with_capacity(DISK_BUF, tokio::fs::File::create(&dst).await.map_err(disk)?);
-                    while let Some(chunk) = field.chunk().await.map_err(broken)? {
+                    let mut unpack = Unpack::new(gz, MAX_SINGLE_UPLOAD);
+                    loop {
+                        let next = field.chunk().await.map_err(broken)?;
+                        let last = next.is_none();
+                        let chunk = match next {
+                            Some(c) => unpack.feed(c)?,
+                            None => unpack.end()?,
+                        };
                         f.size += chunk.len() as i64;
                         if f.size as u64 > MAX_SINGLE_UPLOAD {
                             return Err(too_big());
                         }
                         room(used, f.size, limit)?;
                         out.write_all(&chunk).await.map_err(disk)?;
+                        if last {
+                            break;
+                        }
                     }
                     out.flush().await.map_err(disk)?;
                 }
@@ -666,8 +928,11 @@ async fn start_upload_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
     } else {
         changeable(&shelf, who, &replace)?.size
     };
-    room(shelf.bytes - freed, body.size, limit?)?;
-    if open?.len() >= MAX_OPEN_UPLOADS {
+    // The files still on their way take their room already, so several sent together do not pass the limit between them.
+    let open = open?;
+    let coming: i64 = open.iter().map(|(d, _)| int_of(d, "size")).sum();
+    room(shelf.bytes - freed + coming, body.size, limit?)?;
+    if open.len() >= MAX_OPEN_UPLOADS {
         return Err(AppErr::TooMany("Too many uploads are open; finish or cancel some first".into()));
     }
     let name = Some(clean_file_name(&body.name)).filter(|n| !n.is_empty()).unwrap_or_else(|| "file".into());
@@ -693,19 +958,19 @@ async fn start_upload_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
     Ok(serde_json::json!({ "id": id, "chunk": UPLOAD_CHUNK }))
 }
 
-/// PUT /api/storage/uploads/:id?offset= — one part, any of them; several may arrive at once.
+/// PUT /api/storage/uploads/:id?offset=&gz=1 — one part, any of them, packed with gzip or not; several may arrive at once.
 pub async fn put_upload_chunk(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>, Query(q): Query<OffsetQuery>, body: Body) -> Response {
     let (actor, _) = match auth_storage(&state, &Method::PUT, &headers, "storage-upload-part", 2000, 60).await {
         Ok(a) => a,
         Err(r) => return r,
     };
-    match put_part(&state, &actor, &id, q.offset.unwrap_or(-1), body).await {
+    match put_part(&state, &actor, &id, q.offset.unwrap_or(-1), q.gz == Some(1), body).await {
         Ok(v) => ok_val(StatusCode::OK, "Received", v),
         Err(e) => e.into_response("put_upload_chunk"),
     }
 }
 
-async fn put_part(state: &Arc<AppState>, actor: &AuthedActor, id: &str, offset: i64, body: Body) -> Result<serde_json::Value, AppErr> {
+async fn put_part(state: &Arc<AppState>, actor: &AuthedActor, id: &str, offset: i64, gz: bool, body: Body) -> Result<serde_json::Value, AppErr> {
     let p = parts_of(state, actor, id).await?;
     let at = u64::try_from(offset).ok().filter(|o| *o < p.size && o % UPLOAD_CHUNK == 0).ok_or_else(|| AppErr::Bad("Invalid offset".into()))?;
     let want = UPLOAD_CHUNK.min(p.size - at);
@@ -714,14 +979,22 @@ async fn put_part(state: &Arc<AppState>, actor: &AuthedActor, id: &str, offset: 
     let disk = |e: std::io::Error| AppErr::Internal(e.into());
     let whole = || AppErr::Bad(format!("Send each part whole: {want} bytes from this offset"));
     out.seek(SeekFrom::Start(at)).await.map_err(disk)?;
-    let (mut body, mut n) = (body.into_data_stream(), 0u64);
-    while let Some(chunk) = body.next().await {
-        let chunk = chunk.map_err(|_| AppErr::Bad("The part arrived incomplete; send it again".into()))?;
+    let (mut body, mut unpack, mut n) = (body.into_data_stream(), Unpack::new(gz, want), 0u64);
+    loop {
+        let next = body.next().await;
+        let last = next.is_none();
+        let chunk = match next {
+            Some(c) => unpack.feed(c.map_err(|_| AppErr::Bad("The part arrived incomplete; send it again".into()))?)?,
+            None => unpack.end()?,
+        };
         n += chunk.len() as u64;
         if n > want {
             return Err(whole());
         }
         out.write_all(&chunk).await.map_err(disk)?;
+        if last {
+            break;
+        }
     }
     if n != want {
         return Err(whole());
@@ -844,7 +1117,7 @@ pub async fn get_storage_item(State(state): State<Arc<AppState>>, headers: Heade
 
 /// clean_specs tidies and checks a file's details. Its code is given once and stays.
 async fn clean_specs(state: &AppState, it: &StorageItem, s: Specs) -> Result<Specs, AppErr> {
-    let code = it.specs.as_ref().map(|o| o.code.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| format!("CAD-{}", it.id.chars().take(8).collect::<String>().to_uppercase()));
+    let code = it.specs.as_ref().map(|o| o.code.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| design_code(&it.id));
     let mut out = Specs { code, category: title_words(&s.category), notes: s.notes.trim().to_string(), weight_mg: s.weight_mg, x_um: s.x_um, y_um: s.y_um, z_um: s.z_um, stones: Vec::new(), images: s.images };
     if out.category.chars().count() > 60 || out.notes.chars().count() > 4000 {
         return Err(AppErr::Biz("Keep the category to 60 characters and the description to 4,000".into()));
@@ -905,6 +1178,9 @@ async fn update_storage_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
     }
     let parent = body.parent_id.as_deref().map(str::trim);
     if let Some(pid) = parent.filter(|p| *p != it.parent_id) {
+        if it.cad {
+            return Err(AppErr::Biz("The CAD Designer keeps its designs in this folder; it stays at Home".into()));
+        }
         if shelf.closed(&it) && !who.boss {
             return Err(AppErr::Forbidden("Only the owner moves a private file".into()));
         }
@@ -950,8 +1226,8 @@ async fn update_storage_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
     Ok(new.seen(can, who.boss))
 }
 
-/// PUT /api/storage/:id/access {private, people: [{user, level: see|load|once|edit, again}]} — the owner says who may see
-/// and take an item.
+/// PUT /api/storage/:id/access {private, people: [{user, level: see|load|once|edit, again, minutes, until}]} — the owner says
+/// who may see and take an item, and for how long. One made private is no longer open to outside links either.
 pub async fn storage_access(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<AccessBody>) -> Response {
     let (actor, who) = match auth_storage(&state, &Method::PUT, &headers, "api", 600, 60).await {
         Ok(a) => a,
@@ -987,7 +1263,19 @@ async fn storage_access_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
         }
         // A one-time download already taken stays taken unless the owner gives it again.
         let used = it.access.iter().find(|g| g.user == p.user && g.level == Level::Once && p.level == Level::Once && !p.again).and_then(|g| g.used);
-        list.push(Grant { user: p.user, level: p.level, used });
+        let until = ends(p.minutes)?.or(p.until);
+        list.push(Grant { user: p.user, level: p.level, used, until });
+    }
+    if body.private && !it.private {
+        for x in shelf.under(id).iter().chain([&it]).filter(|x| !x.share_token.is_empty() || !x.links.is_empty()) {
+            alter(state, tid, &x.id, |d| {
+                for k in ["share_tok", "share_one", "links"] {
+                    d.remove(k);
+                }
+                true
+            })
+            .await?;
+        }
     }
     let out = alter(state, tid, id, |d| {
         d.insert("u_at", bson_now_ms());
@@ -1024,11 +1312,23 @@ async fn delete_storage_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
     let tid = &actor.tenant_id;
     let shelf = shelf_of(state, tid).await?;
     let root = changeable(&shelf, who, id)?;
-    let mut gone = shelf.under(id);
-    if gone.iter().any(|x| !shelf.can(x, who).write) {
+    if root.cad {
+        return Err(AppErr::Biz("The CAD Designer keeps its designs in this folder; delete what is in it instead".into()));
+    }
+    if shelf.under(id).iter().any(|x| !shelf.can(x, who).write) {
         return Err(AppErr::Forbidden("This folder holds files you may not change; ask the owner to delete it".into()));
     }
-    gone.push(root.clone());
+    erase(state, tid, &shelf, &root).await?;
+    state.redis.publish_changed(tid, "storage", tab, false);
+    spawn_audit(&state.db, actor, "deleted storage item", "storage", &root.id, &root.name, "DELETE", &format!("/api/storage/{id}"), Some(root.as_ref()), None::<&StorageItem>);
+    Ok(())
+}
+
+/// erase deletes an item for good, and with a folder everything in it: their documents, then their files on the disk. Who
+/// may do so is the caller's to check. Answers how many files went and the bytes they took.
+pub async fn erase(state: &AppState, tid: &str, shelf: &Shelf, it: &Arc<StorageItem>) -> Result<(usize, i64), AppErr> {
+    let mut gone = shelf.under(&it.id);
+    gone.push(it.clone());
     for part in gone.chunks(50) {
         let mut going = Vec::with_capacity(part.len());
         for x in part {
@@ -1041,9 +1341,8 @@ async fn delete_storage_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
         let paths: Vec<&String> = part.iter().flat_map(|x| [&x.path, &x.thumb_path, &x.med_path, &x.low_path]).collect();
         drop_files(state, tid, paths).await;
     }
-    state.redis.publish_changed(tid, "storage", tab, false);
-    spawn_audit(&state.db, actor, "deleted storage item", "storage", &root.id, &root.name, "DELETE", &format!("/api/storage/{id}"), Some(root.as_ref()), None::<&StorageItem>);
-    Ok(())
+    let files = gone.iter().filter(|x| x.kind == "file");
+    Ok(files.fold((0, 0), |(n, size), x| (n + 1, size + x.size)))
 }
 
 /// POST /api/storage/:id/share {enabled, once}
@@ -1058,19 +1357,75 @@ pub async fn share_storage_item(State(state): State<Arc<AppState>>, headers: Hea
     }
 }
 
-async fn share_inner(state: &AppState, actor: &AuthedActor, who: &Who, id: &str, body: ShareBody) -> Result<StorageItem, AppErr> {
-    let tid = &actor.tenant_id;
-    let shelf = shelf_of(state, tid).await?;
-    let (it, can) = found(&shelf, who, id)?;
+/// shareable is what the person may do with an item they may open to people outside.
+fn shareable(shelf: &Shelf, who: &Who, id: &str, once: bool) -> Result<Can, AppErr> {
+    let (it, can) = found(shelf, who, id)?;
     if !(can.write && can.load) {
         return Err(AppErr::Forbidden("Your role does not share files outside".into()));
     }
     if shelf.closed(&it) && !who.boss {
         return Err(AppErr::Forbidden("Only the owner shares a private file".into()));
     }
-    if body.once && it.kind != "file" {
+    if once && it.kind != "file" {
         return Err(AppErr::Bad("A one-time link opens one file, not a folder".into()));
     }
+    Ok(can)
+}
+
+/// POST /api/storage/:id/links {minutes, once} makes one more link of an item, which ends after so many minutes, after one
+/// download, or at whichever comes first; {remove: token} ends one now. The token comes in the body, so no log keeps it.
+pub async fn storage_links(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<LinkBody>) -> Response {
+    let (actor, who) = match auth_storage(&state, &Method::POST, &headers, "api", 600, 60).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let ending = body.remove.is_some();
+    match links_inner(&state, &actor, &who, &id, body).await {
+        Ok(it) => ok_val(StatusCode::OK, if ending { "Link ended" } else { "Link ready" }, it),
+        Err(e) => e.into_response("storage_links"),
+    }
+}
+
+async fn links_inner(state: &AppState, actor: &AuthedActor, who: &Who, id: &str, body: LinkBody) -> Result<StorageItem, AppErr> {
+    let tid = &actor.tenant_id;
+    let shelf = shelf_of(state, tid).await?;
+    let can = shareable(&shelf, who, id, body.once)?;
+    let link = Link { token: new_token(), until: ends(body.minutes)?, once: body.once, by: actor.name.clone(), at: Utc::now() };
+    let mut full = false;
+    let out = alter(state, tid, id, |d| {
+        let held = d.get_array("links").ok().into_iter().flatten().filter_map(Bson::as_document).map(Link::from_doc);
+        let mut list: Vec<Link> = held.filter(|l| !shelf::ended(l.until) && body.remove.as_ref() != Some(&l.token)).collect();
+        if body.remove.is_none() {
+            full = list.len() >= MAX_LINKS;
+            if full {
+                return false;
+            }
+            list.push(link.clone());
+        }
+        d.insert("links", list.iter().map(Link::to_doc).collect::<Vec<_>>());
+        d.insert("u_at", bson_now_ms());
+        true
+    })
+    .await?;
+    if full {
+        return Err(AppErr::Conflict(format!("This has {MAX_LINKS} links open; end one first")));
+    }
+    let Some((_, new)) = out else { return Err(not_here()) };
+    let kind = match (link.once, body.minutes.unwrap_or(0)) {
+        (true, 0) => "one download".to_string(),
+        (true, m) => format!("one download within {m} minutes"),
+        (false, 0) => "no end".to_string(),
+        (false, m) => format!("{m} minutes"),
+    };
+    let (action, detail) = if body.remove.is_some() { ("ended a link", new.name.clone()) } else { ("made a link", format!("{} · {kind}", new.name)) };
+    spawn_audit(&state.db, actor, action, "storage", id, &detail, "POST", &format!("/api/storage/{id}/links"), None::<&StorageItem>, None::<&StorageItem>);
+    Ok(new.seen(can, who.boss))
+}
+
+async fn share_inner(state: &AppState, actor: &AuthedActor, who: &Who, id: &str, body: ShareBody) -> Result<StorageItem, AppErr> {
+    let tid = &actor.tenant_id;
+    let shelf = shelf_of(state, tid).await?;
+    let can = shareable(&shelf, who, id, body.once)?;
     let out = alter(state, tid, id, |d| {
         d.insert("u_at", bson_now_ms());
         d.remove("share_one");
@@ -1190,15 +1545,38 @@ async fn download_inner(state: &Arc<AppState>, method: &Method, headers: &Header
     Ok(resp)
 }
 
-/// shared finds what a share link opens.
-async fn shared(state: &AppState, headers: &HeaderMap, token: &str) -> Result<(Arc<Shelf>, Arc<StorageItem>), Response> {
+/// Opened is what a share link opens: the item, whether for one download, until when, and the link itself unless it is the
+/// item's standing one.
+struct Opened {
+    shelf: Arc<Shelf>,
+    item: Arc<StorageItem>,
+    once: bool,
+    link: Option<Link>,
+}
+
+/// shared finds what a share link opens. The token is looked up across companies: it is the whole right to the item.
+async fn shared(state: &AppState, headers: &HeaderMap, token: &str) -> Result<Opened, Response> {
     enforce_public_rate_limit(headers, "public", 600, 60, &state.redis).await?;
     let token = token.trim();
-    let gone = || AppErr::NotFound("This shared item was not found or sharing was turned off".into()).into_response("public_storage");
-    let Ok(Some((d, _))) = state.db.find_one_unique(&state.db.files_db, "storage_items", "share_tok_1", &encode_str_key(token)).await else { return Err(gone()) };
+    let gone = || AppErr::NotFound("This link has ended, or sharing was turned off".into()).into_response("public_storage");
+    if !(16..=100).contains(&token.len()) {
+        return Err(gone());
+    }
+    let row = match state.db.find_one_unique(&state.db.files_db, "storage_items", "share_tok_1", &encode_str_key(token)).await {
+        Ok(Some((d, _))) => Some(d),
+        _ => items(state).find_one(doc! {"links.t": token}, FindOpts::new().projection(doc! {"tid": 1})).await.ok().flatten(),
+    };
+    let Some(d) = row else { return Err(gone()) };
     let Ok(shelf) = shelf_of(state, d.get_str("tid").unwrap_or_default()).await else { return Err(gone()) };
-    let item = shelf.get(d.get_str("_id").unwrap_or_default()).filter(|x| !token.is_empty() && x.share_token == token).cloned();
-    item.map(|it| (shelf, it)).ok_or_else(gone)
+    let Some(item) = shelf.get(d.get_str("_id").unwrap_or_default()).cloned() else { return Err(gone()) };
+    if item.share_token == token {
+        return Ok(Opened { once: item.share_once, link: None, shelf, item });
+    }
+    let link = item.links.iter().find(|l| l.token == token && !shelf::ended(l.until)).cloned();
+    match link {
+        Some(l) => Ok(Opened { once: l.once, link: Some(l), shelf, item }),
+        None => Err(gone()),
+    }
 }
 
 /// outside is an item as a share link's visitor gets it: nothing of who made it, its details or who else sees it.
@@ -1211,7 +1589,6 @@ fn outside(it: &StorageItem) -> StorageItem {
         size: it.size,
         has_thumb: it.has_thumb,
         qualities: it.qualities.clone(),
-        share_once: it.share_once,
         created_at: it.created_at,
         updated_at: it.updated_at,
         ..Default::default()
@@ -1220,7 +1597,7 @@ fn outside(it: &StorageItem) -> StorageItem {
 
 /// GET /api/public/storage/:token
 pub async fn public_storage(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(token): Path<String>) -> Response {
-    let (shelf, item) = match shared(&state, &headers, &token).await {
+    let Opened { shelf, item, once, link } = match shared(&state, &headers, &token).await {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -1229,12 +1606,12 @@ pub async fn public_storage(State(state): State<Arc<AppState>>, headers: HeaderM
     children.sort_by(by_name);
     children.truncate(500);
     let owner = load_company(&state.db, &state.auth, &item.tenant_id).await.map(|c| c.name).unwrap_or_default();
-    ok_val(StatusCode::OK, "Shared item", serde_json::json!({ "item": outside(&item), "children": children, "owner": owner }))
+    ok_val(StatusCode::OK, "Shared item", serde_json::json!({ "item": StorageItem { share_once: once, ..outside(&item) }, "children": children, "owner": owner, "until": link.and_then(|l| l.until) }))
 }
 
 /// GET /api/public/storage/:token/file
 pub async fn public_storage_file(State(state): State<Arc<AppState>>, method: Method, headers: HeaderMap, Path(token): Path<String>, Query(q): Query<FileQuery>) -> Response {
-    let (shelf, root) = match shared(&state, &headers, &token).await {
+    let Opened { shelf, item: root, once, link } = match shared(&state, &headers, &token).await {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -1247,21 +1624,37 @@ pub async fn public_storage_file(State(state): State<Arc<AppState>>, method: Met
     }
     let want = Want::of(q);
     let mut back: Option<GiveBack> = None;
-    if root.share_once && small_copy(&target, &want.quality).is_none() {
+    if once && small_copy(&target, &want.quality).is_none() {
         if want.inline {
             return AppErr::Forbidden(ONCE_INLINE.into()).into_response("public_storage_file");
         }
         if method != Method::HEAD {
             let (tid, id, token) = (root.tenant_id.clone(), root.id.clone(), token.trim().to_string());
             // The link ends as its download starts, and comes back if the file did not go out whole.
-            let took = alter(&state, &tid, &id, |d| d.get_str("share_tok").ok() == Some(token.as_str()) && d.remove("share_tok").is_some()).await;
+            let took = alter(&state, &tid, &id, |d| {
+                if link.is_none() {
+                    return d.get_str("share_tok").ok() == Some(token.as_str()) && d.remove("share_tok").is_some();
+                }
+                let Ok(list) = d.get_array_mut("links") else { return false };
+                let had = list.len();
+                list.retain(|l| l.as_document().and_then(|l| l.get_str("t").ok()) != Some(token.as_str()));
+                list.len() < had
+            })
+            .await;
             if !matches!(took, Ok(Some(_))) {
                 return AppErr::NotFound("This link was for one download, and it has been used".into()).into_response("public_storage_file");
             }
             let state = state.clone();
             back = Some(Box::new(move || {
                 tokio::spawn(async move {
-                    let _ = alter(&state, &tid, &id, |d| d.get_bool("share_one").unwrap_or(false) && !d.contains_key("share_tok") && d.insert("share_tok", &token).is_none()).await;
+                    let _ = alter(&state, &tid, &id, |d| {
+                        let Some(l) = &link else {
+                            return d.get_bool("share_one").unwrap_or(false) && !d.contains_key("share_tok") && d.insert("share_tok", &token).is_none();
+                        };
+                        // Made private meanwhile, it opens to nobody outside: the list went, and the link with it.
+                        d.get_array_mut("links").map(|list| list.push(Bson::Document(l.to_doc()))).is_ok()
+                    })
+                    .await;
                 });
             }));
         }
@@ -1322,7 +1715,22 @@ impl<S> Drop for OneGo<S> {
 /// opens_here: what a browser shows in the page. Anything else goes out as a download, so a page or script somebody
 /// uploaded never runs as a part of the app.
 fn opens_here(kind: &str) -> bool {
-    (kind.starts_with("image/") && kind != "image/svg+xml") || kind.starts_with("video/") || kind.starts_with("audio/") || kind == "application/pdf" || kind == "text/plain"
+    // However the kind is written (IMAGE/SVG+XML, or with something after it), a picture that holds scripts is no picture.
+    let kind = kind.to_ascii_lowercase();
+    let runs = kind.contains("svg") || kind.contains("xml") || kind.contains("html");
+    !runs && (kind.starts_with("image/") || kind.starts_with("video/") || kind.starts_with("audio/") || kind == "application/pdf" || kind == "text/plain")
+}
+
+/// packs is whether gzip makes a file enough smaller to be worth it (a mesh or a drawing does, a zip, a photo or a video
+/// does not), judged by its first 256 KB.
+async fn packs(f: &mut tokio::fs::File) -> bool {
+    let mut head = Vec::with_capacity(256 << 10);
+    let read = (&mut *f).take(256 << 10).read_to_end(&mut head).await.is_ok();
+    if f.seek(SeekFrom::Start(0)).await.is_err() || !read {
+        return false;
+    }
+    let mut z = flate2::write::GzEncoder::new(Vec::with_capacity(head.len()), flate2::Compression::fast());
+    z.write_all(&head).is_ok() && z.finish().is_ok_and(|out| out.len() < head.len() * 4 / 5)
 }
 
 async fn serve_storage_file(state: &AppState, headers: &HeaderMap, item: &StorageItem, want: &Want, back: Option<GiveBack>) -> Response {
@@ -1403,6 +1811,16 @@ async fn serve_storage_file(state: &AppState, headers: &HeaderMap, item: &Storag
                 return resp;
             }
         }
+    }
+    // A whole download that gzip makes smaller goes out packed, and the browser unpacks it as it saves it. It then has no
+    // tag and takes no ranges: a piece of the packed bytes would not continue the file.
+    let zips = asked(ACCEPT_ENCODING).split(',').any(|e| e.trim().split(';').next() == Some("gzip"));
+    if back.is_none() && !want.inline && zips && asked(RANGE).is_empty() && PACK_SIZES.contains(&total) && !ctype.starts_with("video/") && !ctype.starts_with("image/") && packs(&mut f).await {
+        h.remove(ETAG);
+        h.remove(ACCEPT_RANGES);
+        *resp.body_mut() = Body::from_stream(ReaderStream::with_capacity(f, DISK_BUF));
+        resp.extensions_mut().insert(Zip);
+        return resp;
     }
     h.insert(CONTENT_LENGTH, HeaderValue::from(total));
     let out = ReaderStream::with_capacity(f, DISK_BUF);
@@ -1502,12 +1920,12 @@ async fn move_cads(a: &A) -> anyhow::Result<()> {
         let Ok(file) = d.get_document("file") else { continue };
         let now = bson_now_ms();
         if !folders.contains_key(tid) {
-            let held = shelf_of(state, tid).await?.all().find(|x| x.kind == "folder" && x.parent_id.is_empty() && x.name == "CAD designs").map(|x| x.id.clone());
+            let held = shelf_of(state, tid).await?.all().find(|x| x.kind == "folder" && x.parent_id.is_empty() && x.name == CAD_FOLDER).map(|x| x.id.clone());
             let folder = match held {
                 Some(f) => f,
                 None => {
                     let f = new_uuid();
-                    let row = doc! {"_id": &f, "tid": tid, "type": "folder", "name": "CAD designs", "c_at": now, "u_at": now};
+                    let row = doc! {"_id": &f, "tid": tid, "type": "folder", "name": CAD_FOLDER, "c_at": now, "u_at": now};
                     add_item(state, tid, &row).await.map_err(|_| anyhow::anyhow!("the CAD designs folder of {tid} was not made"))?;
                     f
                 }
@@ -1544,6 +1962,7 @@ async fn move_cads(a: &A) -> anyhow::Result<()> {
     }
     if !cads.is_empty() {
         tracing::info!("storage: {} CAD designs moved in", cads.len());
+        a.db.collection("cads").drop().await?;
     }
     Ok(())
 }

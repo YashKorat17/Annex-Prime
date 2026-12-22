@@ -14,6 +14,7 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import { endSubscription, giveSubscription, rootAccounts, rootOverview, rootPlans, setAiAccess, setLiveRateAccess, setStorageLimit, suspendAccount, setVerified, type GiveInput } from '$lib/root';
  import { accessLabel, dateLabel, money, type Plan, type RootAccount, type RootOverview } from '$lib/types';
+ import RootFiles from './RootFiles.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Users and accounts: every account on the server (its owner, companies and team) with its plan. Give a plan or full access, free of
  // charge or paid, for a time or for good; end it; suspend an account or let it work again. Everyone: every person, flat.
@@ -43,6 +44,8 @@
  let ending=$state<RootAccount|null>(null);
  let suspending=$state<RootAccount|null>(null);let reason=$state('');
  async function saveSuspend(e:SubmitEvent){e.preventDefault();const x=suspending;if(!x)return;if(await run(()=>suspendAccount(x.id,true,reason.trim())))suspending=null}
+ // The files one of the account's companies keeps, to look through and delete (RootFiles).
+ let filesOf=$state<{id:string;name:string}|null>(null);
  let storageTarget=$state<RootAccount|null>(null);let storageMb=$state(0);
  function openStorage(x:RootAccount){storageTarget=x;storageMb=x.storageMb??0}
  async function saveStorage(e:SubmitEvent){e.preventDefault();const x=storageTarget;if(!x)return;if(await run(()=>setStorageLimit(x.id,Number(storageMb)||0)))storageTarget=null}
@@ -89,7 +92,7 @@
      {/if}</div></td>
     </tr>
     {#if expanded.includes(x.id)}<tr><td></td><td colspan="6"><div class="grid gap-3 py-2 md:grid-cols-2">
-     <div><h4 class="label mb-1 font-medium uppercase">Companies</h4>{#each x.companies??[] as co (co.id)}<div class="border-b py-1 last:border-0"><span class="font-medium">{co.name}</span>{#if co.verified}<BadgeCheck class="ml-1 inline size-4 fill-sky-600 text-white" aria-label="Verified"/>{/if}{#if co.main}<span class="label"> · registered</span>{/if}{#if !x.root}<Button size="sm" variant="ghost" class="ml-1 h-6 px-2 text-xs" disabled={busy} onclick={()=>run(async()=>{const r=await setVerified(co.id,!co.verified);co.verified=r.data.verified;return r})}>{co.verified?'Take off the badge':'Give the verified badge'}</Button>{:else}<span class="label"> · verified as root's</span>{/if}<div class="label">{co.slug}{co.gstin?` · ${co.gstin}`:''}{co.city?` · ${co.city}, ${co.state}`:''} · since {dateLabel(co.createdAt)}</div></div>{/each}</div>
+     <div><h4 class="label mb-1 font-medium uppercase">Companies</h4>{#each x.companies??[] as co (co.id)}<div class="border-b py-1 last:border-0"><span class="font-medium">{co.name}</span>{#if co.verified}<BadgeCheck class="ml-1 inline size-4 fill-sky-600 text-white" aria-label="Verified"/>{/if}{#if co.main}<span class="label"> · registered</span>{/if}{#if !x.root}<Button size="sm" variant="ghost" class="ml-1 h-6 px-2 text-xs" disabled={busy} onclick={()=>run(async()=>{const r=await setVerified(co.id,!co.verified);co.verified=r.data.verified;return r})}>{co.verified?'Take off the badge':'Give the verified badge'}</Button>{:else}<span class="label"> · verified as root's</span>{/if}<Button size="sm" variant="ghost" class="ml-1 h-6 px-2 text-xs" onclick={()=>filesOf=co}>Files</Button><div class="label">{co.slug}{co.gstin?` · ${co.gstin}`:''}{co.city?` · ${co.city}, ${co.state}`:''} · since {dateLabel(co.createdAt)}</div></div>{/each}</div>
      <div><h4 class="label mb-1 font-medium uppercase">Team</h4>{#each x.team??[] as m (m.id)}<div class="border-b py-1 last:border-0"><span class="font-medium">{m.name}</span><span class="label capitalize"> · {m.role}{m.active?'':' · off'}</span><div class="label">{m.email} · {m.company}</div></div>{:else}<p class="label">The owner alone.</p>{/each}</div>
      {#if x.subscription}<p class="label md:col-span-2">Subscription since {dateLabel(x.subscription.startsAt)}, given by {x.subscription.by}{x.subscription.note?`: ${x.subscription.note}`:''}</p>{/if}
      {#if x.access.suspended}<p class="md:col-span-2">Suspended: {x.access.suspended}</p>{/if}
@@ -129,6 +132,11 @@
   <label class="field"><span class="label">Why (they read this)</span><Textarea bind:value={reason} rows={3} required minlength={3} maxlength={200} placeholder="Payment due since 1 Nov"/></label>
   <div class="flex justify-end gap-2"><Button type="button" variant="outline" onclick={()=>suspending=null}>Cancel</Button><Button type="submit" variant="destructive" disabled={busy||reason.trim().length<3}>Suspend account</Button></div>
  </form>
+{/if}</Dialog.Content></Dialog.Root>
+
+<Dialog.Root open={!!filesOf} onOpenChange={o=>{if(!o)filesOf=null}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-3xl">{#if filesOf}
+ <Dialog.Header><Dialog.Title>Files of <span translate="no">{filesOf.name}</span></Dialog.Title><Dialog.Description>What it keeps in Storage and the CAD Designer. You see names and sizes; what you delete is gone for good.</Dialog.Description></Dialog.Header>
+ <RootFiles company={filesOf} failed={e=>{if(locked(e))filesOf=null;else toast.error((e as Error).message)}}/>
 {/if}</Dialog.Content></Dialog.Root>
 
 <Dialog.Root open={!!storageTarget} onOpenChange={o=>{if(!o)storageTarget=null}}><Dialog.Content class="sm:max-w-sm">{#if storageTarget}

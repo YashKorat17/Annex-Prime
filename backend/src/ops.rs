@@ -238,13 +238,15 @@ pub fn valid_email(e: &str) -> bool {
     !dom.starts_with('.') && !dom.ends_with('.')
 }
 
+/// clean_storage_name is a file's or folder's name without what no file system takes, control characters, and the marks that
+/// turn the writing direction, with which an .exe can read as a picture.
 pub fn clean_storage_name(name: &str) -> String {
     let collapsed: String = name
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
-        .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         .collect();
     collapsed.trim().to_string()
 }

@@ -22,6 +22,7 @@ use axum::middleware;
 use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
 use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
 use tower_http::CompressionLevel;
 
@@ -125,9 +126,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/storage", get(storage::list_storage))
         .route("/api/storage/folders", post(storage::create_folder))
         .route("/api/storage/uploads", post(storage::start_upload))
+        .route("/api/storage/cad", get(storage::cad_home))
+        .route("/api/storage/cad/categories", put(storage::cad_category))
         .route("/api/storage/{id}", get(storage::get_storage_item).patch(storage::update_storage_item).delete(storage::delete_storage_item))
         .route("/api/storage/{id}/file", get(storage::download_storage_file))
         .route("/api/storage/{id}/share", post(storage::share_storage_item))
+        .route("/api/storage/{id}/links", post(storage::storage_links))
         .route("/api/storage/{id}/access", put(storage::storage_access))
         .route("/api/public/storage/{token}", get(storage::public_storage))
         .route("/api/public/storage/{token}/file", get(storage::public_storage_file))
@@ -283,7 +287,9 @@ async fn main() -> anyhow::Result<()> {
         .layer(CompressionLayer::new().gzip(true).quality(CompressionLevel::Fastest).compress_when(
             // Replies under 1 KB go out as they are: gzip makes them no smaller and costs a compressor's start each time.
             SizeAbove::new(1024).and(NotForContentType::GRPC).and(NotForContentType::IMAGES).and(NotForContentType::SSE).and(general::guard::compress_when),
-        ));
+        ))
+        // A handler that panics answers 500 for its own request alone; the server and everybody else's requests go on.
+        .layer(CatchPanicLayer::new());
 
     let listener = tokio::net::TcpListener::bind(&cfg.addr).await?;
     axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())

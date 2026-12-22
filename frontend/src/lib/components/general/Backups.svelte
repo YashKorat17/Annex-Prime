@@ -6,9 +6,11 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
+ import RootUnlock from './RootUnlock.svelte';
  import Status from './Status.svelte';
  import TableMenu from './TableMenu.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
+ import { rootLocked, rootState } from '$lib/root';
  import { bytes, kinds, type Backup } from '$lib/types';
  // Only the root account of AnnexOne (one per server, for good) reaches this page. A backup holds the whole database, every
  // company's, without the uploaded files, and goes to S3 when the server has its keys. Root also downloads the database and the
@@ -23,19 +25,25 @@
  const contents=(b:Backup)=>{const counts=counted(b);return [['companies','companies'],['records','records'],['files','files'],['images','images'],['users','accounts'],['audit','log entries']].filter(([k])=>counts[k]).map(([k,l])=>`${counts[k]} ${l}`).join(' · ')||'—'};
  const what=(b:Backup)=>b.part==='files'?'Uploaded files':b.whole?'Database':`One company${b.company?`: ${b.company}`:''} (older backup)`;
  let running=$derived(store.backups.some(b=>b.status==='running'));
- onMount(()=>{store.loadBackups().catch(e=>toast.error((e as Error).message)).finally(()=>loading=false)});
+ // The API opens backups only a while after root's password (428): the page asks for it again.
+ let locked=$state(false);
+ const failed=(e:unknown)=>{if(rootLocked(e))locked=true;else toast.error((e as Error).message)};
+ const first=()=>{loading=true;store.loadBackups().catch(failed).finally(()=>loading=false)};
+ onMount(first);
  // A running backup finishes in the background; check on it every few seconds.
  $effect(()=>{if(!running)return;const t=setInterval(()=>store.loadBackups().catch(()=>{}),3000);return()=>clearInterval(t)});
  // A zip asked for with Download database or Download uploaded files comes down by itself once it is ready.
- $effect(()=>{const b=wanted?store.backups.find(b=>b.id===wanted):null;if(!b||b.status==='running')return;wanted='';if(b.status==='ready')download(b);else toast.error(b.error||'The zip could not be made.')});
- async function fetchZip(make:'database'|'files'){busy=true;try{const reply=await store.backupNow(make);wanted=reply.data.id;toast.success(make==='files'?'Packing the uploaded files. The download starts by itself.':'Packing the database. The download starts by itself.')}catch(e){toast.error((e as Error).message)}finally{busy=false}}
- async function run(call:()=>Promise<{message:string}>){busy=true;try{toast.success((await call()).message);return true}catch(e){toast.error((e as Error).message);return false}finally{busy=false}}
+ $effect(()=>{const b=wanted?store.backups.find(b=>b.id===wanted):null;if(!b||b.status==='running')return;wanted='';if(b.status==='ready')void download(b);else toast.error(b.error||'The zip could not be made.')});
+ async function fetchZip(make:'database'|'files'){busy=true;try{const reply=await store.backupNow(make);wanted=reply.data.id;toast.success(make==='files'?'Packing the uploaded files. The download starts by itself.':'Packing the database. The download starts by itself.')}catch(e){failed(e)}finally{busy=false}}
+ async function run(call:()=>Promise<{message:string}>){busy=true;try{toast.success((await call()).message);return true}catch(e){failed(e);return false}finally{busy=false}}
  // Right-click a backup (long-press on a phone): Download, Restore, Delete.
- const download=(b:Backup)=>Object.assign(document.createElement('a'),{href:`/api/backups/${b.id}`,download:''}).click();
- const menu=(b:Backup)=>[b.status==='ready'&&{label:'Download',icon:Download,run:()=>download(b)},b.status==='ready'&&{label:'Restore',icon:RotateCcw,run:()=>{restoring=b;confirm=''}},b.status!=='running'&&{label:'Delete',icon:Trash2,danger:true,separator:true,run:()=>deleting=b}];
- async function refresh(){busy=true;try{await store.loadBackups()}catch(e){toast.error((e as Error).message)}finally{busy=false}}
+ // The browser takes the file by itself, so what the API would refuse is asked first.
+ async function download(b:Backup){try{if(!(await rootState()).unlocked){locked=true;return}Object.assign(document.createElement('a'),{href:`/api/backups/${b.id}`,download:''}).click()}catch(e){failed(e)}}
+ const menu=(b:Backup)=>[b.status==='ready'&&{label:'Download',icon:Download,run:()=>void download(b)},b.status==='ready'&&{label:'Restore',icon:RotateCcw,run:()=>{restoring=b;confirm=''}},b.status!=='running'&&{label:'Delete',icon:Trash2,danger:true,separator:true,run:()=>deleting=b}];
+ async function refresh(){busy=true;try{await store.loadBackups()}catch(e){failed(e)}finally{busy=false}}
  async function upload(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];input.value='';if(!file)return;if(!file.name.toLowerCase().endsWith('.zip')){toast.error('Choose an AnnexOne backup .zip file.');return}await run(()=>store.uploadBackup(file))}
 </script>
+{#if locked}<RootUnlock what="A backup holds every company's data." onopen={()=>{locked=false;first()}}/>{:else}
 <div class="grid gap-4">
  <section class="grid gap-4 rounded-lg border p-5 sm:grid-cols-[1fr_auto] sm:items-center">
   <div class="flex gap-3"><DatabaseBackup class="size-6 shrink-0"/><div><h2 class="font-semibold">Backups of the whole database</h2><p class="label mt-1 max-w-2xl text-sm">A backup is made automatically every day and the newest five are kept. It holds every company's records, accounts, orders, care reports, reminders and activity log, never password hashes or M-Pins. Product images and files are not in it: download them on their own.</p>
@@ -57,7 +65,7 @@
     <td class="num">{b.size?bytes(b.size):'—'}</td>
     <td><Status value={b.status}/></td>
     <td><div class="flex justify-end gap-0.5">{#if b.status==='ready'}
-     <Button variant="ghost" size="icon-sm" title="Download" aria-label="Download backup" href={`/api/backups/${b.id}`} download><Download/></Button>
+     <Button variant="ghost" size="icon-sm" title="Download" aria-label="Download backup" onclick={()=>void download(b)}><Download/></Button>
      <Button variant="ghost" size="icon-sm" title="Restore" aria-label="Restore backup" onclick={()=>{restoring=b;confirm=''}}><RotateCcw/></Button>{/if}
      {#if b.status!=='running'}<Button variant="ghost" size="icon-sm" title="Delete" aria-label="Delete backup" onclick={()=>deleting=b}><Trash2/></Button>{/if}
     </div></td>
@@ -65,7 +73,7 @@
   </tbody></Table.Root>
   {:else}<p class="label px-4 py-10 text-center">{loading?'Loading backups…':'No backups yet. The first automatic backup runs within the hour, or back up the database now.'}</p>{/if}
  </TableMenu>
-</div>
+</div>{/if}
 <Dialog.Root open={!!restoring} onOpenChange={o=>{if(!o)restoring=null}}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Restore this backup?</Dialog.Title><Dialog.Description>{#if restoring?.part==='files'}Every uploaded file in the backup of {when(restoring.createdAt)} is written back. Files added since then stay, and no records change. A safety backup of the database is made first.{:else if restoring?.whole}The whole database, every company's records, accounts, links, orders, reports and activity log, goes back to the backup of {when(restoring.createdAt)}. Everything changed since then is lost, in every company. Accounts keep the passwords they have now; one the backup brings back that is no longer here signs in after a password reset. A safety backup of the whole database is made first, so you can undo this.{:else if restoring}The records, product images and files of {restoring.company||'its company'} go back to the backup of {when(restoring.createdAt)}. Changes made since then are lost from its lists. A safety backup of the whole database is made first, so you can undo this. Team accounts, business details and the activity log stay as they are.{/if}</Dialog.Description></Dialog.Header>
  <form class="grid gap-3" onsubmit={async e=>{e.preventDefault();if(restoring&&await run(()=>store.restoreBackup(restoring!)))restoring=null}}><label class="grid gap-1.5"><span class="label">Type RESTORE to confirm</span><Input bind:value={confirm} required pattern="RESTORE" autocomplete="off"/></label><div class="flex justify-end gap-2"><Button type="button" variant="ghost" onclick={()=>restoring=null}>Cancel</Button><Button type="submit" variant="destructive" disabled={busy||confirm!=='RESTORE'}>{busy?'Restoring…':'Restore'}</Button></div></form>
 </Dialog.Content></Dialog.Root>

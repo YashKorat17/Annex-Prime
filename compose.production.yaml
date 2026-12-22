@@ -113,8 +113,8 @@ services:
   caddy:
     image: caddy:2.11-alpine
     restart: unless-stopped
-    # 443/udp carries HTTP/3.
-    ports: ["80:80", "443:443", "443:443/udp"]
+    # No 443/udp: HTTP/3 is off (Caddyfile says why).
+    ports: ["80:80", "443:443"]
     ulimits:
       nofile: { soft: 524288, hard: 524288 }
     sysctls:

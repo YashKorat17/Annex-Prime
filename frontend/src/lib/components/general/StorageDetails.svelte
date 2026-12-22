@@ -12,8 +12,9 @@
  import { title } from '$lib/validate';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // A file's details: its category, finished weight, size (X, Y and Z in mm, each optional), stones, description and pictures, as a
- // CAD design needs them. With no item it first uploads one (into parentId), then keeps the details on it.
- let {store,item=null,parentId='',categories=[],onclose,onsaved}:{store:WorkspaceStore;item?:StorageItem|null;parentId?:string;categories?:string[];onclose:()=>void;onsaved:()=>void}=$props();
+ // CAD design needs them. With no item it first uploads one (into parentId), then keeps the details on it. The CAD Designer opens it as a
+ // design (cad), in the category being looked at.
+ let {store,item=null,parentId='',categories=[],category='',cad=false,onclose,onsaved}:{store:WorkspaceStore;item?:StorageItem|null;parentId?:string;categories?:string[];category?:string;cad?:boolean;onclose:()=>void;onsaved:()=>void}=$props();
  const shapes=['Round','Princess','Oval','Cushion','Pear','Marquise','Emerald','Radiant','Asscher','Heart','Baguette','Taper Baguette','Trillion'];
  type Row={shape:string;size:string;pieces?:number;carat?:number};
  const blank=():Row=>({shape:'Round',size:''});
@@ -21,7 +22,7 @@
  // svelte-ignore state_referenced_locally
  const s=item?.specs;
  // svelte-ignore state_referenced_locally
- let form=$state<{name:string;category:string;notes:string;weight?:number;x?:number;y?:number;z?:number;stones:Row[];images:string[]}>({name:item?.name??'',category:s?.category??'',notes:s?.notes??'',weight:s?.weightMg?s.weightMg/1000:undefined,x:s?.xUm?s.xUm/1000:undefined,y:s?.yUm?s.yUm/1000:undefined,z:s?.zUm?s.zUm/1000:undefined,images:[...(s?.images??[])],stones:s?.stones?.length?s.stones.map(r=>({shape:r.shape??'',size:r.size??'',pieces:r.pieces,carat:r.caratMilli?r.caratMilli/1000:undefined})):[blank()]});
+ let form=$state<{name:string;category:string;notes:string;weight?:number;x?:number;y?:number;z?:number;stones:Row[];images:string[]}>({name:item?.name??'',category:s?.category??category,notes:s?.notes??'',weight:s?.weightMg?s.weightMg/1000:undefined,x:s?.xUm?s.xUm/1000:undefined,y:s?.yUm?s.yUm/1000:undefined,z:s?.zUm?s.zUm/1000:undefined,images:[...(s?.images??[])],stones:s?.stones?.length?s.stones.map(r=>({shape:r.shape??'',size:r.size??'',pieces:r.pieces,carat:r.caratMilli?r.caratMilli/1000:undefined})):[blank()]});
  let file=$state<File|null>(null);let percent=$state(-1);let busy=$state(false);
  // The file once it is up: a detail the server refuses does not send it again.
  let sent=$state<StorageItem|null>(null);
@@ -43,7 +44,7 @@
  async function clear(){if(!item)return;busy=true;try{toast.success((await api<Reply>(`/storage/${item.id}`,'PATCH',{noSpecs:true})).message);onsaved();onclose()}catch(err){toast.error((err as Error).message)}finally{busy=false}}
 </script>
 
-<Dialog.Root bind:open={()=>true,v=>{if(!v&&percent<0)onclose()}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-2xl"><Dialog.Header><Dialog.Title>{item?'File details':'Upload with details'}</Dialog.Title><Dialog.Description>{item?(s?.code?`${s.code}. These show with the file to everyone who sees it.`:'These show with the file to everyone who sees it.'):'A CAD file or any other, of up to 2 GB. It is new until someone who only downloads takes it.'}</Dialog.Description></Dialog.Header>
+<Dialog.Root bind:open={()=>true,v=>{if(!v&&percent<0)onclose()}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-2xl"><Dialog.Header><Dialog.Title>{item?cad?'Design details':'File details':cad?'Upload a design':'Upload with details'}</Dialog.Title><Dialog.Description>{item?(s?.code?`${s.code}. These show with the file to everyone who sees it.`:'These show with the file to everyone who sees it.'):'A CAD file or any other, of up to 2 GB. It is new until someone who only downloads takes it.'}</Dialog.Description></Dialog.Header>
  <form class="grid gap-4" onsubmit={save}>
   {#if !item}<label class="hover:bg-muted/50 grid cursor-pointer justify-items-center gap-1 rounded-lg border border-dashed px-4 py-6 text-center"><FileBox class="text-muted-foreground size-7"/><span class="font-medium break-all" translate="no">{file?.name??'Choose the file'}</span><span class="label">{file?bytes(file.size):'3DM, STL, OBJ, STEP, a ZIP of several, a photo…'}</span><input type="file" class="sr-only" disabled={!!sent} onchange={e=>{const p=e.currentTarget.files?.[0];if(p){file=p;form.name=p.name}}}/></label>{/if}
   <div class="grid gap-4 sm:grid-cols-2"><label class="grid gap-1.5 sm:col-span-2"><span class="label">File name</span><Input bind:value={form.name} required maxlength={200}/></label>

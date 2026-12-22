@@ -1,6 +1,6 @@
 //! Files under UPLOAD_DIR: storing an upload whole (never a half-written file served), serving one
 //! (its type, Last-Modified, If-Modified-Since and one byte range), and the product photos,
-//! signatures, logos and link banners the API keeps in images.
+//! signatures and logos the API keeps in images.
 
 use std::path::{Path, PathBuf};
 
@@ -154,13 +154,12 @@ pub async fn serve_content(c: &Ctx, path: &Path, kind: &str, modified: Option<Ti
 }
 
 /// image_use is what an image is for, and the module whose write access uploading one needs (signatures and logos
-/// belong to print settings, which administrators change; banners top a shared link). A picture on a file's details in
+/// belong to print settings, which administrators change). A picture on a file's details in
 /// Storage (cad) is for whoever adds files there.
 fn image_use(u: &str) -> Option<&'static str> {
     match u {
         "products" => Some("products"),
         "signatures" | "logos" => Some("team"),
-        "banners" => Some("links"),
         "cad" => Some("storage"),
         _ => None,
     }
@@ -170,7 +169,7 @@ fn image_use(u: &str) -> Option<&'static str> {
 pub async fn upload_image(a: A, c: Ctx) -> Res {
     let form = c.form().await;
     let used_for = if form.fields.iter().any(|(k, _)| k == "use") { form.value("use").to_string() } else { "products".to_string() };
-    let Some(module) = image_use(&used_for) else { return Err(fail(400, "Images are for products, files in Storage, signatures, logos or link banners")) };
+    let Some(module) = image_use(&used_for) else { return Err(fail(400, "Images are for products, files in Storage, signatures or logos")) };
     let who = Who::new(&c.actor().id, &c.actor().role, c.actor().root);
     if module != "storage" || !shelf::adds(&a.old, c.tenant(), &who).await {
         require_write(&c, module)?;

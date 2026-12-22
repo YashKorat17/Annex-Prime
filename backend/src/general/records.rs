@@ -376,7 +376,7 @@ pub fn share_discount(lines: &mut [Line], discount: i64, subtotal: i64) {
 /// without a state counts as local.
 pub fn inter_state(company: &Company, party: &Record) -> bool {
     if company.gstin.len() == 15 && party.gstin.len() == 15 {
-        return company.gstin[..2] != party.gstin[..2];
+        return company.gstin.get(..2) != party.gstin.get(..2);
     }
     !company.state.is_empty() && !party.state.is_empty() && !company.state.eq_ignore_ascii_case(&party.state)
 }

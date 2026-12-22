@@ -368,10 +368,10 @@ export class WorkspaceStore {
  async settled(id: string) { const { data } = await api<Reply<{ settlement: Settlement; party: ERPRecord; docs: ERPRecord[] }>>(`/settlements/${id}`); return { ...data, settlement: normalizeSettlement(data.settlement), party: normalize(data.party), docs: data.docs.map(normalize) }; }
  undoSettlement(s: Settlement) { return this.after(api(`/settlements/${s.id}`, 'DELETE')); }
  search(q: string, kind?: Kind) { return searchRecords(q, kind); }
- // Uploads one photo (product), signature, logo or banner; the API stores it under uploads/<company>/<use>/ and returns its ID.
- async addImage(file: File, use: 'products' | 'signatures' | 'logos' | 'banners' | 'cad' = 'products') {
-  // Product photos and banners also go up small: lists and shops show that copy (?size=thumb).
-  const { full, thumb } = await prepareImage(file, use === 'products' || use === 'banners');
+ // Uploads one photo (product or CAD design), signature or logo; the API stores it under uploads/<company>/<use>/ and returns its ID.
+ async addImage(file: File, use: 'products' | 'signatures' | 'logos' | 'cad' = 'products') {
+  // Photos of products and designs also go up small: lists show that copy (?size=thumb).
+  const { full, thumb } = await prepareImage(file, use === 'products' || use === 'cad');
   const form = new FormData(); form.append('use', use); form.append('file', full, file.name.replace(/\.[^.]*$/, '') + '.jpg');
   if (thumb) form.append('thumb', thumb, 'thumb.jpg');
   return (await api<Reply<{ id: string }>>('/images', 'POST', form)).data.id;

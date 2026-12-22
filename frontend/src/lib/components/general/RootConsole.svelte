@@ -4,11 +4,11 @@
  import { Crown, LockKeyhole, LockKeyholeOpen } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
- import { Input } from '$lib/components/ui/input';
  import { route, go } from '$lib/router.svelte';
- import { lockRoot, rootLocked, rootState, unlockRoot } from '$lib/root';
+ import { lockRoot, rootLocked, rootState } from '$lib/root';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import RootAccounts from './RootAccounts.svelte';
+ import RootUnlock from './RootUnlock.svelte';
  import RootUsage from './RootUsage.svelte';
  import RootPlans from './RootPlans.svelte';
  import RootPrinting from './RootPrinting.svelte';
@@ -23,13 +23,12 @@
  const tabs=[['accounts','Users and accounts'],['usage','Usage and logs'],['plans','Plans'],['printing','Printing app'],['problems','Problem reports'],['blocks','Blocked devices'],['mcx','MCX expiries']] as const;
  let tab=$derived(tabs.some(([v])=>v===route.query.get('tab'))?route.query.get('tab')!:'accounts');
  // checking: asking the API whether this session has it open; refused: why the API will not open it here (another company…).
- let checking=$state(true);let open=$state(false);let until=$state('');let refused=$state('');let password=$state('');let busy=$state(false);
+ let checking=$state(true);let open=$state(false);let until=$state('');let refused=$state('');
  const untilLabel=$derived(until?new Intl.DateTimeFormat('en-IN',{hour:'2-digit',minute:'2-digit'}).format(new Date(until)):'');
  async function check(){checking=true;refused='';try{const s=await rootState();open=s.unlocked;until=s.until??''}catch(e){open=false;refused=(e as Error).message}finally{checking=false}}
  onMount(check);
  // Any call of the tabs that hears 428 locks the page again: the password is asked once more.
  function locked(e:unknown){if(rootLocked(e)){open=false;until='';toast.info('The root console locked. Confirm your password to go on.');return true}return false}
- async function unlock(e:SubmitEvent){e.preventDefault();busy=true;try{const s=await unlockRoot(password);open=s.unlocked;until=s.until??'';password=''}catch(err){toast.error((err as Error).message)}finally{busy=false}}
  async function lock(){try{await lockRoot()}catch{/* it locks by itself */}open=false;until=''}
 </script>
 
@@ -41,12 +40,7 @@
  {#if checking}<p class="label py-10 text-center">Checking…</p>
  {:else if refused}<div class="grid max-w-xl gap-2 rounded-lg border p-5"><p class="font-medium">The root console does not open here</p><p class="label">{refused}</p>{#if devices}<div><Button variant="outline" size="sm" href={devices}>Devices and safety</Button></div>{/if}</div>
  {:else if !open}
-  <form class="grid max-w-md gap-3 rounded-lg border p-5" onsubmit={unlock}>
-   <div class="flex items-center gap-2"><LockKeyhole class="size-5"/><h3 class="font-semibold">Confirm it is you</h3></div>
-   <p class="label">The root console holds every company's people and plans. Enter your account's password to open it on this device for a while.</p>
-   <label class="field"><span class="label">Password</span><Input type="password" bind:value={password} required maxlength={72} autocomplete="current-password"/></label>
-   <Button type="submit" disabled={busy||!password}>{busy?'Checking…':'Open root console'}</Button>
-  </form>
+  <RootUnlock what="The root console holds every company's people and plans." onopen={x=>{open=x.unlocked;until=x.until??''}}/>
  {:else}
   <Tabs.Root value={tab} onValueChange={v=>go(`/root?tab=${v}`,true)} class="grid gap-3">
    <Tabs.List variant="line" class="no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Root console">

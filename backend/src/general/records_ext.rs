@@ -18,6 +18,7 @@ use crate::docdb::{encode_datetime_key, encode_str_key, successor};
 use crate::general::handlers::AppState;
 use crate::general::labels::{consume_product_labels, valid_label_tag};
 use crate::models::{metal_from_bson, metal_to_bson, Company};
+use crate::general::industry::valid_hsn;
 use crate::ops::{
     bson_now_ms, code_of, half_away, ist_today, new_uuid, ok_val, qty_label, rev_of,
     round_fine, spawn_audit, title_words, touch_label, valid_day, AppErr, MAX_MONEY, MAX_WEIGHT,
@@ -2424,7 +2425,7 @@ async fn price_order_or_invoice_lines(
     let p_gstin = gstr(party, "gstin");
     let p_state = gstr(party, "state");
     let igst = !no_tax && if co_gstin.len() == 15 && p_gstin.len() == 15 {
-        co_gstin[..2] != p_gstin[..2]
+        co_gstin.get(..2) != p_gstin.get(..2)
     } else {
         !co_state.is_empty() && !p_state.is_empty() && !co_state.eq_ignore_ascii_case(&p_state)
     };
@@ -2492,6 +2493,9 @@ async fn price_order_or_invoice_lines(
         if !(0..=10_000).contains(&wst) || !(0..=MAX_MONEY * 10).contains(&rm) || pcs > 1_000_000 {
             return Err(AppErr::Biz("Wastage, rate and pieces are outside the supported range".into()));
         }
+        if !(0..=10_000).contains(&tax_bps) || v.get("taxBps").and_then(Value::as_i64).is_some_and(|t| !(0..=10_000).contains(&t)) {
+            return Err(AppErr::Biz("Tax must be between 0 and 100 percent".into()));
+        }
         let net = wt - bag_wt;
         if net < 0 || (net == 0 && (!imitation || pcs < 1)) {
             return Err(AppErr::Biz("Net weight must be more than zero; check the bags and bag weight".into()));
@@ -2506,6 +2510,7 @@ async fn price_order_or_invoice_lines(
                 if no_tax { return Err(AppErr::Biz("A without-tax bill cannot hold With Tax lines".into())); }
                 hsn = v.get("hsn").and_then(Value::as_str).unwrap_or(&hsn).to_string();
                 tax_bps = v.get("taxBps").and_then(Value::as_i64).unwrap_or(tax_bps);
+                if !valid_hsn(&hsn) { return Err(AppErr::Biz("HSN code must be 4–8 digits".into())); }
                 if imitation && net == 0 { (pcs, 1i64, "qty", 0) } else { (round_fine(net, g_step), 1000i64, "qty", 0) }
             }
             _ => (round_fine(net, step), 1_000_000i64, "weight", (net * (touch + wst) + 5000) / 10_000),

@@ -467,10 +467,6 @@ static LABEL_BATCHES_IDX: &[IdxSpec] = &[
     s("tid_1_pro_id_1_touch_1_c_at_-1", &[("tid", false), ("pro_id", false), ("touch", false), ("c_at", true)]),
 ];
 
-static PRODUCT_LABEL_COUNTS_IDX: &[IdxSpec] = &[
-    s("tid_1_pro_id_1", &[("tid", false), ("pro_id", false)]),
-];
-
 static TICKETS_IDX: &[IdxSpec] = &[
     su("trk_1", &[("trk", false)]),
     s("tid_1_c_at_-1", &[("tid", false), ("c_at", true)]),
@@ -589,7 +585,6 @@ pub fn specs_for(col: &str) -> &'static [IdxSpec] {
         "racks" => RACKS_IDX,
         "product_labels" => PRODUCT_LABELS_IDX,
         "label_batches" => LABEL_BATCHES_IDX,
-        "product_label_counts" => PRODUCT_LABEL_COUNTS_IDX,
         "tickets" => TICKETS_IDX,
         "problems" => PROBLEMS_IDX,
         "printing_devices" => PRINTING_DEVICES_IDX,
@@ -612,7 +607,7 @@ pub fn all_specs() -> impl Iterator<Item = (&'static str, &'static [IdxSpec])> {
     [
         "melting", "storage_items", "storage_uploads", "reminders", "planners", "audit", "notices", "works", "employees",
         "commodities", "expenses", "customers", "products", "companies", "orders", "users", "racks", "product_labels",
-        "label_batches", "product_label_counts", "tickets", "problems", "printing_devices", "printing_jobs",
+        "label_batches", "tickets", "problems", "printing_devices", "printing_jobs",
         "printing_layouts", "printing_files", "mpins", "invoices", "estimates", "payments", "retail", "signins", "images",
     ]
     .into_iter()

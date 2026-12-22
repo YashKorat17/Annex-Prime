@@ -7,8 +7,11 @@
 //! A person's role says what they may do in Storage: see it, download from it, add to it and change it. The owner (and
 //! AnnexOne's root account) says more, item by item: a private file or folder is seen by them alone and by the people
 //! they name on it, and a name on any item decides what that person may do with it, whatever their role opens: see it,
-//! download it, download it once, or change it. What is nearest to a file decides: the file's own names first, then
-//! its folder's, up to Home.
+//! download it, download it once, or change it, for good or until a time. What is nearest to a file decides: the file's
+//! own names first, then its folder's, up to Home.
+//!
+//! One folder at Home is the CAD Designer's (cad): a role that opens CAD designs and no Storage sees that folder and
+//! what is in it, and nothing else.
 
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -63,13 +66,34 @@ impl Level {
     }
 }
 
-/// Grant is one person named on an item. used is when a one-time download was taken.
+/// Grant is one person named on an item. used is when a one-time download was taken; until is when what they were given
+/// ends: from then on the item is closed to them, whatever their role opens, until the owner names them anew.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Grant {
     pub user: String,
     pub level: Level,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub used: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<DateTime<Utc>>,
+}
+
+/// Link is an address that opens an item to whoever has it, without signing in: for one download, until a time, or both,
+/// as a pre-signed link of S3 does. An item may have several at once, each ending by itself.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Link {
+    pub token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
+    pub by: String,
+    pub at: DateTime<Utc>,
+}
+
+/// ended is whether a time given to a person or a link has passed.
+pub fn ended(until: Option<DateTime<Utc>>) -> bool {
+    until.is_some_and(|t| t <= Utc::now())
 }
 
 /// Stone is one row of a design's stones: so many pieces of a shape at a size (carat_milli: all of them together, in
@@ -130,6 +154,14 @@ pub struct StorageItem {
     /// The share link opens one download, then it is gone.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub share_once: bool,
+    /// Its links for a time or for one download, those that ended left out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
+    /// The folder the CAD Designer page keeps its designs in, and the categories the company made for them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cad: bool,
+    #[serde(skip)]
+    pub cats: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub specs: Option<Specs>,
     /// When and by whom the file was first taken by somebody who does not add files (the Wax Department, say).
@@ -173,6 +205,9 @@ impl Can {
 
 impl Grant {
     fn can(&self) -> Can {
+        if ended(self.until) {
+            return Can::default();
+        }
         match self.level {
             Level::See => Can { see: true, ..Can::default() },
             Level::Load => Can { see: true, load: true, ..Can::default() },
@@ -182,25 +217,31 @@ impl Grant {
     }
 }
 
-/// Who is the person asking, with what their role opens in Storage. boss: the company's owner or AnnexOne's root
-/// account, who see private items and say who else does.
+/// Who is the person asking, with what their role opens in Storage, and in the CAD designs' folder where that is all it
+/// opens. boss: the company's owner or AnnexOne's root account, who see private items and say who else does.
 #[derive(Clone, Debug)]
 pub struct Who {
     pub id: String,
     pub see: bool,
+    /// Their role downloads what it sees.
     pub load: bool,
     pub write: bool,
+    pub cad_see: bool,
+    pub cad_write: bool,
     pub boss: bool,
 }
 
 impl Who {
     pub fn new(id: &str, role: &str, root: bool) -> Who {
         let see = can_read(role, "storage");
+        let designs = roles::level(role, "designs").unwrap_or(0);
         Who {
             id: id.to_string(),
             see,
-            load: see && roles::level(role, "downloads").is_none_or(|n| n > 0),
+            load: roles::level(role, "downloads").is_none_or(|n| n > 0),
             write: see && can_write(role, "storage"),
+            cad_see: designs > 0,
+            cad_write: designs > 1,
             boss: root || role == "owner",
         }
     }
@@ -274,9 +315,29 @@ pub fn grants_doc(list: &[Grant]) -> Vec<Bson> {
             if let Some(t) = g.used {
                 d.insert("used", bson::DateTime::from_millis(t.timestamp_millis()));
             }
+            if let Some(t) = g.until {
+                d.insert("to", bson::DateTime::from_millis(t.timestamp_millis()));
+            }
             Bson::Document(d)
         })
         .collect()
+}
+
+impl Link {
+    pub fn from_doc(d: &Document) -> Link {
+        Link { token: text(d, "t"), until: when(d, "to"), once: d.get_bool("one").unwrap_or(false), by: text(d, "by"), at: when(d, "at").unwrap_or_else(Utc::now) }
+    }
+
+    pub fn to_doc(&self) -> Document {
+        let mut d = bson::doc! {"t": &self.token, "by": &self.by, "at": bson::DateTime::from_millis(self.at.timestamp_millis())};
+        if let Some(t) = self.until {
+            d.insert("to", bson::DateTime::from_millis(t.timestamp_millis()));
+        }
+        if self.once {
+            d.insert("one", true);
+        }
+        d
+    }
 }
 
 impl StorageItem {
@@ -295,6 +356,9 @@ impl StorageItem {
             low_path: text(d, "low"),
             share_token: text(d, "share_tok"),
             share_once: d.get_bool("share_one").unwrap_or(false),
+            links: d.get_array("links").map(|a| a.as_slice()).unwrap_or_default().iter().filter_map(Bson::as_document).map(Link::from_doc).collect(),
+            cad: d.get_bool("cad").unwrap_or(false),
+            cats: d.get_array("cats").map(|a| a.as_slice()).unwrap_or_default().iter().filter_map(Bson::as_str).map(String::from).collect(),
             specs: d.get_document("spec").ok().map(Specs::from_doc),
             downloaded_at: when(d, "dl_at"),
             downloaded_by: text(d, "dl_by"),
@@ -305,7 +369,7 @@ impl StorageItem {
                 .unwrap_or_default()
                 .iter()
                 .filter_map(Bson::as_document)
-                .map(|g| Grant { user: text(g, "u"), level: Level::of(g.get_str("lv").unwrap_or_default()), used: when(g, "used") })
+                .map(|g| Grant { user: text(g, "u"), level: Level::of(g.get_str("lv").unwrap_or_default()), used: when(g, "used"), until: when(g, "to") })
                 .collect(),
             created_by: text(d, "c_by"),
             created_by_name: text(d, "c_by_name"),
@@ -336,7 +400,9 @@ impl StorageItem {
         if !(can.write && can.load) {
             it.share_token.clear();
             it.share_once = false;
+            it.links.clear();
         }
+        it.links.retain(|l| !ended(l.until));
         it.may = Some(can);
         it
     }
@@ -397,7 +463,9 @@ impl Shelf {
         if who.boss {
             return Can::ALL;
         }
+        let mut cad = false;
         for x in self.trail(it) {
+            cad |= x.cad;
             if let Some(g) = x.access.iter().find(|g| g.user == who.id) {
                 return g.can();
             }
@@ -405,7 +473,13 @@ impl Shelf {
                 return Can::default();
             }
         }
-        Can { see: who.see, load: who.load, once: false, write: who.write }
+        let see = who.see || (cad && who.cad_see);
+        Can { see, load: see && who.load, once: false, write: who.write || (cad && who.cad_write) }
+    }
+
+    /// cad is the folder of the CAD designs, once there is one.
+    pub fn cad(&self) -> Option<&Arc<StorageItem>> {
+        self.items.values().find(|x| x.cad && x.kind == "folder")
     }
 
     /// closed is whether an item is private, by itself or by a folder holding it.

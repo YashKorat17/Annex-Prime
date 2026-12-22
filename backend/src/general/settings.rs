@@ -32,8 +32,11 @@ use crate::general::handlers::AppState;
 use crate::models::{metal_from_bson, metal_to_bson, Session};
 use crate::ops::{
     bson_now_ms, clean_list, new_token, new_uuid, ok_val, send_mail, spawn_audit,
-    title_words, valid_day, valid_email, AppErr, MAX_WEIGHT,
+    title_words, valid_day, valid_email, AppErr, MAX_MONEY, MAX_WEIGHT,
 };
+use crate::commodities::metals::valid_metal_name;
+use crate::general::industry::{valid_gstin, valid_hsn, valid_pan, valid_phone, valid_pincode};
+use crate::general::util::{bcrypt_hash, bcrypt_ok};
 use crate::general::records_ext::{bson_dt_rfc, gbool, gdt_ms, gi64, gstr, rework_fine_for_metal, set_i, set_s};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -1002,9 +1005,7 @@ async fn valid_images(state: &AppState, tid: &str, ids: &[String]) -> Result<(),
 }
 
 async fn password_is(_state: &AppState, user_doc: &Document, password: &str) -> bool {
-    if password.is_empty() || password.len() > 72 { return false; }
-    let hash = gstr(user_doc, "pwd_h");
-    !hash.is_empty() && bcrypt::verify(password, &hash).unwrap_or(false)
+    bcrypt_ok(password, &gstr(user_doc, "pwd_h")).await
 }
 
 async fn taken_check(state: &AppState, username: &str, slug: &str, gstin: &str) -> Result<String, AppErr> {
@@ -1133,6 +1134,19 @@ pub async fn patch_company(State(state): State<Arc<AppState>>, headers: HeaderMa
     fail_resp(400, "Choose what company setting to save")
 }
 
+/// details_wrong says what is wrong with a business's details, as registering checks them (auth.rs, clean_company); one left
+/// blank passes, for companies older than the rule. A GSTIN above all is held to its form: its state decides a bill's tax,
+/// and other businesses' bills find the company by it.
+fn details_wrong(phone: &str, addr: &str, city: &str, state: &str, pin: &str, gstin: &str, pan: &str) -> Option<&'static str> {
+    if !phone.is_empty() && !valid_phone(phone) { return Some("Enter a valid business phone number: 7–15 digits"); }
+    if addr.chars().count() > 500 { return Some("Keep the address to 500 characters"); }
+    if city.chars().count() > 80 || state.chars().count() > 80 { return Some("Keep the city and the state to 80 characters"); }
+    if !pin.is_empty() && !valid_pincode(pin) { return Some("Enter a 6-digit PIN code"); }
+    if !valid_gstin(gstin) { return Some("Enter a valid 15-character GSTIN, or leave it blank"); }
+    if !valid_pan(pan) { return Some("Enter a valid 10-character PAN, or leave it blank"); }
+    None
+}
+
 async fn update_company_details(state: &AppState, actor: &AuthedActor, in_v: &Value) -> Response {
     let tid = &actor.tenant_id;
     let name = title_words(in_v.get("name").and_then(Value::as_str).unwrap_or(""));
@@ -1150,19 +1164,27 @@ async fn update_company_details(state: &AppState, actor: &AuthedActor, in_v: &Va
     if name.chars().count() < 2 || name.len() > 160 { return fail_resp(400, "Enter a business name of 2–160 characters"); }
     if !email.is_empty() && !valid_email(&email) { return fail_resp(400, "Enter a valid business email"); }
     if !upi.is_empty() && (!upi.contains('@') || upi.len() > 130) { return fail_resp(400, "Enter a UPI ID like shop@okaxis, or leave it blank"); }
+    if let Some(why) = details_wrong(&phone, &addr, &city, &st, &pin, &gstin, &pan) { return fail_resp(400, why); }
+    if b_type.chars().count() > 40 || ind.len() > 40 { return fail_resp(400, "Choose the kind of business from the list"); }
 
+    let mut bank_ok = true;
     let bank_doc = in_v.get("bank").and_then(Value::as_object).and_then(|b| {
         let nm = title_words(b.get("name").and_then(Value::as_str).unwrap_or(""));
         let hl = b.get("holder").and_then(Value::as_str).unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
         let ac = b.get("account").and_then(Value::as_str).unwrap_or("").replace(' ', "");
         let ifsc = b.get("ifsc").and_then(Value::as_str).unwrap_or("").trim().to_ascii_uppercase();
         let br = title_words(b.get("branch").and_then(Value::as_str).unwrap_or(""));
+        // A bank account number is digits (letters at some banks), an IFSC 11 letters and digits.
+        let word = |s: &str, most: usize| s.len() <= most && s.bytes().all(|b| b.is_ascii_alphanumeric());
+        bank_ok = nm.chars().count() <= 100 && hl.chars().count() <= 160 && br.chars().count() <= 100 && word(&ac, 34) && (ifsc.is_empty() || (ifsc.len() == 11 && word(&ifsc, 11)));
         if nm.is_empty() && hl.is_empty() && ac.is_empty() && ifsc.is_empty() && br.is_empty() { return None; }
         let mut d = Document::new();
         set_s(&mut d, "name", &nm); set_s(&mut d, "holder", &hl); set_s(&mut d, "account", &ac);
         set_s(&mut d, "ifsc", &ifsc); set_s(&mut d, "branch", &br);
         Some(d)
     });
+
+    if !bank_ok { return fail_resp(400, "Check the bank details: an account number of letters and digits, and an 11-character IFSC"); }
 
     let mut email_err: Option<&'static str> = None;
     let res = state.db.update_doc_with(&state.db.main_db, "companies", tid, |old| {
@@ -1209,8 +1231,9 @@ async fn update_company_logo(state: &AppState, actor: &AuthedActor, body: &Value
             let mut d = Document::new();
             let sz = f.get("size").and_then(Value::as_f64).unwrap_or(0.0);
             let zm = f.get("zoom").and_then(Value::as_f64).unwrap_or(0.0);
-            let x = f.get("x").and_then(Value::as_f64).unwrap_or(0.5);
-            let y = f.get("y").and_then(Value::as_f64).unwrap_or(0.5);
+            let x = f.get("x").and_then(Value::as_f64).unwrap_or(0.5).clamp(0.0, 1.0);
+            let y = f.get("y").and_then(Value::as_f64).unwrap_or(0.5).clamp(0.0, 1.0);
+            let (sz, zm) = (sz.clamp(0.0, 200.0), zm.clamp(0.0, 20.0));
             let sh = f.get("shape").and_then(Value::as_str).unwrap_or("");
             if sz != 0.0 && (sz - 20.0).abs() > 0.01 { d.insert("size", sz); }
             if !sh.is_empty() { d.insert("shape", sh); }
@@ -1244,7 +1267,9 @@ pub async fn update_company_print(state: &AppState, actor: &AuthedActor, in_v: &
     if per_page == 2 { orient = "landscape".into(); }
     let copies: Vec<String> = in_v.get("copies").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
     let show: Vec<String> = in_v.get("show").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
-    if !matches!(page_size, "A4" | "A5" | "Letter" | "Legal" | "Custom") || !(per_page == 1 || per_page == 2) || copies.is_empty() {
+    let fits = |k: &str, most: usize| in_v.get(k).and_then(Value::as_str).unwrap_or("").trim().chars().count() <= most;
+    if !matches!(page_size, "A4" | "A5" | "Letter" | "Legal" | "Custom") || !(per_page == 1 || per_page == 2) || copies.is_empty() || copies.len() > 10
+        || copies.iter().any(|c| c.chars().count() > 40) || !fits("signLabel", 60) || !fits("orientation", 20) {
         return fail_resp(400, "Choose a page size, portrait or landscape, 1 or 2 copies a sheet, at least one copy and a signature label of up to 60 characters");
     }
     let sign_img = in_v.get("signImage").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1252,6 +1277,9 @@ pub async fn update_company_print(state: &AppState, actor: &AuthedActor, in_v: &
         if let Err(e) = valid_images(state, tid, std::slice::from_ref(&sign_img)).await {
             return e.into_response("update_print_sign");
         }
+    }
+    if !fits("terms", 1500) || !fits("footer", 150) || !["accent", "textSize", "margin"].iter().all(|k| fits(k, 20)) || show.len() > 60 || show.iter().any(|s| s.len() > 40) {
+        return fail_resp(400, "Keep the terms to 1,500 characters and the footer to 150");
     }
     let pages_sent = in_v.get("pages").is_some();
     let stmt_sent = in_v.get("statement").is_some();
@@ -1357,6 +1385,27 @@ async fn update_company_settings(state: &AppState, actor: &AuthedActor, in_v: &V
     if mail_to.len() > 5 || mail_to.iter().any(|e| !valid_email(e)) {
         return fail_resp(400, "Enter valid email addresses for low-stock emails");
     }
+    // Each number within what the settings page offers, so no bill, alert or clean-up later works with a wrong one.
+    for (k, most) in [
+        ("rackClearMg", MAX_WEIGHT), ("rackClearAfter", 3650), ("rackLowMg", MAX_WEIGHT), ("productClearMg", MAX_WEIGHT), ("productClearAfter", 3650), ("workDays", 31),
+        ("workMinutes", 1440), ("dueDays", 3650), ("dueMinPaise", MAX_MONEY), ("dueMinFineMg", MAX_WEIGHT),
+    ] {
+        if in_v.get(k).is_some_and(|v| !v.is_null() && !v.as_i64().is_some_and(|n| (0..=most).contains(&n))) {
+            return fail_resp(400, "One of the numbers in the settings is outside its range");
+        }
+    }
+    let word = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    if !["", "days", "months"].contains(&word(in_v, "rackClearUnit").as_str()) || !["", "sign"].contains(&word(in_v, "aesAccept").as_str()) {
+        return fail_resp(400, "Choose the settings from their lists");
+    }
+    if let Some(gst) = in_v.get("gst").filter(|v| v.is_object()) {
+        let bps = |v: Option<&Value>| v.is_none_or(|v| v.is_null() || v.as_i64().is_some_and(|n| (0..=10_000).contains(&n)));
+        let slab = gst.get("priceSlab").filter(|v| v.is_object());
+        let slab_ok = slab.is_none_or(|s| bps(s.get("lowBps")) && bps(s.get("highBps")) && s.get("limitPaise").and_then(Value::as_i64).is_none_or(|n| (0..=MAX_MONEY).contains(&n)));
+        if !["", "composition", "none"].contains(&word(gst, "scheme").as_str()) || !bps(gst.get("taxBps")) || !slab_ok || !valid_hsn(&word(gst, "hsn")) {
+            return fail_resp(400, "Check the GST settings: a tax of 0 to 100% and an HSN code of 4–8 digits");
+        }
+    }
     let mut st_doc = Document::new();
     let metal = in_v.get("metal").and_then(Value::as_str).unwrap_or("Gold");
     set_s(&mut st_doc, "c", metal_to_bson(metal));
@@ -1404,6 +1453,12 @@ async fn update_company_settings(state: &AppState, actor: &AuthedActor, in_v: &V
         for m in arr {
             let nm = m.get("name").and_then(Value::as_str).unwrap_or("").trim();
             if nm.is_empty() { continue; }
+            // The name is a field of every balance kept by metal, so it is letters, digits, spaces and dashes alone. One the
+            // company has already stays as it is.
+            if !valid_metal_name(nm) && !before_co.known_metal(nm) { return fail_resp(400, "A metal's name is 2 to 30 letters, digits, spaces or dashes, starting with a letter"); }
+            if metal_names.len() >= 30 || ["type", "unit", "qty"].iter().any(|k| m.get(k).and_then(Value::as_str).is_some_and(|s| s.chars().count() > 20)) {
+                return fail_resp(400, "Keep up to 30 metals, each with its unit from the list");
+            }
             let mut md = doc! { "name": nm, "type": m.get("type").and_then(Value::as_str).unwrap_or("precious") };
             set_s(&mut md, "unit", m.get("unit").and_then(Value::as_str).unwrap_or("g"));
             set_i(&mut md, "w_dec", m.get("decimals").and_then(Value::as_i64).unwrap_or(3).clamp(0, 3));
@@ -1522,7 +1577,9 @@ async fn save_process_types(state: &AppState, actor: &AuthedActor, body: &Value)
         let mut d = doc! { "id": id, "name": name };
         set_s(&mut d, "tpl", v.get("templateId").and_then(Value::as_str).unwrap_or(""));
         for (jk, bk) in [("ratePaise", "rate"), ("rateMilli", "rate_m"), ("employeeRatePaise", "e_rate"), ("employeeRateMilli", "e_rate_m"), ("pieceRatePaise", "p_rate"), ("pieceRateMilli", "p_rate_m"), ("employeePieceRatePaise", "e_p_rate"), ("employeePieceRateMilli", "e_p_rate_m")] {
-            set_i(&mut d, bk, v.get(jk).and_then(Value::as_i64).unwrap_or(0));
+            let n = v.get(jk).and_then(Value::as_i64).unwrap_or(0);
+            if !(0..=MAX_MONEY * 10).contains(&n) { return fail_resp(400, "A process type's rate is outside the supported range"); }
+            set_i(&mut d, bk, n);
         }
         docs.push(Bson::Document(d));
     }
@@ -1670,7 +1727,7 @@ pub async fn save_categories(State(state): State<Arc<AppState>>, headers: Header
         for raw in arr.iter().filter_map(Value::as_str) {
             let nm = raw.split_whitespace().collect::<Vec<_>>().join(" ");
             if nm.is_empty() || list.iter().any(|x: &String| x.eq_ignore_ascii_case(&nm)) { continue; }
-            if nm.len() > MAX_CATEGORY_NAME { return fail_resp(400, "A category name is at most 80 characters"); }
+            if nm.chars().count() > MAX_CATEGORY_NAME { return fail_resp(400, "A category name is at most 80 characters"); }
             list.push(nm);
         }
     }
@@ -1792,7 +1849,7 @@ pub async fn account_password(State(state): State<Arc<AppState>>, headers: Heade
         };
     }
     if let Err(r) = check_otp_code(&state, "password", &actor.email, code).await { return r; }
-    let Ok(hash) = bcrypt::hash(new_pw, 12) else { return fail_resp(500, "Unable to secure password") };
+    let Ok(hash) = bcrypt_hash(new_pw).await else { return fail_resp(500, "Unable to secure password") };
     let _ = state.db.update_doc_with(&state.db.main_db, "users", &actor.user_id, |old| {
         let mut n = old.clone(); n.insert("pwd_h", &hash); Ok(Some((n, ())))
     }).await;
@@ -1896,7 +1953,7 @@ pub async fn switch_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
         let (valid, msg) = if id == main_tid {
             (password_is(&state, &user_doc, pw).await, "That is not your account's password".to_string())
         } else if !fpw.is_empty() {
-            (pw.len() <= 72 && bcrypt::verify(pw, &fpw).unwrap_or(false), format!("That is not the password of {co_name}"))
+            (bcrypt_ok(pw, &fpw).await, format!("That is not the password of {co_name}"))
         } else {
             let ok = password_is(&state, &user_doc, pw).await;
             proved = ok;
@@ -1977,13 +2034,13 @@ pub async fn firm_password(State(state): State<Arc<AppState>>, headers: HeaderMa
         return fail_resp(404, "Company not found");
     };
     let old_h = gstr(&co, "fpw_h");
-    if !old_h.is_empty() && bcrypt::verify(new_pw, &old_h).unwrap_or(false) {
+    if bcrypt_ok(new_pw, &old_h).await {
         return fail_resp(409, &format!("Choose a new password different from the current password of {}", gstr(&co, "name")));
     }
     if password_taken(&state, &user_doc, &id, new_pw).await {
         return fail_resp(409, "Your account or another of its companies has this password. Each company needs its own.");
     }
-    let Ok(hash) = bcrypt::hash(new_pw, bcrypt::DEFAULT_COST) else { return fail_resp(500, "Could not set the password") };
+    let Ok(hash) = bcrypt_hash(new_pw).await else { return fail_resp(500, "Could not set the password") };
     let _ = state.db.update_doc_with(&state.db.main_db, "companies", &id, |old| {
         let mut n = old.clone(); n.insert("fpw_h", &hash); Ok(Some((n, ())))
     }).await;
@@ -2202,6 +2259,10 @@ pub async fn create_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
         if !valid_email(&email) { return fail_resp(400, "Enter a valid business email address"); }
         if let Err(r) = email_free(&state, &email, &user_doc).await { return r; }
     }
+    let given = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("").trim();
+    if name.chars().count() > 160 { return fail_resp(400, "Enter a business name of 2–160 characters"); }
+    if let Some(why) = details_wrong(given("phone"), given("address"), given("city"), given("state"), given("pincode"), &gstin, &given("pan").to_ascii_uppercase()) { return fail_resp(400, why); }
+    if ["businessType", "worksIn", "industry"].iter().any(|k| given(k).chars().count() > 40) { return fail_resp(400, "Choose the kind of business from the list"); }
     if password_taken(&state, &user_doc, "", pw).await {
         return fail_resp(409, "Your account or another of its companies has this password. Each company needs its own.");
     }
@@ -2217,7 +2278,7 @@ pub async fn create_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
         };
     }
     if let Err(r) = check_otp_code(&state, "firm-new", &actor.email, code).await { return r; }
-    let Ok(hash) = bcrypt::hash(pw, bcrypt::DEFAULT_COST) else { return fail_resp(500, "Could not set the password") };
+    let Ok(hash) = bcrypt_hash(pw).await else { return fail_resp(500, "Could not set the password") };
     let cid = new_uuid();
     let slug_base: String = name.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>().trim_matches('-').chars().take(40).collect();
     let slug = format!("{}-{}", if slug_base.len() < 3 { "firm" } else { &slug_base }, &cid[..6]);
@@ -2227,7 +2288,9 @@ pub async fn create_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
         "email": &email, "own": &actor.user_id, "fpw_h": &hash, "c_at": now,
     };
     for (jk, bk) in [("businessType", "b_type"), ("phone", "phone"), ("address", "addr"), ("city", "city"), ("state", "state"), ("pincode", "pin"), ("gstin", "gstin"), ("pan", "pan"), ("worksIn", "works_in"), ("industry", "ind")] {
-        set_s(&mut co, bk, body.get(jk).and_then(Value::as_str).unwrap_or("").trim());
+        let v = given(jk);
+        // Kept in capitals, as they were checked: the GSTIN is looked up as it is written.
+        set_s(&mut co, bk, &if matches!(jk, "gstin" | "pan") { v.to_ascii_uppercase() } else { v.to_string() });
     }
     if let Err(e) = state.db.insert_doc(&state.db.main_db, "companies", &cid, &co).await {
         return AppErr::from(e).into_response("create_firm");
@@ -2585,7 +2648,7 @@ pub async fn create_team_user(State(state): State<Arc<AppState>>, headers: Heade
     let pw = body.get("password").and_then(Value::as_str).unwrap_or("");
     let found = team_role(&state, &actor.tenant_id, body.get("role").and_then(Value::as_str).unwrap_or("")).await;
     let (role, role_id) = found.clone().unwrap_or_default();
-    if !(2..=100).contains(&name.len()) || !valid_email(&email) || !valid_password(pw) || found.is_none() {
+    if !(2..=100).contains(&name.chars().count()) || !valid_email(&email) || !valid_password(pw) || found.is_none() {
         return fail_resp(400, "Provide name, email, username, role, and a 8–72 character initial password");
     }
     if !valid_username(&uname) { return fail_resp(400, "Username must be 3–30 lowercase letters, digits, ., _ or -"); }
@@ -2596,7 +2659,7 @@ pub async fn create_team_user(State(state): State<Arc<AppState>>, headers: Heade
         Err(e) => return e.into_response("create_user"),
         _ => {}
     }
-    let Ok(hash) = bcrypt::hash(pw, 12) else { return fail_resp(500, "Cannot secure password") };
+    let Ok(hash) = bcrypt_hash(pw).await else { return fail_resp(500, "Cannot secure password") };
     let id = new_uuid();
     let mut udoc = doc! {
         "_id": &id, "tid": &actor.tenant_id, "name": &name, "email": &email,
@@ -2802,7 +2865,7 @@ async fn password_taken(state: &AppState, user_doc: &Document, firm: &str, passw
         if fid == firm { continue; }
         if let Some((co, _)) = state.db.get_doc(&state.db.main_db, "companies", &fid).await.ok().flatten() {
             let h = gstr(&co, "fpw_h");
-            if !h.is_empty() && bcrypt::verify(password, &h).unwrap_or(false) {
+            if bcrypt_ok(password, &h).await {
                 return true;
             }
         }
@@ -2893,11 +2956,6 @@ async fn metal_uses(state: &AppState, tid: &str, metal: &str) -> usize {
                 || nz(d, &format!("cl_ax.{metal}"))
                 || nz(d, &format!("op_ax.{metal}"))
         }).count();
-        if n > 0 { return n; }
-    }
-    for col in ["links", "web_orders"] {
-        let rows = state.db.find_docs_by_tid(&state.db.main_db, col, tid).await.unwrap_or_default();
-        n += rows.iter().filter(|(d, _)| gstr(d, "c") == mb).count();
         if n > 0 { return n; }
     }
     n

@@ -122,9 +122,9 @@ pub fn router(a: &A) -> axum::Router {
     r.api(post.clone(), "/api/notices/read", vec![], h(aes_pages::read_notices));
     r.api(post.clone(), "/api/notices/archive", vec![], h(aes_pages::archive_notices));
 
-    // Images: product photos, signatures, logos and link banners. An image's own query names the company, so photos,
+    // Images: product photos, signatures and logos. An image's own query names the company, so photos,
     // of which a page loads many, cost one read each.
-    r.api(post.clone(), "/api/images", vec![], h(files::upload_image));
+    r.api(post.clone(), "/api/images", vec![G::Rate("image-upload", 3000, 3600)], h(files::upload_image));
     r.api(get.clone(), "/api/images/:id", vec![], h(files::get_image));
 
     // MCX Silver and Gold live quotes of the default contract and the stored expiry dates, read only: the dates are the
@@ -153,11 +153,12 @@ pub fn router(a: &A) -> axum::Router {
 
     // Backups of the whole database, for the root account alone. Installers the public site offers are put up and
     // taken down only through the root console (/api/root/downloads), behind master's emailed code and password.
-    r.api(get.clone(), "/api/backups", vec![], h(backup::list_backups));
-    r.api_stream(post.clone(), "/api/backups", vec![], h(backup::add_backup));
-    r.api(get.clone(), "/api/backups/:id", vec![], h(backup::download_backup));
-    r.api(post.clone(), "/api/backups/:id/restore", vec![], h(backup::restore_backup));
-    r.api(delete.clone(), "/api/backups/:id", vec![], h(backup::delete_backup));
+    // They hold everybody's data, so they too open only with root's password confirmed lately, as the console does.
+    r.api(get.clone(), "/api/backups", root_open(), h(backup::list_backups));
+    r.api_stream(post.clone(), "/api/backups", root_open(), h(backup::add_backup));
+    r.api(get.clone(), "/api/backups/:id", root_open(), h(backup::download_backup));
+    r.api(post.clone(), "/api/backups/:id/restore", root_open(), h(backup::restore_backup));
+    r.api(delete.clone(), "/api/backups/:id", root_open(), h(backup::delete_backup));
 
     // The root console's blocked devices: {forGood: true} keeps a block until it is lifted; DELETE lifts it.
     r.api(get.clone(), "/api/root/blocks", root_open(), h(block::list_blocks));
@@ -201,6 +202,9 @@ pub fn router(a: &A) -> axum::Router {
     // Every company's own data, read only, and the AnnexMart badge.
     r.api(get.clone(), "/api/root/companies/:tid/data", root_open(), h(root::root_company_data));
     r.api(get.clone(), "/api/root/companies/:tid/data/:kind", root_open(), h(root::root_company_records));
+    // Files any company keeps in Storage: root lists them by name and size, and deletes those that must go.
+    r.api(get.clone(), "/api/root/companies/:tid/files", root_open(), h(root::root_files));
+    r.api(post.clone(), "/api/root/companies/:tid/files/delete", root_open(), h(root::root_delete_files));
     r.api(put.clone(), "/api/root/companies/:tid/verified", root_open(), h(root::set_verified));
 
     // Business profiles (posts.rs): photo posts, reels and stories with captions and hashtags. A post is read by its

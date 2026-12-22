@@ -8,24 +8,18 @@
 		# header is ignored, so nobody can make up an address. Sign-in rate limits then count each visitor on their own.
 		trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
 		client_ip_headers CF-Connecting-IP
+		# HTTP/1.1 and HTTP/2 only. HTTP/3 brings its own congestion control, which takes every lost packet for a full line:
+		# over the 150-200 ms between this server (France) and India, a 60 MB download measured 0.2-0.9 MB/s on HTTP/3
+		# against 8 MB/s on HTTP/2, which uses the kernel's BBR.
+		protocols h1 h2
 	}
 }
 
 (app) {
 	encode zstd gzip
 	header -Server
-	handle /socket.io/* {
-		reverse_proxy https://starlineadmin.co.in:10001 {
-			header_up Host starlineadmin.co.in:10001
-			header_up Origin https://www.adinathtrading.co.in
-		}
-	}
-	handle_path /pritam/* {
-		reverse_proxy https://starlinebuild.co.in:10001 {
-			header_up Host starlinebuild.co.in:10001
-			header_up Origin https://pritamspot.com
-		}
-	}
+	# Browsers that were told of HTTP/3 before forget it (they would keep trying it for 30 days).
+	header Alt-Svc clear
 	# Everything else, the API and the app's pages, is the one Rust server (backend/).
 	handle {
 		reverse_proxy app:8080 {
@@ -41,7 +35,37 @@
 	}
 }
 
+# Live rates (the site's LiveRates.svelte) listen to two rate providers through this address. Only the socket's own path is
+# passed on, never a page or a script of theirs, which would run as a part of the app; they get no cookie or token of the
+# visitor and set none, and what they answer is shown as data alone.
+(rates) {
+	handle /socket.io/ {
+		header Content-Security-Policy "sandbox; default-src 'none'"
+		header X-Content-Type-Options nosniff
+		reverse_proxy https://starlineadmin.co.in:10001 {
+			header_up Host starlineadmin.co.in:10001
+			header_up Origin https://www.adinathtrading.co.in
+			header_up -Cookie
+			header_up -Authorization
+			header_down -Set-Cookie
+		}
+	}
+	handle /pritam/socket.io/ {
+		uri strip_prefix /pritam
+		header Content-Security-Policy "sandbox; default-src 'none'"
+		header X-Content-Type-Options nosniff
+		reverse_proxy https://starlinebuild.co.in:10001 {
+			header_up Host starlinebuild.co.in:10001
+			header_up Origin https://pritamspot.com
+			header_up -Cookie
+			header_up -Authorization
+			header_down -Set-Cookie
+		}
+	}
+}
+
 {$DOMAIN} {
+	import rates
 	import app
 }
 

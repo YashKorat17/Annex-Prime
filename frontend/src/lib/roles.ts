@@ -21,15 +21,16 @@ export const areas: Area[] = [
  { key: 'overview', label: 'Overview', about: 'The home page: the business’s totals', group: 'Business', readOnly: true },
  { key: 'statistics', label: 'Statistics', about: 'Sales, profit, demand and customers', group: 'Business', readOnly: true },
  { key: 'planner', label: 'Planner', about: 'Plans with milestones', group: 'Business' },
- { key: 'storage', label: 'Storage', about: 'Files, folders and CAD designs; change uploads and edits them', group: 'Business' },
- { key: 'downloads', label: 'Download files', about: 'Take the files Storage shows; closed, they are only seen', group: 'Business', readOnly: true },
+ { key: 'storage', label: 'Storage', about: 'Every file and folder, CAD designs too; change uploads and edits them', group: 'Business' },
+ { key: 'designs', label: 'CAD designs', about: 'The CAD Designer page and its folder alone, for who opens no other files; change uploads and edits designs', group: 'Business' },
+ { key: 'downloads', label: 'Download files', about: 'Take the files and designs that are shown; closed, they are only seen', group: 'Business', readOnly: true },
  { key: 'printing', label: 'Printing', about: 'AnnexOne Desktop, its printers and label APIs', group: 'Business' },
 ];
 // What a form cannot do without: ticking one opens these to look at (they can be closed again).
 export const areaNeeds: Record<string, string[]> = { invoices: ['customers', 'products'], retail: ['customers', 'products'], estimates: ['customers', 'products'], orders: ['customers', 'products'], payments: ['customers', 'invoices'], racks: ['products'], works: ['employees', 'products'], wages: ['employees'] };
 // The area of each page that is not a module's records; a page named in neither (settings, downloads, plans…) is everybody's.
-// So is Storage: a person without its right still has the files given to them by name there.
-const pageAreas: Record<string, string> = { '/': 'overview', '/metal-stock': 'commodities', '/melting': 'commodities', '/processes': 'products', '/marginer': 'products', '/scanner': 'products', '/aes': 'invoices', '/reminders': 'expenses', '/ai': 'statistics', '/predictions': 'statistics', '/apis': 'printing', '/storage': '', '/downloads': '' };
+// So are Storage and the CAD Designer: a person without its right still has the files given to them by name there.
+const pageAreas: Record<string, string> = { '/': 'overview', '/metal-stock': 'commodities', '/melting': 'commodities', '/processes': 'products', '/marginer': 'products', '/scanner': 'products', '/aes': 'invoices', '/reminders': 'expenses', '/ai': 'statistics', '/predictions': 'statistics', '/apis': 'printing', '/storage': '', '/cad': '', '/downloads': '' };
 /** The area a page belongs to, by its address ("/customers", "/aes"); '' is everybody's. */
 export const pageArea = (href: string) => pageAreas[href] ?? (areas.some(a => '/' + a.key === href) ? href.slice(1) : '');
 /** Whether a role opens a page. */

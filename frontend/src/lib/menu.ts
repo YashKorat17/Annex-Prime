@@ -1,4 +1,4 @@
-import { Calculator, ScrollText, Sparkles, LayoutDashboard, Building, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, Workflow, Flame, BellRing, Crown, CalendarRange, BadgeIndianRupee, MonitorCog, HardDrive, BadgePlus, TrendingUp, Braces } from '@lucide/svelte';
+import { Calculator, ScrollText, Sparkles, LayoutDashboard, Building, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, Workflow, Flame, BellRing, Crown, CalendarRange, BadgeIndianRupee, MonitorCog, HardDrive, BadgePlus, TrendingUp, Braces, DraftingCompass } from '@lucide/svelte';
 import { canLiveRate, canRead, canWrite, fullAi, hasFeature, pageOpens, type User } from './types';
 import { masterUrl } from './site';
 import { desktop } from './desktop';
@@ -23,10 +23,15 @@ export const moreApps: MenuItem = { href: '/apps', label: 'More apps', icon: Bad
 // Storage stands in More apps; a role of the company's own that opens it (a CAD designer, the Wax Department) has it in the sidebar.
 const storage: MenuItem = { href: '/storage', label: 'Storage', icon: HardDrive, about: 'Files, videos and CAD designs in folders, shared with whom you choose' };
 const storageFirst = (user: User) => user.role.includes('{') && canRead(user.role, 'storage');
+// The CAD Designer is in the sidebar beside the products; a role of the company's own has it once it opens the designs, all files, or
+// only what it is given by name (a role with nothing but downloads).
+const cad: MenuItem = { href: '/cad', label: 'CAD Designer', icon: DraftingCompass, about: 'CAD designs with their diamonds, weights and categories, shared by folder, person or timed link' };
+const byNameOnly = (user: User) => user.role.includes('{') && canRead(user.role, 'downloads') && !canRead(user.role, 'storage') && !canRead(user.role, 'designs');
+const cadFirst = (user: User) => canRead(user.role, 'storage') || canRead(user.role, 'designs') || byNameOnly(user);
 export const menu = (user: User): MenuSection[] => allowed(user, [
  { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, moreApps] },
  { title: 'Sales', items: [{ href: '/customers', label: 'Customers', icon: Users },{ href: '/invoices', label: 'Invoices', icon: ReceiptText }, { href: '/retail', label: 'Retail invoices', icon: Store }, { href: '/estimates', label: 'Estimates', icon: FileText }, { href: '/payments', label: 'Payments', icon: Wallet }] },
- { title: 'Inventory', items: [{ href: '/products', label: 'Products', icon: productIcon() }, { href: '/processes', label: 'Processes', icon: Workflow }, { href: '/melting', label: 'Melting Process', icon: Flame }, { href: '/metal-stock', label: 'Metal stock', icon: Coins }] },
+ { title: 'Inventory', items: [{ href: '/products', label: 'Products', icon: productIcon() }, { href: '/processes', label: 'Processes', icon: Workflow }, { href: '/melting', label: 'Melting Process', icon: Flame }, { href: '/metal-stock', label: 'Metal stock', icon: Coins }, ...(cadFirst(user) ? [cad] : [])] },
  ...(storageFirst(user) ? [{ title: 'Files', items: [storage] }] : []),
  { title: 'Finance', items: [{ href: '/expenses', label: 'Expenses & Incomes', icon: ArrowDownLeft }] },
  { title: 'Annex Ecosystem', items: [{ href: '/aes', label: 'AES invoices', icon: Network }] },
@@ -60,11 +65,12 @@ export const tabBar = (user: User): MenuItem[] => [
  { href: '/payments', label: 'Payments', icon: Wallet },
 ].filter(i => pageOpensFor(user.role, i.href) && pageOpens(i.href));
 // Where signing in lands when the role does not open the overview: the first page it was given and may change, else the first it was
-// given to look at, else its account. Everybody's pages do not count, Storage only when the role opens it.
+// given to look at, else its account. Everybody's pages do not count, Storage and the CAD Designer only when the role opens them; who
+// is only given files by name lands on the CAD Designer.
 export const firstPage = (user: User) => {
- const area = (href: string) => href === '/storage' && canRead(user.role, 'storage') ? 'storage' : pageArea(href);
+ const area = (href: string) => href === '/storage' && canRead(user.role, 'storage') ? 'storage' : href === '/cad' && canRead(user.role, 'designs') ? 'designs' : pageArea(href);
  const given = [...menu(user), ...apps(user)].flatMap(s => s.items).filter(i => area(i.href));
- return (given.find(i => canWrite(user.role, area(i.href))) ?? given[0])?.href ?? '/settings?tab=account';
+ return (given.find(i => canWrite(user.role, area(i.href))) ?? given[0])?.href ?? (byNameOnly(user) ? '/cad' : '/settings?tab=account');
 };
 // Pages global search finds that neither the sidebar nor More apps lists.
 export const searchPages: (MenuItem & { section: string })[] = [{ href: '/marginer', label: 'Cost marginer', icon: Calculator, section: 'Inventory' }];

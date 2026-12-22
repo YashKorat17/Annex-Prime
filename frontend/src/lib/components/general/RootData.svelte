@@ -8,15 +8,16 @@
  import { Input } from '$lib/components/ui/input';
  import { rootAccounts, rootCompanyData, rootCompanyRows, rootLocked, type RootCompanyData } from '$lib/root';
  import { dateLabel, kindLabels, money, type Kind } from '$lib/types';
+ import RootFiles from './RootFiles.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // All data: every company on the server and what it keeps, read only. Pick a company (search by its name, owner, company ID or GSTIN),
  // then a kind: its customers, products, invoices and every other kind of record, and its activity
  // log: every person's entries in it. A row opens
- // to show everything it holds. Nothing here changes data (backend root.rs).
+ // to show everything it holds. Only its files (RootFiles) can be deleted from here; the rest is read only (backend root.rs).
  let {store}:{store:WorkspaceStore}=$props();
  type Row=Record<string,any>;
  type Pick={id:string;name:string;slug:string;city:string;gstin:string;owner:string;email:string};
- const kinds:[string,string][]=[...(['customers','products','invoices','retail','estimates','orders','payments','expenses','racks','commodities','employees','works','wages'] as Kind[]).map(k=>[k,kindLabels[k].many] as [string,string]),['activity','Activity log']];
+ const kinds:[string,string][]=[...(['customers','products','invoices','retail','estimates','orders','payments','expenses','racks','commodities','employees','works','wages'] as Kind[]).map(k=>[k,kindLabels[k].many] as [string,string]),['files','Files'],['activity','Activity log']];
  const size=50;
  let q=$state('');let companies=$state<Pick[]>([]);let more=$state(false);let offset=$state(0);let finding=$state(true);
  let chosen=$state<Pick|null>(null);let info=$state<RootCompanyData|null>(null);
@@ -31,7 +32,7 @@
  function searchCompanies(){clearTimeout(timer);timer=setTimeout(()=>void findCompanies(),300)}
  async function choose(c:Pick){chosen=c;info=null;kind='customers';find='';page=1;try{info=await rootCompanyData(c.id)}catch(e){failed(e)}void load()}
  async function load(){const c=chosen;if(!c)return;loading=true;open=[];try{const r=await rootCompanyRows<Row>(c.id,kind,find.trim(),page,size);if(chosen?.id!==c.id)return;rows=r.data??[];total=r.total??0}catch(e){failed(e);rows=[];total=0}finally{loading=false}}
- function pickKind(k:string){kind=k;find='';page=1;void load()}
+ function pickKind(k:string){kind=k;find='';page=1;if(k!=='files')void load()}
  let findTimer:ReturnType<typeof setTimeout>|undefined;
  function searchRows(){clearTimeout(findTimer);findTimer=setTimeout(()=>{page=1;void load()},300)}
  const pages=$derived(Math.max(1,Math.ceil(total/size)));
@@ -70,7 +71,7 @@
  </aside>
 
  <section class="grid min-w-0 content-start gap-3">
-  {#if !chosen}<div class="grid justify-items-center gap-2 rounded-xl border border-dashed py-16 text-center"><Database class="size-8 text-muted-foreground"/><p class="font-medium">Pick a company</p><p class="label max-w-sm">See its customers, products, invoices, payments, stock, workers and activity. Read only.</p></div>
+  {#if !chosen}<div class="grid justify-items-center gap-2 rounded-xl border border-dashed py-16 text-center"><Database class="size-8 text-muted-foreground"/><p class="font-medium">Pick a company</p><p class="label max-w-sm">See its customers, products, invoices, payments, stock, workers and activity, and delete files it should not keep.</p></div>
   {:else}
    <div class="flex flex-wrap items-start gap-3 rounded-xl border p-4">
     <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-black text-white"><Building2 class="size-5"/></span>
@@ -81,6 +82,7 @@
    <div class="no-scrollbar -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1" role="group" aria-label="What to show">
     {#each kinds as [k,label] (k)}<Button size="sm" variant={kind===k?'default':'outline'} class="shrink-0 rounded-full" onclick={()=>pickKind(k)}>{label}{#if countOf(k)!==undefined}<span class={['ml-1 tabular-nums',kind===k?'text-white/70':'text-muted-foreground']}>{countOf(k)}</span>{/if}</Button>{/each}
    </div>
+   {#if kind==='files'}<RootFiles company={chosen} {failed}/>{:else}
    <div class="flex flex-wrap items-center gap-2">
     {#if searchable}<label class="relative min-w-56 flex-1"><Search class="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><span class="sr-only">Search</span><Input class="pl-8" bind:value={find} oninput={searchRows} placeholder={searchHint}/></label>{:else}<span class="flex-1"></span>{/if}
     <span class="label text-sm tabular-nums">{loading?'Loading…':`${total.toLocaleString('en-IN')} found`}</span>
@@ -100,6 +102,7 @@
    {#if pages>1}<div class="flex items-center justify-end gap-2"><span class="label text-sm">Page {page} of {pages}</span>
     <Button variant="outline" size="icon" aria-label="Page before" disabled={page<=1||loading} onclick={()=>{page--;void load()}}><ChevronLeft/></Button>
     <Button variant="outline" size="icon" aria-label="Next page" disabled={page>=pages||loading} onclick={()=>{page++;void load()}}><ChevronRight/></Button></div>{/if}
+   {/if}
   {/if}
  </section>
 </div>

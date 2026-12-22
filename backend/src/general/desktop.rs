@@ -29,6 +29,7 @@ use crate::ops::{
     bson_now_ms, new_token, new_uuid, ok_val, spawn_audit, AppErr,
 };
 use crate::general::records_ext::{bson_dt_rfc, gbool, gdt_ms, gi64, gstr, set_s};
+use crate::general::util::{bcrypt_ok, DUMMY_HASH};
 use crate::general::settings::{company_doc_to_json, firm_companies, load_pin_secret, pin_hash, pin_live, update_company_print};
 
 const PRINTER_PREFIX: &str = "apt_";
@@ -460,17 +461,19 @@ pub async fn printer_login(State(state): State<Arc<AppState>>, headers: HeaderMa
     let cur_f = state.redis.get_bytes(&fk).await.ok().flatten().and_then(|b| String::from_utf8_lossy(&b).trim().parse::<i64>().ok()).unwrap_or(0);
     if cur_f >= 5 { return fail_resp(429, "Too many wrong passwords. Try again in 15 minutes, or reset your password."); }
     let Some((user_doc, mut co_doc, _)) = find_login_user(&state, &login).await else {
+        // As long as a real check takes, so the time of the answer does not say whether the account exists.
+        bcrypt_ok(pw, DUMMY_HASH).await;
         let _ = state.redis.incr_rate_limit(&fk, 15 * 60).await;
         return fail_resp(401, "Email, username or password is incorrect");
     };
     let u_hash = gstr(&user_doc, "pwd_h");
     let f_hash = gstr(&co_doc, "fpw_h");
-    let mut matched = !u_hash.is_empty() && bcrypt::verify(pw, &u_hash).unwrap_or(false);
-    if !matched && !f_hash.is_empty() && bcrypt::verify(pw, &f_hash).unwrap_or(false) { matched = true; }
+    let mut matched = bcrypt_ok(pw, &u_hash).await;
+    if !matched && bcrypt_ok(pw, &f_hash).await { matched = true; }
     if !matched && gstr(&user_doc, "role") == "owner" {
         for fc in firm_companies(&state, &user_doc).await {
             let h = gstr(&fc, "fpw_h");
-            if !h.is_empty() && bcrypt::verify(pw, &h).unwrap_or(false) { co_doc = fc; matched = true; break; }
+            if bcrypt_ok(pw, &h).await { co_doc = fc; matched = true; break; }
         }
     }
     if !matched {
@@ -585,7 +588,7 @@ pub async fn printer_switch_company(State(state): State<Arc<AppState>>, headers:
     }
     if !matched {
         let h = if target_id == gstr(&u, "tid") || gstr(&target_co, "fpw_h").is_empty() { gstr(&u, "pwd_h") } else { gstr(&target_co, "fpw_h") };
-        matched = !h.is_empty() && mpin.len() <= 72 && bcrypt::verify(mpin, &h).unwrap_or(false);
+        matched = bcrypt_ok(mpin, &h).await;
     }
     if !matched { return fail_resp(422, &format!("Incorrect M-PIN or password for {}", gstr(&target_co, "name"))); }
 
@@ -986,7 +989,7 @@ pub async fn printer_device_input(State(state): State<Arc<AppState>>, headers: H
     let dev_name = gstr(&dev, "name");
     let now = bson_now_ms();
     let now_rfc = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let bo = body.as_object_mut().unwrap();
+    let Some(bo) = body.as_object_mut() else { return fail_resp(400, "Send the device's input as a JSON object") };
     bo.insert("deviceId".into(), json!(dev_id));
     bo.insert("deviceName".into(), json!(dev_name));
     bo.insert("kind".into(), json!(kind_s));
@@ -1201,7 +1204,7 @@ pub async fn device_input_stream(State(state): State<Arc<AppState>>, headers: He
 
 pub async fn send_device_input(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(mut body): Json<Value>) -> Response {
     let actor = match auth_printing(&state, &Method::POST, &headers, "printing").await { Ok(a) => a, Err(r) => return r };
-    let bo = body.as_object_mut().unwrap();
+    let Some(bo) = body.as_object_mut() else { return fail_resp(400, "Send the device's input as a JSON object") };
     if bo.get("deviceId").and_then(Value::as_str).unwrap_or("").is_empty() {
         bo.insert("deviceId".into(), json!("WEB-MANUAL"));
         bo.insert("deviceName".into(), json!("Manual Device Entry"));

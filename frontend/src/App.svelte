@@ -56,6 +56,7 @@
  const AesView = lazy(() => import('$lib/components/general/Aes.svelte'));
  const CareDeskView = lazy(() => import('$lib/components/general/CareDesk.svelte'));
  const StoragePageView = lazy(() => import('$lib/components/general/StoragePage.svelte'));
+ const CadDesignerView = lazy(() => import('$lib/components/general/CadDesigner.svelte'));
  const ScannerView = lazy(() => import('$lib/components/general/Scanner.svelte'));
  const MarginerPageView = lazy(() => import('$lib/components/general/MarginerPage.svelte'));
  const ProcessesPageView = lazy(() => import('$lib/components/general/ProcessesPage.svelte'));
@@ -100,7 +101,7 @@
  // The lists a page works from in memory: store.need loads each once (then it stays current), and the page shows Loading
  // until they are in. The overview, the list pages and the AI page ask the server for what they show, so they need none;
  // every other page reads every list, as before (v1.68).
- const lightPages=['overview','list','ai','predictions','changelog','storage','apis','team'];
+ const lightPages=['overview','list','ai','predictions','changelog','storage','cad','apis','team'];
  // v1.69: a record's page reads the record and what it shows besides it from the server (/related): kept in the store
  // (absorb) and fetched again after every catch-up, instead of whole lists. A product's page also lists its range groups,
  // so it loads products whole. Other record pages and forms load only the lists they read; any other page loads every
@@ -331,6 +332,7 @@
   {:else if view.page==='aes'}{#if AesView.current}{@const C=AesView.current}<C {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>{/if}
   {:else if view.page==='care'}{#if CareDeskView.current}{@const C=CareDeskView.current}<C {store}/>{/if}
   {:else if view.page==='storage'}{#if StoragePageView.current}{@const C=StoragePageView.current}<C {store}/>{/if}
+  {:else if view.page==='cad'}{#if CadDesignerView.current}{@const C=CadDesignerView.current}<C {store}/>{/if}
   {:else if view.page==='ai'}{#if AiBoardView.current}{@const C=AiBoardView.current}{#key `${store.company.id}/${store.metal}`}<C {store}/>{/key}{/if}
   {:else if view.page==='predictions'}<p class="label rounded-lg border px-4 py-10 text-center">Predictions are now on the AI page…</p>
   {:else if view.page==='liverates'}{#if canLiveRate(user)}{#if LiveRatesView.current}{@const C=LiveRatesView.current}<C/>{/if}{:else}<p class="label rounded-lg border px-4 py-10 text-center">Live rates are for the root account and the people it lets in.</p>{/if}

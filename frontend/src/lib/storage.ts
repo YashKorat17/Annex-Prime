@@ -4,15 +4,28 @@ import { api, sendFile, sendPart, type Reply } from './api';
 export interface Stone { shape?: string; size?: string; pieces?: number; caratMilli?: number }
 export interface Specs { code?: string; category?: string; notes?: string; weightMg?: number; xUm?: number; yUm?: number; zUm?: number; stones?: Stone[]; images?: string[] }
 export type AccessLevel = 'see' | 'load' | 'once' | 'edit';
-export interface Grant { user: string; level: AccessLevel; used?: string }
+// until: when what a person was given ends; after it the item is closed to them.
+export interface Grant { user: string; level: AccessLevel; used?: string; until?: string }
+// A link of its own to a file or folder: for a time (until), for one download (once), both or neither.
+export interface ShareLink { token: string; until?: string; once?: boolean; by: string; at: string }
 export interface StorageItem {
- id: string; parentId?: string; type: 'folder' | 'file'; name: string; mime?: string; size: number; hasThumb?: boolean; qualities?: string[]; shareToken?: string; shareOnce?: boolean;
+ id: string; parentId?: string; type: 'folder' | 'file'; name: string; mime?: string; size: number; hasThumb?: boolean; qualities?: string[]; shareToken?: string; shareOnce?: boolean; links?: ShareLink[];
+ /** The folder the CAD Designer page keeps its designs in. */
+ cad?: boolean;
  specs?: Specs; downloadedAt?: string; downloadedBy?: string; private?: boolean; access?: Grant[]; createdByName?: string; createdAt: string; updatedAt: string;
  canDownload?: boolean; oneTime?: boolean; canChange?: boolean;
 }
-export interface StorageList { items: StorageItem[]; breadcrumbs: StorageItem[]; usedBytes: number; limitBytes: number; unlimited: boolean; categories: { name: string; count: number }[]; waiting: number; canAdd: boolean; canManage: boolean }
+export interface Counted { name: string; count: number }
+/** The CAD Designer page (GET /storage/cad): its folder ('' when only some folders in it are the person's), its categories, and what they may do. */
+export interface CadHome { folderId: string; designs: number; categories: Counted[]; canEdit: boolean; canManage: boolean; canTeam: boolean }
+export interface StorageList { items: StorageItem[]; breadcrumbs: StorageItem[]; usedBytes: number; limitBytes: number; unlimited: boolean; categories: Counted[]; waiting: number; canAdd: boolean; canManage: boolean }
+// How long a link or a person's access lasts, in minutes; 0 has no end.
+export const spans: [number, string][] = [[5, '5 minutes'], [15, '15 minutes'], [60, '1 hour'], [1440, '1 day'], [10080, '7 days'], [43200, '30 days'], [0, 'No end']];
+export const ended = (until?: string) => !!until && new Date(until).getTime() <= Date.now();
+export const shareUrl = (token: string) => `${location.origin}/share/${token}`;
+/** What shows on an item: how many links to it work now. */
+export const openLinks = (it: StorageItem) => (it.shareToken ? 1 : 0) + (it.links ?? []).filter(l => !ended(l.until)).length;
 export const levels: [AccessLevel, string][] = [['see', 'See only'], ['load', 'See and download'], ['once', 'Download once'], ['edit', 'Upload and change']];
-export const stonesText = (s?: Specs) => (s?.stones ?? []).map(r => [r.shape, r.size, `× ${r.pieces ?? 0}`, r.caratMilli ? `(${r.caratMilli / 1000} ct)` : ''].filter(Boolean).join(' '));
 // A design's size in mm: the X, Y and Z that were given ("X 12.5 × Z 3.2 mm"), else ''.
 export const sizeText = (s?: Specs) => { const given = ([['X', s?.xUm], ['Y', s?.yUm], ['Z', s?.zUm]] as const).filter(([, v]) => v).map(([k, v]) => `${k} ${+((v ?? 0) / 1000).toFixed(3)}`); return given.length ? `${given.join(' × ')} mm` : ''; };
 export const stonesTotal = (s?: Specs) => { const pcs = (s?.stones ?? []).reduce((n, r) => n + (r.pieces ?? 0), 0), ct = (s?.stones ?? []).reduce((n, r) => n + (r.caratMilli ?? 0), 0); return pcs ? `${pcs} ${pcs === 1 ? 'stone' : 'stones'}${ct ? ` · ${ct / 1000} ct` : ''}` : ''; };
@@ -35,13 +48,24 @@ export function download(item: StorageItem) {
 // ----- uploads -----
 // Parts and small files go up several at once: on a fast line what takes time is waiting for the server's answer to each, so one
 // after another most of the line stood idle.
-const lanes = 4, partBytes = 8 << 20, tries = 5;
+const lanes = 6, partBytes = 8 << 20, tries = 5;
 let busy = 0;
 const waiting: (() => void)[] = [];
 async function lane<T>(run: () => Promise<T>): Promise<T> {
  if (busy >= lanes) await new Promise<void>(go => waiting.push(go));
  busy++;
  try { return await run(); } finally { busy--; waiting.shift()?.(); }
+}
+// Meshes, drawings and documents shrink a good deal when packed (an STL to about half), so they go up in fewer bytes; photos, videos and
+// zips do not and go as they are. A piece from the middle of the file tells which it is.
+const packs = typeof CompressionStream !== 'undefined';
+const packed = async (blob: Blob) => new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).blob();
+async function shrinks(file: File) {
+ if (!packs || file.size < 64 << 10 || /^(image|video|audio)\//.test(file.type)) return false;
+ try {
+  const from = Math.max(0, Math.floor(file.size / 2) - (256 << 10)), piece = file.slice(from, Math.min(file.size, from + (512 << 10)));
+  return (await packed(piece)).size < piece.size * 0.9;
+ } catch { return false; }
 }
 const pause = (ms: number) => new Promise(done => setTimeout(done, ms));
 const failedStatus = (e: unknown) => (e as { status?: number }).status ?? 0;
@@ -50,11 +74,14 @@ const again = (e: unknown) => { const s = failedStatus(e); return !s || s >= 500
 /** Uploads one file; progress hears the bytes gone so far. replace is the file it takes the place of. */
 export async function uploadFile(file: File, to: { parentId?: string; replace?: string }, progress: (loaded: number) => void): Promise<StorageItem> {
  const thumb = file.type.startsWith('image/') ? await smallCopy(file) : null;
+ const pack = await shrinks(file);
  const form = new FormData();
  if (thumb) form.append('thumb', thumb, 'thumb.jpg');
  if (file.size <= partBytes && !to.replace) {
   form.append('parentId', to.parentId ?? '');
-  form.append('file', file);
+  // gz goes before the file: the server unpacks it as it comes.
+  if (pack) { form.append('gz', '1'); form.append('file', new Blob([await packed(file)], { type: file.type }), file.name); }
+  else form.append('file', file);
   return (await lane(() => sendFile<Reply<StorageItem>>('/storage/files', form, p => progress(Math.round(file.size * p / 100))))).data;
  }
  const { id, chunk } = (await api<Reply<{ id: string; chunk: number }>>('/storage/uploads', 'POST', { name: file.name, size: file.size, mime: file.type, parentId: to.parentId ?? '', replace: to.replace ?? '' })).data;
@@ -63,8 +90,9 @@ export async function uploadFile(file: File, to: { parentId?: string; replace?: 
  let stopped = false;
  const part = (at: number) => lane(async () => {
   const blob = file.slice(at, Math.min(file.size, at + chunk));
+  const body = pack ? await packed(blob) : blob, scale = blob.size / Math.max(1, body.size);
   for (let n = 1; !stopped; n++) {
-   try { await sendPart(`/storage/uploads/${id}?offset=${at}`, blob, loaded => told(at, Math.min(loaded, blob.size))); told(at, blob.size); return; }
+   try { await sendPart(`/storage/uploads/${id}?offset=${at}${pack ? '&gz=1' : ''}`, body, loaded => told(at, Math.min(Math.round(loaded * scale), blob.size))); told(at, blob.size); return; }
    catch (e) { told(at, 0); if (n >= tries || !again(e)) { stopped = true; throw e; } await pause(500 * 2 ** n); }
   }
  });

@@ -319,10 +319,14 @@ pub fn token_of(headers: &HeaderMap, method: &Method, path: &str, query: &str) -
 #[derive(Clone, Copy)]
 pub struct NoGzip;
 
+/// Zip marks a file its handler found gzip makes smaller: the compression layer packs it as it goes out.
+#[derive(Clone, Copy)]
+pub struct Zip;
+
 /// compress_when lets the compression layer gzip a reply the outer guard allowed (no NoGzip): files, streams and
 /// images go out as they are.
 pub fn compress_when(_s: axum::http::StatusCode, _v: axum::http::Version, _h: &HeaderMap, ext: &axum::http::Extensions) -> bool {
-    ext.get::<NoGzip>().is_none()
+    ext.get::<NoGzip>().is_none() || ext.get::<Zip>().is_some()
 }
 
 /// RoutePattern is the route that answered, for the slow-request log (a path may hold a link's token).
@@ -451,6 +455,9 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
             && !path.contains("/media")
             && !path.contains("/images/")
             && !path.starts_with("/api/images")
+            // A file on its way over a slow line would hold a lane for minutes.
+            && path != "/api/storage/files"
+            && !path.starts_with("/api/storage/uploads/")
             && !path.starts_with("/api/backups")
             && !path.contains("/downloads")
             && !path.ends_with("/file")

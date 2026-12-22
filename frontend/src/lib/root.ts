@@ -19,6 +19,10 @@ export const setAiAccess = (personId: string, on: boolean) => api<Reply>(`/root/
 /** Live rates access (MCX and live bullion feeds) for one person (owner or team member). Root always has it. */
 export const setLiveRateAccess = (personId: string, on: boolean) => api<Reply>(`/root/people/${personId}/live-rate`, 'POST', { on });
 export const setStorageLimit = (id: string, storageMb: number) => api<Reply<{ storageMb: number }>>(`/root/accounts/${id}/storage`, 'PATCH', { storageMb });
+// The files a company keeps in Storage (root.rs, root_files): names and sizes alone. Deleting them is for good, and the company reads why.
+export interface RootFile { id: string; name: string; folder: string; size: number; by: string; createdAt: string; private: boolean }
+export const rootFiles = (tid: string, q: string, sort: 'size' | 'new', page: number, limit: number) => api<Reply<RootFile[]> & { usedBytes: number }>(`/root/companies/${tid}/files?q=${encodeURIComponent(q)}&sort=${sort}&page=${page}&limit=${limit}`);
+export const rootDeleteFiles = (tid: string, ids: string[], why: string) => api<Reply<{ files: number; bytes: number }>>(`/root/companies/${tid}/files/delete`, 'POST', { ids, why });
 export const suspendAccount = (id: string, suspend: boolean, reason = '') => api<Reply>(`/root/accounts/${id}/suspend`, 'POST', { suspend, reason });
 export interface PlanList { plans: Plan[]; accounts: Record<string, number>; features: Feature[]; maxCompanies: number }
 export const rootPlans = async () => (await api<Reply<PlanList>>('/root/plans')).data;

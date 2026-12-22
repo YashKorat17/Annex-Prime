@@ -19,15 +19,20 @@ use crate::db::IndexModel;
 
 /// RETIRED_INDEXES are indexes of earlier versions that a newer one starts with, so it serves their queries too, by
 /// collection. They are dropped once every index of that collection is in place.
-const RETIRED_INDEXES: [(&str, &[&str]); 4] = [
+const RETIRED_INDEXES: [(&str, &[&str]); 3] = [
     ("audit", &["tid_1_rec_id_1_at_-1", "tid_1_entity_1_at_-1"]), // now with _id, the list's whole sort
     ("invoices", &["tid_1_lines.pro_id_1"]),                     // now with date, for a shop's top sellers
-    ("links", &["tid_1_tpl_1"]),                                 // a link's site template, gone with the site builder
     ("product_labels", &["tid_1_bat_id_1"]),                     // now with c_at, so batch views stream in creation order
 ];
 
-/// RETIRED_COLLECTIONS belonged to features that are gone (calls, removed 2026-11-08); each is dropped at start-up.
-const RETIRED_COLLECTIONS: [&str; 1] = ["calls"];
+/// RETIRED_COLLECTIONS belonged to features that are gone; each is dropped at start-up, so one that an old backup brings
+/// back goes again. Calls (removed 2026-11-08); AnnexOne Cloud's sites, shops' links with their comments, buyers and
+/// orders, payment links and online plan orders (removed by v1.35, dropped in v1.82 after a last backup); the count of a
+/// product's labels, and the files of Storage before v1.39, which nothing reads.
+const RETIRED_COLLECTIONS: [&str; 14] = [
+    "calls", "cloud_sites", "sites", "links", "link_comments", "shoppers", "web_orders", "pay_links", "pay_gateways", "pay_settlements", "pay_splits",
+    "plan_orders", "product_label_counts", "files",
+];
 
 /// RISK_LOG_TTL is how long a sign-in risk decision is kept (signins' TTL index): 30 days.
 const RISK_LOG_TTL: i32 = 30 * 24 * 3600;
@@ -125,8 +130,6 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
     put("users", vec![m(key(&[("email", 1)])).unique(), once("email"), once("uname"), m(one("root")).unique().partial(doc! {"root": true}), m(one("firms")), m(one("del_at")), filled(key(&[("role_id", 1)]), "role_id")]);
     // A company's own roles, and the people who have each.
     put("roles", vec![m(key(&[("name", 1)]))]);
-    // v1.73's CAD designs, until storage.rs moves them into Storage (a backup from then brings them back).
-    put("cads", vec![m(key(&[("c_at", -1)]))]);
     // The company's own label APIs, by the slug layouts name them with.
     put("apis", vec![m(key(&[("slug", 1)])).unique()]);
     put("images", vec![m(key(&[("use", 1), ("c_at", -1)]))]);
@@ -195,6 +198,8 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
             m(key(&[("type", 1)])),
             m(key(&[("u_at", -1)])),
             m(one("share_tok")).unique().partial(doc! {"share_tok": {"$gt": ""}}),
+            // A link for a time or for one download, found by its token among all companies' items.
+            m(one("links.t")).partial(doc! {"links.t": {"$gt": ""}}),
         ],
     );
     // Annex Reminder lists a company's reminders soonest first; the reminder mailer reads, across companies, the
@@ -252,7 +257,6 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
         ],
     );
     put("label_batches", vec![m(key(&[("pro_id", 1), ("c_at", -1)])), m(key(&[("pro_id", 1), ("touch", 1), ("c_at", -1)]))]);
-    put("product_label_counts", vec![m(key(&[("pro_id", 1)]))]);
     // Each kind of record has its own collection. Lists and search read one company's records newest first; the index
     // holds the list's whole sort, _id too, or every record would be sorted for each page. Codes are unique within a
     // company. The app's delta loads read what changed since a time (u_at).
@@ -357,10 +361,6 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
     );
     // A settlement's party is in cus_id, the first field after the company here.
     put("settlements", vec![m(key(&[("cus_id", 1), ("c_at", -1)]))]);
-    // Shopping links and the orders made on them are read by company (settings.rs, whether a metal is still in use),
-    // so the company's documents are found without reading every company's.
-    put("links", vec![m(one("tid"))]);
-    put("web_orders", vec![m(one("tid"))]);
     ix
 }
 
@@ -455,7 +455,7 @@ fn planned() -> Vec<(String, Vec<IndexModel>)> {
 /// build_indexes builds the other indexes, then drops the retired ones of each collection that got all of its own.
 async fn build_indexes(a: &A, later: Vec<(String, IndexModel)>) {
     for name in RETIRED_COLLECTIONS {
-        if let Err(e) = a.db.collection(name).drop().await {
+        if let Err(e) = col(a, name).drop().await {
             tracing::warn!("dropping the old collection {name} failed: {e}");
         }
     }
