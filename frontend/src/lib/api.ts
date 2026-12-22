@@ -1,6 +1,7 @@
 import type { Access, ApiLabel, Company, ERPRecord, Firm, Kind, User, Workspace, PrintingDevice, PrintJobPayload, PrintLayout, DevicePortConfig, DeviceInput } from './types';
 import { canRead, kinds, normalize } from './types';
 import { onButton } from './waiting.svelte';
+import { homeMetalKey, sessionHintKey, takeEarly } from './early';
 let csrf = '';
 // The firm this tab shows: a switch in another tab makes the API refuse this tab's calls (412), and it reloads.
 let firm = '';
@@ -38,7 +39,10 @@ export async function api<T = Reply>(path: string, method = 'GET', body?: unknow
 // keepalive: a page that closes still gets its goodbye to the scanner's other side sent.
 async function call<T>(path: string, method: string, body?: unknown, proof?: string, tries = 0): Promise<T> {
  const form = body instanceof FormData;
- const response = await fetch(`/api${path}`, { method, credentials:'same-origin', keepalive: path.startsWith('/scan/'), headers: { 'X-Tab':tabId, ...(firm ? {'X-Firm':firm} : {}), ...(body !== undefined && !form ? {'Content-Type':'application/json'} : {}), ...(method !== 'GET' ? {'X-CSRF-Token':csrf} : {}), ...(proof ? {'X-Risk-Proof':proof} : {}) }, body: form ? body : body !== undefined ? JSON.stringify(body) : undefined })
+ const send = () => fetch(`/api${path}`, { method, credentials:'same-origin', keepalive: path.startsWith('/scan/'), headers: { 'X-Tab':tabId, ...(firm ? {'X-Firm':firm} : {}), ...(body !== undefined && !form ? {'Content-Type':'application/json'} : {}), ...(method !== 'GET' ? {'X-CSRF-Token':csrf} : {}), ...(proof ? {'X-Risk-Proof':proof} : {}) }, body: form ? body : body !== undefined ? JSON.stringify(body) : undefined });
+ // The first reads were asked for before this code was here (early.ts); one that failed is asked for again.
+ const first = method === 'GET' && !tries ? takeEarly(path) : undefined;
+ const response = await (first ? first.catch(send) : send())
   .catch(() => { throw new Error('No connection to the server. Check the network and try again.'); });
  checkVersion(response);
  if (response.status === 503 && method === 'GET' && tries < busyTries && response.headers.get('Retry-After')) {
@@ -119,9 +123,8 @@ export function sendPart(path: string, part: Blob, progress: (loaded: number) =>
   request.send(part);
  });
 }
-const sessionHintKey = 'anx_signed';
 export const hasSessionHint = () => { try { return localStorage.getItem(sessionHintKey) === '1'; } catch { return false; } };
-export const clearSessionHint = () => { try { localStorage.removeItem(sessionHintKey); } catch { /* no storage */ } };
+export const clearSessionHint = () => { try { localStorage.removeItem(sessionHintKey); localStorage.removeItem(homeMetalKey); } catch { /* no storage */ } };
 export function setAuth(auth: AuthResponse) { csrf = auth.csrfToken; firm = auth.company.id; try { localStorage.setItem(sessionHintKey, '1'); } catch { /* no storage */ } }
 // cursors: where each list's next delta starts (the API's cursor of its last load), by kind.
 export type ListCursors = Partial<Record<Kind, number>>;

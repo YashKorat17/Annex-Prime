@@ -1,6 +1,6 @@
 <script lang="ts">
  import { untrack } from 'svelte';
- import { Eye, RotateCcw, Save } from '@lucide/svelte';
+ import { Eye, RotateCcw, Check } from '@lucide/svelte';
  import { Spinner } from '$lib/components/ui/spinner';
  import { Button } from '$lib/components/ui/button';
  import { Slider } from '$lib/components/ui/slider';
@@ -107,7 +107,7 @@
    {#if roomY}<label class="grid gap-1.5"><span class="text-sm">Top to bottom</span><Slider type="single" min={0} max={1} step={0.01} bind:value={fit.y}/></label>{/if}
    <p class="label">Drag the logo in its box on the page above to choose the part that prints. The box keeps its place beside the business name, centred on it.</p>
    <div class="flex flex-wrap gap-2">
-    <Button disabled={!changed||busy} onclick={()=>save(savedFit(fit))}>{#if busy}<Spinner data-icon="inline-start"/>{:else}<Save data-icon="inline-start"/>{/if}Save size and position</Button>
+    <Button disabled={!changed||busy} onclick={()=>save(savedFit(fit))}>{#if busy}<Spinner data-icon="inline-start"/>{:else}<Check data-icon="inline-start"/>{/if}Save size and position</Button>
     <Button variant="outline" disabled={previewing} onclick={()=>preview(savedFit(fit))}><Eye data-icon="inline-start"/>{previewing?'Making the preview…':'Preview on a sample invoice'}</Button>
     <Button variant="ghost" disabled={!savedFit(fit)} onclick={()=>fit=fitOf(undefined)}><RotateCcw data-icon="inline-start"/>As uploaded</Button>
    </div>

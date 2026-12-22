@@ -1,7 +1,7 @@
 <script lang="ts">
  import * as Table from '$lib/components/ui/table';
  import { untrack } from 'svelte';
- import { Plus, Save, Trash2, ArrowUp, ArrowDown, Sparkles, Layers, Workflow } from '@lucide/svelte';
+ import { Plus, Check, Trash2, ArrowUp, ArrowDown, Sparkles, Layers, Workflow } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
  import { Button } from '$lib/components/ui/button';
@@ -385,7 +385,7 @@
      {#if busy}
       Saving...
      {:else}
-      <Save data-icon="inline-start"/>
+      <Check data-icon="inline-start"/>
       {job ? 'Save Process' : `Create Process (${rows.length} steps)`}
      {/if}
     </Button>

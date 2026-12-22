@@ -1,6 +1,6 @@
 <script lang="ts">
  import { Combobox } from 'bits-ui';
- import { Check, ChevronsUpDown, DatabaseCheck } from '@lucide/svelte';
+ import { BadgeCheck, Check, ChevronsUpDown } from '@lucide/svelte';
  // Searchable picker. `text` is what each option is searched by (name, phone, code, QR…);
  // an exact QR or code typed by a barcode scanner is listed first, so Enter picks it.
  // `search` (the API's vector search, spelling-tolerant) returns option values best first; they follow the
@@ -84,7 +84,7 @@
   }
  }
 </script>
-{#snippet dbIcon(cls: string)}<span class={cls} role="img" aria-label="Saved in your products" title="Saved in your products"><DatabaseCheck class="size-4 text-emerald-700"/></span>{/snippet}
+{#snippet dbIcon(cls: string)}<span class={cls} role="img" aria-label="Saved in your products" title="Saved in your products"><BadgeCheck class="size-4 fill-emerald-600 stroke-white"/></span>{/snippet}
 <Combobox.Root type="single" bind:value bind:open={() => open, setOpen} items={options} inputValue={selected?.label??typed??''} onValueChange={v=>{const q=query.trim()||pendingFree.trim();query='';pendingFree='';dirty=false;if(v===freeValue){value='';free?.(q);return}onchange?.(v)}} onOpenChangeComplete={o=>{if(!o){commitPending();query=''}}}>
  <div class="relative" bind:this={wrap}>
   <Combobox.Input bind:ref={box} aria-label={label} {placeholder} class={['border-input h-9 w-full rounded-md border bg-white pr-8 text-sm shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/30', inDb ? 'pl-8' : 'pl-2.5', freeText && 'pr-28']} oninput={e=>{query=e.currentTarget.value;pendingFree=query;dirty=true;open=true}} onkeydown={onInputKeyDown} onblur={left}/>

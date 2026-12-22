@@ -1,10 +1,18 @@
+<script module lang="ts">
+ // Overview's last reply by company and metal, for this visit alone: coming back to Overview shows it at once while it is
+ // asked for again behind it (v1.84).
+ const kept=new Map<string,unknown>();
+</script>
 <script lang="ts">
+ import { untrack } from 'svelte';
  import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { payState } from '$lib/algorithms';
  import { ArrowRight, FileDown, BellRing, RefreshCw } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import { Skeleton } from '$lib/components/ui/skeleton';
+ import { keepHomeMetal } from '$lib/early';
  import { api, getMCXPrices, type MCXPrices } from '$lib/api';
  import McxTiles from '../commodities/McxTiles.svelte';
  import Status from './Status.svelte';
@@ -21,7 +29,12 @@
  // stock list worked out here as before. Asked again when the metal changes or records change elsewhere (stamp).
  type Overview={sales?:{amountPaise:number;count:number;duePaise:number;unpaid:number};customers?:{owedPaise:number;fineDueMg:number;count:number};products?:{count:number;weightMg:number;pieces:number;list:ERPRecord[]};invoices?:ERPRecord[];invoiceCount?:number;orders?:{count:number;list:ERPRecord[]}};
  let ov=$state<Overview|null>(null);let ovError=$state('');
- $effect(()=>{const m=metal;void stamp;api<{data:Overview}>(`/overview?metal=${encodeURIComponent(m)}`).then(r=>{ov=r.data;ovError=''}).catch(e=>ovError=(e as Error).message)});
+ // Until the first reply the page shows grey bars, never a zero that reads as a real figure.
+ let loading=$derived(!ov&&!ovError);
+ // By the company's ID, not the company: that object is replaced by every load, which would ask again each time.
+ let place=$derived(`${company.id}|${metal}`);
+ $effect(()=>{const m=metal,at=place;void stamp;let gone=false;untrack(()=>{ov=(kept.get(at) as Overview|undefined)??null;ovError=''});
+  api<{data:Overview}>(`/overview?metal=${encodeURIComponent(m)}`).then(r=>{kept.set(at,r.data);keepHomeMetal(m);if(!gone){ov=r.data;ovError=''}}).catch(e=>{if(!gone)ovError=(e as Error).message});return()=>{gone=true}});
  // Right-click an invoice or order (long-press on a phone) for its menu: View, Edit, Print, Instant Print, PDF.
  const menu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable:canWrite(r.kind),ready});
  // Each list shows its first 5; Show all opens the rest in place.
@@ -59,8 +72,9 @@
 {#snippet more(key:string,total:number)}{#if total>few}<Button variant="ghost" class="label h-auto w-full rounded-none border-t px-4 py-2 font-normal hover:text-black" onclick={()=>all[key]=!all[key]}>{all[key]?'Show fewer':`Show all ${total}`}</Button>{/if}{/snippet}
 <!-- Four tiles a row only from 1280px: beside the sidebar at 1024 a lakh or crore amount did not fit a quarter of the page. A
      figure wider than its tile still breaks onto a second line rather than running over the next tile. -->
-<div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
- {#each stats as s}<a href={s.href} class="min-w-0 rounded-lg border p-4 hover:bg-muted"><div class="label">{s.label}</div><div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{s.value}</div><div class="label mt-1">{s.sub}</div></a>{/each}
+{#if ovError&&!ov}<p class="mb-4 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive" role="alert">{ovError}</p>{/if}
+<div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-busy={loading}>
+ {#each stats as s}<a href={s.href} class="min-w-0 rounded-lg border p-4 hover:bg-muted"><div class="label">{s.label}</div>{#if loading}<Skeleton class="mt-2 h-7 w-3/5"/><Skeleton class="mt-2.5 h-4 w-4/5"/>{:else}<div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{s.value}</div><div class="label mt-1">{s.sub}</div>{/if}</a>{/each}
 </div>
 {#if liveRate&&!general}
 <!-- The expiry dates are the same for every company: AnnexOne fetches them by itself and root manages them on the master
@@ -80,7 +94,7 @@
   <section class="min-w-0 rounded-lg border">
    <div class="flex items-center justify-between border-b px-4 py-3"><h2 class="font-semibold">Recent invoices</h2><Button variant="ghost" size="sm" href="/invoices">View all<ArrowRight data-icon="inline-end"/></Button></div>
    <TableMenu rows={invoices.slice(0,few)} {menu} class="overflow-x-auto px-2"><Table.Root class="data-table w-full"><thead><tr><th>Invoice</th><th>Customer</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
-    {#each invoices.slice(0,few) as inv,i}<tr data-menu={i}><td><a class="font-medium hover:underline" href={`/invoices/${inv.id}`}>{inv.code}</a><div class="label">{dateLabel(inv.date)}</div></td><td>{inv.customerName}</td><td class="num">{money(inv.amountPaise)}</td><td><Status value={inv.payState??payState(inv,records)}/></td></tr>{:else}<tr><td colspan="4" class="label">No invoices yet.</td></tr>{/each}
+    {#each invoices.slice(0,few) as inv,i}<tr data-menu={i}><td><a class="font-medium hover:underline" href={`/invoices/${inv.id}`}>{inv.code}</a><div class="label">{dateLabel(inv.date)}</div></td><td>{inv.customerName}</td><td class="num">{money(inv.amountPaise)}</td><td><Status value={inv.payState??payState(inv,records)}/></td></tr>{:else}{#if loading}{#each {length:few} as _,i (i)}<tr><td colspan="4"><Skeleton class="h-5 w-full"/></td></tr>{/each}{:else}<tr><td colspan="4" class="label">No invoices yet.</td></tr>{/if}{/each}
    </tbody></Table.Root></TableMenu>
   </section>
   {#if due.length}<section class="min-w-0 rounded-lg border">
@@ -92,12 +106,12 @@
  <div class="grid content-start gap-6">
   <section class="min-w-0 rounded-lg border">
    <div class="flex items-center justify-between border-b px-4 py-3"><h2 class="font-semibold">Orders due</h2><Button variant="ghost" size="sm" href="/orders">All<ArrowRight data-icon="inline-end"/></Button></div>
-   <TableMenu rows={orders} {menu}><ul>{#each orders as o,i (o.id)}<li data-menu={i}><a href={`/orders/${o.id}`} class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{o.customerName}</span><span class="label">{o.code}{o.dueDate?` · due ${dateLabel(o.dueDate)}`:''}</span></span><Status value={o.status}/></a></li>{:else}<li class="label px-4 py-3">No open orders.</li>{/each}</ul></TableMenu>
+   <TableMenu rows={orders} {menu}><ul>{#each orders as o,i (o.id)}<li data-menu={i}><a href={`/orders/${o.id}`} class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{o.customerName}</span><span class="label">{o.code}{o.dueDate?` · due ${dateLabel(o.dueDate)}`:''}</span></span><Status value={o.status}/></a></li>{:else}<li class="label px-4 py-3">{#if loading}<Skeleton class="h-5 w-full"/>{:else}No open orders.{/if}</li>{/each}</ul></TableMenu>
    {#if orderCount>orders.length}<a href="/orders" class="label block border-t px-4 py-2 text-center hover:text-black">All {orderCount} open orders</a>{/if}
   </section>
   <section class="min-w-0 rounded-lg border">
    <div class="flex items-start justify-between gap-2 border-b px-4 py-3"><div><h2 class="font-semibold">Low stock</h2><p class="label">Products at or below their minimum in a group or on their own, the most urgent first.</p></div><span class="flex shrink-0 gap-1"><Button variant="ghost" size="sm" disabled={!low.length} onclick={lowPDF}><FileDown data-icon="inline-start"/>PDF</Button><Button variant="ghost" size="sm" href="/products?tab=low" title="Low stock with AI priorities and ordering">All<ArrowRight data-icon="inline-end"/></Button></span></div>
-   <ul>{#each cap('low',low) as r (r.key)}<li><a href={r.href} class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{r.name}</span><span class="label">{r.label}</span></span><span class="flex shrink-0 flex-col items-end gap-1"><PriorityBadge held={r.held} min={r.min}/><span class="num text-xs">{grams(r.held)} of {grams(r.min)}</span></span></a></li>{:else}<li class="label px-4 py-3">All stock is above its minimum.</li>{/each}</ul>
+   <ul>{#each cap('low',low) as r (r.key)}<li><a href={r.href} class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{r.name}</span><span class="label">{r.label}</span></span><span class="flex shrink-0 flex-col items-end gap-1"><PriorityBadge held={r.held} min={r.min}/><span class="num text-xs">{grams(r.held)} of {grams(r.min)}</span></span></a></li>{:else}<li class="label px-4 py-3">{#if loading}<Skeleton class="h-5 w-full"/>{:else}All stock is above its minimum.{/if}</li>{/each}</ul>
    {@render more('low',low.length)}
   </section>
  </div>

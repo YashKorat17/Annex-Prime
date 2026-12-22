@@ -14,27 +14,28 @@
  import { Plus, Trash2 } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import RateInput from './RateInput.svelte';
  import { NativeSelect } from '$lib/components/ui/native-select';
  import { retailUnits } from '$lib/types';
  // Products → Retail price: what a retail bill starts a line of this product with (backend records.rs). Wastage goes on the touch
  // (none for a metal without touch); the rate is labour a gram or a piece on the metal's value, or a fixed price a piece. Variants (a
  // size, a design) carry their own, and may name a weight. Statistics counts a retail line's profit against the purchase rate and wastage.
  let {value=$bindable(),imit=false}:{value:ReturnType<typeof toRows>;imit?:boolean}=$props();
- const rateLabel=(u:RetailUnit)=>u==='fixed'?'Price (₹ a piece)':u==='pc'?'Labour (₹ a piece)':'Labour (₹ / g)';
+ const rateLabel=(u:RetailUnit)=>u==='fixed'?'Price (₹ a piece)':u==='pc'?'Labour (₹ a piece)':'Labour (₹)';
 </script>
 <div class="grid gap-3">
  <div class="grid gap-3 sm:grid-cols-3">
   {#if !imit}<label class="field"><span class="label">Retail wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="0" bind:value={value.wastage}/></label>{/if}
   <label class="field"><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={value.unit}>{#each retailUnits as [u,label] (u)}<option value={u}>{label}</option>{/each}</NativeSelect></label>
-  <label class="field"><span class="label">{rateLabel(value.unit)}</span><Input type="number" min="0" step="0.001" placeholder="0" bind:value={value.rate}/></label>
+  <RateInput label={rateLabel(value.unit)} unit={value.unit?null:'g'} min="0" placeholder="0" bind:value={value.rate}/>
  </div>
  <div class="grid gap-2">
   <span class="label">Variants (optional): a size or design with its own retail price. A retail bill picks one.</span>
-  {#each value.rows as row,i (i)}<div class="grid grid-cols-2 gap-2 rounded-md border p-2 sm:grid-cols-[1fr_6rem_9rem_7rem_6rem_auto] sm:border-0 sm:p-0">
+  {#each value.rows as row,i (i)}<div class="grid grid-cols-2 gap-2 rounded-md border p-2 sm:grid-cols-[1fr_6rem_9rem_8rem_6rem_auto] sm:border-0 sm:p-0">
    <Input aria-label={`Variant ${i+1} name`} maxlength={60} placeholder="Name, e.g. 18 inch" bind:value={row.name}/>
    {#if !imit}<Input aria-label={`Variant ${i+1} wastage (%)`} type="number" min="0" max="100" step="0.01" placeholder="Wstg %" bind:value={row.wastage}/>{:else}<span></span>{/if}
    <NativeSelect class="w-full" aria-label={`Variant ${i+1} rate by`} bind:value={row.unit}>{#each retailUnits as [u,label] (u)}<option value={u}>{label}</option>{/each}</NativeSelect>
-   <Input aria-label={`Variant ${i+1} ${rateLabel(row.unit)}`} type="number" min="0" step="0.001" placeholder="₹" bind:value={row.rate}/>
+   <RateInput aria-label={`Variant ${i+1} ${rateLabel(row.unit)}`} unit={row.unit?null:'g'} min="0" placeholder="₹" bind:value={row.rate}/>
    <Input aria-label={`Variant ${i+1} weight (g)`} type="number" min="0" step="0.001" placeholder="Weight g" bind:value={row.weight}/>
    <Button type="button" variant="ghost" size="icon" aria-label={`Remove variant ${i+1}`} onclick={()=>value.rows.splice(i,1)}><Trash2/></Button>
   </div>{/each}

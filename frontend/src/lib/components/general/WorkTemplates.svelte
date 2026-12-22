@@ -1,5 +1,5 @@
 <script lang="ts">
- import { Plus, Trash2, Save, Factory } from '@lucide/svelte';
+ import { Plus, Trash2, Check, Factory } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
  import { Button } from '$lib/components/ui/button';
@@ -56,5 +56,5 @@
   </div>
  </fieldset>
  {#if error}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}
- <Dialog.Footer>{#if writable}<Button type="button" disabled={busy} onclick={save}><Save data-icon="inline-start"/>{busy ? 'Saving…' : 'Save templates'}</Button>{:else}<p class="label">Only people who can enter works can change templates.</p>{/if}</Dialog.Footer>
+ <Dialog.Footer>{#if writable}<Button type="button" disabled={busy} onclick={save}><Check data-icon="inline-start"/>{busy ? 'Saving…' : 'Save templates'}</Button>{:else}<p class="label">Only people who can enter works can change templates.</p>{/if}</Dialog.Footer>
 </Dialog.Content></Dialog.Root>

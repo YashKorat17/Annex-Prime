@@ -1,5 +1,4 @@
 <script lang="ts">
- import { fit } from '$lib/fit';
  import { api, type Reply } from '$lib/api';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { Button } from '$lib/components/ui/button';
@@ -8,6 +7,7 @@
  import { NativeSelect } from '$lib/components/ui/native-select';
  import * as Dialog from '$lib/components/ui/dialog';
  import * as Table from '$lib/components/ui/table';
+ import * as Tabs from '$lib/components/ui/tabs';
  import { toast } from 'svelte-sonner';
  import { Flame, Plus, Sparkles, Trash2, ArrowLeft, Layers, Coins, CheckCircle2, AlertTriangle, Search, FolderPlus, Scale, Wand2, RefreshCw } from '@lucide/svelte';
  import { grams, signedGrams, percent, dateLabel, today, isImitation, metalStock, uid, metalSetting, settingsOf, metalsOfRecord, type ERPRecord } from '$lib/types';
@@ -77,7 +77,10 @@
  let draft = $state<MeltBatch | null>(null);
  let isNew = $state(false);
  let dirty = $state(false);
- let activePart = $state<'both'|'melt'|'plan'>('both');
+ // The open tab of a batch: planning first, as a batch starts there; one already melting or completed opens on melting.
+ let activePart = $state<string>('plan');
+ // The columns of a melting input's line where there is room for one (the names above it use the same).
+ const meltCols = '@3xl:grid-cols-[6.5rem_minmax(6rem,1fr)_8.5rem_6rem_6.5rem_3.5rem_2.25rem]';
  let newGroupName = $state('');
  let suggestOpen = $state(false);
  let suggestFilter = $state('');
@@ -354,14 +357,14 @@
    inputs: [{ id: uid(), label: 'Scrap / Metal', kind: 'metal', weightMg: 0, touchBps: 9160, fineMg: 0, deductStock: false }],
    groups: [], planItems: [], createdAt: now, updatedAt: now, calc: liveCalc,
   };
-  isNew = true; dirty = true; activePart = 'both'; lastChangedRowId = ''; lastChangedNote = '';
+  isNew = true; dirty = true; activePart = 'plan'; lastChangedRowId = ''; lastChangedNote = '';
  }
 
  async function openBatch(b: MeltBatch) {
   try {
    const r = await api<Reply<MeltBatch>>(`/melting/${b.id}`);
    draft = structuredClone(r.data);
-   isNew = false; dirty = false; activePart = 'both'; lastChangedRowId = ''; lastChangedNote = '';
+   isNew = false; dirty = false; activePart = r.data.status === 'planning' ? 'plan' : 'melt'; lastChangedRowId = ''; lastChangedNote = '';
   } catch (e) {
    toast.error((e as Error).message);
   }
@@ -461,7 +464,7 @@
   for (const item of sg.items) {
    addPlanItem(gid, { productId: item.productId, productName: item.productName, dieName: item.dieName, weightMg: item.avgWeightMg, pieces: item.avgPieces });
   }
-  suggestOpen = false;
+  suggestOpen = false; activePart = 'plan';
   toast.success(`Added group "${sg.name}" (${sg.items.length} items)`);
  }
 
@@ -469,6 +472,7 @@
   if (!draft) return;
   const gid = draft.groups[0]?.id ?? '';
   addPlanItem(gid, { productId: p.productId, productName: p.productName, dieName: d.dieName, weightMg: d.avgWeightMg, pieces: d.avgPieces });
+  activePart = 'plan';
   toast.success(`Added ${p.productName} · ${d.dieName}`);
  }
 
@@ -575,7 +579,7 @@
   <p class="label">{store.metal} has no fine touch or metal stock. Switch to Gold or Silver in the header to plan melting batches.</p>
  </div>
 {:else if draft}
- <!-- Batch Detail / Two-Part Editor -->
+ <!-- Batch Detail / its two tabs -->
  {@const sugCalc = liveCalc.suggestion}
  <div class="grid gap-4">
   <div class="flex flex-wrap items-center gap-2">
@@ -596,8 +600,8 @@
 
   <!-- Batch Header Settings -->
   <section class="grid gap-3 rounded-xl border bg-white p-4">
-   <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-    <label class="grid gap-1 text-xs font-medium">Batch name
+   <div class="grid grid-cols-2 gap-3 lg:grid-cols-5">
+    <label class="col-span-2 grid gap-1 text-xs font-medium lg:col-span-1">Batch name
      <Input placeholder="e.g. Morning 22K batch" bind:value={draft.name} oninput={() => dirty = true} disabled={!writable}/>
     </label>
     <label class="grid gap-1 text-xs font-medium">Date
@@ -629,6 +633,15 @@
    </div>
   </section>
 
+  <!-- v1.84: planning and melting are two tabs, each as wide as the page (they stood side by side in half the width, with
+       their fields shrunk to fit). The settings above and the totals below belong to both. -->
+  <Tabs.Root bind:value={activePart}>
+   <Tabs.List variant="line" class="no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Parts of the batch">
+    <Tabs.Trigger value="plan" class="flex-none px-4 py-2.5 max-sm:flex-1"><Layers/>Planning<span class="rounded-full bg-muted px-1.5 text-xs tabular-nums">{draft.planItems.length}</span></Tabs.Trigger>
+    <Tabs.Trigger value="melt" class="flex-none px-4 py-2.5 max-sm:flex-1"><Flame/>Melting<span class="rounded-full bg-muted px-1.5 text-xs tabular-nums">{draft.inputs.length}</span></Tabs.Trigger>
+   </Tabs.List>
+  </Tabs.Root>
+
   <!-- Live Summary Strip -->
   <div class="grid grid-cols-2 gap-3 lg:grid-cols-5">
    <div class="rounded-xl border bg-white p-3">
@@ -658,19 +671,12 @@
    </div>
   </div>
 
-  <!-- Mobile part switcher -->
-  <div class="flex gap-1 rounded-lg border bg-white p-1 lg:hidden">
-   <button type="button" class={['flex-1 rounded-md py-1.5 text-xs font-medium', activePart === 'both' ? 'bg-black text-white' : '']} onclick={() => activePart = 'both'}>Both</button>
-   <button type="button" class={['flex-1 rounded-md py-1.5 text-xs font-medium', activePart === 'melt' ? 'bg-black text-white' : '']} onclick={() => activePart = 'melt'}>1. Melt & Fine</button>
-   <button type="button" class={['flex-1 rounded-md py-1.5 text-xs font-medium', activePart === 'plan' ? 'bg-black text-white' : '']} onclick={() => activePart = 'plan'}>2. Planning</button>
-  </div>
-
-  <div class="grid gap-4 lg:grid-cols-2">
-   <!-- PART 1: Melting Weight, Touch & Differences -->
-   {#if activePart !== 'plan'}
+  <div class="grid gap-4">
+   <!-- The Melting tab: weight, touch and differences -->
+   {#if activePart === 'melt'}
     <section class="grid content-start gap-4 rounded-xl border bg-white p-4">
      <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="flex items-center gap-2"><Flame class="size-4 text-amber-600"/><h3 class="font-semibold">Part 1 · Melting Weight & Differences</h3></div>
+      <div class="flex items-center gap-2"><Flame class="size-4 text-amber-600"/><h3 class="font-semibold">Melting weight and differences</h3></div>
       {#if writable}
        <div class="flex flex-wrap gap-1.5">
         <Button size="sm" variant="outline" onclick={() => addInputRow('metal')}><Plus data-icon="inline-start"/>Metal</Button>
@@ -733,76 +739,68 @@
        {/if}
      </div>
 
-     <!-- Input Rows -->
-     <div class="overflow-x-auto rounded-lg border" use:fit>
-      <Table.Root>
-       <Table.Header>
-        <Table.Row>
-         <Table.Head>Type</Table.Head>
-         <Table.Head>Label</Table.Head>
-         <Table.Head class="text-right">Wt ({unitLabel})</Table.Head>
-         <Table.Head class="text-right">Touch %</Table.Head>
-         <Table.Head class="text-right">Fine</Table.Head>
-         <Table.Head class="text-center" title="Auto remove fine from company metal stock">Stock</Table.Head>
-         {#if writable}<Table.Head class="w-9"></Table.Head>{/if}
-        </Table.Row>
-       </Table.Header>
-       <Table.Body>
+     <!-- Input rows: a line each where there is room, else a card with a name over every field. -->
+     <div class="@container">
+      <div class="rounded-lg border">
+       <div class={['hidden gap-2 border-b bg-zinc-50 px-3 py-2 text-xs font-medium @3xl:grid', meltCols]}>
+        <span>Type</span><span>Label</span><span class="text-right">Weight ({unitLabel})</span><span class="text-right">Touch %</span><span class="text-right">Fine</span><span class="text-center" title="Auto remove fine from company metal stock">Stock</span><span></span>
+       </div>
+       <div class="divide-y">
         {#each draft.inputs as row, ri (row.id)}
          {@const rowFine = row.kind === 'alloy' ? 0 : halfAway(row.weightMg * row.touchBps, 10000)}
          {@const after = running[ri]}
-         <Table.Row>
-           <Table.Cell class="w-24 p-1.5">
-            <NativeSelect size="sm" value={row.kind} onchange={e => {
-             const k = e.currentTarget.value as MeltInput['kind'];
-             row.kind = k;
-             if (k === 'alloy') { row.touchBps = 0; row.deductStock = false; }
-             else if (k === 'fine' && row.touchBps === 0) { row.touchBps = draft?.fineTouchBps || 10000; row.deductStock = true; }
-             dirty = true;
-             updateRowHint(row);
-            }} disabled={!writable}>
-             <option value="metal">Metal</option>
-             <option value="fine">Fine</option>
-             <option value="alloy">Alloy</option>
-            </NativeSelect>
-           </Table.Cell>
-           <Table.Cell class="min-w-28 p-1.5">
-            <Input class="h-8 text-xs" placeholder="Scrap / bar" bind:value={row.label} oninput={() => dirty = true} disabled={!writable}/>
-            {#if after && row.weightMg > 0}<p class="mt-0.5 text-[10px] leading-tight text-zinc-600 tabular-nums">Mix after it: {grams(after.wt)} @ {percent(after.touch)} · {grams(after.fine)} fine</p>{/if}
-            {#if lastChangedRowId === row.id && lastChangedNote}
-             <p class="mt-0.5 text-[10px] leading-tight text-amber-800">{lastChangedNote}</p>
+         <div class={['grid grid-cols-2 gap-x-2 gap-y-2.5 p-3', meltCols]}>
+          <label class="grid content-start gap-1 text-xs font-medium"><span class="@3xl:sr-only">Type</span>
+           <NativeSelect class="w-full" value={row.kind} onchange={e => {
+            const k = e.currentTarget.value as MeltInput['kind'];
+            row.kind = k;
+            if (k === 'alloy') { row.touchBps = 0; row.deductStock = false; }
+            else if (k === 'fine' && row.touchBps === 0) { row.touchBps = draft?.fineTouchBps || 10000; row.deductStock = true; }
+            dirty = true;
+            updateRowHint(row);
+           }} disabled={!writable}>
+            <option value="metal">Metal</option>
+            <option value="fine">Fine</option>
+            <option value="alloy">Alloy</option>
+           </NativeSelect>
+          </label>
+          <label class="grid content-start gap-1 text-xs font-medium"><span class="@3xl:sr-only">Label</span>
+           <Input placeholder="Scrap / bar" bind:value={row.label} oninput={() => dirty = true} disabled={!writable}/>
+          </label>
+          <label class="grid content-start gap-1 text-xs font-medium"><span class="@3xl:sr-only">Weight ({unitLabel})</span>
+           <Input class="text-right font-medium tabular-nums" type="number" step="any" min="0" inputmode="decimal" placeholder="0" value={mgToStr(row.weightMg)} oninput={e => { row.weightMg = strToMg(e.currentTarget.value); dirty = true; updateRowHint(row); }} disabled={!writable}/>
+          </label>
+          <label class="grid content-start gap-1 text-xs font-medium"><span class="@3xl:sr-only">Touch %</span>
+           <Input class="text-right font-medium tabular-nums" type="number" step="0.01" min="0" max="100" inputmode="decimal" value={row.kind === 'alloy' ? '0' : bpsToStr(row.touchBps)} oninput={e => { row.touchBps = strToBps(e.currentTarget.value); dirty = true; updateRowHint(row); }} disabled={!writable || row.kind === 'alloy'}/>
+          </label>
+          <div class="flex items-center gap-1.5 text-sm font-medium tabular-nums @3xl:h-9 @3xl:justify-end"><span class="text-muted-foreground text-xs font-normal @3xl:sr-only">Fine</span>{grams(rowFine)}</div>
+          <div class="flex items-center justify-end gap-3 @3xl:contents">
+           <span class="flex items-center gap-1.5 text-xs @3xl:h-9 @3xl:justify-center">
+            {#if row.kind !== 'alloy'}
+             <label class="flex items-center gap-1.5"><input type="checkbox" class="size-5 accent-black" bind:checked={row.deductStock} onchange={() => dirty = true} disabled={!writable} title="Deduct fine weight from metal stock on save"/><span class="@3xl:sr-only">From stock</span></label>
+            {:else}
+             <span class="text-muted-foreground @max-3xl:hidden">—</span>
             {/if}
+           </span>
+           {#if writable}<Button variant="ghost" size="icon" onclick={() => removeInputRow(row.id)} aria-label="Remove row"><Trash2/></Button>{:else}<span></span>{/if}
+          </div>
+          {#if (after && row.weightMg > 0) || (lastChangedRowId === row.id && lastChangedNote) || (writable && row.weightMg === 0 && ((row.kind === 'fine' && (sugCalc.fineNeededMg || sugCalc.minFineForTouchMg) > 0) || (row.kind === 'alloy' && (sugCalc.alloyNeededMg || sugCalc.alloyForTouchMg) > 0)))}
+           <div class="col-span-full flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+            {#if after && row.weightMg > 0}<span class="text-muted-foreground tabular-nums">Mix after it: {grams(after.wt)} @ {percent(after.touch)} · {grams(after.fine)} fine</span>{/if}
+            {#if lastChangedRowId === row.id && lastChangedNote}<span class="text-amber-800">{lastChangedNote}</span>{/if}
             {#if writable && row.weightMg === 0 && ((row.kind === 'fine' && (sugCalc.fineNeededMg || sugCalc.minFineForTouchMg) > 0) || (row.kind === 'alloy' && (sugCalc.alloyNeededMg || sugCalc.alloyForTouchMg) > 0))}
              {@const fillMg = row.kind === 'fine' ? (sugCalc.fineNeededMg || sugCalc.minFineForTouchMg) : (sugCalc.alloyNeededMg || sugCalc.alloyForTouchMg)}
-             <button type="button" class="mt-0.5 rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-700 hover:bg-zinc-200" onclick={() => { row.weightMg = fillMg; dirty = true; updateRowHint(row); }}>Use suggested {grams(fillMg)}</button>
+             <Button size="sm" variant="outline" onclick={() => { row.weightMg = fillMg; dirty = true; updateRowHint(row); }}>Use suggested {grams(fillMg)}</Button>
             {/if}
-           </Table.Cell>
-           <Table.Cell class="w-24 p-1.5">
-            <Input class="h-8 text-right text-xs tabular-nums" type="number" step="any" min="0" value={mgToStr(row.weightMg)} oninput={e => { row.weightMg = strToMg(e.currentTarget.value); dirty = true; updateRowHint(row); }} disabled={!writable}/>
-           </Table.Cell>
-           <Table.Cell class="w-20 p-1.5">
-            <Input class="h-8 text-right text-xs tabular-nums" type="number" step="0.01" min="0" max="100" value={row.kind === 'alloy' ? '0' : bpsToStr(row.touchBps)} oninput={e => { row.touchBps = strToBps(e.currentTarget.value); dirty = true; updateRowHint(row); }} disabled={!writable || row.kind === 'alloy'}/>
-           </Table.Cell>
-          <Table.Cell class="text-right text-xs font-medium tabular-nums whitespace-nowrap">{grams(rowFine)}</Table.Cell>
-          <Table.Cell class="text-center">
-           {#if row.kind !== 'alloy'}
-            <input type="checkbox" class="size-4 accent-black" bind:checked={row.deductStock} onchange={() => dirty = true} disabled={!writable} title="Deduct fine weight from metal stock on save"/>
-           {:else}
-            <span class="text-muted-foreground text-xs">—</span>
-           {/if}
-          </Table.Cell>
-          {#if writable}
-           <Table.Cell class="p-1">
-            <Button variant="ghost" size="icon-sm" onclick={() => removeInputRow(row.id)} aria-label="Remove row"><Trash2 class="size-3.5"/></Button>
-           </Table.Cell>
+           </div>
           {/if}
-         </Table.Row>
+         </div>
         {/each}
         {#if !draft.inputs.length}
-         <Table.Row><Table.Cell colspan={writable ? 7 : 6} class="label py-6 text-center text-xs">No input rows yet. Add scrap metal, fine or alloy above.</Table.Cell></Table.Row>
+         <p class="label p-6 text-center text-sm">No input rows yet. Add scrap metal, fine or alloy above.</p>
         {/if}
-       </Table.Body>
-      </Table.Root>
+       </div>
+      </div>
      </div>
      {#if byKind.length}
       <!-- The melt's inputs by kind, and the whole mix. -->
@@ -833,11 +831,11 @@
     </section>
    {/if}
 
-   <!-- PART 2: Planning State (Products, Dias & Groups) -->
-   {#if activePart !== 'melt'}
+   <!-- The Planning tab: products, dies and groups -->
+   {#if activePart === 'plan'}
     <section class="grid content-start gap-4 rounded-xl border bg-white p-4">
      <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="flex items-center gap-2"><Layers class="size-4 text-zinc-700"/><h3 class="font-semibold">Part 2 · Planning State (Dias, Products & Groups)</h3></div>
+      <div class="flex items-center gap-2"><Layers class="size-4 text-zinc-700"/><h3 class="font-semibold">Products, dies and groups to make</h3></div>
       <div class="flex items-center gap-1.5">
        <span class="hidden text-[11px] text-muted-foreground sm:inline">{productsLoading ? 'Loading products…' : `${productChoices.length} products`}</span>
        <Button size="sm" variant="outline" onclick={() => suggestOpen = true}><Sparkles data-icon="inline-start"/>Suggest</Button>
@@ -849,122 +847,50 @@
      <!-- Create Group Bar -->
      {#if writable}
       <form class="flex gap-2" onsubmit={e => { e.preventDefault(); addGroup(); }}>
-       <Input class="h-8 text-sm" placeholder="New group name (e.g. Ring Die 16, Chain Set)…" bind:value={newGroupName}/>
-       <Button type="submit" size="sm" variant="outline"><FolderPlus data-icon="inline-start"/>Add group</Button>
+       <Input placeholder="New group name (e.g. Ring Die 16, Chain Set)…" aria-label="New group name" bind:value={newGroupName}/>
+       <Button type="submit" variant="outline"><FolderPlus data-icon="inline-start"/>Add group</Button>
       </form>
      {/if}
 
-     <!-- Groups List + Totals -->
-     {#if draft.groups.length}
-      <div class="grid gap-3">
-       {#each draft.groups as g (g.id)}
-        {@const tot = groupTotals.get(g.id) ?? { wt: 0, pcs: 0, count: 0 }}
-        <div class="rounded-lg border">
-         <div class="flex flex-wrap items-center gap-2 border-b bg-zinc-50 px-3 py-2">
-          <Input class="h-7 max-w-52 bg-white text-sm font-medium" bind:value={g.name} oninput={() => dirty = true} disabled={!writable}/>
-          <span class="rounded-full bg-white px-2 py-0.5 text-xs font-semibold tabular-nums border">{grams(tot.wt)}</span>
-          <span class="label text-xs">{tot.count} items{tot.pcs ? ` · ${tot.pcs} pcs` : ''}</span>
+     <!-- Groups with their totals, then the items in no group; one snippet draws a line of either (planRow, below). -->
+     <div class="@container grid gap-3">
+      {#each draft.groups as g (g.id)}
+       {@const tot = groupTotals.get(g.id) ?? { wt: 0, pcs: 0, count: 0 }}
+       <div class="rounded-lg border">
+        <div class="flex flex-wrap items-center gap-2 border-b bg-zinc-50 px-3 py-2">
+         <Input class="max-w-72 min-w-40 flex-1 font-medium" aria-label="Group name" bind:value={g.name} oninput={() => dirty = true} disabled={!writable}/>
+         <span class="rounded-full border bg-white px-2.5 py-1 text-sm font-semibold tabular-nums">{grams(tot.wt)}</span>
+         <span class="label">{tot.count} item{tot.count === 1 ? '' : 's'}{tot.pcs ? ` · ${tot.pcs} pcs` : ''}</span>
+         {#if writable}
           <div class="ml-auto flex items-center gap-1">
-           {#if writable}
-            <Button size="sm" variant="ghost" class="h-7 text-xs" onclick={() => addPlanItem(g.id)}><Plus class="size-3.5"/>Item</Button>
-            <Button size="icon-sm" variant="ghost" onclick={() => removeGroup(g.id)} aria-label="Remove group"><Trash2 class="size-3.5"/></Button>
-           {/if}
+           <Button size="sm" variant="outline" onclick={() => addPlanItem(g.id)}><Plus data-icon="inline-start"/>Item</Button>
+           <Button size="icon-sm" variant="ghost" onclick={() => removeGroup(g.id)} aria-label="Remove group"><Trash2/></Button>
           </div>
-         </div>
-         <div class="divide-y">
-          {#each draft.planItems.filter(it => it.groupId === g.id) as it (it.id)}
-           {@const td = topDiesFor(it.productName)}
-           {@const pHits = matchingProducts(it.productName)}
-           <div class="grid gap-2 p-2.5 sm:grid-cols-[1fr_1fr_5.5rem_4.5rem_auto] sm:items-center">
-            <div class="relative grid gap-0.5">
-             <Input class="h-8 text-xs" placeholder="Search or type product…" value={it.productName} onfocus={() => { if (writable) openPickerId = it.id; }} onblur={() => { setTimeout(() => { if (openPickerId === it.id) openPickerId = ''; }, 150); }} oninput={e => { onProductChange(it, e.currentTarget.value); openPickerId = it.id; }} disabled={!writable}/>
-             {#if writable && openPickerId === it.id && pHits.length}
-              <div class="absolute top-8.5 left-0 z-30 max-h-48 w-full min-w-56 overflow-y-auto rounded-md border bg-white p-1 shadow-lg">
-               {#each pHits as p (`${p.id}:${p.name}`)}
-                <button type="button" class="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-muted" onmousedown={e => { e.preventDefault(); pickProduct(it, p); }}>
-                 <span class="min-w-0 truncate font-medium">{p.name}{#if p.code} <span class="font-normal text-muted-foreground">· {p.code}</span>{/if}</span>
-                 <span class="shrink-0 text-[10px] text-muted-foreground tabular-nums">{p.purity ? `${p.purity} ` : ''}{p.stockMg ? grams(p.stockMg) : ''}</span>
-                </button>
-               {/each}
-              </div>
-             {/if}
-            </div>
-            <div class="grid gap-1">
-             <Input list="melt-dies" class="h-8 text-xs" placeholder="Die / size" bind:value={it.dieName} oninput={() => dirty = true} disabled={!writable}/>
-             {#if td.length && writable}
-              <div class="flex flex-wrap gap-1">
-               {#each td.slice(0, 3) as d (d.dieName)}
-                <button type="button" class="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-700 hover:bg-zinc-200" onclick={() => { it.dieName = d.dieName; if (!it.weightMg && d.avgWeightMg) it.weightMg = d.avgWeightMg; dirty = true; }} title={`Used ${d.count}× with ${it.productName}`}>{d.dieName} ({d.count}×)</button>
-               {/each}
-              </div>
-             {/if}
-            </div>
-            <Input class="h-8 text-right text-xs tabular-nums" type="number" step="any" min="0" placeholder={`Wt (${unitLabel})`} value={mgToStr(it.weightMg)} oninput={e => { it.weightMg = strToMg(e.currentTarget.value); dirty = true; }} disabled={!writable}/>
-            <Input class="h-8 text-right text-xs tabular-nums" type="number" min="0" placeholder="Pcs" value={it.pieces || ''} oninput={e => { it.pieces = Math.max(0, Math.round(Number(e.currentTarget.value) || 0)); dirty = true; }} disabled={!writable}/>
-            {#if writable}<Button variant="ghost" size="icon-sm" onclick={() => removePlanItem(it.id)} aria-label="Remove item"><Trash2 class="size-3.5"/></Button>{/if}
-           </div>
-          {/each}
-          {#if !draft.planItems.some(it => it.groupId === g.id)}
-           <p class="label p-3 text-center text-xs">No items in this group yet.</p>
-          {/if}
-         </div>
+         {/if}
         </div>
-       {/each}
-      </div>
-     {/if}
+        <div class="divide-y">
+         {#each draft.planItems.filter(it => it.groupId === g.id) as it (it.id)}{@render planRow(it, false)}{/each}
+         {#if !tot.count}<p class="label p-4 text-center text-sm">No items in this group yet.</p>{/if}
+        </div>
+       </div>
+      {/each}
 
-     <!-- Ungrouped Plan Items -->
-     {#if ungrouped.length || !draft.groups.length}
-      <div class="rounded-lg border">
-       <div class="flex items-center justify-between border-b bg-zinc-50 px-3 py-2 text-xs font-medium">
-        <span>{draft.groups.length ? 'Ungrouped items' : 'Plan items'}</span>
-        <span class="tabular-nums font-semibold">{grams(ungrouped.reduce((s, x) => s + x.weightMg, 0))}</span>
+      <!-- Ungrouped Plan Items -->
+      {#if ungrouped.length || !draft.groups.length}
+       <div class="rounded-lg border">
+        <div class="flex items-center justify-between border-b bg-zinc-50 px-3 py-2 text-sm font-medium">
+         <span>{draft.groups.length ? 'Ungrouped items' : 'Plan items'}</span>
+         <span class="font-semibold tabular-nums">{grams(ungrouped.reduce((s, x) => s + x.weightMg, 0))}</span>
+        </div>
+        <div class="divide-y">
+         {#each ungrouped as it (it.id)}{@render planRow(it, true)}{/each}
+         {#if !ungrouped.length}
+          <p class="label p-5 text-center text-sm">Add products and dies here, or use Suggest mode to load frequent groups from past batches.</p>
+         {/if}
+        </div>
        </div>
-       <div class="divide-y">
-        {#each ungrouped as it (it.id)}
-         {@const td = topDiesFor(it.productName)}
-         {@const pHits = matchingProducts(it.productName)}
-         <div class="grid gap-2 p-2.5 sm:grid-cols-[1fr_1fr_5.5rem_4.5rem_auto] sm:items-center">
-          <div class="relative grid gap-1">
-           <Input class="h-8 text-xs" placeholder="Search or type product…" value={it.productName} onfocus={() => { if (writable) openPickerId = it.id; }} onblur={() => { setTimeout(() => { if (openPickerId === it.id) openPickerId = ''; }, 150); }} oninput={e => { onProductChange(it, e.currentTarget.value); openPickerId = it.id; }} disabled={!writable}/>
-           {#if writable && openPickerId === it.id && pHits.length}
-            <div class="absolute top-8.5 left-0 z-30 max-h-48 w-full min-w-56 overflow-y-auto rounded-md border bg-white p-1 shadow-lg">
-             {#each pHits as p (`${p.id}:${p.name}`)}
-              <button type="button" class="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-muted" onmousedown={e => { e.preventDefault(); pickProduct(it, p); }}>
-               <span class="min-w-0 truncate font-medium">{p.name}{#if p.code} <span class="font-normal text-muted-foreground">· {p.code}</span>{/if}</span>
-               <span class="shrink-0 text-[10px] text-muted-foreground tabular-nums">{p.purity ? `${p.purity} ` : ''}{p.stockMg ? grams(p.stockMg) : ''}</span>
-              </button>
-             {/each}
-            </div>
-           {/if}
-           {#if draft.groups.length && writable}
-            <NativeSelect size="sm" class="h-7 text-[11px]" value={it.groupId || ''} onchange={e => { it.groupId = e.currentTarget.value; dirty = true; }}>
-             <option value="">No group</option>
-             {#each draft.groups as g (g.id)}<option value={g.id}>Move to: {g.name}</option>{/each}
-            </NativeSelect>
-           {/if}
-          </div>
-          <div class="grid gap-1">
-           <Input list="melt-dies" class="h-8 text-xs" placeholder="Die / size" bind:value={it.dieName} oninput={() => dirty = true} disabled={!writable}/>
-           {#if td.length && writable}
-            <div class="flex flex-wrap gap-1">
-             {#each td.slice(0, 3) as d (d.dieName)}
-              <button type="button" class="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-700 hover:bg-zinc-200" onclick={() => { it.dieName = d.dieName; if (!it.weightMg && d.avgWeightMg) it.weightMg = d.avgWeightMg; dirty = true; }}>{d.dieName} ({d.count}×)</button>
-             {/each}
-            </div>
-           {/if}
-          </div>
-          <Input class="h-8 text-right text-xs tabular-nums" type="number" step="any" min="0" placeholder={`Wt (${unitLabel})`} value={mgToStr(it.weightMg)} oninput={e => { it.weightMg = strToMg(e.currentTarget.value); dirty = true; }} disabled={!writable}/>
-          <Input class="h-8 text-right text-xs tabular-nums" type="number" min="0" placeholder="Pcs" value={it.pieces || ''} oninput={e => { it.pieces = Math.max(0, Math.round(Number(e.currentTarget.value) || 0)); dirty = true; }} disabled={!writable}/>
-          {#if writable}<Button variant="ghost" size="icon-sm" onclick={() => removePlanItem(it.id)} aria-label="Remove item"><Trash2 class="size-3.5"/></Button>{/if}
-         </div>
-        {/each}
-        {#if !ungrouped.length}
-         <p class="label p-5 text-center text-xs">Add products and dies here, or use Suggest mode to load frequent groups from past batches.</p>
-        {/if}
-       </div>
-      </div>
-     {/if}
+      {/if}
+     </div>
 
      <!-- Grand Total Footer -->
      <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-zinc-950 px-4 py-3 text-white">
@@ -1018,22 +944,22 @@
    </div>
   </div>
 
+  <Tabs.Root value={statusFilter || 'all'} onValueChange={v => { statusFilter = v === 'all' ? '' : v; void loadAll(); }}>
+   <Tabs.List variant="line" class="no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Batches by status">
+    {#each [['all', 'All'], ['planning', 'Planning'], ['melting', 'Melting'], ['completed', 'Completed']] as [v, name] (v)}<Tabs.Trigger value={v} class="flex-none px-3 py-2">{name}</Tabs.Trigger>{/each}
+   </Tabs.List>
+  </Tabs.Root>
+
   <div class="flex flex-wrap items-center gap-2">
    <div class="relative min-w-48 flex-1 max-w-sm">
     <Search class="text-muted-foreground pointer-events-none absolute top-2.5 left-2.5 size-4"/>
     <Input class="pl-8" placeholder="Search batch, product or die…" bind:value={search} oninput={() => void loadAll()}/>
    </div>
-   <NativeSelect class="w-40" bind:value={statusFilter} onchange={() => void loadAll()}>
-    <option value="">All statuses</option>
-    <option value="planning">Planning</option>
-    <option value="melting">Melting</option>
-    <option value="completed">Completed</option>
-   </NativeSelect>
   </div>
 
   {#if loadErr}<p class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{loadErr}</p>{/if}
 
-  <div class="overflow-x-auto rounded-xl border bg-white" use:fit>
+  <div class="overflow-x-auto rounded-xl border bg-white">
    <Table.Root>
     <Table.Header>
      <Table.Row>
@@ -1064,13 +990,59 @@
       </Table.Row>
      {/each}
      {#if !batches.length && !loading}
-      <Table.Row><Table.Cell colspan={8} class="label py-12 text-center">No melting batches for {store.metal} yet. Click <b>New batch</b> to start.</Table.Cell></Table.Row>
+      <Table.Row><Table.Cell colspan={8} class="label py-12 text-center">{#if statusFilter || search.trim()}No batch matches.{:else}No melting batches for {store.metal} yet. Click <b>New batch</b> to start.{/if}</Table.Cell></Table.Row>
      {/if}
     </Table.Body>
    </Table.Root>
   </div>
  </div>
 {/if}
+
+<!-- One planned item: product (with its picker), die, weight and pieces. loose: it is in no group, so it can be moved to one. -->
+{#snippet planRow(it: MeltPlanItem, loose: boolean)}
+ {@const td = topDiesFor(it.productName)}
+ {@const pHits = writable && openPickerId === it.id ? matchingProducts(it.productName) : []}
+ <div class="grid grid-cols-2 gap-x-2 gap-y-2.5 p-3 @2xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_8.5rem_6rem_2.25rem]">
+  <div class="relative col-span-2 grid content-start gap-1 @2xl:col-span-1">
+   <Input placeholder="Search or type product…" aria-label="Product" value={it.productName} onfocus={() => { if (writable) openPickerId = it.id; }} onblur={() => { setTimeout(() => { if (openPickerId === it.id) openPickerId = ''; }, 150); }} oninput={e => { onProductChange(it, e.currentTarget.value); openPickerId = it.id; }} disabled={!writable}/>
+   {#if pHits.length}
+    <div class="absolute top-11 left-0 z-30 max-h-60 w-full min-w-64 overflow-y-auto rounded-md border bg-white p-1 shadow-lg">
+     {#each pHits as p (`${p.id}:${p.name}`)}
+      <button type="button" class="flex w-full items-center justify-between gap-2 rounded px-2 py-2 text-left text-sm hover:bg-muted" onmousedown={e => { e.preventDefault(); pickProduct(it, p); }}>
+       <span class="min-w-0 truncate font-medium">{p.name}{#if p.code} <span class="font-normal text-muted-foreground">· {p.code}</span>{/if}</span>
+       <span class="shrink-0 text-xs text-muted-foreground tabular-nums">{p.purity ? `${p.purity} ` : ''}{p.stockMg ? grams(p.stockMg) : ''}</span>
+      </button>
+     {/each}
+    </div>
+   {/if}
+   {#if loose && draft?.groups.length && writable}
+    <NativeSelect class="w-full" aria-label="Group" value={it.groupId || ''} onchange={e => { it.groupId = e.currentTarget.value; dirty = true; }}>
+     <option value="">No group</option>
+     {#each draft.groups as g (g.id)}<option value={g.id}>Move to: {g.name}</option>{/each}
+    </NativeSelect>
+   {/if}
+  </div>
+  <div class="col-span-2 grid content-start gap-1.5 @2xl:col-span-1">
+   <Input list="melt-dies" placeholder="Die / size" aria-label="Die or size" bind:value={it.dieName} oninput={() => dirty = true} disabled={!writable}/>
+   {#if td.length && writable}
+    <div class="flex flex-wrap gap-1">
+     {#each td.slice(0, 3) as d (d.dieName)}
+      <button type="button" class="rounded bg-zinc-100 px-2 py-1 text-xs text-zinc-700 hover:bg-zinc-200" onclick={() => { it.dieName = d.dieName; if (!it.weightMg && d.avgWeightMg) it.weightMg = d.avgWeightMg; dirty = true; }} title={`Used ${d.count}× with ${it.productName}`}>{d.dieName} ({d.count}×)</button>
+     {/each}
+    </div>
+   {/if}
+  </div>
+  <label class="grid content-start gap-1 text-xs font-medium"><span class="@2xl:sr-only">Weight ({unitLabel})</span>
+   <Input class="text-right font-medium tabular-nums" type="number" step="any" min="0" inputmode="decimal" placeholder={`Wt (${unitLabel})`} value={mgToStr(it.weightMg)} oninput={e => { it.weightMg = strToMg(e.currentTarget.value); dirty = true; }} disabled={!writable}/>
+  </label>
+  <div class="flex items-end gap-1 @2xl:contents">
+   <label class="grid min-w-0 flex-1 content-start gap-1 text-xs font-medium"><span class="@2xl:sr-only">Pieces</span>
+    <Input class="text-right font-medium tabular-nums" type="number" min="0" inputmode="numeric" placeholder="Pcs" value={it.pieces || ''} oninput={e => { it.pieces = Math.max(0, Math.round(Number(e.currentTarget.value) || 0)); dirty = true; }} disabled={!writable}/>
+   </label>
+   {#if writable}<Button variant="ghost" size="icon" onclick={() => removePlanItem(it.id)} aria-label="Remove item"><Trash2/></Button>{/if}
+  </div>
+ </div>
+{/snippet}
 
 <!-- Suggest Mode Dialog (from previous melting history) -->
 <Dialog.Root bind:open={suggestOpen}>

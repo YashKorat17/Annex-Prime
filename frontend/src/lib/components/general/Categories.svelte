@@ -1,6 +1,6 @@
 <script lang="ts">
  import { untrack } from 'svelte';
- import { ArrowDown, ArrowUp, Plus, Save, Trash2, Undo2, X } from '@lucide/svelte';
+ import { ArrowDown, ArrowUp, Plus, Check, Trash2, Undo2, X } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -58,6 +58,6 @@
   <Input class="min-w-44 flex-1" aria-label="New category" maxlength={80} placeholder="New category, such as Payal" bind:value={fresh}/>
   <Button type="submit" variant="outline" disabled={!fresh.trim()}><Plus data-icon="inline-start"/>Add</Button>
  </form>
- <div class="flex flex-wrap gap-2"><Button disabled={busy||!changed} onclick={save}><Save data-icon="inline-start"/>{busy?'Saving…':'Save categories'}</Button>{#if changed}<Button type="button" variant="ghost" onclick={()=>rows=fromStore()}><Undo2 data-icon="inline-start"/>Undo changes</Button>{/if}</div>
+ <div class="flex flex-wrap gap-2"><Button disabled={busy||!changed} onclick={save}><Check data-icon="inline-start"/>{busy?'Saving…':'Save categories'}</Button>{#if changed}<Button type="button" variant="ghost" onclick={()=>rows=fromStore()}><Undo2 data-icon="inline-start"/>Undo changes</Button>{/if}</div>
 {#if !rows.length}<p class="label">No categories yet. Add them here, or type a new one on a product.</p>{/if}
 </fieldset>

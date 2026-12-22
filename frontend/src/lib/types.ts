@@ -1356,7 +1356,9 @@ export function creditScore(customerId: string, records: ERPRecord[], on = today
 // balance: the payment itself is still entered under Payments or Work payments. remindDays: how many days before it starts reminding.
 // sourceKind and sourceId: a reminder an order (its due date) or a planner milestone keeps in step (types order, milestone); that record
 // writes its name, date and person, and marking it done files no expense (a milestone's ticks the milestone).
-export type ReminderType = 'salary'|'bill'|'purchase'|'rent'|'loan'|'tax'|'utility'|'other'|'order'|'milestone'|'work';
+// Since v1.84 a reminder need not be of money: taskReminderTypes (a task, a call, a meeting, a renewal, a birthday…) have no amount, are
+// marked done instead of paid and file nothing under Expenses; they repeat, end and email as the others do.
+export type ReminderType = 'salary'|'bill'|'purchase'|'rent'|'loan'|'tax'|'utility'|'other'|'order'|'milestone'|'work'|'task'|'call'|'follow'|'meeting'|'delivery'|'renewal'|'event';
 // Repeat: the usual steps, or custom (every N days, weeks, months or years). until (a date) or times (payments) end a repeating one;
 // count is how many times it was marked paid in all. mail: it emails mailTo (blank: Settings → Notifications) when it starts reminding,
 // on its due day and once when overdue; mailedAt is the last email.
@@ -1367,7 +1369,7 @@ export interface ReminderPaid { dueDate: string; date: string; amountPaise: numb
 // flow: money the company pays ('') or receives ('receive'); a receiving reminder's payment goes into Expenses & Incomes as an income.
 export interface Reminder { id: string; title: string; type: ReminderType; flow?: ''|'receive'; amountPaise: number; dueDate: string; repeat: ReminderRepeat; every?: number; unit?: ReminderUnit; until?: string; times?: number; count: number; partyKind?: ''|'customers'|'employees'; partyId?: string; notes?: string; remindDays: number; mail: boolean; mailTo?: string[]; mailedAt?: string; done: boolean; paid?: ReminderPaid[]; sourceKind?: 'orders'|'planners'|'works'; sourceId?: string }
 export type ReminderInput = Pick<Reminder,'title'|'type'|'flow'|'amountPaise'|'dueDate'|'repeat'|'every'|'unit'|'until'|'times'|'partyKind'|'partyId'|'notes'|'remindDays'|'mail'|'mailTo'> & { done?: boolean };
-export const reminderTypes: Record<ReminderType,string> = { salary:'Salary', bill:'Vendor bill', purchase:'Purchase payment', rent:'Rent', loan:'Loan / EMI', tax:'Tax / GST', utility:'Electricity & utilities', other:'Other', order:'Order', milestone:'Milestone', work:'Work' };
+export const reminderTypes: Record<ReminderType,string> = { salary:'Salary', bill:'Vendor bill', purchase:'Purchase payment', rent:'Rent', loan:'Loan / EMI', tax:'Tax / GST', utility:'Electricity & utilities', other:'Other payment', order:'Order', milestone:'Milestone', work:'Work', task:'Task', call:'Phone call', follow:'Follow-up', meeting:'Meeting', delivery:'Delivery', renewal:'Renewal', event:'Birthday / event' };
 export const reminderRepeats: Record<ReminderRepeat,string> = { once:'Once', daily:'Every day', weekly:'Every week', biweekly:'Every 2 weeks', monthly:'Every month', bimonthly:'Every 2 months', quarterly:'Every 3 months', halfyearly:'Every 6 months', yearly:'Every year', custom:'Custom…' };
 export const reminderUnits: Record<ReminderUnit,[one: string, many: string]> = { day:['day','days'], week:['week','weeks'], month:['month','months'], year:['year','years'] };
 // How often, in words: "Every month", "Every 10 days", "Every month · 12 times (5 paid)", "Every week · until 31 Mar 2027".
@@ -1378,9 +1380,12 @@ export const reminderRepeatLabel = (r: Pick<Reminder,'repeat'|'every'|'unit'|'un
  return [every, r.times ? `${r.times} times (${paid} paid)` : '', r.until ? `until ${dateLabel(r.until)}` : ''].filter(Boolean).join(' · ');
 };
 // Whom a type is usually for: salaries an employee, bills a supplier (a customer record).
-export const reminderParty: Record<ReminderType,''|'customers'|'employees'> = { salary:'employees', bill:'customers', purchase:'customers', rent:'', loan:'', tax:'', utility:'', other:'', order:'customers', milestone:'', work:'employees' };
+export const reminderParty: Record<ReminderType,''|'customers'|'employees'> = { salary:'employees', bill:'customers', purchase:'customers', rent:'', loan:'', tax:'', utility:'', other:'', order:'customers', milestone:'', work:'employees', task:'', call:'customers', follow:'customers', meeting:'customers', delivery:'customers', renewal:'', event:'' };
 // The types a reminder of its own can have; order and milestone come only from an order or a planner.
 export const ownReminderTypes = (['salary','bill','purchase','rent','loan','tax','utility','other'] as const);
+// The types that are something to do, not a payment (reminders.rs, is_task).
+export const taskReminderTypes = (['task','call','follow','meeting','delivery','renewal','event'] as const);
+export const isTaskReminder = (t: ReminderType) => (taskReminderTypes as readonly ReminderType[]).includes(t);
 // Where a reminder that follows a record opens it.
 export const reminderSourceHref = (r: Pick<Reminder,'sourceKind'|'sourceId'>) => r.sourceKind === 'orders' ? `/orders/${r.sourceId}` : r.sourceKind === 'planners' ? `/planner?open=${(r.sourceId ?? '').split(':')[0]}` : r.sourceKind === 'works' ? `/works/${r.sourceId}` : '';
 

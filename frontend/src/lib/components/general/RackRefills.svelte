@@ -15,7 +15,8 @@
  // Stock on no rack at all (GET /records/racks/unracked): each product line holding more than every rack together, with
  // the rack that already keeps the most of that product; Place puts it there (product stock stays the same).
  type Loose={productId:string;productName:string;productCode:string;touchBps:number;stockWeightMg:number;stockPieces:number;freeWeightMg:number;freePieces:number;rackId:string;rackName:string;metal:string};
- let {store,metal,writable,query=''}:{store:WorkspaceStore;metal:Metal;writable:boolean;query?:string}=$props();
+ // refillIds tells the Racks page which racks these suggestions are for, so it lists them first (v1.84).
+ let {store,metal,writable,query='',refillIds=$bindable([])}:{store:WorkspaceStore;metal:Metal;writable:boolean;query?:string;refillIds?:string[]}=$props();
  let rows=$state<Refill[]>([]);let loose=$state<Loose[]>([]);let busy=$state('');let shown=$state(5);let shownLoose=$state(5);let loadErr=$state('');
  // The rack each loose line goes to, as picked (else the suggested one).
  let target=$state<Record<string,string>>({});
@@ -23,7 +24,7 @@
  // Asked again whenever a rack, a product or the nearest-touch range changes, so the lists are always current.
  let stamp=$derived(`${rangeBps}|${store.records.filter(r=>r.kind==='racks'||r.kind==='products').map(r=>r.rev??r.id).join('|')}`);
  $effect(()=>{void stamp;const m=metal;let gone=false;loadErr='';
-  api<Reply<Refill[]>>(`/records/racks/refill?metal=${encodeURIComponent(m)}`).then(r=>{if(!gone)rows=r.data??[]}).catch(e=>{if(!gone){rows=[];loadErr=(e as Error).message||'Could not load refill suggestions'}});
+  api<Reply<Refill[]>>(`/records/racks/refill?metal=${encodeURIComponent(m)}`).then(r=>{if(!gone){rows=r.data??[];refillIds=[...new Set(rows.map(x=>x.rackId))]}}).catch(e=>{if(!gone){rows=[];refillIds=[];loadErr=(e as Error).message||'Could not load refill suggestions'}});
   api<Reply<Loose[]>>(`/records/racks/unracked?metal=${encodeURIComponent(m)}`).then(r=>{if(!gone)loose=r.data??[]}).catch(()=>{if(!gone)loose=[]});
   return()=>{gone=true}});
  // Names are read live from the products and racks, so a product renamed since shows its new name here.

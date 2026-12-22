@@ -41,8 +41,9 @@ export default defineConfig({
   // strictPort: another port would be a different browser origin, which the API rejects.
   // changeOrigin false keeps the browser's Host, so the API sees a phone on this PC's Wi-Fi IP as the page's own address.
   // Libraries change less often than the app: their own chunk stays cached across app updates.
+  // Icons are one chunk too: each was a file of its own, some sixty of them before the first page could draw.
   // pluginTimings only reports that Svelte compiling takes time, on every build.
-  build: { rolldownOptions: { input: { main: fileURLToPath(new URL('./index.html', import.meta.url)), master: fileURLToPath(new URL('./master.html', import.meta.url)) }, checks: { pluginTimings: false }, output: { codeSplitting: { groups: [{ name: 'vendor', test: /node_modules[\\/](svelte|bits-ui|@floating-ui|svelte-sonner|tailwind-variants|mode-watcher|runed|svelte-toolbelt|clsx|tailwind-merge)/ }] } } } },
+  build: { rolldownOptions: { input: { main: fileURLToPath(new URL('./index.html', import.meta.url)), master: fileURLToPath(new URL('./master.html', import.meta.url)) }, checks: { pluginTimings: false }, output: { codeSplitting: { groups: [{ name: 'vendor', test: /node_modules[\\/](svelte|bits-ui|@floating-ui|svelte-sonner|tailwind-variants|mode-watcher|runed|svelte-toolbelt|clsx|tailwind-merge)/ }, { name: 'icons', test: /node_modules[\\/]@lucide[\\/]svelte/ }] } } } },
   server: {
     host: '127.0.0.1',
     strictPort: true,

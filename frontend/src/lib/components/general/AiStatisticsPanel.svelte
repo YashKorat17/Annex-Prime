@@ -2,11 +2,12 @@
  import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { untrack } from 'svelte';
- import { AlertTriangle, BrainCircuit, CalendarRange, Check, CircleCheck, Clock, Coins, FileDown, Hammer, PackageX, Percent, Save, SlidersHorizontal, Sparkles, TrendingDown, TrendingUp, Trophy, Users, Warehouse } from '@lucide/svelte';
+ import { AlertTriangle, BrainCircuit, CalendarRange, Check, CircleCheck, Clock, Coins, FileDown, Hammer, PackageX, Percent, SlidersHorizontal, Sparkles, TrendingDown, TrendingUp, Trophy, Users, Warehouse } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import RateInput from './RateInput.svelte';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import PriorityBadge from './PriorityBadge.svelte';
  import type {
@@ -469,15 +470,15 @@
     <span class="label">Used when a product has no rate or wastage of its own</span>
    </div>
    <div class="grid items-end gap-3 grid-cols-[repeat(auto-fill,minmax(min(100%,10rem),1fr))]">
-    <label class="grid gap-1"><span class="label">General sale rate (₹ / g)</span><Input type="number" min="0" step="0.01" placeholder="0" bind:value={genSaleRate} disabled={!canEditSettings || genBusy} /></label>
-    <label class="grid gap-1"><span class="label">General purchase rate (₹ / g)</span><Input type="number" min="0" step="0.01" placeholder="0" bind:value={genBuyRate} disabled={!canEditSettings || genBusy} /></label>
+    <RateInput label="General sale rate (₹)" min="0" places={2} placeholder="0" bind:value={genSaleRate} disabled={!canEditSettings || genBusy} />
+    <RateInput label="General purchase rate (₹)" min="0" places={2} placeholder="0" bind:value={genBuyRate} disabled={!canEditSettings || genBusy} />
     {#if !imit}
      <label class="grid gap-1"><span class="label">General sale wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="0" bind:value={genSaleWstg} disabled={!canEditSettings || genBusy} /></label>
      <label class="grid gap-1"><span class="label">General purchase wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="0" bind:value={genBuyWstg} disabled={!canEditSettings || genBusy} /></label>
     {/if}
     <div class="col-span-full">
      {#if canEditSettings}
-      <Button size="sm" disabled={genBusy} onclick={saveGeneralDefaults}><Save data-icon="inline-start" />{genBusy ? 'Saving…' : 'Save general defaults'}</Button>
+      <Button size="sm" disabled={genBusy} onclick={saveGeneralDefaults}><Check data-icon="inline-start" />{genBusy ? 'Saving…' : 'Save general defaults'}</Button>
      {:else}
       <span class="label">Admins can save general defaults</span>
      {/if}
@@ -503,8 +504,8 @@
      {#if canEditProducts}
       <div class="flex flex-wrap items-end gap-2 border-b bg-white/70 px-4 py-2.5">
        <span class="label mr-1 font-medium text-foreground">Bulk set ({selectedIds.length} selected):</span>
-       <label class="grid gap-0.5"><span class="label text-[11px]">Sale ₹/g</span><Input class="h-8 w-24" type="number" min="0" step="0.01" placeholder="—" bind:value={bulkSaleRate} /></label>
-       <label class="grid gap-0.5"><span class="label text-[11px]">Purchase ₹/g</span><Input class="h-8 w-24" type="number" min="0" step="0.01" placeholder="—" bind:value={bulkBuyRate} /></label>
+       <RateInput label="Sale rate (₹)" fieldClass="w-36 gap-0.5" class="h-8" min="0" places={2} placeholder="—" bind:value={bulkSaleRate} />
+       <RateInput label="Purchase rate (₹)" fieldClass="w-36 gap-0.5" class="h-8" min="0" places={2} placeholder="—" bind:value={bulkBuyRate} />
        {#if !imit}
         <label class="grid gap-0.5"><span class="label text-[11px]">Sale wstg %</span><Input class="h-8 w-20" type="number" min="0" max="100" step="0.01" placeholder="—" bind:value={bulkSaleWstg} /></label>
         <label class="grid gap-0.5"><span class="label text-[11px]">Buy wstg %</span><Input class="h-8 w-20" type="number" min="0" max="100" step="0.01" placeholder="—" bind:value={bulkBuyWstg} /></label>

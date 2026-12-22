@@ -6,11 +6,12 @@
 </script>
 <script lang="ts">
  import * as Table from '$lib/components/ui/table';
- import { Save, ListChecks, Workflow, Tags, CopyCheck, History } from '@lucide/svelte';
+ import { Check, ListChecks, Workflow, Tags, CopyCheck, History } from '@lucide/svelte';
  import * as Dialog from '$lib/components/ui/dialog';
  import * as RadioGroup from '$lib/components/ui/radio-group';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import RateInput from './RateInput.svelte';
  import { money, grams, rateBasis, rateText, flatRate, unitsPaise, profitTone, type Company, type ERPRecord, type Process, type WorkPiece } from '$lib/types';
  // Saving a work on a process step a customer pays for asks how that customer is charged for it: every entry at the process's customer
  // rate (the default, which follows the process when its rate changes), or each entry at a price of its own, when its pieces are not all
@@ -123,7 +124,7 @@
          <td class="px-3 py-1.5"><span class="flex items-center gap-1.5 font-medium"><Tags class="size-3.5 text-muted-foreground"/>{diff ? 'Weight' : 'Net weight'}</span>{#if !mg}<span class="label block">None on this work yet: this part adds once it is filled in.</span>{/if}</td>
          <td class="px-3 py-1.5 text-right tabular-nums">{mg ? grams(mg) : '—'}</td>
          <td class="max-sm:hidden"></td>
-         <td class="px-3 py-1.5"><div class="flex items-center justify-end gap-1"><Input class="h-8 w-24 text-right" type="number" min="0" step="0.001" inputmode="decimal" aria-label="Customer rate a gram" bind:value={gram} placeholder="0"/><span class="label">/g</span></div></td>
+         <td class="px-3 py-1.5"><div class="ml-auto w-32"><RateInput class="h-8 text-right" min="0" aria-label="Customer rate by weight" bind:value={gram} placeholder="0"/></div></td>
          <td class="px-3 py-1.5 text-right font-medium tabular-nums">{money(weightPaise)}</td>
         </tr>
        </tbody>
@@ -134,7 +135,7 @@
    {/if}
    <p class="rounded-md bg-muted px-3 py-2 tabular-nums"><span class="font-medium">{customerName || 'The customer'} pays {money(customerPaise)}</span> · the work comes to {money(amountPaise)} · <span class={['font-semibold', profitTone(customerPaise - amountPaise)]}>profit {money(customerPaise - amountPaise)}</span></p>
    {#if error}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}
-   <Dialog.Footer><Button type="button" variant="ghost" onclick={() => close(null)}>Back to the work</Button><Button type="submit"><Save data-icon="inline-start"/>Save work</Button></Dialog.Footer>
+   <Dialog.Footer><Button type="button" variant="ghost" onclick={() => close(null)}>Back to the work</Button><Button type="submit"><Check data-icon="inline-start"/>Save work</Button></Dialog.Footer>
   </form>
  </Dialog.Content>
 </Dialog.Root>

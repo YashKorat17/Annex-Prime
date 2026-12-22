@@ -6,6 +6,7 @@
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import DatePresets from './DatePresets.svelte';
  import { NativeSelect } from '$lib/components/ui/native-select';
  import { getLabelSize, labelPresets, marginFor, setLabelSize } from '$lib/labels';
  import { printSlips, saveSlipChoice, slipChoice, slipPrinters, type Slip, type SlipPrinter, type SlipRoll } from '$lib/slips';
@@ -70,6 +71,7 @@
    <label class="grid gap-1.5"><span class="text-sm font-medium">Period</span><NativeSelect class="w-full" bind:value={period}><option value="last">Since each one’s last work payment</option><option value="dates">Between dates</option></NativeSelect></label>
    {#if period === 'dates'}<label class="grid gap-1.5"><span class="text-sm font-medium">From</span><Input type="date" bind:value={from} max={to || undefined}/></label><label class="grid gap-1.5"><span class="text-sm font-medium">To</span><Input type="date" bind:value={to} min={from || undefined}/></label>{/if}
   </div>
+  {#if period === 'dates'}<DatePresets bind:from bind:to/>{/if}
   <label class="flex items-center gap-2 text-sm"><Checkbox bind:checked={each}/>List each work <span class="label">(off: each template’s works added up, shorter)</span></label>
   <div class="relative"><Search class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" type="search" aria-label="Search employees" placeholder="Search employees…" bind:value={query}/></div>
   {#if built.error}<p class="text-destructive" role="alert">{built.error}</p>{/if}

@@ -1,3 +1,4 @@
+import { metalKey } from './early';
 import { api, clearSessionHint, sendFile, setAuth, loadWorkspace, loadChanges, loadKinds, searchRecords, sessionEnded, prepareImage, tabId, getApiLabels, getPrintingDevices, type AuthResponse, type ListCursors, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
@@ -9,7 +10,6 @@ const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or r
 const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
 const noCompany = (): Company => ({ id:'', name:'', slug:'', currency:'INR' });
 // The header switch's choice lasts for this tab; a new tab opens in the company's metal (Settings).
-const metalKey = 'annexprime-metal';
 const savedMetal = (): Metal | null => { try { return sessionStorage.getItem(metalKey); } catch { return null; } };
 // How long the lists go on deltas before one whole load (see WorkspaceStore.load).
 const wholeEvery = 10 * 60_000;

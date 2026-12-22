@@ -80,6 +80,8 @@
  let ready=$state(!hasSessionHint()&&!isWorkspacePath(route.path));let busy=$state(false);
  let startError=$state('');
  function start(){startError='';if(hasSessionHint()||isWorkspacePath(route.path))ready=false;store.init().catch(e=>startError=(e as Error).message).finally(()=>ready=true)}
+ // Someone at the sign-in page is about to need the workspace's frame and Overview: they load while the password is typed.
+ $effect(()=>{if(!ready||store.user||!authMode)return;const t=setTimeout(()=>{void SidebarView.preload();void NoticesView.preload();void DashboardView.preload()},400);return()=>clearTimeout(t)});
  let menu=$state(false);let collapsed=$state(false);
  // The account menu at the top right; it closes on a press outside (see outside.ts), so a tap on its items works on iPads too.
  let account=$state<HTMLDetailsElement>();

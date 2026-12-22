@@ -4,6 +4,7 @@
  import { Download, ReceiptText } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import DatePresets from '../general/DatePresets.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import { dateLabel, forPDF, today, grams, type Company, type ERPRecord, type Metal } from '$lib/types';
  // The metal stock ledger of the metal the app works in: every entry with the running balance.
@@ -18,6 +19,7 @@
   <label class="grid gap-1.5"><span class="label">To</span><Input type="date" bind:value={to} min={from||undefined}/></label>
   <Button variant="outline" class="ml-auto" onclick={download} disabled={busy||!result.statement}><Download data-icon="inline-start"/>{busy?'Preparing…':'Statement PDF'}</Button>
  </div>
+ <DatePresets bind:from bind:to/>
  {#if result.error||exportError}<p class="text-destructive" role="alert">{result.error||exportError}</p>{/if}
  {#if result.statement}{@const s=result.statement}
   <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">{#each [['Opening',s.openingMg],['Added',s.inMg],['Removed',s.outMg],['Closing',s.closingMg]] as [label,mg]}<div class="rounded-lg border p-3"><div class="label">{label}</div><div use:fit class="text-lg font-semibold tabular-nums">{grams(Number(mg))}</div></div>{/each}</div>

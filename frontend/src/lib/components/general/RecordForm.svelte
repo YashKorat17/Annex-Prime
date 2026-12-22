@@ -4,10 +4,11 @@
  import { toast } from 'svelte-sonner';
  import * as Tabs from '$lib/components/ui/tabs';
  import * as Dialog from '$lib/components/ui/dialog';
- import { Store, Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown, Phone, Mail, CheckCircle2, Sparkles, Check, Keyboard as KeyboardIcon, SlidersHorizontal } from '@lucide/svelte';
+ import { Store, Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown, Phone, Mail, CheckCircle2, Sparkles, Check, Keyboard as KeyboardIcon, SlidersHorizontal } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import RateInput from './RateInput.svelte';
  import { NativeSelect } from '$lib/components/ui/native-select';
  import { Textarea } from '$lib/components/ui/textarea';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
@@ -246,7 +247,7 @@
    toast.success(`Weight ${toDisplayWeight(mg, u)} ${u}${pcs ? ` and ${pcs} pcs` : ''} loaded from scale`, { duration: 1500 });
    setTimeout(() => {
     if (!imit) { const el = formEl?.querySelector<HTMLInputElement>('input[list="line-touches"]'); el?.focus(); el?.select(); }
-    else { const el = formEl?.querySelector<HTMLInputElement>('input[list="line-rates"]'); el?.focus(); el?.select(); }
+    else { const el = formEl?.querySelector<HTMLInputElement>('input[data-line-rate]'); el?.focus(); el?.select(); }
    }, 50);
    return;
   }
@@ -1032,7 +1033,7 @@
   <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2"><h2 class="text-xl font-semibold">{editing?`Edit ${start.name&&!isDocument?start.name:start.code}`:`New ${isRetail?'retail invoice':kindLabels[kind].one.toLowerCase()}`}</h2>{#if hasMetal}{@render metalBadge()}{/if}</div>
   <span class="label hidden xl:inline">{isDocument?`F2 product · Shift+Enter or Alt+U custom product · F4 party · ${kind==='invoices'&&!imit?'Alt F fine · ':''}F9 scale · F10 scale settings · F8 phone · Enter or Alt A adds line · Alt D removes · Alt N new line · `:kind==='racks'||kind==='products'||kind==='commodities'?'F9 scale · F10 scale settings · ':kind==='works'?'F9 scale · F10 scale settings · Alt A adds a row · Alt D removes the last · ':kind==='payments'?`F4 party · ${!imit?'Alt F fine · ':''}F9 scale · F10 scale settings · Alt 1, 2, 3 add cash, fine, fine cut · Alt Shift R direction · ${canLiveRate(store?.user)?'Alt R live rates · ':''}`:''}Alt S saves</span>
   {#if kind==='invoices'&&(!editing||start.status==='draft')}<Button type="submit" variant="outline" value="pending" disabled={busy||uploading} title="Saves the bill as Pending: no stock moves and the customer's amount and fine stay as they are until you confirm it">Save as pending</Button>{/if}
-  <Button type="submit" disabled={busy||uploading}><Save data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':kind==='invoices'&&(!editing||start.status==='draft')?'Save & confirm':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
+  <Button type="submit" disabled={busy||uploading}><Check data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':kind==='invoices'&&(!editing||start.status==='draft')?'Save & confirm':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
   {#if printable}
    <PrintMenuButton
     onPrint={()=>triggerSaveWith('print')}
@@ -1180,10 +1181,10 @@
      <label class="field sm:col-span-2 lg:col-span-1"><span class="label flex items-center justify-between"><span>Mobile / Phone (contact / call)</span><span class="text-[11px] text-muted-foreground">AnnexOne sync</span></span><div class="relative"><Input name="phones" type="tel" inputmode="tel" autocomplete="tel" maxlength={300} value={start.phones.join(', ')} placeholder="+91 98765 43210"/><Phone class="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 opacity-40"/></div></label>
     </div>
    </section>
-   <section class="form-card">{@render head(Percent,imit?'Rates':'Rates and wastage','Rates are rupees per gram.')}
+   <section class="form-card">{@render head(Percent,imit?'Rates':'Rates and wastage','Type a rate per gram or per kg; it is kept per gram.')}
     <div class="grid-form">
-     <label class="field"><span class="label">Sale rate (₹ / g)</span><Input name="saleRatePaise" type="number" min="0" step="0.01" value={start.saleRatePaise/100}/></label>
-     <label class="field"><span class="label">Purchase rate (₹ / g)</span><Input name="purchaseRatePaise" type="number" min="0" step="0.01" value={start.purchaseRatePaise/100}/></label>
+     <RateInput label="Sale rate (₹)" name="saleRatePaise" min="0" places={2} value={start.saleRatePaise/100}/>
+     <RateInput label="Purchase rate (₹)" name="purchaseRatePaise" min="0" places={2} value={start.purchaseRatePaise/100}/>
      {#if !imit}<label class="field"><span class="label">Sale wastage (%)</span><Input name="saleWastageBps" type="number" min="0" max="100" step="0.01" value={start.saleWastageBps/100}/></label>
      <label class="field"><span class="label">Purchase wastage (%)</span><Input name="purchaseWastageBps" type="number" min="0" max="100" step="0.01" value={start.purchaseWastageBps/100}/></label>{/if}
     </div>
@@ -1347,7 +1348,7 @@
         <label class="field"><span class="label">Bag (g)</span><Input type="number" min="0" step="0.001" bind:value={getQuickBag,setQuickBag} onfocus={() => (scaleTarget = { kind: 'doc-bag', index: 0 })}/></label>
         <label class="field"><span class="label">Net (g)</span><Input type="number" min="0.001" step="0.001" bind:value={getNetDisplay,setNetDisplay}/></label>
        {/if}
-       <label class="field"><span class="label">Rate (₹ / {byPiece?'piece':'g'})</span><Input type="number" min="0" step="0.001" list="line-rates" bind:value={lineRate}/></label>
+       <RateInput label={byPiece?'Rate (₹ / piece)':'Rate (₹)'} unit={byPiece?null:'g'} min="0" list="line-rates" data-line-rate bind:value={lineRate}/>
        <label class="field"><span class="label">GST (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={lineGst}/></label>
        {@render worked('Amount',draft?money(draft.amountPaise):'—')}
       </div>
@@ -1371,8 +1372,8 @@
        {#if product?.retail?.variants?.length}<label class="field"><span class="label">Variant</span><NativeSelect class="w-full" value={lineVariant} onchange={e=>pickVariant(e.currentTarget.value)}><option value="">Its own price</option>{#each product.retail.variants as v (v.id)}<option value={v.id}>{v.name}</option>{/each}</NativeSelect></label>{/if}
        <label class="field" class:hidden={!extras.rate}><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={lineRetailUnit}>{#each retailUnits as [value,label] (value)}<option {value}>{value===''?'Labour ₹ a gram':value==='pc'?'Labour ₹ a piece':label}</option>{/each}</NativeSelect></label>
        {#if lineRetailUnit}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces}/></label>{/if}
-       <label class="field"><span class="label">{lineRetailUnit==='fixed'?'Price (₹ a piece)':lineRetailUnit==='pc'?'Labour (₹ a piece)':'Labour (₹ / g)'}</span><Input type="number" min="0" step="0.001" list="line-rates" bind:value={lineRate}/></label>
-       <label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>Fine rate (₹ / g)</span><button type="button" class="ml-1 rounded bg-muted px-1.5 text-[11px] font-medium hover:bg-black hover:text-white" onclick={fineFromPrice} title="The price typed is for touch + wstg: turn it into the 100% fine rate (Alt+C)">To fine (Alt C)</button></span><Input type="number" min="0" step="0.001" title="The current fine rate; it stays for the next line. Typed a price at touch + wstg? Press Alt+C to turn it into the fine rate." bind:value={lineFineRate}/></label>
+       <RateInput label={lineRetailUnit==='fixed'?'Price (₹ a piece)':lineRetailUnit==='pc'?'Labour (₹ a piece)':'Labour (₹)'} unit={lineRetailUnit?null:'g'} min="0" list="line-rates" data-line-rate bind:value={lineRate}/>
+       <RateInput label="Fine rate (₹)" min="0" title="The current fine rate; it stays for the next line. Typed a price at touch + wstg? Press Alt+C to turn it into the fine rate." bind:value={lineFineRate}>{#snippet extra()}<button type="button" class="ml-1 shrink-0 rounded bg-muted px-1.5 text-[11px] font-medium hover:bg-black hover:text-white" onclick={fineFromPrice} title="The price typed is for touch + wstg: turn it into the 100% fine rate (Alt+C)">To fine (Alt C)</button>{/snippet}</RateInput>
        {@render worked('Amount',draft?money(draft.amountPaise):'—')}
       </div>
       {@render touchChips()}
@@ -1394,7 +1395,7 @@
       <div class="grid grid-cols-2 gap-3 @lg:grid-cols-[repeat(auto-fit,minmax(9rem,1fr))]">
        {#if !imit}{@render stockPurity()}<label class="field" class:hidden={!extras.rate}><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={lineRateType} onchange={fillRate}><option value="weight">Weight (₹ per {wUnit})</option><option value="piece">Piece (₹ per piece)</option></NativeSelect></label>{/if}
        {#if lineRateType==='piece'&&!imit}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces}/></label>{/if}
-       <label class="field"><span class="label">Rate (₹ per {lineRateType==='piece'?'piece':wUnit})</span><Input type="number" min="0" step={lineRateType==='weight'&&wUnit==='g'?0.0001:0.001} list="line-rates" bind:value={lineRate}/></label>
+       <RateInput label={lineRateType==='piece'?'Rate (₹ per piece)':'Rate (₹)'} unit={lineRateType==='piece'?null:wUnit} places={wUnit==='g'?4:2} min="0" list="line-rates" data-line-rate bind:value={lineRate}/>
        {@render rackField(true)}
       </div>
       {#if !imit}<details class="rounded-md border" data-bags bind:open={bagsOpen}>
@@ -1490,7 +1491,7 @@
      {#if picked.length}<div class="flex flex-wrap items-end gap-2 rounded-md border bg-muted/50 p-2" role="group" aria-label="Change the selected lines">
       <span class="self-center text-sm font-medium">{picked.length} selected</span>
       {#if entry!=='tax'&&!imit}<label class="field w-28"><span class="label">Wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="Same" bind:value={bulkWst}/></label>{/if}
-      <label class="field w-32"><span class="label">{entry==='retail'?'Labour (₹ / g)':entry==='tax'?'Rate (₹ / g)':`Rate (₹ / ${lineRateType==='piece'?'piece':wUnit})`}</span><Input type="number" min="0" step="0.001" placeholder="Same" bind:value={bulkRate}/></label>
+      <RateInput fieldClass="w-40" label={entry==='retail'?'Labour (₹)':entry!=='tax'&&lineRateType==='piece'?'Rate (₹ / piece)':'Rate (₹)'} unit={entry==='retail'||entry==='tax'?'g':lineRateType==='piece'?null:wUnit} places={entry!=='retail'&&entry!=='tax'&&wUnit==='kg'?2:3} min="0" placeholder="Same" bind:value={bulkRate}/>
       {#if !imit}<label class="field w-28"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" placeholder="Same" bind:value={bulkTouch}/></label>{/if}
       <Button type="button" size="sm" onclick={applyBulk}><Check data-icon="inline-start"/>Apply</Button>
       <Button type="button" size="sm" variant="destructive" onclick={deleteBulk}><Trash2 data-icon="inline-start"/>Delete {picked.length}</Button>
@@ -1546,7 +1547,7 @@
          <label class="field"><span class="label">Weight ({wUnit})</span><Input type="number" step={unitStep(wUnit)} placeholder="0.000" aria-label={`Row ${i+1}: weight of the ${recordMetal.toLowerCase()}`} bind:value={row.weight} onfocus={() => (scaleTarget = { kind: 'pay', index: i })}/></label>
          <label class="field"><span class="label">Purity (%)</span><Input type="number" min="0.01" max="100" step="0.01" inputmode="decimal" placeholder="100" aria-label={`Row ${i+1}: purity in percent, 100 when blank`} bind:value={row.touch}/></label>
          {#if row.mode==='fine'}<label class="field"><span class="label">Fine {recordMetal.toLowerCase()} ({wUnit})</span><Input type="text" readonly tabindex={-1} class="bg-muted font-semibold tabular-nums" aria-label={`Row ${i+1}: fine, worked out`} value={weightIn(p.fineMg,wUnit)}/></label>
-         {:else}<label class="field"><span class="label">Rate (₹ per {wUnit})</span><Input type="number" min="0" step="0.001" placeholder="0.00" bind:value={row.rate}/></label>{/if}
+         {:else}<RateInput label="Rate (₹)" unit={wUnit} places={wUnit==='kg'?2:3} min="0" placeholder="0.00" bind:value={row.rate}/>{/if}
         {/if}
         <div class="col-start-2 flex justify-self-end @xl:col-start-auto"><Button type="button" variant="ghost" size="icon" aria-label={`Row ${i+1}: make it ${minus(p)?'plus':'minus'}`} title="Plus or minus" disabled={!(row.mode==='cash'?row.amount:row.weight)} onclick={()=>flip(row)}><Diff/></Button><Button type="button" variant="ghost" size="icon" aria-label={`Remove row ${i+1}`} disabled={payRows.length===1} onclick={()=>payRows.splice(i,1)}><Trash2/></Button></div>
         {#if row.mode!=='cash'}<p class="label col-span-full tabular-nums">{#if p.fineMg}Fine = {grams(p.weightMg??p.fineMg)} × {percent(p.touchBps??10000)} = {grams(p.fineMg)}{row.mode==='cut'?` × ${unitRate(cutKgPaise(p),wUnit)} = ${money(p.amountPaise)}.`:'.'} {:else}Enter the weight; purity left blank is 100%.{/if}{#if row.mode==='fine'}{' '}{(direction==='paid')!==(p.fineMg<0)?'Given to them; it leaves':'Taken from them; it enters'} metal stock.{/if}</p>{/if}
@@ -1631,7 +1632,8 @@
       {#each pieceRows as p,i (i)}<div class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_6rem_7rem_7rem_auto]"><Input aria-label="Piece name" maxlength={80} list="work-names" bind:value={p.name} onchange={()=>{if(p.rate===undefined)p.rate=pieceRateFor(p.name)}} placeholder="e.g. Ring"/><Input aria-label="Pieces" type="number" min="0" step="1" bind:value={p.pieces} onfocus={() => (scaleTarget = { kind: 'work-piece', index: i })} placeholder="Pieces"/><Input aria-label="Rate per piece (₹)" type="number" min="0" step="0.001" list="piece-rates" bind:value={p.rate} placeholder="₹ each"/><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 tabular-nums">{money(Math.round(Math.round(p.pieces||0)*rateToMilli(p.rate)/10))}</div><Button type="button" size="icon" variant="ghost" aria-label="Remove row" onclick={()=>pieceRows.splice(i,1)}><Trash2/></Button></div>{/each}
       <Button type="button" size="sm" variant="outline" class="justify-self-start" onclick={addWorkRow}><Plus data-icon="inline-start"/>Add pieces</Button></div>
      {:else if f.type==='items'}<div class="field col-span-full"><span class="label">{f.label} (optional): the products the employee took. Pick them by name, code, QR code or touch, or scan them; one not in your products can be typed by name. Their total fills the weight.</span>{@render workProducts()}</div>
-     {:else}{@const must=!!f.need}{@const step=0.001}<label class="field"><span class="label">{f.label}{f.unit?` (${f.unit})`:''}</span><Input type="number" min={must?step:0} {step} required={must} list={f.key==='ratePaise'?'work-rates':undefined} bind:value={workIn[f.key]} onfocus={() => { if (f.type === 'grams') scaleTarget = { kind: 'work-field', key: f.key }; }}/></label>{/if}
+     {:else if f.key==='ratePaise'}<RateInput label={`${f.label} (₹)`} min={f.need?0.001:0} required={!!f.need} list="work-rates" bind:value={workIn.ratePaise}/>
+     {:else}{@const must=!!f.need}{@const step=0.001}<label class="field"><span class="label">{f.label}{f.unit?` (${f.unit})`:''}</span><Input type="number" min={must?step:0} {step} required={must} bind:value={workIn[f.key]} onfocus={() => { if (f.type === 'grams') scaleTarget = { kind: 'work-field', key: f.key }; }}/></label>{/if}
     {/each}
    </div>
    {#if rateTips.length&&template?.fields.some(f=>f.key==='ratePaise')}<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Suggested rates"><span class="label">Suggested rate{customer?` for ${customer.name}`:''}:</span>{#each rateTips as t (t.rate)}<Button type="button" size="sm" variant={workIn.ratePaise===t.rate?'default':'outline'} class="h-auto py-1 tabular-nums" onclick={()=>workIn.ratePaise=t.rate}>₹{t.rate}{t.own?' · their own':''}</Button>{/each}</div>{/if}
@@ -1655,7 +1657,7 @@
     <div><p class="font-medium">Weight given <span class="label font-normal">(optional)</span></p><p class="label">{imit?'With a rate, the weight’s worth is added to the amount.':'With a rate, the weight’s worth is added to the amount. Ticked as fine, the weight comes off the employee’s weight balance. It can be both.'}</p></div>
     <div class="grid gap-3 sm:grid-cols-3 sm:items-end">
      <label class="field"><span class="label">Weight ({wUnit})</span><Input type="number" step={unitStep(wUnit)} min={imit?0:undefined} placeholder="0.000" bind:value={wageGiven}/></label>
-     <label class="field"><span class="label">Rate (₹ a gram)</span><Input type="number" min="0" step="0.01" placeholder="Blank: weight only" bind:value={wageRate}/></label>
+     <RateInput label="Rate (₹)" min="0" places={2} placeholder="Blank: weight only" bind:value={wageRate}/>
      <div class="field"><span class="label">Worth</span><output class="flex h-9 items-center font-medium tabular-nums">{wageWorth?`+ ${money(wageWorth)}`:'—'}</output></div>
     </div>
     {#if !imit}<label class="flex w-fit items-center gap-2 text-sm"><Checkbox bind:checked={wageIsFine}/>This is fine: take it off the weight balance</label>{/if}

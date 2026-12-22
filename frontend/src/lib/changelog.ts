@@ -5,6 +5,20 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.84', date: '2026-12-22',
+  changes: [
+   'The home page opens faster: who you are, its figures and its code now load together instead of one after another. Until the figures arrive you see grey bars, not zeros, and coming back to Overview shows it at once.',
+   'Annex Reminder is no longer only for payments. Add a task, phone call, follow-up, meeting, delivery, renewal or birthday: it has no amount, you mark it done, and it can repeat and email you as a payment does. Filter by everything to do or by payments.',
+   'Racks that a temporary rack can refill now stand at the top of the Racks page, marked Refill ready, and at the top of the low racks list in the header.',
+   'A melting batch has two tabs, Planning and Melting, each as wide as the page, with larger boxes and a name over every box on a phone. The batch list has tabs too: All, Planning, Melting and Completed.',
+   'Type a rate per gram or per kg: a switch inside each rate box changes it, on products, bills, payments, works, processes, retail prices and Statistics. Typed per kg, it shows the rate per gram it will be saved at. This device remembers your choice.',
+   'Old products whose rate per kg had been typed into the rate per gram box now hold it per gram.',
+   'Statements have small date buttons under the dates: today, last 7 days, this month, last month, last 3 months, this and the last financial year, and all. They are on customer, employee and metal statements, metal stock and pay slips.',
+   'Search completes what you type: the rest of the nearest name or code shows in grey after your letters. Press Tab, → or End to take it, or tap it on a phone.',
+   'New icons: a green tick badge marks products saved in your database, and save buttons show a tick.',
+  ],
+ },
+ {
   version: '1.83', date: '2026-12-22',
   changes: [
    'A work with Remove the weight from stock ticked now takes only the weight you enter for each product off its stock. A product\'s return weight is kept on the work and no longer changes stock. A work saved before this follows the new rule once you edit and save it.',

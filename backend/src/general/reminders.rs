@@ -28,7 +28,7 @@ const MAX_REMINDERS: usize = 1000;
 const MAX_PAID_HIST: usize = 60;
 const MAX_MAIL_TO: usize = 5;
 const REMINDER_MAIL_HOUR: u32 = 8;
-const MAIL_FOOTER: &str = "\r\n\r\nMark it paid in AnnexOne: More apps, Annex Reminder. Change who gets these emails, or turn them off, in the reminder's Email setting.\r\n";
+const MAIL_FOOTER: &str = "\r\n\r\nMark it paid or done in AnnexOne: More apps, Annex Reminder. Change who gets these emails, or turn them off, in the reminder's Email setting.\r\n";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -145,12 +145,25 @@ fn type_label(t: &str) -> &'static str {
         "order" => "Order",
         "milestone" => "Milestone",
         "work" => "Work",
+        "task" => "Task",
+        "call" => "Phone Call",
+        "follow" => "Follow-up",
+        "meeting" => "Meeting",
+        "delivery" => "Delivery",
+        "renewal" => "Renewal",
+        "event" => "Birthday / Event",
         _ => "Other",
     }
 }
 
+/// is_task: a reminder of something to do, not of money (v1.84). It keeps no amount, files nothing under Expenses, and
+/// is marked done instead of paid; repeats, end dates and emails work as on a payment.
+fn is_task(t: &str) -> bool {
+    matches!(t, "task" | "call" | "follow" | "meeting" | "delivery" | "renewal" | "event")
+}
+
 fn valid_type(t: &str) -> bool {
-    matches!(t, "salary" | "bill" | "purchase" | "rent" | "loan" | "tax" | "utility" | "other" | "order" | "milestone" | "work")
+    matches!(t, "salary" | "bill" | "purchase" | "rent" | "loan" | "tax" | "utility" | "other" | "order" | "milestone" | "work") || is_task(t)
 }
 
 fn valid_repeat(r: &str) -> bool {
@@ -425,6 +438,7 @@ async fn clean_reminder(state: &AppState, tid: &str, inp: &mut ReminderInput) ->
     inp.title = title_words(&inp.title);
     inp.notes = inp.notes.trim().to_string();
     if inp.flow != "receive" { inp.flow.clear(); }
+    if is_task(&inp.r_type) { inp.flow.clear(); inp.amount_paise = 0; }
     inp.until = inp.until.trim().to_string();
     if inp.repeat != "custom" { inp.every = 0; inp.unit.clear(); }
     if inp.repeat == "once" { inp.until.clear(); inp.times = 0; }
@@ -612,21 +626,24 @@ pub async fn pay_reminder(State(state): State<Arc<AppState>>, headers: HeaderMap
         return AppErr::Biz("This reminder was deleted".into()).into_response("pay_reminder");
     }
     let before = doc_to_reminder(&old_doc);
+    let task = is_task(&before.r_type);
+    if task { inp.amount_paise = 0; inp.expense = Some(false); }
+    let did = if task { "done" } else { "paid" };
     let mut saved = before.clone();
     saved.updated_at = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap_or_else(Utc::now);
     let mut exp_changed = false;
-    
+
     let action: &str;
 
     let msg: String = if inp.undo {
-        action = "took back reminder payment";
+        action = if task { "opened reminder again" } else { "took back reminder payment" };
         let Some(last) = saved.paid.pop() else {
-            return AppErr::Biz("Nothing was marked paid on this reminder".into()).into_response("pay_reminder");
+            return AppErr::Biz(format!("Nothing was marked {did} on this reminder")).into_response("pay_reminder");
         };
         saved.due_date = last.due_date;
         saved.done = false;
         saved.count = saved.count.max(before.paid.len() as i32).saturating_sub(1).max(0);
-        let mut m = format!("Payment taken back; {} is due on {} again", saved.title, saved.due_date);
+        let mut m = if task { format!("{} is due on {} again", saved.title, saved.due_date) } else { format!("Payment taken back; {} is due on {} again", saved.title, saved.due_date) };
         if !last.expense_id.is_empty() {
             let now = bson_now_ms();
             if let Ok(Some((old_e, _, _))) = state.db.update_doc_with(&state.db.main_db, "expenses", &last.expense_id, |old| {
@@ -641,9 +658,9 @@ pub async fn pay_reminder(State(state): State<Arc<AppState>>, headers: HeaderMap
         }
         m
     } else {
-        action = "paid reminder";
+        action = if task { "finished reminder" } else { "paid reminder" };
         if before.done {
-            return AppErr::Biz("This reminder is closed; open it again to mark it paid".into()).into_response("pay_reminder");
+            return AppErr::Biz(format!("This reminder is closed; open it again to mark it {did}")).into_response("pay_reminder");
         }
         let mut paid = ReminderPaid {
             due_date: before.due_date.clone(), date: inp.date.clone(), amount_paise: inp.amount_paise,
@@ -689,13 +706,13 @@ pub async fn pay_reminder(State(state): State<Arc<AppState>>, headers: HeaderMap
         let mut m = if !before.source_kind.is_empty() {
             saved.done = true; format!("{} done and closed", saved.title)
         } else if before.repeat == "once" {
-            saved.done = true; format!("{} paid and closed", saved.title)
+            saved.done = true; format!("{} {did} and closed", saved.title)
         } else if before.times > 0 && saved.count >= before.times {
-            saved.done = true; format!("{} paid; that was {} of {}, so it closed", saved.title, saved.count, before.times)
+            saved.done = true; format!("{} {did}; that was {} of {}, so it closed", saved.title, saved.count, before.times)
         } else if !before.until.is_empty() && next_d > before.until {
-            saved.done = true; format!("{} paid; it ended on {}, so it closed", saved.title, before.until)
+            saved.done = true; format!("{} {did}; it ended on {}, so it closed", saved.title, before.until)
         } else {
-            saved.due_date = next_d; format!("{} paid; next due on {}", saved.title, saved.due_date)
+            saved.due_date = next_d; format!("{} {did}; next due on {}", saved.title, saved.due_date)
         };
         if !added_code.is_empty() { m.push_str(&format!(" · added to Expenses as {added_code}")); }
         m
@@ -739,7 +756,7 @@ pub async fn email_reminder(State(state): State<Arc<AppState>>, headers: HeaderM
     let today = ist_today();
     let party = party_name(&state, tid, &r.party_kind, &r.party_id).await;
     let subject = format!("Reminder: {}, {}", r.title, reminder_when(&r, &today));
-    let body = format!("A payment to remember at {}:\r\n\r\n{}{}", co.name, reminder_line(&r, &party, &today), MAIL_FOOTER);
+    let body = format!("To remember at {}:\r\n\r\n{}{}", co.name, reminder_line(&r, &party, &today), MAIL_FOOTER);
     let mut sent = Vec::new();
     for addr in to {
         if send_mail(&state.cfg, &addr, &subject, &body).await.is_ok() { sent.push(addr); }
@@ -828,8 +845,8 @@ async fn run_mail_and_notices(state: &AppState) {
             }
         }
         for (addr, body_lines) in lines {
-            let subject = format!("Reminder: {} payment(s) to remember at {}", body_lines.len(), co.name);
-            let body = format!("Payments to remember at {}:\r\n\r\n{}{}", co.name, body_lines.join("\r\n"), MAIL_FOOTER);
+            let subject = format!("Reminder: {} thing(s) to remember at {}", body_lines.len(), co.name);
+            let body = format!("To remember at {}:\r\n\r\n{}{}", co.name, body_lines.join("\r\n"), MAIL_FOOTER);
             let _ = send_mail(&state.cfg, &addr, &subject, &body).await;
         }
         state.redis.publish_changed(&tid, "reminders", "", false);

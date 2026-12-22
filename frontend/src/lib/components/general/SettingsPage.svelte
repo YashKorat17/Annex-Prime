@@ -1,12 +1,13 @@
 <script lang="ts">
  import * as Table from '$lib/components/ui/table';
  import { Tabs } from 'bits-ui';
- import { ArrowLeft, Building, Check, ChevronRight, Eye, KeyRound, LockKeyhole, LockKeyholeOpen, LogOut, Plus, Printer, Save, Trash2 } from '@lucide/svelte';
+ import { ArrowLeft, Building, Check, ChevronRight, Eye, KeyRound, LockKeyhole, LockKeyholeOpen, LogOut, Plus, Printer, Trash2 } from '@lucide/svelte';
  import { Spinner } from '$lib/components/ui/spinner';
  import { cn } from '$lib/utils';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import RateInput from './RateInput.svelte';
  import { Textarea } from '$lib/components/ui/textarea';
  import * as Card from '$lib/components/ui/card';
  import { NativeSelect } from '$lib/components/ui/native-select';
@@ -553,7 +554,7 @@
      {#each metalRows as m,i (i)}
       <div class="grid items-end gap-3 rounded-md border p-3 sm:grid-cols-3">
        <div class="flex items-center gap-2 font-medium"><span class={['metal-dot',m.name.toLowerCase()]}></span>{m.name||'Metal'}</div>
-       <label class="grid gap-1"><span class="label">Profit rate (₹ / g)</span><Input type="number" min="0" step="0.01" placeholder="0" value={m.profitRatePaise?m.profitRatePaise/100:''} oninput={e=>{m.profitRatePaise=Math.max(0,Math.round((Number(e.currentTarget.value)||0)*100));queueSettings()}}/></label>
+       <RateInput label="Profit rate (₹)" min="0" places={2} placeholder="0" bind:value={()=>m.profitRatePaise?m.profitRatePaise/100:undefined,v=>{m.profitRatePaise=Math.max(0,Math.round((v||0)*100));queueSettings()}}/>
        {#if m.type!=='imitation'}<label class="grid gap-1"><span class="label">Profit wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="0" value={m.profitWastageBps?m.profitWastageBps/100:''} oninput={e=>{m.profitWastageBps=Math.min(10000,Math.max(0,Math.round((Number(e.currentTarget.value)||0)*100)));queueSettings()}}/></label>{/if}
       </div>
      {/each}
@@ -814,7 +815,7 @@
     <form class="grid max-w-sm gap-2" onsubmit={saveUsername}>
      <Input bind:value={username} aria-label="Username" required pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="username" placeholder="ramesh.patel" title="3–30 letters, numbers, dots, hyphens or underscores"/>
      {#if nameError}<p class="text-destructive" role="alert">{nameError}</p>{/if}
-     <Button type="submit" class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" disabled={nameBusy}><Save data-icon="inline-start"/>{nameBusy?'Saving…':'Save username'}</Button>
+     <Button type="submit" class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" disabled={nameBusy}><Check data-icon="inline-start"/>{nameBusy?'Saving…':'Save username'}</Button>
     </form>
    </SettingsCard>{/if}
    <SettingsCard>
@@ -825,7 +826,7 @@
      <label class="grid gap-1.5"><span class="label">New password again</span><Input bind:value={pass.again} type="password" required minlength={8} maxlength={72} autocomplete="new-password" disabled={pass.sent}/></label>
      {#if pass.sent}<label class="grid gap-1.5"><span class="label">The 6-digit code emailed to {store.user.email}</span><Input bind:value={pass.code} required inputmode="numeric" pattern={"[0-9]{6}"} maxlength={6} autocomplete="one-time-code"/></label>{/if}
      {#if passError}<p class="text-destructive" role="alert">{passError}</p>{/if}
-     <div class="flex flex-wrap gap-2"><Button type="submit" variant="outline" class="max-sm:w-full" disabled={passBusy}><Save data-icon="inline-start"/>{passBusy?'Please wait…':pass.sent?'Change password':'Email me a code'}</Button>{#if pass.sent}<Button type="button" variant="ghost" class="max-sm:w-full" disabled={passBusy} onclick={()=>{pass={...noPass};passError=''}}>Start over</Button>{/if}</div>
+     <div class="flex flex-wrap gap-2"><Button type="submit" variant="outline" class="max-sm:w-full" disabled={passBusy}><Check data-icon="inline-start"/>{passBusy?'Please wait…':pass.sent?'Change password':'Email me a code'}</Button>{#if pass.sent}<Button type="button" variant="ghost" class="max-sm:w-full" disabled={passBusy} onclick={()=>{pass={...noPass};passError=''}}>Start over</Button>{/if}</div>
     </form>
    </SettingsCard>
    <SettingsCard danger>

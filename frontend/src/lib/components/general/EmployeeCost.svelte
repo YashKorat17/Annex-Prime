@@ -2,7 +2,7 @@
  import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { onDestroy } from 'svelte';
- import { Plus, Trash2, Copy, Star, Save, Columns3, Wand2, Hammer } from '@lucide/svelte';
+ import { Plus, Trash2, Copy, Star, Check, Columns3, Wand2, Hammer } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
@@ -232,7 +232,7 @@
  {/if}
  {#if error}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}
  {#if writable}<div class="flex flex-wrap items-center gap-3">
-  <Button type="button" disabled={busy || !dirty} onclick={() => save()}><Save data-icon="inline-start"/>{busy ? 'Saving…' : 'Save cost estimate'}</Button>
+  <Button type="button" disabled={busy || !dirty} onclick={() => save()}><Check data-icon="inline-start"/>{busy ? 'Saving…' : 'Save cost estimate'}</Button>
   <label class="flex items-center gap-2"><Checkbox bind:checked={auto}/>Auto-save</label>
   <span class="label">{busy ? 'Saving…' : dirty ? (auto ? 'Saving in a moment…' : 'Unsaved changes') : savedAt ? `All changes saved · ${savedAt}` : 'All changes saved'}</span>
  </div>{/if}

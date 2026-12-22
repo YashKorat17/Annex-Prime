@@ -5,6 +5,7 @@
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import RateInput from './RateInput.svelte';
  import { NativeSelect } from '$lib/components/ui/native-select';
  import { Textarea } from '$lib/components/ui/textarea';
  import * as Dialog from '$lib/components/ui/dialog';
@@ -171,13 +172,13 @@
         <label class="field"><span class="label">{row.rateType==='qty'?'Qty (g)':`Weight (${u})`}</span><Input type="number" min="0" step={unitStep(u)} bind:value={row.weight}/></label>
         {#if !imit}<label class="field"><span class="label">{row.rateType==='qty'?'Stock touch (%)':'Touch (%)'}</span><Input type="number" min="0" max="100" step="0.01" list={`touches-${i}`} bind:value={row.touch}/>{#if stock.length}<datalist id={`touches-${i}`}>{#each stock as s (s.touchBps)}<option value={s.touchBps/100}>{grams(s.weightMg)} in stock</option>{/each}</datalist>{/if}</label>{/if}
         {#if row.rateType==='qty'}
-         <label class="field"><span class="label">Rate (₹ / g)</span><Input type="number" min="0" step="0.01" bind:value={row.rate}/></label>
+         <RateInput label="Rate (₹)" min="0" places={2} bind:value={row.rate}/>
          <label class="field"><span class="label">HSN</span><Input inputmode="numeric" maxlength={8} bind:value={row.hsn}/></label>
          <label class="field"><span class="label">GST (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={row.gst}/></label>
         {:else}
          {#if !imit}<label class="field"><span class="label">Wastage (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={row.wastage}/></label>{/if}
          <label class="field"><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={row.rateType}><option value="weight">Weight</option><option value="piece">Piece</option></NativeSelect></label>
-         <label class="field"><span class="label">{row.rateType==='piece'?'Rate (₹ / piece)':`Labour (₹ / ${wUnit})`}</span><Input type="number" min="0" step="0.01" bind:value={row.rate}/></label>
+         <RateInput label={row.rateType==='piece'?'Rate (₹ / piece)':'Labour (₹)'} unit={row.rateType==='piece'?null:wUnit} places={wUnit==='kg'?2:4} min="0" bind:value={row.rate}/>
          {#if imit||row.rateType==='piece'}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={row.pieces}/></label>{/if}
         {/if}
         {#if racks.length}<RackPicker label="Rack" choices={racks.map(x=>{const items=x.rackItems.filter(i=>i.productId===row.productId);return {r:x,held:items.reduce((t,i)=>t+i.weightMg,0),pieces:items.reduce((t,i)=>t+(i.pieces??0),0),has:items.some(i=>i.weightMg>0||(i.pieces??0)>0)}}).filter(x=>!row.productId||row.productId===none||type==='purchase'||type==='sales_return'||x.has||x.r.id===row.rackId).sort((a,b)=>Number(b.has)-Number(a.has))} bind:value={row.rackId}/>{/if}

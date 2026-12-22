@@ -23,6 +23,8 @@
    temps=by}).catch(()=>{/* the low racks show without their refills */})}).catch(()=>{/* the next change asks again */}),300);return()=>clearTimeout(t)});
  const tempNames=(r:ERPRecord)=>(temps[r.id]??[]).map(x=>x.name).join(', ');
  let refillable=$derived(low.filter(r=>temps[r.id]?.length).length);
+ // v1.84: racks with a refill waiting stand on top, as they are the quickest to put right; the rest follow, lightest first.
+ let ordered=$derived([...low].sort((a,b)=>Number(!!temps[b.id]?.length)-Number(!!temps[a.id]?.length)||a.weightMg-b.weightMg));
  let open=$state(false);let removing=$state('');let busy=$state(false);
  const held=(r:ERPRecord)=>`${r.weightMg||piecesOf(r.rackItems)?qtyLabel(r.weightMg,piecesOf(r.rackItems)):'Empty'}, low at ${grams(rackLimit(r,settings))}`;
  // Each rack is announced once each time it goes low, per browser, like the low-stock emails.
@@ -38,9 +40,9 @@
  function fill(r:ERPRecord){open=false;go(`/racks/${r.id}?fill=1`)}
  async function drop(r:ERPRecord){busy=true;try{await remove(r);removing=''}catch{/* the toast shows why */}finally{busy=false}}
 </script>
-{#if low.length}<Button variant="outline" aria-label={`${low.length} rack${low.length===1?'':'s'} low on weight`} title="Racks low on weight" onclick={()=>open=true}><Bell data-icon="inline-start"/><span class="hidden max-w-44 truncate lg:inline">{low[0].name} · {grams(low[0].weightMg)}</span>{#if refillable}<ArrowRightLeft class="size-4 text-amber-600" aria-label={`${refillable} can refill from a temporary rack`}/>{/if}<span class="bg-destructive rounded-full px-1.5 text-xs font-semibold text-white tabular-nums">{low.length}</span></Button>{/if}
+{#if low.length}<Button variant="outline" aria-label={`${low.length} rack${low.length===1?'':'s'} low on weight`} title="Racks low on weight" onclick={()=>open=true}><Bell data-icon="inline-start"/><span class="hidden max-w-44 truncate lg:inline">{ordered[0].name} · {grams(ordered[0].weightMg)}</span>{#if refillable}<ArrowRightLeft class="size-4 text-amber-600" aria-label={`${refillable} can refill from a temporary rack`}/>{/if}<span class="bg-destructive rounded-full px-1.5 text-xs font-semibold text-white tabular-nums">{low.length}</span></Button>{/if}
 <Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Racks low on weight</Dialog.Title><Dialog.Description>{writable?'What to do with each one: fill it with stock, or remove the rack.':'These racks need filling or removing. Your role cannot change racks.'}</Dialog.Description></Dialog.Header>
- <ul class="grid gap-2">{#each low as r (r.id)}<li class="grid gap-2 rounded-md border p-3">
+ <ul class="grid gap-2">{#each ordered as r (r.id)}<li class="grid gap-2 rounded-md border p-3">
   <div class="flex flex-wrap items-center justify-between gap-2">
    <a class="min-w-0" href={`/racks/${r.id}`} onclick={()=>open=false}><span class="block truncate font-medium hover:underline">{r.name}</span><span class="label">{held(r)}{r.group?` · ${r.group}`:''}</span></a>
    {#if temps[r.id]?.length}<a class="flex w-full min-w-0 items-center gap-1.5 rounded bg-amber-500/10 px-2 py-1 text-sm text-amber-700 hover:underline" href={`/racks/${r.id}`} title="Refill or dismiss it on the rack's page" onclick={()=>open=false}><ArrowRightLeft class="size-4 shrink-0"/><span class="truncate">Temp refill available from <strong translate="no">{tempNames(r)}</strong></span></a>{/if}

@@ -6,6 +6,7 @@
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import DatePresets from './DatePresets.svelte';
  import * as Alert from '$lib/components/ui/alert';
  import { buildEmployeeStatement } from '$lib/statement';
  import { askPrintOptions } from '$lib/printoptions.svelte';
@@ -59,6 +60,7 @@
   <label class="grid gap-1.5"><span class="text-sm font-medium">From</span><Input type="date" bind:value={from} max={to || undefined}/><span class="label">Leave blank for everything since the last settlement.</span></label>
   <label class="grid gap-1.5"><span class="text-sm font-medium">To</span><Input type="date" bind:value={to} min={from || undefined}/></label>
  </div>
+ <DatePresets bind:from bind:to/>
  {#if result.error || exportError}<Alert.Root variant="destructive"><Alert.Description>{result.error || exportError}</Alert.Description></Alert.Root>{/if}
  {#if result.statement}
   {@const s = result.statement}

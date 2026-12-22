@@ -6,6 +6,7 @@
  import TableMenu from '../general/TableMenu.svelte';
  import type { MenuList } from '$lib/rowmenu';
  import { Input } from '$lib/components/ui/input';
+ import DatePresets from '../general/DatePresets.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import { grams, signedGrams, dateLabel, today, metalStock, canEdit, canDelete, editLock, deleteLock, type Company, type ERPRecord, type Metal } from '$lib/types';
  // Metal stock (/metal-stock) as one canvas: what is in stock, then the entries day by day, newest first — each date a title with
@@ -92,6 +93,7 @@
    {#if from||to}<Button variant="ghost" onclick={clearDates}><X data-icon="inline-start"/>All dates</Button>{/if}
    {#if writable}<span class="ml-auto flex flex-wrap gap-2"><Button variant="outline" class="border-emerald-300 text-emerald-700 hover:bg-emerald-50" href="/metal-stock/new"><ArrowDownToLine data-icon="inline-start"/>Add stock</Button><Button variant="outline" class="border-red-300 text-red-700 hover:bg-red-50" href="/metal-stock/new?out"><ArrowUpFromLine data-icon="inline-start"/>Deduct stock</Button></span>{/if}
   </div>
+  <div class="no-print mt-3"><DatePresets bind:from bind:to allTo="" onpick={()=>page=0}/></div>
   {#if from||to}<p class="label mt-2 hidden print:block">{from?dateLabel(from):'The start'} to {to?dateLabel(to):'today'}</p>{/if}
  </div>
 

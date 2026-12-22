@@ -1,5 +1,5 @@
 <script lang="ts">
- import { Save } from '@lucide/svelte';
+ import { Check } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
  import { Button } from '$lib/components/ui/button';
@@ -103,7 +103,7 @@
    {#if error}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}
    <Dialog.Footer>
     <Button type="button" variant="ghost" onclick={() => step = null}>Cancel</Button>
-    <Button type="submit" disabled={busy}><Save data-icon="inline-start"/>{busy ? 'Saving…' : 'Save'}</Button>
+    <Button type="submit" disabled={busy}><Check data-icon="inline-start"/>{busy ? 'Saving…' : 'Save'}</Button>
    </Dialog.Footer>
   </form>
  </Dialog.Content>
