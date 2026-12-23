@@ -1,4 +1,4 @@
-import { Calculator, ScrollText, Sparkles, LayoutDashboard, Building, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, Workflow, Flame, BellRing, Crown, CalendarRange, BadgeIndianRupee, MonitorCog, HardDrive, BadgePlus, TrendingUp, Braces, DraftingCompass } from '@lucide/svelte';
+import { BookImage, Calculator, ScrollText, Sparkles, LayoutDashboard, Building, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, Workflow, Flame, BellRing, Crown, CalendarRange, BadgeIndianRupee, MonitorCog, HardDrive, BadgePlus, TrendingUp, Braces, DraftingCompass } from '@lucide/svelte';
 import { canLiveRate, canRead, canWrite, fullAi, hasFeature, pageOpens, type User } from './types';
 import { masterUrl } from './site';
 import { desktop } from './desktop';
@@ -28,6 +28,8 @@ const storageFirst = (user: User) => user.role.includes('{') && canRead(user.rol
 const cad: MenuItem = { href: '/cad', label: 'CAD Designer', icon: DraftingCompass, about: 'CAD designs with their diamonds, weights and categories, shared by folder, person or timed link' };
 const byNameOnly = (user: User) => user.role.includes('{') && canRead(user.role, 'downloads') && !canRead(user.role, 'storage') && !canRead(user.role, 'designs');
 const cadFirst = (user: User) => canRead(user.role, 'storage') || canRead(user.role, 'designs') || byNameOnly(user);
+// The PDF Maker makes brochures of products and of CAD designs, for whoever sees either.
+const pdfMaker: MenuItem = { href: '/pdf-maker', label: 'PDF Maker', icon: BookImage, about: 'Brochures of your products and CAD designs with photos, to send or print' };
 export const menu = (user: User): MenuSection[] => allowed(user, [
  { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, moreApps] },
  { title: 'Sales', items: [{ href: '/customers', label: 'Customers', icon: Users },{ href: '/invoices', label: 'Invoices', icon: ReceiptText }, { href: '/retail', label: 'Retail invoices', icon: Store }, { href: '/estimates', label: 'Estimates', icon: FileText }, { href: '/payments', label: 'Payments', icon: Wallet }] },
@@ -43,7 +45,7 @@ export const apps = (user: User): MenuSection[] => {
  return allowed(user, [
   { title: 'Insights', items: [fullAi(user) ? { href: '/ai', label: 'AI insights', icon: Sparkles, about: 'Statistics, profit, forecasts, patterns and what to buy' } : { href: '/ai', label: 'Statistics', icon: Sparkles, about: 'Sales, profit, demand and customers' }, ...(canLiveRate(user) ? [{ href: '/liverates', label: 'Live rates', icon: TrendingUp, about: 'Live bullion and MCX rates' }] : []), { href: '/scanner', label: 'Scanner', icon: ScanLine, about: 'Scan products with this phone' }] },
   { title: 'Sales', items: [{ href: '/orders', label: 'Orders', icon: ShoppingBag, about: 'Customer orders to make or deliver' }] },
-  { title: 'Inventory', items: [{ href: '/racks', label: 'Racks', icon: Warehouse, about: 'What sits on each rack' }] },
+  { title: 'Inventory', items: [{ href: '/racks', label: 'Racks', icon: Warehouse, about: 'What sits on each rack' }, ...(canRead(user.role, 'products') || cadFirst(user) ? [pdfMaker] : [])] },
   { title: 'Finance', items: [{ href: '/reminders', label: 'Annex Reminder', icon: BellRing, about: 'Tasks, calls, meetings, salaries, bills and orders due' }] },
   { title: 'Planning', items: [{ href: '/planner', label: 'Planner', icon: CalendarRange, about: 'Plans with milestones and due dates, reminded in Annex Reminder' }] },
   { title: 'Work', items: [{ href: '/employees', label: 'Employees', icon: HardHat, about: 'Workers, affiliate partners and their balances' }, { href: '/works', label: 'Works', icon: Hammer, about: 'Work given out and its templates' }, { href: '/wages', label: 'Work payments', icon: HandCoins, about: 'Money paid to workers' }] },

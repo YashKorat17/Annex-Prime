@@ -814,7 +814,8 @@ async fn opened(a: &A, c: &Ctx) -> Result<(String, bool, Arc<Run>), axum::respon
 }
 
 /// get_layers: GET /api/ai/layers?metal= is the three layers with their methods: each one's words, whether it has enough
-/// to say something yet, how many rows it holds and its first fact.
+/// to say something yet, how many rows it holds, its first fact, and the methods it is made from (needs), by which the
+/// page shows how a piece of data goes on through the layers.
 pub async fn get_layers(a: A, c: Ctx) -> Res {
     let (metal, imit, run) = opened(&a, &c).await?;
     let priced = !imit && !mcx_symbol_for_metal(&metal).is_empty();
@@ -830,6 +831,7 @@ pub async fn get_layers(a: A, c: Ctx) -> Res {
             list.push(json!({
                 "id": m.id, "name": m.name, "about": m.about, "ready": s.ready(), "note": s.note, "count": s.rows.len(),
                 "shared": matches!(m.how, How::Shared), "fact": s.facts.first().map(|f| fact_json(f, &run)),
+                "needs": m.needs.iter().filter(|id| methods().any(|x| x.id == **id && may(&c, x))).collect::<Vec<_>>(),
             }));
         }
         // Which database a layer is in is for the one who runs the server.

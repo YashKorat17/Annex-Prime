@@ -5,6 +5,17 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.90', date: '2026-12-23',
+  changes: [
+   'New PDF Maker, under More apps: make a brochure of your products with their photos and details, then preview, download or print it. Bring in many products at once by category or by range group, or pick them one by one. You can also tick products on the Products page and press PDF brochure.',
+   'You choose the title, paper, layout, how many products on a page, headings, colour, a cover page, and which details show: code, touch, weight and size ranges, stock, sale rate and more. Purchase rates never show.',
+   'CAD designs go in a brochure too. A design without a picture gets one drawn from its STL or OBJ file, in gold, silver or rose gold, and you can keep it as the design\'s picture. For 3DM and STEP files, upload a picture in the CAD Designer.',
+   'Statistics, Layers now opens on Process: for each piece of data you see what is collected, what it is related to, and what is predicted from it. Opening one shows its place in the process.',
+   'Racks have a tab for Low racks, with a Fill button on each. Refill and Stock on no rack have tabs of their own and no longer show above the Single list.',
+   'Purchase invoices: Create a rack makes a new rack and puts every product of the purchase on it, while making the invoice or later on its page. For only some products, tick them and choose New rack.',
+  ],
+ },
+ {
   version: '1.89', date: '2026-12-22',
   changes: [
    'Bag weights keep their decimals: a 5.5 g bag shows as 5.5 on invoice PDFs, delivery slips, bills and labels, also when the metal shows its weights in whole grams. Weights entered in kg keep them too.',

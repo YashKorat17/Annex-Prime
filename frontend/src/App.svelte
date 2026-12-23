@@ -57,6 +57,7 @@
  const CareDeskView = lazy(() => import('$lib/components/general/CareDesk.svelte'));
  const StoragePageView = lazy(() => import('$lib/components/general/StoragePage.svelte'));
  const CadDesignerView = lazy(() => import('$lib/components/general/CadDesigner.svelte'));
+ const PdfMakerView = lazy(() => import('$lib/components/general/PdfMaker.svelte'));
  const ScannerView = lazy(() => import('$lib/components/general/Scanner.svelte'));
  const MarginerPageView = lazy(() => import('$lib/components/general/MarginerPage.svelte'));
  const ProcessesPageView = lazy(() => import('$lib/components/general/ProcessesPage.svelte'));
@@ -117,6 +118,7 @@
  let pageKinds=$derived.by<Kind[]>(()=>{const k=kindOf(view);if(lightPages.includes(view.page))return [];
   if(view.page==='detail'&&k)return detailKinds[k]??(bundled.includes(k)?[]:kinds);
   if(view.page==='form'&&k)return formKinds[k]??kinds;
+  if(view.page==='pdf-maker')return ['products'];
   return kinds});
  let bundleKey=$derived.by(()=>{const k=kindOf(view);return view.page==='detail'&&k&&bundled.includes(k)&&'id' in view&&view.id?`${k}/${view.id}`:''});
  let bundleDone=$state('');
@@ -335,6 +337,7 @@
   {:else if view.page==='care'}{#if CareDeskView.current}{@const C=CareDeskView.current}<C {store}/>{/if}
   {:else if view.page==='storage'}{#if StoragePageView.current}{@const C=StoragePageView.current}<C {store}/>{/if}
   {:else if view.page==='cad'}{#if CadDesignerView.current}{@const C=CadDesignerView.current}<C {store}/>{/if}
+  {:else if view.page==='pdf-maker'}{#if PdfMakerView.current}{@const C=PdfMakerView.current}{#key store.company.id}<C {store}/>{/key}{/if}
   {:else if view.page==='ai'}{#if AiBoardView.current}{@const C=AiBoardView.current}{#key `${store.company.id}/${store.metal}`}<C {store}/>{/key}{/if}
   {:else if view.page==='predictions'}<p class="label rounded-lg border px-4 py-10 text-center">Predictions are now on the AI page…</p>
   {:else if view.page==='liverates'}{#if canLiveRate(user)}{#if LiveRatesView.current}{@const C=LiveRatesView.current}<C/>{/if}{:else}<p class="label rounded-lg border px-4 py-10 text-center">Live rates are for the root account and the people it lets in.</p>{/if}

@@ -23,7 +23,7 @@ const dateTimeFormat = new Intl.DateTimeFormat('en-IN', { day: '2-digit', month:
 const pctFormat = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
 const countFormat = new Intl.NumberFormat('en-IN');
 const todayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
-const safeText = (value: unknown) => String(value ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').replace(/[‑‒–—]/g, '-');
+export const safeText = (value: unknown) => String(value ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').replace(/[‑‒–—]/g, '-');
 const amount = (paise: number) => amountFormat.format(paise / 100);
 const date = (value: string) => value ? dateFormat.format(new Date(`${value.slice(0, 10)}T12:00:00Z`)) : '-';
 const dateTime = (value?: string) => { if (!value) return ''; const d = new Date(value); return Number.isNaN(d.getTime()) ? '' : safeText(dateTimeFormat.format(d)); };
@@ -67,7 +67,7 @@ const workHead = (f: WorkField) => safeText(f.unit ? `${f.label} (${f.unit.repla
 
 // The fonts are fetched once per page load and kept as the files' bytes: jsPDF reads a TrueType file as it is, where base64 (as
 // before) was decoded again for every document.
-function loadFonts(): Promise<PDFFonts> {
+export function loadFonts(): Promise<PDFFonts> {
   if (!fontPromise) fontPromise = Promise.all(['Inter-Regular.ttf', 'Inter-SemiBold.ttf'].map(async file => {
     const response = await fetch(`/fonts/${file}`);
     if (!response.ok) throw new Error('PDF font could not be loaded. Refresh the page and try again.');
@@ -82,7 +82,7 @@ function loadFonts(): Promise<PDFFonts> {
 /** Loads the PDF fonts ahead (the app calls this a little after it opens), so the first PDF or print does not wait for them. */
 export const warmPDF = () => loadFonts().then(() => undefined, () => undefined);
 
-function withFonts(doc: jsPDF, face: PDFFonts) {
+export function withFonts(doc: jsPDF, face: PDFFonts) {
   doc.addFileToVFS('Inter-Regular.ttf', face.regular);
   doc.addFont('Inter-Regular.ttf', 'Inter', 'normal');
   doc.addFileToVFS('Inter-SemiBold.ttf', face.semibold);
@@ -93,13 +93,13 @@ function withFonts(doc: jsPDF, face: PDFFonts) {
 
 /** An image ready for jsPDF: JPEG bytes, which it embeds as they are, with their size in pixels and a name that lets every page
  * and copy of a document reuse one embedded copy. */
-interface PDFImage { data: Uint8Array; width: number; height: number; alias: string }
+export interface PDFImage { data: Uint8Array; width: number; height: number; alias: string }
 const images = new Map<string, Promise<PDFImage | null>>();
 // An uploaded image (the signature, the logo), fetched once per page load and made small: at most 800 pixels across, as a JPEG on
 // white. Uploads are photos of up to 1600 pixels; drawn a few centimetres wide, the extra pixels only made every PDF slower to build,
 // bigger, and slower to open and print. A missing one prints without it: a blank line to sign on, no logo. fit (the logo) cuts
 // out the part that prints, as Settings → Business frames it (logofit.ts), white where the box reaches past the image.
-function imageData(id: string | undefined, fit?: Fit): Promise<PDFImage | null> {
+export function imageData(id: string | undefined, fit?: Fit): Promise<PDFImage | null> {
   if (!id || typeof window === 'undefined') return Promise.resolve(null);
   const key = fit ? `${id}|${fit.shape}|${fit.zoom}|${fit.x}|${fit.y}` : id;
   let loading = images.get(key);

@@ -329,8 +329,8 @@ async fn drop_files(state: &AppState, tid: &str, paths: impl IntoIterator<Item =
     }
 }
 
-/// GET /api/storage?parent=&within=&q=&category=&state=new|done — a folder, or what is searched for in all of them. "cad"
-/// as a folder is the CAD Designer's.
+/// GET /api/storage?parent=&within=&q=&category=&state=new|done|all — a folder, or what is searched for in all of them
+/// (state=all: everything in them, for the PDF Maker's list of designs). "cad" as a folder is the CAD Designer's.
 pub async fn list_storage(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<ListQuery>) -> Response {
     let (actor, who) = match auth_storage(&state, &Method::GET, &headers, "api", 600, 60).await {
         Ok(a) => a,
@@ -346,7 +346,7 @@ async fn list_storage_inner(state: &AppState, tid: &str, who: &Who, q: ListQuery
     let needle = q.q.unwrap_or_default().trim().to_lowercase();
     let category = q.category.unwrap_or_default().trim().to_lowercase();
     let want = q.state.unwrap_or_default();
-    let anywhere = !needle.is_empty() || !category.is_empty() || want == "new" || want == "done";
+    let anywhere = !needle.is_empty() || !category.is_empty() || matches!(want.as_str(), "new" | "done" | "all");
     let (shelf, limit) = tokio::join!(shelf_of(state, tid), limit_of(state, tid));
     let (shelf, limit) = (shelf?, limit?);
     let cad = shelf.cad().map(|f| f.id.clone()).unwrap_or_else(|| "cad".into());

@@ -10,10 +10,11 @@
  import * as Table from '$lib/components/ui/table';
  import * as Tabs from '$lib/components/ui/tabs';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
- import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText, ArrowRight, Globe, TrendingUp, ArrowRightLeft } from '@lucide/svelte';
+ import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText, ArrowRight, Globe, TrendingUp, ArrowRightLeft, PackagePlus, BookImage } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { printRackSheets, getLabelSize } from '$lib/labels';
  import { recordMenu } from '$lib/rowmenu';
+ import { brochurePicks } from '$lib/brochurepicks';
  import { route } from '$lib/router.svelte';
  import TableMenu from './TableMenu.svelte';
 
@@ -65,7 +66,12 @@
  // Racks list one by one (Single) or under their rack groups (Group wise). Products list one by one, in their range groups (groups of
  // products with a touch range or none, nesting; they replaced the products' own groups) or by low stock, group by group, with AI
  // priorities and ordering. ?tab=range opens Range groups (a product page links there), ?tab=low Low stock.
- let listView=$state(['range','low'].includes(route.query.get('tab')??'')?route.query.get('tab')!:'single');let grouped=$derived(kind==='products'||kind==='racks');
+ // v1.90: racks have a tab each for the low ones, for refills from temporary racks and for stock on no rack; the last two stood
+ // above every rack list before. ?tab=low, refill or loose opens one.
+ const openTabs=untrack(()=>kind==='racks'?['group','low','refill','loose']:['range','low']);
+ let listView=$state(openTabs.includes(route.query.get('tab')??'')?route.query.get('tab')!:'single');let grouped=$derived(kind==='products'||kind==='racks');
+ // The low racks alone; and the two tabs that are not a list of racks (RackRefills draws them).
+ let lowTab=$derived(kind==='racks'&&listView==='low');let rackWork=$derived(kind==='racks'&&(listView==='refill'||listView==='loose'));
  // v1.68: Invoices, Customers, Products and Payments list from the server, one page at a time (Rust /page): the tab, filter,
  // dates and search go with the request; the reply is the page's rows, their total and the tabs' counts, with what the app
  // used to work out from other lists (an invoice's paid state, a customer's credit score, the racks holding a product). Other
@@ -159,10 +165,12 @@
  // Racks a temporary rack can refill come first (v1.84), then the low racks, lightest on top; a search keeps its closest
  // match first.
  let refillIds=$state<string[]>([]);let refillFrom=$derived(new Set(refillIds));
+ let rackCounts=$state({refill:0,loose:0});
+ let rackTabs=$derived<[string,string][]>([['single','Single'],['group','Group wise'],['low',`Low racks (${kind==='racks'?all.filter(lowRack).length:0})`],['refill',`Refill (${rackCounts.refill})`],['loose',`Stock on no rack (${rackCounts.loose})`]]);
  const lowFirst=(list:ERPRecord[])=>kind==='racks'&&!query.trim()?[...list].sort((a,b)=>Number(refillFrom.has(b.id))-Number(refillFrom.has(a.id))||Number(lowRack(b))-Number(lowRack(a))||(lowRack(a)?a.weightMg-b.weightMg:0))
   // Customers, top to bottom by fine: the biggest balance first (receivable before payable at the same size), or by name.
   :kind==='customers'&&!query.trim()?[...list].sort((a,b)=>custSort==='name'?a.name.localeCompare(b.name):filter==='payable'?mainBal(a)-mainBal(b):filter==='receivable'?mainBal(b)-mainBal(a):Math.abs(mainBal(b))-Math.abs(mainBal(a))||mainBal(b)-mainBal(a)):list;
- let filtered=$derived(server?all:lowFirst((found??all.filter(x=>text(x).includes(query.trim().toLowerCase()))).filter(x=>(filter==='all'||statusOf(x)===filter||(kind==='invoices'&&(filter==='tax'?!x.noTax:filter==='notax'&&x.noTax))||(kind==='expenses'&&(filter==='income'?x.direction==='income':filter==='expense'&&x.direction!=='income'))||(kind==='customers'&&(filter==='receivable'?mainBal(x)>0:filter==='payable'&&mainBal(x)<0)))&&(kind!=='products'||listView!=='single'||catTab==='all'||(catTab==='__none__'? !x.category.trim():x.category.trim().toLowerCase()===catTab.toLowerCase()))&&(!hasPeriod||inDateRange(x.date)))));
+ let filtered=$derived(server?all:lowFirst((found??all.filter(x=>text(x).includes(query.trim().toLowerCase()))).filter(x=>(!lowTab||lowRack(x))&&(filter==='all'||statusOf(x)===filter||(kind==='invoices'&&(filter==='tax'?!x.noTax:filter==='notax'&&x.noTax))||(kind==='expenses'&&(filter==='income'?x.direction==='income':filter==='expense'&&x.direction!=='income'))||(kind==='customers'&&(filter==='receivable'?mainBal(x)>0:filter==='payable'&&mainBal(x)<0)))&&(kind!=='products'||listView!=='single'||catTab==='all'||(catTab==='__none__'? !x.category.trim():x.category.trim().toLowerCase()===catTab.toLowerCase()))&&(!hasPeriod||inDateRange(x.date)))));
  // Expenses & Incomes: money in and out of what is listed, and what is left.
  // Orders' tab counts and expenses' totals come from the server in its lists.
  let progressShown=$derived(server&&kind==='orders'?(srv?.counts??{}):progressCounts);
@@ -260,6 +268,7 @@
     {#if cardLine(r)}<span class="label inline-flex min-w-0 items-center gap-1.5 truncate">{#if kind==='products'&&r.category&&categoryColor(company,r.category)}<span class="size-2 shrink-0 rounded-full" style:background={categoryColor(company,r.category)}></span>{/if}{cardLine(r)}{#if kind==='products'&&r.category&&trendOf(r.category)}<TrendingUp class="size-3.5 shrink-0 text-emerald-600" aria-label="Trending"/>{/if}</span>{/if}
    </div>
    <div class="relative z-10 flex shrink-0 gap-0.5">
+    {#if lowTab&&writable}<Button size="sm" href={`${view(r)}?fill=1`}><PackagePlus data-icon="inline-start"/>Fill</Button>{/if}
     {#if writable&&canEdit(r)}<Button variant="ghost" size="icon-sm" href={`${view(r)}/edit`} aria-label={`Edit ${r.code}`}><Pencil/></Button>{/if}
     {#if writable&&canDelete(r)}<Button variant="ghost" size="icon-sm" aria-label={`Delete ${r.code}`} onclick={()=>deleting=r}><Trash2/></Button>{/if}
     {#if kind==='racks'}<Button variant="ghost" size="icon-sm" aria-label={`Print the label of ${r.name}`} onclick={()=>printRackSheets([r],records).catch(e=>toast.error((e as Error).message))}><Printer/></Button>
@@ -268,8 +277,8 @@
   </div>
  </article>
 {/snippet}
-{#if grouped||settles}<Tabs.Root bind:value={listView}><Tabs.List variant="line" class="no-print no-scrollbar mb-3 h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label={`List ${label}`}>
- {#each ranged?[['single','Single'],['range','Range groups'],['low','Low stock']]:grouped?[['single','Single'],['group','Group wise']]:[['single',kindLabels[kind].many],['settled','Settled data']] as [value,tab] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{tab}</Tabs.Trigger>{/each}
+{#if grouped||settles}<Tabs.Root bind:value={listView} onValueChange={()=>{if(kind==='racks'){filter='all';page=1}}}><Tabs.List variant="line" class="no-print no-scrollbar mb-3 h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label={`List ${label}`}>
+ {#each ranged?[['single','Single'],['range','Range groups'],['low','Low stock']]:grouped?rackTabs:[['single',kindLabels[kind].many],['settled','Settled data']] as [value,tab] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{tab}</Tabs.Trigger>{/each}
 </Tabs.List></Tabs.Root>{/if}
 {#if kind==='orders'}<Tabs.Root value={orderSide} onValueChange={v=>{orderSide=v;page=1;filter='all'}}><Tabs.List variant="line" class="no-print no-scrollbar mb-3 h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Orders">
  {#each [['received',`Received orders (${sideShown[0]})`],['sent',`Sent orders (${sideShown[1]})`]] as [value,tab] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{tab}</Tabs.Trigger>{/each}
@@ -281,14 +290,13 @@
 {#if kind==='invoices'}<ToggleGroup.Root type="single" variant="outline" size="sm" class="no-print mb-3" value={invoiceStage} onValueChange={v=>{if(v){invoiceStage=v;page=1;filter='all'}}} aria-label="Invoice stage">
  {#each [['pending','Pending'],['confirmed','Confirmed'],['all','All']] as [value,text] (value)}<ToggleGroup.Item {value} class="gap-1.5 px-3">{text}{#if value==='pending'}<span class={['rounded-full px-1.5 text-[11px] font-semibold tabular-nums',pendingCount?'bg-amber-500 text-white':'bg-muted text-muted-foreground']}>{pendingCount}</span>{/if}</ToggleGroup.Item>{/each}
 </ToggleGroup.Root>{/if}
-{#if kind==='racks'}<RackRefills {store} {metal} {writable} {query} bind:refillIds/>{/if}
 {#if listView==='settled'}<Settlements {store} type={kind==='employees'?'employees':'customers'} writable={settleable}/>
 {:else}
 <div class="no-print flex flex-wrap items-center gap-2">
  <div class="relative min-w-56 flex-1 max-sm:basis-full"><Search class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" type="search" enterkeyhint="search" aria-label={`Search ${label}`} placeholder={kind==='products'||kind==='racks'?'Search name, code or scan a QR code…':`Search ${label}…`} bind:value={query} oninput={()=>page=1}/></div>
  <!-- Phones: the filter and the buttons make one row that scrolls sideways; wider screens wrap them beside the search. -->
- <div class="no-scrollbar -mx-3 flex w-[calc(100%+1.5rem)] items-center gap-2 overflow-x-auto px-3 sm:contents">
- {#if kind!=='commodities'}<NativeSelect class="w-auto shrink-0" aria-label="Filter" bind:value={filter} onchange={()=>page=1}><option value="all">All {label}</option>{#each filters as f}<option value={f}>{filterLabel(f)}</option>{/each}</NativeSelect>{/if}
+ {#if !rackWork}<div class="no-scrollbar -mx-3 flex w-[calc(100%+1.5rem)] items-center gap-2 overflow-x-auto px-3 sm:contents">
+ {#if kind!=='commodities'&&!lowTab}<NativeSelect class="w-auto shrink-0" aria-label="Filter" bind:value={filter} onchange={()=>page=1}><option value="all">All {label}</option>{#each filters as f}<option value={f}>{filterLabel(f)}</option>{/each}</NativeSelect>{/if}
   {#if kind==='customers'}<NativeSelect class="w-auto shrink-0" aria-label="Order customers" bind:value={custSort} onchange={()=>page=1}><option value="fine">{imit?'Balance':'Fine'}: biggest first</option><option value="name">Name A–Z</option></NativeSelect>{/if}
  {#if kind==='racks'&&writable}<Button variant="outline" onclick={()=>openGroup('',chosenRows.map(x=>x.id))}><Layers data-icon="inline-start"/>Rack group{chosenRows.length?` (${chosenRows.length})`:''}</Button>{/if}
  {#if kind==='invoices'&&!imit}<Button variant="outline" href="/retail"><Store data-icon="inline-start"/>Retail invoices</Button>{/if}
@@ -302,10 +310,11 @@
  {:else}
   {#if kind==='commodities'}{#if writable}<Button variant="outline" href="/metal-stock/new?check"><ClipboardCheck data-icon="inline-start"/>Stock check</Button>{/if}<Button variant="outline" onclick={()=>statementOpen=true}><BookOpen data-icon="inline-start"/>Statement</Button>{/if}
   {#if kind==='products'&&writable}<Button variant="outline" disabled={!picked.length} onclick={()=>withAll(()=>editOpen=true)}><Pencil data-icon="inline-start"/>Bulk edit ({chosenRows.length||count})</Button><Button variant="outline" disabled={!picked.length} onclick={()=>withAll(()=>catalogRows=picked)}><Globe data-icon="inline-start"/>Change catalog ({picked.length})</Button>{/if}
+  {#if kind==='products'}<Button variant="outline" href="/pdf-maker" title={chosenRows.length?'A brochure of the ticked products':'A brochure of your products: tick some here, or choose them there by category or range'} onclick={()=>{brochurePicks.ids=chosenRows.map(x=>x.id)}}><BookImage data-icon="inline-start"/>PDF brochure{chosenRows.length?` (${chosenRows.length})`:''}</Button>{/if}
   <Button variant="outline" onclick={exportCSV}><Download data-icon="inline-start"/>Export</Button>
   <Button variant="outline" onclick={()=>print()}><Printer data-icon="inline-start"/>Print list</Button>
  {/if}
- </div>
+ </div>{/if}
 </div>
 {#if searchError}<p class="mt-2 text-destructive">{searchError}</p>{/if}
 {#if hasPeriod}<div class="no-print mt-3 flex flex-wrap items-center gap-2">
@@ -325,7 +334,11 @@
  <div class="rounded-lg border p-3"><div class="label">Expenses</div><div use:fit class="text-lg font-semibold tabular-nums text-red-700">−{money(flowTotals.out)}</div></div>
  <div class="rounded-lg border p-3"><div class="label">Net</div><div use:fit class={['text-lg font-semibold tabular-nums',flowTotals.in-flowTotals.out<0&&'text-red-700']}>{money(flowTotals.in-flowTotals.out)}</div></div>
 </div>{/if}
-{#if !ready}<p class="label mt-6 py-12 text-center">{srvError||'Loading…'}</p>
+<!-- Always here on the Racks page, for the tabs' counts and the Refill ready tags; it draws only in its own two tabs. -->
+{#if kind==='racks'}<RackRefills {store} {metal} {writable} {query} show={listView==='refill'||listView==='loose'?listView:''} bind:refillIds bind:counts={rackCounts}/>{/if}
+{#if lowTab}<p class="label mt-3">{settings.rackLowMg?`Racks at ${grams(settings.rackLowMg)} or less, or at their own low weight, the lightest first.`:'Racks at their own low weight or less, the lightest first.'} <a class="underline" href="/settings?tab=racks">Set the low weight</a></p>{/if}
+{#if rackWork}<!-- drawn above -->
+{:else if !ready}<p class="label mt-6 py-12 text-center">{srvError||'Loading…'}</p>
 {:else if kind==='commodities'}<MetalStockBook {company} {records} rows={filtered} {metal} {writable} remove={r=>deleting=r} menu={rowMenu}/>
 <!-- Works: a tab for each work template and a grouped view by job and employee, as in Annex Enterprise. -->
 {:else if kind==='works'}<WorksBoard rows={filtered} {records} {company} {writable} remove={r=>deleting=r} {chosen} {tick} removeChosen={()=>bulkOpen=true} menu={rowMenu}/>
@@ -358,6 +371,7 @@
    {#if posted}{#each [[r.balance?.beforePaise,r.balance?.beforeFineMg],[r.balance?.afterPaise,r.balance?.afterFineMg]] as [paise,fine]}<td class="num whitespace-nowrap">{#if r.balance}{#if imit}<Owed value={paise??0} format={money}/>{:else}<Owed value={fine??0} format={grams} suffix=" fine"/><div class="label mt-0.5">{owed(paise??0,money)}</div>{/if}{:else}<span class="label">{r.status==='draft'?'Not issued':'—'}</span>{/if}</td>{/each}{/if}{/if}
   <td>{#if !['customers','products','racks'].includes(kind)||['low','over'].includes(statusOf(r))}<Status value={statusOf(r)}/>{:else}<span class="label">{kind==='products'?'In stock':''}</span>{/if}</td>
   <td class="no-print"><div class="flex justify-end gap-0.5">
+   {#if lowTab&&writable}<Button size="sm" href={`${view(r)}?fill=1`}><PackagePlus data-icon="inline-start"/>Fill</Button>{/if}
    <Button variant="ghost" size="icon-sm" href={view(r)} aria-label={`View ${r.code}`} title="View"><Eye/></Button>
    {#if writable&&canEdit(r)}<Button variant="ghost" size="icon-sm" href={`${view(r)}/edit`} aria-label={`Edit ${r.code}`} title="Edit"><Pencil/></Button>{:else}<Button variant="ghost" size="icon-sm" disabled aria-label={`${r.code} cannot be edited`} title={writable?editLock(r):'Your role cannot edit'}><Pencil/></Button>{/if}
    {#if writable&&canDelete(r)}<Button variant="ghost" size="icon-sm" aria-label={`Delete ${r.code}`} title="Delete" onclick={()=>deleting=r}><Trash2/></Button>{:else}<Button variant="ghost" size="icon-sm" disabled aria-label={`${r.code} cannot be deleted`} title={writable?deleteLock(r):'Your role cannot delete'}><Trash2/></Button>{/if}
@@ -366,7 +380,7 @@
   </div></td>
  </tr>{/each}
  </tbody></Table.Root></TableMenu>
- {:else}<div class="grid justify-items-center gap-3 px-4 py-12 text-center"><p class="font-medium">{query||filter!=='all'||(kind==='products'&&catTab!=='all')||(hasPeriod&&period!=='all')?'No matching records':`No ${label} yet`}</p>{#if writable&&!query&&filter==='all'&&!(kind==='products'&&catTab!=='all')&&!(hasPeriod&&period!=='all')}<Button href={`/${kindPath(kind)}/new${kind==='orders'&&orderSide==='sent'?'?type=purchase':''}`}><Plus data-icon="inline-start"/>{kind==='orders'&&orderSide==='sent'?'New purchase order':'Add the first one'}</Button>{/if}</div>{/if}
+ {:else}<div class="grid justify-items-center gap-3 px-4 py-12 text-center"><p class="font-medium">{lowTab&&!query?'No racks are low':query||filter!=='all'||(kind==='products'&&catTab!=='all')||(hasPeriod&&period!=='all')?'No matching records':`No ${label} yet`}</p>{#if writable&&!query&&!lowTab&&filter==='all'&&!(kind==='products'&&catTab!=='all')&&!(hasPeriod&&period!=='all')}<Button href={`/${kindPath(kind)}/new${kind==='orders'&&orderSide==='sent'?'?type=purchase':''}`}><Plus data-icon="inline-start"/>{kind==='orders'&&orderSide==='sent'?'New purchase order':'Add the first one'}</Button>{/if}</div>{/if}
 </div>
 {#if kind==='orders'&&orderSide==='sent'}{/if}
 <div class="no-print mt-3 flex flex-wrap items-center justify-between gap-2"><span class="label">{count?`${(shown-1)*size+1}–${Math.min(shown*size,count)} of ${count}`:'0 records'}</span><div class="flex gap-2"><Button variant="outline" size="sm" disabled={shown===1} onclick={()=>page=shown-1}>Previous</Button><Button variant="outline" size="sm" disabled={shown*size>=count} onclick={()=>page=shown+1}>Next</Button></div></div>

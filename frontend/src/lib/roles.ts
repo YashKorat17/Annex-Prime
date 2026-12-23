@@ -29,8 +29,9 @@ export const areas: Area[] = [
 // What a form cannot do without: ticking one opens these to look at (they can be closed again).
 export const areaNeeds: Record<string, string[]> = { invoices: ['customers', 'products'], retail: ['customers', 'products'], estimates: ['customers', 'products'], orders: ['customers', 'products'], payments: ['customers', 'invoices'], racks: ['products'], works: ['employees', 'products'], wages: ['employees'] };
 // The area of each page that is not a module's records; a page named in neither (settings, downloads, plans…) is everybody's.
-// So are Storage and the CAD Designer: a person without its right still has the files given to them by name there.
-const pageAreas: Record<string, string> = { '/': 'overview', '/metal-stock': 'commodities', '/melting': 'commodities', '/processes': 'products', '/marginer': 'products', '/scanner': 'products', '/aes': 'invoices', '/reminders': 'expenses', '/ai': 'statistics', '/predictions': 'statistics', '/apis': 'printing', '/storage': '', '/cad': '', '/downloads': '' };
+// So are Storage and the CAD Designer: a person without its right still has the files given to them by name there. The PDF Maker
+// shows a role the products, the designs or both, whichever it may see.
+const pageAreas: Record<string, string> = { '/': 'overview', '/metal-stock': 'commodities', '/melting': 'commodities', '/processes': 'products', '/marginer': 'products', '/scanner': 'products', '/aes': 'invoices', '/reminders': 'expenses', '/ai': 'statistics', '/predictions': 'statistics', '/apis': 'printing', '/storage': '', '/cad': '', '/pdf-maker': '', '/downloads': '' };
 /** The area a page belongs to, by its address ("/customers", "/aes"); '' is everybody's. */
 export const pageArea = (href: string) => pageAreas[href] ?? (areas.some(a => '/' + a.key === href) ? href.slice(1) : '');
 /** Whether a role opens a page. */

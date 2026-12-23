@@ -2,7 +2,8 @@
  type Cell=string|number|null|undefined|{t:string;h?:string;tone?:string;out?:boolean};
  type Figure={value:Cell;kind:string};
  type Fact=Figure&{label:string;note:string;more:Figure[]};
- type Card={id:string;name:string;about:string;ready:boolean;note:string;count:number;shared:boolean;fact?:Fact|null};
+ type Card={id:string;name:string;about:string;ready:boolean;note:string;count:number;shared:boolean;fact?:Fact|null;needs:string[]};
+ type Step=Card&{layer:string};
  type Layer={id:string;methods:Card[];locked:boolean;database:string};
  type Col={key:string;label:string;kind:string;view:string};
  type Line={name:string;values:(number|null)[];dashed:boolean;bars:boolean};
@@ -12,7 +13,7 @@
 
 <script lang="ts">
  import { untrack } from 'svelte';
- import { ArrowDown, ArrowLeft, ArrowUp, Database, ExternalLink, Link2, Lock, RefreshCw, Search, Telescope } from '@lucide/svelte';
+ import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Database, ExternalLink, Link2, Lock, RefreshCw, Search, Telescope, Workflow } from '@lucide/svelte';
  import * as Table from '$lib/components/ui/table';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { Button } from '$lib/components/ui/button';
@@ -27,6 +28,8 @@
  // The statistics' three layers (backend general/layers): what is gathered, how it hangs together, and what comes next with
  // how wrong it was. The server says which methods there are, their columns, figures and charts, so a method added there
  // shows here by itself; this page only knows how to write each kind of value. ?layer= is the layer, ?m= the method open.
+ // With neither, the page shows the process: each piece of data from where it is collected, through what it is related
+ // to, to what is predicted from it.
  let {store}:{store:WorkspaceStore}=$props();
  const LAYERS=[['data','Data','What is gathered: your customers, products and stock, and the market’s prices, holidays and news.',Database],['relations','Relations','How it hangs together: what goes with what, made from the data.',Link2],['predictions','Predictions','What comes next, how far off it was before, and the correction it gets.',Telescope]] as const;
 
@@ -34,9 +37,9 @@
  let sheet=$state.raw<Sheet|null>(null);let sheetFailed=$state('');
  let method=$derived(route.query.get('m')??'');
  let chosen=$derived(route.query.get('layer')??'');
- let layerId=$derived((method&&layers.find(l=>l.methods.some(m=>m.id===method))?.id)||(LAYERS.some(l=>l[0]===chosen)?chosen:'data'));
+ let layerId=$derived((method&&layers.find(l=>l.methods.some(m=>m.id===method))?.id)||(LAYERS.some(l=>l[0]===chosen)?chosen:'process'));
  let layer=$derived(layers.find(l=>l.id===layerId));
- let home=$derived(`/ai?tab=layers${layerId==='data'?'':`&layer=${layerId}`}`);
+ const layerLink=(id:string)=>`/ai?tab=layers${id==='process'?'':`&layer=${id}`}`;
  const link=(id:string)=>`/ai?tab=layers&m=${id}`;
 
  async function load(){loading=true;try{const d=(await api<{data:{at:string;layers:Layer[]}}>(`/ai/layers?metal=${encodeURIComponent(store.metal)}`)).data;layers=d.layers;at=d.at;failed=''}catch(e){failed=(e as Error).message}finally{loading=false}}
@@ -113,6 +116,19 @@
  const tick=(v:number)=>chart?.kind==='money'?lakhs.format(v/100):write(chart?.kind??'',v);
  const xLabel=(x:string)=>chart?.x==='date'?dateLabel(x).replace(/ \d{4}$/,''):chart?.x==='month'?monthName(x):chart?.x==='time'?clock(Number(x)):x;
  let ready=$derived((l?:Layer)=>l?.methods.filter(m=>m.ready).length??0);
+
+ // ---------- the process: collected, then related, then predicted ----------
+ let every=$derived<Step[]>(layers.flatMap(l=>l.methods.map(m=>({...m,layer:l.id}))));
+ let locked=$derived(layers.some(l=>l.id==='predictions'&&l.locked));
+ let checked=$derived(every.find(m=>m.id==='errors'));
+ // The methods made from this one, those made from them, and so on; the other way round, what this one is made from.
+ function onward(id:string){const got=new Set([id]);for(let more=true;more;){more=false;for(const m of every)if(!got.has(m.id)&&m.needs.some(n=>got.has(n))){got.add(m.id);more=true}}return got}
+ function backward(id:string){const got=new Set([id]);for(let more=true;more;){more=false;for(const m of every)if(got.has(m.id))for(const n of m.needs)if(!got.has(n)){got.add(n);more=true}}return got}
+ // The check of the predictions is made from all of them, so it is told of once above and is no step of any one piece.
+ const steps=(ids:Set<string>)=>LAYERS.map(([id])=>every.filter(m=>m.layer===id&&ids.has(m.id)&&(m.id!=='errors'||m.id===method)));
+ // What goes all the way to a prediction comes first, then what is only related, then what is only collected.
+ let flows=$derived(every.filter(m=>m.layer==='data').map(m=>{const [,related,predicted]=steps(onward(m.id));return {m,related,predicted,far:predicted.length?0:related.length?1:2}}).sort((a,b)=>a.far-b.far));
+ let chain=$derived(method&&every.some(m=>m.id===method)?steps(new Set([...backward(method),...onward(method)])):null);
 </script>
 
 {#snippet value(kind:string,v:Cell)}
@@ -125,13 +141,32 @@
 
 {#snippet nothing(title:string,text:string,retry?:()=>void)}<div class="grid justify-items-center gap-2 rounded-lg border px-4 py-10 text-center"><p class="font-medium">{title}</p><p class="label max-w-prose">{text}</p>{#if retry}<Button class="mt-1" onclick={retry}>Try again</Button>{/if}</div>{/snippet}
 
-{#snippet chips(title:string,list:{id:string;name:string}[])}{#if list.length}<div class="flex flex-wrap items-center gap-1.5 text-sm"><span class="label text-xs">{title}</span>{#each list as x (x.id)}<a href={link(x.id)} class="rounded-full border px-2.5 py-0.5 text-xs hover:bg-muted">{x.name}</a>{/each}</div>{/if}{/snippet}
+<!-- One step of the process with the methods in it, each with its first figure. The open method is marked. -->
+{#snippet step(n:number,title:string,list:Step[],none:string)}<div class="grid min-w-0 flex-1 content-start gap-1 rounded-md border p-3">
+ <span class="label text-xs"><span class="tabular-nums">{`${n} · `}</span><span>{title}</span></span>
+ {#each list as m (m.id)}<a href={link(m.id)} aria-current={m.id===method?'true':undefined} class={['-mx-1.5 grid min-w-0 rounded-md px-1.5 py-1 hover:bg-muted',m.id===method&&'bg-muted']}>
+  <span class="text-sm font-medium">{m.name}</span>
+  <span class="label text-xs">{#if m.fact}<span class="tabular-nums text-foreground" translate={asIs(m.fact.kind)}>{big(m.fact)}</span>{' '}<span>{m.fact.label}</span>{:else}Not enough yet{/if}</span>
+ </a>{:else}<p class="label text-sm">{none}</p>{/each}
+</div>{/snippet}
+
+{#snippet way(data:Step[],related:Step[],predicted:Step[])}<div class="flex flex-col gap-1.5 md:flex-row md:items-stretch">
+ {@render step(1,'Collected',data,'Nothing collected')}
+ {@render arrow()}{@render step(2,'Related',related,'Nothing is related to it yet')}
+ {@render arrow()}{@render step(3,'Predicted',predicted,locked?'Predictions are off for you':'Nothing is predicted from it yet')}
+</div>{/snippet}
+
+{#snippet arrow()}<span class="self-center text-muted-foreground" aria-hidden="true"><ArrowDown class="size-4 md:hidden"/><ArrowRight class="hidden size-4 md:block"/></span>{/snippet}
 
 <div class="grid gap-4">
- <!-- The three layers, the lower first: the way the figures are made. -->
- <div class="grid grid-cols-3 gap-2 sm:gap-3">
+ <!-- The process, then the three layers it goes through, the lower first: the way the figures are made. -->
+ <div class="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4">
+  <a href={layerLink('process')} aria-current={layerId==='process'?'true':undefined} class={['grid min-w-0 content-start gap-1 rounded-lg border p-2.5 hover:bg-muted sm:p-4',layerId==='process'&&'border-foreground bg-muted/40']}>
+   <span class="flex items-center gap-2 text-xs font-semibold sm:text-base"><Workflow class="hidden size-4 shrink-0 sm:block"/><span class="truncate">Process</span></span>
+   <span class="label text-xs">How each piece of data is collected, then related, then predicted from.</span>
+  </a>
   {#each LAYERS as [id,name,about,Icon],i (id)}{@const l=layers.find(x=>x.id===id)}
-   <a href={`/ai?tab=layers${id==='data'?'':`&layer=${id}`}`} aria-current={layerId===id?'true':undefined} class={['grid min-w-0 content-start gap-1 rounded-lg border p-2.5 hover:bg-muted sm:p-4',layerId===id&&'border-foreground bg-muted/40']}>
+   <a href={layerLink(id)} aria-current={layerId===id?'true':undefined} class={['grid min-w-0 content-start gap-1 rounded-lg border p-2.5 hover:bg-muted sm:p-4',layerId===id&&'border-foreground bg-muted/40']}>
     <span class="flex items-center gap-2 text-xs font-semibold sm:text-base"><Icon class="hidden size-4 shrink-0 sm:block"/><span class="truncate"><span class="tabular-nums">{`${i+1} · `}</span><span>{name}</span></span></span>
     <span class="label hidden text-xs sm:block">{about}</span>
     {#if l}<span class="label text-xs">{#if l.locked}<Lock class="mr-1 inline size-3"/>Locked{:else}{ready(l)} of {l.methods.length} ready{/if}</span>{/if}
@@ -143,6 +178,9 @@
  {#if !method}
   {#if failed&&!layers.length}{@render nothing('The figures could not be worked out',failed,()=>void load())}
   {:else if !layers.length}<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" aria-label="Working out your figures…">{#each {length:6} as _,i (i)}<Skeleton class="h-28 rounded-lg"/>{/each}</div>
+  {:else if layerId==='process'}
+   <div class="flex items-start justify-between gap-2"><p class="label max-w-prose text-sm"><span>First the data is collected, then it is related to other data, and only then something is predicted from it.</span>{#if checked}{' '}<span>When the predicted day comes, the prediction is checked against what happened, and how far off it was corrects the next one.</span>{' '}<a class="font-medium text-foreground underline underline-offset-4" href={link('errors')}>{checked.name}</a>{/if}</p><Button variant="outline" size="icon" onclick={again} disabled={loading} aria-label="Load again"><RefreshCw class={loading?'animate-spin':''}/></Button></div>
+   <ol class="grid gap-4">{#each flows as f (f.m.id)}<li class="grid min-w-0 gap-2 rounded-lg border p-3 sm:p-4"><div class="grid gap-0.5"><span class="font-medium">{f.m.name}</span><span class="label text-xs">{f.m.about}</span></div>{@render way([f.m],f.related,f.predicted)}</li>{/each}</ol>
   {:else if layer?.locked}{@render nothing('Predictions','Predictions are off for you. Ask AnnexOne to turn them on.')}
   {:else if layer}
    <div class="flex items-center justify-between gap-2"><p class="label text-sm">Open one for its table and chart. Worked out at {new Date(at).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})}.</p><Button variant="outline" size="icon" onclick={again} disabled={loading} aria-label="Load again"><RefreshCw class={loading?'animate-spin':''}/></Button></div>
@@ -159,14 +197,15 @@
   {/if}
  {:else}
   <div class="flex flex-wrap items-start gap-3">
-   <Button variant="outline" size="icon" href={home} aria-label="All of this layer"><ArrowLeft/></Button>
+   <Button variant="outline" size="icon" href={layerLink(layerId)} aria-label="All of this layer"><ArrowLeft/></Button>
    <div class="grid min-w-0 flex-1 gap-0.5"><h3 class="font-semibold">{sheet?.name??layer?.methods.find(m=>m.id===method)?.name??''}</h3><p class="label text-sm">{sheet?.about??layer?.methods.find(m=>m.id===method)?.about??''}</p></div>
    <Button variant="outline" size="icon" onclick={()=>void open(method)} aria-label="Load again"><RefreshCw/></Button>
   </div>
   {#if sheetFailed&&!sheet}{@render nothing('This could not be shown',sheetFailed,()=>void open(method))}
   {:else if !sheet}<div class="grid gap-3" aria-label="Loading…"><div class="grid grid-cols-2 gap-3 lg:grid-cols-4">{#each {length:4} as _,i (i)}<Skeleton class="h-24 rounded-lg"/>{/each}</div><Skeleton class="h-64 rounded-lg"/></div>
   {:else}
-   {#if sheet.needs.length||sheet.usedBy.length}<div class="flex flex-wrap gap-x-6 gap-y-2">{@render chips('Built from',sheet.needs)}{@render chips('Used by',sheet.usedBy)}</div>{/if}
+   <!-- Where this one stands in the process: what it is made from, and what is made from it. -->
+   {#if chain}{@render way(chain[0],chain[1],chain[2])}{/if}
    {#if sheet.facts.length}<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">{#each sheet.facts as f (f.label)}<div class="min-w-0 rounded-lg border p-4"><div class="label text-sm">{f.label}</div><div class={['mt-1 text-xl font-semibold tabular-nums sm:text-2xl',tone(f.kind,f.value)]} use:fit translate={asIs(f.kind)}>{#if typeof f.value==='object'&&f.value?.h}<a class="hover:underline" href={f.value.h}>{f.value.t}</a>{:else}{big(f)}{/if}</div>{#if f.note}<p class="label mt-1 text-xs">{noteOf(f)}</p>{/if}</div>{/each}</div>{/if}
    {#if chart}<div class="grid gap-3 rounded-lg border p-4"><h4 class="font-semibold">{chart.title}</h4><SeriesChart label={chart.title} xs={chart.xs} series={lines} band={chart.band?{low:chart.band.lo,high:chart.band.hi}:undefined} format={v=>write(chart?.kind??'',v)} {tick} dateOf={xLabel} zero={chart.zero} height={240}/></div>{/if}
    {#if sheet.rows.length}

@@ -1,6 +1,6 @@
 <script lang="ts">
  import { untrack } from 'svelte';
- import { ChevronRight, Download, DraftingCompass, Ellipsis, FileBox, FileText, Folder, FolderPlus, Gem, Link as LinkIcon, Lock, Pencil, RefreshCw, RotateCcw, Search, Tags, Trash2, Upload, UserRoundCheck, Users } from '@lucide/svelte';
+ import { BookImage, ChevronRight, Download, DraftingCompass, Ellipsis, FileBox, FileText, Folder, FolderPlus, Gem, Link as LinkIcon, Lock, Pencil, RefreshCw, RotateCcw, Search, Tags, Trash2, Upload, UserRoundCheck, Users } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Badge } from '$lib/components/ui/badge';
  import { Button } from '$lib/components/ui/button';
@@ -104,6 +104,7 @@
  <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-white p-4">
   <div class="flex min-w-0 items-center gap-3"><span class="grid size-10 shrink-0 place-items-center rounded-lg bg-black text-white"><DraftingCompass class="size-5"/></span><div class="min-w-0"><h2 class="text-lg font-semibold">CAD Designer</h2><p class="label">{[`${home.designs} ${home.designs===1?'design':'designs'}`,data.waiting?`${data.waiting} new`:'',`${bytes(data.usedBytes)} of ${data.unlimited?'unlimited':bytes(data.limitBytes)} Storage used`].filter(Boolean).join(' · ')}</p></div></div>
   <div class="flex flex-wrap gap-2">
+   {#if home.designs}<Button variant="outline" size="sm" href="/pdf-maker?from=cad"><BookImage data-icon="inline-start"/>PDF brochure</Button>{/if}
    {#if home.canTeam}<Button variant="outline" size="sm" disabled={busy} onclick={openPeople}><Users data-icon="inline-start"/>People</Button>{/if}
    {#if home.canEdit}<Button variant="outline" size="sm" onclick={()=>sorting=true}><Tags data-icon="inline-start"/>Categories</Button>{/if}
    {#if mayAdd}<Button variant="outline" size="sm" disabled={busy} onclick={()=>{folderName='';folderOpen=true}}><FolderPlus data-icon="inline-start"/>New folder</Button>

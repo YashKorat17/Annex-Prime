@@ -8,7 +8,7 @@
  import { viewImages } from '$lib/imageview.svelte';
  import { qrUrl } from '$lib/codes';
  import { Tabs } from 'bits-ui';
- import { Barcode, BadgeCheck, Check, ChevronDown, Truck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap, Ellipsis, Tag, QrCode, ImagePlus, X } from '@lucide/svelte';
+ import { Barcode, BadgeCheck, Check, ChevronDown, Truck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap, Ellipsis, Tag, QrCode, ImagePlus, Warehouse, X } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Badge } from '$lib/components/ui/badge';
  import { Button } from '$lib/components/ui/button';
@@ -49,7 +49,7 @@
  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
  import { go, route } from '$lib/router.svelte';
  import { downloadBarcode, downloadQr, printBarcodeLabels, printLabels, productLabel, printRackSheets, getLabelSize, touchCode } from '$lib/labels';
- import { bagWeight, invoiceSign, wageNote, wageWeight, unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, today, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, refillRangeBps, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, rangeTypeLabels, rangeTypeOf, weightRangeText, type Audit, type ERPRecord, type Company, type LabelBatch, type Metal, type ProductLabel, type ProductLabelSummary, type Stock, type WeightRange } from '$lib/types';
+ import { bagWeight, blankRecord, normalize, invoiceSign, wageNote, wageWeight, unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, today, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, refillRangeBps, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, rangeTypeLabels, rangeTypeOf, weightRangeText, type Audit, type ERPRecord, type Company, type LabelBatch, type Metal, type ProductLabel, type ProductLabelSummary, type Stock, type WeightRange } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'finish'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  // A product's page prints its QR code or barcode; Generate Barcode lives on its own page (/products/:id/generate-code).
@@ -189,7 +189,16 @@
  let rackLines=$state<number[]>([]);let rackBusy=$state(false);
  let billRacks=$derived(toRack?records.filter(x=>x.kind==='racks'&&x.metal===r.metal):[]);
  $effect(()=>{if(rackLines.length)untrack(()=>void store.need(['racks']).catch(e=>toast.error((e as Error).message)))});
- async function goToRack(rack:ERPRecord){rackBusy=true;try{const res=await store.after(api<Reply>(`/records/invoices/${r.id}/rack`,'POST',{lines:$state.snapshot(rackLines),rackId:rack.id}));toast.success(res.message);rackLines=[]}catch(e){toast.error((e as Error).message)}finally{rackBusy=false}}
+ // The API takes 100 lines at a time; a longer purchase goes in turns.
+ async function goToRack(rack:ERPRecord){rackBusy=true;const all=$state.snapshot(rackLines);
+  try{for(let i=0;i<all.length;i+=100){const res=await store.after(api<Reply>(`/records/invoices/${r.id}/rack`,'POST',{lines:all.slice(i,i+100),rackId:rack.id}));toast.success(res.message)}rackLines=[];rackAll=false}catch(e){toast.error((e as Error).message)}finally{rackBusy=false}}
+ // A rack made from the purchase itself (v1.90): every product of it that is saved is ticked, and the new rack takes them. Its
+ // name starts as the invoice's code.
+ let rackAll=$state(false);let mayRack=$derived(canWrite(store.user?.role??'','racks'));
+ let rackable=$derived(toRack&&mayRack&&r.lines.some(l=>l.productId));
+ const rackFromBill=()=>{rackLines=r.lines.flatMap((l,i)=>l.productId?[i]:[]);rackAll=true};
+ const createRack=async(name:string,temp:boolean)=>normalize((await store.create('racks',{...blankRecord('racks'),name,metal:r.metal,temp})).data);
+ $effect(()=>{if(!rackLines.length)rackAll=false});
  let converted=$derived(r.convertedId?records.find(x=>x.id===r.convertedId):undefined);
  let payment=$derived(r.paymentId?records.find(x=>x.id===r.paymentId):undefined);
  // A customer's latest bills and payments in the metal the app works in, and the works of their processes charged to their account.
@@ -728,7 +737,8 @@
   {#if r.aesTo&&store&&(r.kind==='invoices'||r.kind==='orders')}<AesAccept {store} id={r.id} code={r.code} accept={r.aesAccept} buyer={false} other={r.aesName||r.customerName} {writable}/>{/if}
   {#if hasLines}{#if toRack&&rackLines.length}<div class="no-print grid gap-2 rounded-md border bg-muted/50 p-2">
    <div class="flex flex-wrap items-center gap-2"><span class="text-sm font-medium">{rackLines.length} selected</span><span class="label text-sm">{r.status==='draft'?'Pending: the rack is noted now; stock and rack change when you confirm the invoice.':'Confirmed: their stock moves to the rack now, at the touch it is stored at.'}</span><Button type="button" size="sm" variant="ghost" class="ml-auto" onclick={()=>rackLines=[]}>Clear</Button></div>
-   <GoToRack racks={billRacks} busy={busy||rackBusy} onmove={goToRack}/></div>{/if}
+   {#key rackAll}<GoToRack racks={billRacks} busy={busy||rackBusy} onmove={goToRack} create={mayRack?createRack:undefined} startNew={rackAll} suggest={r.code}/>{/key}</div>
+  {:else if rackable}<div class="no-print flex flex-wrap items-center gap-2"><Button type="button" size="sm" variant="outline" disabled={busy||rackBusy} onclick={rackFromBill}><Warehouse data-icon="inline-start"/>Create a rack from this invoice</Button><span class="label text-sm">All its products go on the new rack. Tick lines below to move only some.</span></div>{/if}
   <div class="overflow-x-auto rounded-md border px-2"><LineTable lines={r.lines} style={lineStyle(r)} unit={unitOf(settings,r.metal)} bind:selected={()=>toRack?rackLines:undefined,v=>rackLines=v??[]}/></div>
   <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
    {#if fine}<div class="flex justify-between"><dt>Fine</dt><dd>{fine}</dd></div>{/if}

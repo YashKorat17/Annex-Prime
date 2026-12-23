@@ -2,6 +2,7 @@
  import { ArrowRightLeft, PackageCheck, PackagePlus, X } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import { Skeleton } from '$lib/components/ui/skeleton';
  import { NativeSelect } from '$lib/components/ui/native-select';
  import { api, type Reply } from '$lib/api';
  import { percent, qtyLabel, refillRangeBps, settingsOf, type Metal } from '$lib/types';
@@ -15,23 +16,27 @@
  // Stock on no rack at all (GET /records/racks/unracked): each product line holding more than every rack together, with
  // the rack that already keeps the most of that product; Place puts it there (product stock stays the same).
  type Loose={productId:string;productName:string;productCode:string;touchBps:number;stockWeightMg:number;stockPieces:number;freeWeightMg:number;freePieces:number;rackId:string;rackName:string;metal:string};
- // refillIds tells the Racks page which racks these suggestions are for, so it lists them first (v1.84).
- let {store,metal,writable,query='',refillIds=$bindable([])}:{store:WorkspaceStore;metal:Metal;writable:boolean;query?:string;refillIds?:string[]}=$props();
- let rows=$state<Refill[]>([]);let loose=$state<Loose[]>([]);let busy=$state('');let shown=$state(5);let shownLoose=$state(5);let loadErr=$state('');
+ // refillIds tells the Racks page which racks these suggestions are for, so it lists them first (v1.84). show: which of the two
+ // is drawn, each in a tab of its own (v1.90), or '' for neither; counts: how many lines each has, for the tabs.
+ let {store,metal,writable,query='',show,refillIds=$bindable([]),counts=$bindable({refill:0,loose:0})}:{store:WorkspaceStore;metal:Metal;writable:boolean;query?:string;show:''|'refill'|'loose';refillIds?:string[];counts?:{refill:number;loose:number}}=$props();
+ let rows=$state<Refill[]>([]);let loose=$state<Loose[]>([]);let busy=$state('');let shown=$state(20);let shownLoose=$state(20);let loadErr=$state('');let looseErr=$state('');
+ // Whether each list was answered yet: until then neither says it is empty.
+ let asked=$state({refill:false,loose:false});
  // The rack each loose line goes to, as picked (else the suggested one).
  let target=$state<Record<string,string>>({});
  let rangeBps=$derived(refillRangeBps(settingsOf(store.company)));
  // Asked again whenever a rack, a product or the nearest-touch range changes, so the lists are always current.
  let stamp=$derived(`${rangeBps}|${store.records.filter(r=>r.kind==='racks'||r.kind==='products').map(r=>r.rev??r.id).join('|')}`);
- $effect(()=>{void stamp;const m=metal;let gone=false;loadErr='';
-  api<Reply<Refill[]>>(`/records/racks/refill?metal=${encodeURIComponent(m)}`).then(r=>{if(!gone){rows=r.data??[];refillIds=[...new Set(rows.map(x=>x.rackId))]}}).catch(e=>{if(!gone){rows=[];refillIds=[];loadErr=(e as Error).message||'Could not load refill suggestions'}});
-  api<Reply<Loose[]>>(`/records/racks/unracked?metal=${encodeURIComponent(m)}`).then(r=>{if(!gone)loose=r.data??[]}).catch(()=>{if(!gone)loose=[]});
+ $effect(()=>{void stamp;const m=metal;let gone=false;loadErr='';looseErr='';
+  api<Reply<Refill[]>>(`/records/racks/refill?metal=${encodeURIComponent(m)}`).then(r=>{if(!gone){rows=r.data??[];refillIds=[...new Set(rows.map(x=>x.rackId))];asked.refill=true}}).catch(e=>{if(!gone){rows=[];refillIds=[];asked.refill=true;loadErr=(e as Error).message||'Could not load refill suggestions'}});
+  api<Reply<Loose[]>>(`/records/racks/unracked?metal=${encodeURIComponent(m)}`).then(r=>{if(!gone){loose=r.data??[];asked.loose=true}}).catch(e=>{if(!gone){loose=[];asked.loose=true;looseErr=(e as Error).message||'Could not load the stock on no rack'}});
   return()=>{gone=true}});
+ $effect(()=>{counts={refill:rows.length,loose:loose.length}});
  // Names are read live from the products and racks, so a product renamed since shows its new name here.
  let byId=$derived(new Map(store.records.filter(r=>r.kind==='products'||r.kind==='racks').map(r=>[r.id,r])));
  const productName=(id:string,was?:string)=>byId.get(id)?.name||was||'Product';
  const rackName=(id:string,was:string)=>byId.get(id)?.name||was;
- // Searching on the Racks page keeps matching refill and loose-stock rows visible instead of hiding the section.
+ // Searching on the Racks page narrows both lists to the lines that match.
  let words=$derived(query.trim().toLowerCase().split(/\s+/).filter(Boolean));
  const matches=(text:string)=>!words.length||words.every(w=>text.includes(w));
  let visibleRows=$derived(words.length?rows.filter(x=>matches(`${rackName(x.rackId,x.rackName)} ${x.rackCode??''} ${rackName(x.fromRackId,x.fromRackName)} ${x.fromRackCode??''} ${productName(x.productId,x.productName)} ${x.productCode??''}`.toLowerCase())):rows);
@@ -46,12 +51,17 @@
   busy=looseKey(x);try{const r=await store.after(api<Reply>(`/records/racks/${to}/stock`,'POST',{productId:x.productId,touchBps:x.touchBps,weightMg:x.freeWeightMg,pieces:x.freePieces,keepStock:true}));toast.success(r.message)}catch(e){toast.error((e as Error).message)}finally{busy=''}}
 </script>
 
-{#if loadErr}
-<p class="no-print mb-4 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">{loadErr}</p>
+{#snippet none(title:string,text:string)}<div class="no-print mt-4 grid justify-items-center gap-1 rounded-lg border px-4 py-12 text-center"><p class="font-medium">{title}</p><p class="label max-w-prose">{text}</p></div>{/snippet}
+
+{#if show}{@const err=show==='refill'?loadErr:looseErr}
+{#if err}<p class="no-print mt-4 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">{err}</p>
+{:else if !asked[show]}<div class="mt-4 grid gap-2" aria-label="Loading…">{#each {length:3} as _,i (i)}<Skeleton class="h-20 rounded-lg"/>{/each}</div>
+{:else if show==='refill'&&!visibleRows.length}{@render none(words.length?'No refill matches':'Nothing to refill','When a rack sells down a product that a temporary rack also holds, at the same or the nearest touch, the refill shows here.')}
+{:else if show==='loose'&&!visibleLoose.length}{@render none(words.length?'No stock matches':'All stock is on a rack','Products in stock but on no rack, temporary rack or box show here, to be placed.')}{/if}
 {/if}
 
-{#if visibleRows.length}
-<section class="no-print mb-4 grid gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3" aria-label="Refill from temporary racks">
+{#if show==='refill'&&visibleRows.length}
+<section class="no-print mt-4 grid gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3" aria-label="Refill from temporary racks">
  <div class="flex flex-wrap items-center justify-between gap-2">
   <h3 class="flex items-center gap-2 font-medium"><PackageCheck class="size-4"/>Refill from temporary racks <span class="label font-normal">· {visibleRows.length} line{visibleRows.length===1?'':'s'} sold down; same product, same or nearest touch (±{percent(rangeBps)}), product stock stays the same</span></h3>
  </div>
@@ -74,8 +84,8 @@
 </section>
 {/if}
 
-{#if visibleLoose.length}
-<section class="no-print mb-4 grid gap-2 rounded-lg border border-sky-500/40 bg-sky-500/5 p-3" aria-label="Stock on no rack">
+{#if show==='loose'&&visibleLoose.length}
+<section class="no-print mt-4 grid gap-2 rounded-lg border border-sky-500/40 bg-sky-500/5 p-3" aria-label="Stock on no rack">
  <h3 class="flex items-center gap-2 font-medium"><PackagePlus class="size-4"/>Stock on no rack <span class="label font-normal">· {visibleLoose.length} product line{visibleLoose.length===1?'':'s'} in stock but on no rack, temporary rack or box</span></h3>
  <ul class="grid gap-2">
   {#each visibleLoose.slice(0,shownLoose) as x (looseKey(x))}
