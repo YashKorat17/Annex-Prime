@@ -45,12 +45,10 @@ const FILES: &str = "files";
 const MAX_BACKUP_DOCS: u64 = 1 << 30;
 const MAX_BACKUP_BYTES: u64 = 8 << 30;
 
-/// NOT_BACKED_UP are the collections a backup leaves out: the list of backups itself, M-Pins, whose short PINs
-/// would fall to a guess offline, the request log, a 90-day trail of every request that would outweigh the data
-/// (its day files keep it), and the metal prices of every minute, over half a million rows a year of the market's data
-/// and none of a company's (their days are in price_days, and the server's nightly dump holds the minutes); a restore
-/// keeps them as they are.
-const NOT_BACKED_UP: [&str; 4] = ["backups", "metal_rates", "mpins", "requests"];
+// NOT_BACKED_UP are the collections a backup leaves out: device M-Pins and the 90-day request log (its day files keep
+// it). Everything else—including metal_rates and backups—is backed up and restored; account and company password and
+// firm M-Pin hashes stay stripped below (KEPT_HASHES / SECRET_KEYS).
+const NOT_BACKED_UP: [&str; 2] = ["mpins", "requests"];
 
 /// KEPT_HASHES are the collections whose password and M-Pin hashes stay on the server: a backup can be downloaded, and
 /// a hash in it could be cracked offline. A restore keeps the hashes each account and firm has now.
@@ -536,7 +534,7 @@ struct RestoreIn {
 
 /// restore_backup puts a backup back: a database backup replaces every collection it holds, every company's; a backup
 /// of the files writes each of them back and deletes none; a company backup from before replaces that company's records,
-/// images and files. A safety backup of the database is taken first, and stays on this server. Accounts keep their passwords, and M-Pins and the list of backups stay as they are. Not one
+/// images and files. A safety backup of the database is taken first, and stays on this server. Accounts keep their passwords, M-Pins and the request log stay as they are, and the safety backup and restored backup entries stay ready in the list. Not one
 /// transaction (a restore can be far larger than one holds); a failed restore is undone by restoring the safety backup.
 pub async fn restore_backup(a: A, c: Ctx) -> Res {
     require_root(&c)?;
@@ -579,13 +577,13 @@ pub async fn restore_backup(a: A, c: Ctx) -> Res {
         return Err(fail(500, "The safety backup failed, so nothing was restored"));
     }
     // The zip is read on a thread of its own: it is plain file work.
-    let (a2, p3, whole, files, tid, h) = (a.clone(), path.clone(), b.whole, holds_files(&m), b.tenant_id.clone(), tokio::runtime::Handle::current());
+    let (a2, p3, whole, files, tid, safety_id, bid, h) = (a.clone(), path.clone(), b.whole, holds_files(&m), b.tenant_id.clone(), safety.id.clone(), b.id.clone(), tokio::runtime::Handle::current());
     let res = tokio::task::spawn_blocking(move || {
         h.block_on(async {
             if files {
                 restore_files(&a2, &p3).map(|counts| (counts, Vec::new()))
             } else if whole {
-                restore_database(&a2, &p3).await
+                restore_database(&a2, &p3, &[safety_id.as_str(), bid.as_str()]).await
             } else {
                 restore_from(&a2, &tid, &p3).await.map(|counts| (counts, vec![tid.clone()]))
             }
@@ -780,7 +778,7 @@ fn id_text(v: Option<&Bson>) -> String {
 /// writes back the uploads it carries; uploads here that the backup lacks stay. Accounts keep the password hash they
 /// have now (a backup holds none); one the backup brings back that is no longer here has none, and signs in after an
 /// emailed reset. It answers the companies in it.
-async fn restore_database(a: &A, path: &Path) -> anyhow::Result<(BTreeMap<String, i64>, Vec<String>)> {
+async fn restore_database(a: &A, path: &Path, keep_backups: &[&str]) -> anyhow::Result<(BTreeMap<String, i64>, Vec<String>)> {
     let m = read_manifest(path)?;
     let mut z = zip::ZipArchive::new(std::fs::File::open(path)?)?;
     let mut counts: BTreeMap<String, i64> = BTreeMap::new();
@@ -846,6 +844,16 @@ async fn restore_database(a: &A, path: &Path) -> anyhow::Result<(BTreeMap<String
             keep.push(("meta", meta));
         }
     }
+    // Keep the safety backup and the restored backup as they are now: a zip written with backups inside holds its own
+    // row as "running" and predates the safety backup taken just before this restore.
+    let mut kept_backups: Vec<Document> = Vec::new();
+    if names.iter().any(|n| n == "backups") {
+        for id in keep_backups {
+            if let Ok(Some(d)) = a.db.collection("backups").find_one(doc! {"_id": *id}, FindOpts::new()).await {
+                kept_backups.push(d);
+            }
+        }
+    }
     let mut companies = Vec::new();
     for name in &names {
         let c = home[name].collection(name);
@@ -896,6 +904,11 @@ async fn restore_database(a: &A, path: &Path) -> anyhow::Result<(BTreeMap<String
         if let (Bson::String(tid), "companies") = (&id, name) {
             companies.push(tid.clone());
         }
+    }
+    // Put back the safety backup and restored backup rows so neither vanishes or reverts to "running".
+    for d in kept_backups {
+        let id = d.get("_id").cloned().unwrap_or(Bson::Null);
+        a.db.collection("backups").replace_one(doc! {"_id": id}, d, true).await.map_err(|e| anyhow::anyhow!("keeping backup entries: {e}"))?;
     }
     // Each company's metals and metal stock follow its restored records.
     for tid in &companies {

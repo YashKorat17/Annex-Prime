@@ -5,6 +5,13 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.91', date: '2026-12-23',
+  changes: [
+   'Database backups now include per-minute metal and MCX prices (metal_rates) and the backups list (backups). Device M-Pins (mpins), request logs (requests), and account or company password and firm M-Pin hashes stay excluded.',
+   'Retail invoices now load their bills when you open the page directly (for example after switching companies).',
+  ],
+ },
+ {
   version: '1.90', date: '2026-12-23',
   changes: [
    'New PDF Maker, under More apps: make a brochure of your products with their photos and details, then preview, download or print it. Bring in many products at once by category or by range group, or pick them one by one. You can also tick products on the Products page and press PDF brochure.',

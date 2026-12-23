@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { untrack } from 'svelte';
  import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { Search, Banknote, Eye, Phone, Printer, Store, Download, FileDown } from '@lucide/svelte';
@@ -48,7 +49,11 @@
  const inRange = (date: string) => (!range.from || date >= range.from) && (!range.to || date <= range.to);
  let periodLabel = $derived(period === 'all' ? 'all time' : range.from === range.to && range.from ? dateLabel(range.from) : `${range.from ? dateLabel(range.from) : 'the start'} – ${range.to ? dateLabel(range.to) : 'today'}`);
 
- // This metal's retail bills, and those of the period.
+ // This metal's retail bills, and those of the period. App.svelte puts 'list' in lightPages and renders RetailPage
+ // instead of Records.svelte, so this page asks the store for the retail list itself (once; deltas keep it current).
+ let loadError = $state('');
+ $effect(() => { if (store.user) untrack(() => void store.need(['retail']).then(() => { loadError = ''; }).catch(e => { loadError = (e as Error).message; toast.error(loadError); })); });
+ let ready = $derived(store.has(['retail']) || !!loadError);
  let bills = $derived(store.view.filter(r => r.kind === 'retail'));
  let periodBills = $derived(bills.filter(r => inRange(r.date)));
  const words = () => q.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -136,6 +141,9 @@
   </div>
  </div>
  {#if imit}<p class="label rounded-md border px-3 py-2">{store.metal} has no touch, so it has no retail invoices; bill it with a sales invoice.</p>{/if}
+ {#if !ready}<p class="label rounded-lg border bg-white py-12 text-center">Loading retail invoices…</p>
+ {:else if loadError && !bills.length}<p class="rounded-lg border border-destructive/40 bg-white px-4 py-10 text-center text-sm text-destructive">{loadError}</p>
+ {:else}
 
  <div class="no-print flex flex-wrap items-center gap-2">
   <ToggleGroup.Root type="single" variant="outline" size="sm" class="no-scrollbar max-w-full flex-nowrap justify-start overflow-x-auto bg-white" value={period} onValueChange={v => { if (!v) return; period = v as typeof period; limit = 50; if (v === 'dates' && !from) { from = `${today().slice(0, 7)}-01`; to = today(); } }} aria-label="Period">{#each periods as [value, label] (value)}<ToggleGroup.Item {value} class="shrink-0">{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
@@ -239,4 +247,5 @@
    {#if foundBuyers.length > limit}<div class="mt-3 flex justify-center"><Button variant="outline" onclick={() => limit += 50}>Show more</Button></div>{/if}
   </Tabs.Content>
  </Tabs.Root>
+ {/if}
 </div>
