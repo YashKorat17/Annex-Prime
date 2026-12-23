@@ -7,6 +7,7 @@
  import { api, type Reply } from '$lib/api';
  import { percent, qtyLabel, refillRangeBps, settingsOf, type Metal } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
+ import RefillDialog, { type RefillTarget } from './RefillDialog.svelte';
  // Refill from temporary racks: a normal rack remembers the most it held of each product line (its refill mark); a sale
  // or a trim leaves it short. When a temporary rack holds the same product at the same touch, or at the nearest touch
  // within the company's nearest-touch range (fromTouchBps, default ±3%), the API suggests moving the shortfall from it
@@ -19,7 +20,7 @@
  // refillIds tells the Racks page which racks these suggestions are for, so it lists them first (v1.84). show: which of the two
  // is drawn, each in a tab of its own (v1.90), or '' for neither; counts: how many lines each has, for the tabs.
  let {store,metal,writable,query='',show,refillIds=$bindable([]),counts=$bindable({refill:0,loose:0})}:{store:WorkspaceStore;metal:Metal;writable:boolean;query?:string;show:''|'refill'|'loose';refillIds?:string[];counts?:{refill:number;loose:number}}=$props();
- let rows=$state<Refill[]>([]);let loose=$state<Loose[]>([]);let busy=$state('');let shown=$state(20);let shownLoose=$state(20);let loadErr=$state('');let looseErr=$state('');
+ let rows=$state<Refill[]>([]);let loose=$state<Loose[]>([]);let busy=$state('');let refillTarget=$state<RefillTarget|null>(null);let shown=$state(20);let shownLoose=$state(20);let loadErr=$state('');let looseErr=$state('');
  // Whether each list was answered yet: until then neither says it is empty.
  let asked=$state({refill:false,loose:false});
  // The rack each loose line goes to, as picked (else the suggested one).
@@ -45,7 +46,7 @@
  const key=(x:Refill)=>`${x.rackId}:${x.productId}:${x.touchBps}`;
  const looseKey=(x:Loose)=>`${x.productId}:${x.touchBps}`;
  const fromTouch=(x:Refill)=>x.fromTouchBps??x.touchBps;
- async function refill(x:Refill){busy=key(x);try{const r=await store.after(api<Reply>(`/records/racks/${x.rackId}/refill`,'POST',{fromRackId:x.fromRackId,productId:x.productId,touchBps:x.touchBps,fromTouchBps:fromTouch(x),weightMg:x.moveWeightMg,pieces:x.movePieces}));toast.success(r.message)}catch(e){toast.error((e as Error).message)}finally{busy=''}}
+ const openRefill=(x:Refill)=>{refillTarget={rackId:x.rackId,rackName:rackName(x.rackId,x.rackName),productId:x.productId,productName:productName(x.productId,x.productName),touchBps:x.touchBps,fromRackId:x.fromRackId,fromRackName:rackName(x.fromRackId,x.fromRackName),fromTouchBps:fromTouch(x),fromWeightMg:x.fromWeightMg,fromPieces:x.fromPieces,shortWeightMg:x.shortWeightMg,shortPieces:x.shortPieces,metal:x.metal}};
  async function dismiss(x:Refill){busy=key(x);try{const r=await store.after(api<Reply>(`/records/racks/${x.rackId}/refill`,'POST',{productId:x.productId,touchBps:x.touchBps,dismiss:true}));toast.success(r.message)}catch(e){toast.error((e as Error).message)}finally{busy=''}}
  async function place(x:Loose){const to=target[looseKey(x)]||x.rackId;if(!to){toast.error('Choose a rack');return}
   busy=looseKey(x);try{const r=await store.after(api<Reply>(`/records/racks/${to}/stock`,'POST',{productId:x.productId,touchBps:x.touchBps,weightMg:x.freeWeightMg,pieces:x.freePieces,keepStock:true}));toast.success(r.message)}catch(e){toast.error((e as Error).message)}finally{busy=''}}
@@ -74,7 +75,7 @@
      <div class="tabular-nums">Take from <a class="font-medium hover:underline" href={`/racks/${x.fromRackId}`} translate="no">{rackName(x.fromRackId,x.fromRackName)}</a> <span class="label">· it holds {qtyLabel(x.fromWeightMg,x.fromPieces)}{fromTouch(x)?` at ${percent(fromTouch(x))}`:''}</span>{#if fromTouch(x)!==x.touchBps}<span class="ml-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs text-amber-700">nearest touch: {percent(fromTouch(x))} for {percent(x.touchBps)}</span>{/if}</div>
     </div>
     {#if writable}<div class="flex gap-2">
-     <Button size="sm" disabled={!!busy} onclick={()=>refill(x)}><ArrowRightLeft data-icon="inline-start"/>Refill {qtyLabel(x.moveWeightMg,x.movePieces)}</Button>
+     <Button size="sm" disabled={!!busy} onclick={()=>openRefill(x)}><ArrowRightLeft data-icon="inline-start"/>Refill {qtyLabel(x.moveWeightMg,x.movePieces)}</Button>
      <Button size="sm" variant="ghost" disabled={!!busy} aria-label={`Dismiss the refill of ${rackName(x.rackId,x.rackName)}`} title="Take this rack as full" onclick={()=>dismiss(x)}><X/></Button>
     </div>{/if}
    </li>
@@ -107,3 +108,4 @@
  {#if visibleLoose.length>shownLoose}<Button variant="link" size="sm" class="justify-self-start px-0" onclick={()=>shownLoose+=10}>Show {Math.min(10,visibleLoose.length-shownLoose)} more</Button>{/if}
 </section>
 {/if}
+<RefillDialog {store} target={refillTarget} onclose={()=>refillTarget=null}/>
