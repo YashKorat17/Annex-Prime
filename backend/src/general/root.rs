@@ -1000,6 +1000,25 @@ async fn activity_page(a: &A, tid: &str, q: &str, skip: i64, limit: i64) -> Resu
     Ok((audit.find_as(filter, opts).await?, total))
 }
 
+/// release_gstin: DELETE /root/companies/:tid/gstin takes a company's GSTIN off it. Only one company holds a GSTIN, and nobody
+/// proves that it is theirs when they type it: when its real holder writes to Customer care, root frees it here for them
+/// to enter. The company it is taken from keeps everything else.
+pub async fn release_gstin(a: A, c: Ctx) -> Res {
+    let tid = c.param("tid");
+    let co = read_company(&a, tid).await?;
+    if co.gstin.is_empty() {
+        return Err(fail(409, format!("{} has no GSTIN", co.name)));
+    }
+    let res = a.db.collection("companies").update_one(doc! {"_id": tid, "gstin": &co.gstin}, doc! {"$unset": {"gstin": ""}}).await?;
+    if res.matched == 0 {
+        return Err(fail(409, "The GSTIN changed meanwhile; look again"));
+    }
+    super::forget_company(&a, tid);
+    let _ = audit::change(&a, &c, "took the GSTIN off", "companies", tid, &format!("{} · {}", co.name, co.gstin), None, None).await;
+    live::changed(&a, tid, "company", "");
+    done(200, &format!("{} is free: its holder can enter it now", co.gstin))
+}
+
 /// set_verified: PUT /root/companies/:tid/verified {verified} gives a company the AnnexMart badge or takes it off.
 pub async fn set_verified(a: A, c: Ctx) -> Res {
     #[derive(Deserialize, Default)]
@@ -1124,7 +1143,7 @@ pub async fn root_usage(a: A, c: Ctx) -> Res {
         async move {
             let mut n: HashMap<String, i64> = HashMap::new();
             col(&a, kind)
-                .scan_each(|d| {
+                .scan_each(doc! {}, |d| {
                     if !d.get_bool("is_delete").unwrap_or(false) {
                         *n.entry(d.get_str("tid").unwrap_or_default().to_string()).or_insert(0) += 1;
                     }

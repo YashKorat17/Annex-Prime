@@ -14,7 +14,7 @@ use crate::auth::{
     access_for, authenticate_actor, enforce_csrf, enforce_plan, enforce_rate_limit_named,
     load_company, require_read, require_write, tab_header, AuthedActor,
 };
-use crate::docdb::{encode_str_key, successor};
+use crate::docdb::encode_str_key;
 use crate::general::handlers::AppState;
 use crate::models::{metal_to_bson, Company};
 use crate::ops::{
@@ -541,6 +541,7 @@ pub async fn update_reminder(State(state): State<Arc<AppState>>, headers: Header
         return AppErr::Biz("This reminder was deleted".into()).into_response("update_reminder");
     }
     let before = doc_to_reminder(&old_doc);
+    if let Err(r) = may_change(&actor, &before) { return r; }
     let mut saved = before.clone();
     let now = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap_or_else(Utc::now);
     saved.updated_at = now;
@@ -582,6 +583,7 @@ pub async fn delete_reminder(State(state): State<Arc<AppState>>, headers: Header
         return AppErr::Biz("This reminder was deleted".into()).into_response("delete_reminder");
     }
     let gone = doc_to_reminder(&old_doc);
+    if let Err(r) = may_change(&actor, &gone) { return r; }
     let _ = state.db.delete_doc(&state.db.main_db, "reminders", &gone.id).await;
     match gone.source_kind.as_str() {
         "orders" => {
@@ -626,6 +628,7 @@ pub async fn pay_reminder(State(state): State<Arc<AppState>>, headers: HeaderMap
         return AppErr::Biz("This reminder was deleted".into()).into_response("pay_reminder");
     }
     let before = doc_to_reminder(&old_doc);
+    if let Err(r) = may_change(&actor, &before) { return r; }
     let task = is_task(&before.r_type);
     if task { inp.amount_paise = 0; inp.expense = Some(false); }
     let did = if task { "done" } else { "paid" };
@@ -635,6 +638,7 @@ pub async fn pay_reminder(State(state): State<Arc<AppState>>, headers: HeaderMap
 
     let action: &str;
 
+    let (mut new_expense, mut drop_expense) = (None::<Document>, String::new());
     let msg: String = if inp.undo {
         action = if task { "opened reminder again" } else { "took back reminder payment" };
         let Some(last) = saved.paid.pop() else {
@@ -645,15 +649,11 @@ pub async fn pay_reminder(State(state): State<Arc<AppState>>, headers: HeaderMap
         saved.count = saved.count.max(before.paid.len() as i32).saturating_sub(1).max(0);
         let mut m = if task { format!("{} is due on {} again", saved.title, saved.due_date) } else { format!("Payment taken back; {} is due on {} again", saved.title, saved.due_date) };
         if !last.expense_id.is_empty() {
-            let now = bson_now_ms();
-            if let Ok(Some((old_e, _, _))) = state.db.update_doc_with(&state.db.main_db, "expenses", &last.expense_id, |old| {
-                if old.get_str("tid").ok() != Some(tid.as_str()) || old.get_bool("is_delete").unwrap_or(false) { return Ok(None); }
-                let mut next = old.clone();
-                next.insert("is_delete", true); next.insert("d_at", now); next.insert("d_by", &actor.user_id); next.insert("u_at", now);
-                Ok(Some((next, ())))
-            }).await {
+            let old_e = state.db.get_doc(&state.db.main_db, "expenses", &last.expense_id).await.ok().flatten().map(|(d, _)| d);
+            if let Some(old_e) = old_e.filter(|d| d.get_str("tid").ok() == Some(tid.as_str()) && !d.get_bool("is_delete").unwrap_or(false)) {
                 exp_changed = true;
                 m.push_str(&format!(", and expense {} is taken off", old_e.get_str("code").unwrap_or_default()));
+                drop_expense = last.expense_id;
             }
         }
         m
@@ -689,9 +689,7 @@ pub async fn pay_reminder(State(state): State<Arc<AppState>>, headers: HeaderMap
                 "status": "recorded", "rem_id": &before.id, "c_at": now, "u_at": now,
             };
             if before.flow == "receive" { ed.insert("dir", "income"); }
-            if let Err(e) = state.db.insert_doc(&state.db.main_db, "expenses", &eid, &ed).await {
-                return AppErr::from(e).into_response("pay_reminder expense");
-            }
+            new_expense = Some(ed);
             paid.expense_id = eid;
             added_code = code;
             exp_changed = true;
@@ -718,11 +716,26 @@ pub async fn pay_reminder(State(state): State<Arc<AppState>>, headers: HeaderMap
         m
     };
 
-    match state.db.replace_doc_cas(&state.db.main_db, "reminders", &id, ver, &old_doc, &reminder_to_doc(&saved)).await {
-        Ok(true) => {}
-        Ok(false) => return AppErr::Conflict("This reminder changed meanwhile; try again".into()).into_response("pay_reminder"),
-        Err(e) => return AppErr::from(e).into_response("pay_reminder"),
-    }
+    // The reminder and its expense are saved together or not at all.
+    let done = crate::ops::tx(|| async {
+        if !state.db.replace_doc_cas(&state.db.main_db, "reminders", &id, ver, &old_doc, &reminder_to_doc(&saved)).await? {
+            return Err(AppErr::Conflict("This reminder changed meanwhile; try again".into()));
+        }
+        if let Some(ed) = &new_expense {
+            state.db.insert_doc(&state.db.main_db, "expenses", ed.get_str("_id").unwrap_or_default(), ed).await?;
+        }
+        if !drop_expense.is_empty() {
+            let now = bson_now_ms();
+            state.db.update_doc_with(&state.db.main_db, "expenses", &drop_expense, |old| {
+                let mut next = old.clone();
+                next.insert("is_delete", true); next.insert("d_at", now); next.insert("d_by", &actor.user_id); next.insert("u_at", now);
+                Ok(Some((next, ())))
+            }).await?;
+        }
+        Ok(())
+    })
+    .await;
+    if let Err(e) = done { return e.into_response("pay_reminder"); }
     if saved.source_kind == "planners" {
         let _ = tick_milestone(&state, tid, &saved.source_id, saved.done, &inp.date).await;
         state.redis.publish_changed(tid, "planner", "", false);
@@ -759,6 +772,7 @@ pub async fn email_reminder(State(state): State<Arc<AppState>>, headers: HeaderM
     let body = format!("To remember at {}:\r\n\r\n{}{}", co.name, reminder_line(&r, &party, &today), MAIL_FOOTER);
     let mut sent = Vec::new();
     for addr in to {
+        if !mail_room(&state, tid).await { return AppErr::TooMany("Your company sent 200 reminder emails today; the rest can go tomorrow".into()).into_response("email_reminder"); }
         if send_mail(&state.cfg, &addr, &subject, &body).await.is_ok() { sent.push(addr); }
     }
     if sent.is_empty() {
@@ -769,6 +783,22 @@ pub async fn email_reminder(State(state): State<Arc<AppState>>, headers: HeaderM
         let mut n = old.clone(); n.insert("ml_at", now); Ok(Some((n, ())))
     }).await;
     ok_val(StatusCode::OK, &format!("Emailed {} to {}", r.title, sent.join(", ")), serde_json::Value::Null)
+}
+
+/// mail_room counts one reminder email of a company: 200 a day. A reminder goes to any address its writer typed, so
+/// without a limit a company could mail strangers in AnnexOne's name.
+async fn mail_room(state: &AppState, tid: &str) -> bool {
+    state.redis.incr_rate_limit(&format!("annexprime:limit:reminder-mail:{tid}"), 86400).await.is_ok_and(|n| n <= 200)
+}
+
+/// may_change says whether a person may change a reminder: one kept by a planner or an order also ticks its milestone or
+/// its order, so it takes the right to change those.
+fn may_change(actor: &AuthedActor, r: &Reminder) -> Result<(), Response> {
+    match r.source_kind.as_str() {
+        "" => Ok(()),
+        "planners" => require_write(actor, "planner"),
+        kind => require_write(actor, kind),
+    }
 }
 
 fn reminder_line(r: &Reminder, party: &str, today: &str) -> String {
@@ -807,24 +837,31 @@ async fn run_mail_and_notices(state: &AppState) {
     let now_ist = ist_now();
     let today = now_ist.format("%Y-%m-%d").to_string();
     let horizon = (now_ist.date_naive() + chrono::Duration::days(60)).format("%Y-%m-%d").to_string();
-    let c_hi = successor(&encode_str_key(&horizon));
-    let Ok(rows) = state.db.query_idx_docs_bucketed(&state.db.main_db, "reminders", "due_1", None, c_hi, Some(2500)).await else { return };
+    let mailing = now_ist.hour() >= REMINDER_MAIL_HOUR;
+    let Some(a) = super::live::app() else { return };
 
+    // Every company's open reminders go by once, and only those with something to say now are kept, so no company's
+    // many reminders keep another's from being read.
     let mut by_co: FxHashMap<String, Vec<(Reminder, i32)>> = FxHashMap::default();
-    for (d, _) in rows {
+    let read = a.db.collection("reminders").scan_each(doc! {"due": {"$gt": "", "$lte": &horizon}, "done": {"$ne": true}}, |d| {
         let r = doc_to_reminder(&d);
-        if r.done || r.due_date.as_str() > horizon.as_str() { continue; }
         let step = reminder_step(&r, &today);
-        if step <= 0 { continue; }
-        if r.notice_for != r.due_date || r.notice_step < step {
-            notify_if_due(state, &r).await;
-        }
-        if now_ist.hour() >= REMINDER_MAIL_HOUR && r.mail && (r.mail_for != r.due_date || r.mail_step < step) {
-            by_co.entry(r.tenant_id.clone()).or_default().push((r, step));
-        }
-    }
+        let notice = r.notice_for != r.due_date || r.notice_step < step;
+        let mail = mailing && r.mail && (r.mail_for != r.due_date || r.mail_step < step);
+        if step > 0 && (notice || mail) { by_co.entry(r.tenant_id.clone()).or_default().push((r, step)); }
+        Ok(())
+    }).await;
+    if let Err(e) = read { tracing::warn!("reading due reminders: {e}"); }
 
-    for (tid, list) in by_co {
+    for (tid, due) in by_co {
+        // A suspended company, or one whose plan ended, gets no notices and sends no mail.
+        if !access_for(&state.db, &state.redis, &state.auth, &tid).await.is_ok_and(|x| x.suspended.is_empty() && x.has("reminders")) { continue; }
+        let mut list = Vec::new();
+        for (r, step) in due {
+            if r.notice_for != r.due_date || r.notice_step < step { notify_if_due(state, &r).await; }
+            if mailing && r.mail && (r.mail_for != r.due_date || r.mail_step < step) { list.push((r, step)); }
+        }
+        if list.is_empty() { continue; }
         let Ok(co) = load_company(&state.db, &state.auth, &tid).await else { continue };
         if co.deleting { continue; }
         let mut lines: FxHashMap<String, Vec<String>> = FxHashMap::default();
@@ -845,6 +882,7 @@ async fn run_mail_and_notices(state: &AppState) {
             }
         }
         for (addr, body_lines) in lines {
+            if !mail_room(state, &tid).await { break; }
             let subject = format!("Reminder: {} thing(s) to remember at {}", body_lines.len(), co.name);
             let body = format!("To remember at {}:\r\n\r\n{}{}", co.name, body_lines.join("\r\n"), MAIL_FOOTER);
             let _ = send_mail(&state.cfg, &addr, &subject, &body).await;
@@ -855,58 +893,61 @@ async fn run_mail_and_notices(state: &AppState) {
 
 async fn run_due_coordinator(state: &AppState) {
     let today = ist_today();
-    let c_lo = encode_str_key(" ");
-    let c_hi = successor(&encode_str_key(&today));
-    if let Ok(orders) = state.db.query_idx_docs_bucketed(&state.db.main_db, "orders", "due_1", Some(c_lo), c_hi, Some(250)).await {
-        for (od, ver) in orders {
-            if od.get_bool("is_delete").unwrap_or(false) || od.get_bool("remind").unwrap_or(false) { continue; }
-            let conv = od.get_str("conv_id").unwrap_or("");
-            let status = od.get_str("status").unwrap_or("");
-            if !conv.is_empty() || !matches!(status, "open" | "in_progress" | "ready") { continue; }
-            let due = od.get_str("due").unwrap_or("");
-            if due.is_empty() || due > today.as_str() { continue; }
-            let tid = od.get_str("tid").unwrap_or_default();
-            if !access_for(&state.db, &state.redis, &state.auth, tid).await.is_ok_and(|a| a.has("reminders")) { continue; }
-            let oid = od.get_str("_id").unwrap_or_default();
-            let mut next = od.clone();
-            next.insert("remind", true);
-            if state.db.replace_doc_cas(&state.db.main_db, "orders", oid, ver, &od, &next).await.unwrap_or(false) {
-                let code = od.get_str("code").unwrap_or_default();
-                let what = if od.get_str("type").ok() == Some("purchase") { "Purchase order" } else { "Order" };
-                let link = ReminderLink {
-                    kind: "orders".into(), id: oid.into(), want: true, open: true,
-                    title: format!("{what} {code}"), r_type: "order".into(), due: due.into(),
-                    notes: od.get_str("notes").unwrap_or_default().into(),
-                    party_kind: "customers".into(), party_id: od.get_str("cus_id").unwrap_or_default().into(),
-                    remind_days: 1, set_days: false,
-                };
-                if sync_reminder(state, tid, link).await.unwrap_or(false) {
-                    state.redis.publish_changed(tid, "reminders", "", false);
-                }
+    let Some(a) = super::live::app() else { return };
+    // Orders past their date within the last two months and still open, of every company: each is reminded of once, so
+    // what is left to do stays small and one company's old orders never hide another's.
+    let since = (ist_now().date_naive() - chrono::Duration::days(60)).format("%Y-%m-%d").to_string();
+    let mut due_orders: Vec<String> = Vec::new();
+    let open = doc! {"due": {"$gte": &since, "$lte": &today}, "status": {"$in": ["open", "in_progress", "ready"]}, "remind": {"$ne": true}, "is_delete": {"$ne": true}};
+    let read = a.db.collection("orders").scan_each(open, |d| {
+        due_orders.push(d.get_str("_id").unwrap_or_default().to_string());
+        Ok(())
+    }).await;
+    if let Err(e) = read { tracing::warn!("reading due orders: {e}"); }
+    for id in due_orders {
+        let Some((od, ver)) = state.db.get_doc(&state.db.main_db, "orders", &id).await.ok().flatten() else { continue };
+        if od.get_bool("is_delete").unwrap_or(false) || od.get_bool("remind").unwrap_or(false) { continue; }
+        let conv = od.get_str("conv_id").unwrap_or("");
+        let status = od.get_str("status").unwrap_or("");
+        if !conv.is_empty() || !matches!(status, "open" | "in_progress" | "ready") { continue; }
+        let due = od.get_str("due").unwrap_or("");
+        if due.is_empty() || due > today.as_str() { continue; }
+        let tid = od.get_str("tid").unwrap_or_default();
+        if !access_for(&state.db, &state.redis, &state.auth, tid).await.is_ok_and(|a| a.has("reminders")) { continue; }
+        let oid = od.get_str("_id").unwrap_or_default();
+        let mut next = od.clone();
+        next.insert("remind", true);
+        if state.db.replace_doc_cas(&state.db.main_db, "orders", oid, ver, &od, &next).await.unwrap_or(false) {
+            let code = od.get_str("code").unwrap_or_default();
+            let what = if od.get_str("type").ok() == Some("purchase") { "Purchase order" } else { "Order" };
+            let link = ReminderLink {
+                kind: "orders".into(), id: oid.into(), want: true, open: true,
+                title: format!("{what} {code}"), r_type: "order".into(), due: due.into(),
+                notes: od.get_str("notes").unwrap_or_default().into(),
+                party_kind: "customers".into(), party_id: od.get_str("cus_id").unwrap_or_default().into(),
+                remind_days: 1, set_days: false,
+            };
+            if sync_reminder(state, tid, link).await.unwrap_or(false) {
+                state.redis.publish_changed(tid, "reminders", "", false);
             }
         }
     }
-    // Check planner milestones due in the last 14 days through today via exact equality partitions.
-    let today_nd = ist_now().date_naive();
-    let futs = (0..=14i64).map(|back| {
-        let day = (today_nd - chrono::Duration::days(back)).format("%Y-%m-%d").to_string();
-        let db = state.db.clone();
-        async move {
-            let p = encode_str_key(&day);
-            db.query_idx_docs(&db.main_db, "planners", "ms.due_1", p, None, None, false, false, Some(100)).await.unwrap_or_default()
-        }
-    });
-    let mut seen: FxHashMap<String, ()> = FxHashMap::default();
-    for bucket in futures::future::join_all(futs).await {
-        for (pd, _) in bucket {
-            let tid = pd.get_str("tid").unwrap_or_default().to_string();
-            if tid.is_empty() { continue; }
-            let pl = doc_to_planner(&pd);
-            if seen.insert(pl.id.clone(), ()).is_some() { continue; }
-            if !access_for(&state.db, &state.redis, &state.auth, &tid).await.is_ok_and(|a| a.has("reminders")) { continue; }
-            if sync_planner_reminders(state, &tid, &pl, &[]).await.unwrap_or(false) {
-                state.redis.publish_changed(&tid, "reminders", "", false);
-            }
+    // Planners with a milestone due in the last 14 days through today.
+    let since = (ist_now().date_naive() - chrono::Duration::days(14)).format("%Y-%m-%d").to_string();
+    let mut due_planners: Vec<String> = Vec::new();
+    let read = a.db.collection("planners").scan_each(doc! {"ms.due": {"$gte": &since, "$lte": &today}}, |d| {
+        due_planners.push(d.get_str("_id").unwrap_or_default().to_string());
+        Ok(())
+    }).await;
+    if let Err(e) = read { tracing::warn!("reading due planners: {e}"); }
+    for id in due_planners {
+        let Some((pd, _)) = state.db.get_doc(&state.db.main_db, "planners", &id).await.ok().flatten() else { continue };
+        let tid = pd.get_str("tid").unwrap_or_default().to_string();
+        if tid.is_empty() { continue; }
+        let pl = doc_to_planner(&pd);
+        if !access_for(&state.db, &state.redis, &state.auth, &tid).await.is_ok_and(|a| a.has("reminders")) { continue; }
+        if sync_planner_reminders(state, &tid, &pl, &[]).await.unwrap_or(false) {
+            state.redis.publish_changed(&tid, "reminders", "", false);
         }
     }
 }

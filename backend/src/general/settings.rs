@@ -22,7 +22,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::auth::{
-    access_for, authenticate_actor_ex, client_ip, device_of, enforce_csrf,
+    access_for, authenticate_actor_ex, can_read, client_ip, device_of, enforce_csrf,
     enforce_plan, enforce_rate_limit_named, fail_resp, forget_user_cache, require_read,
     require_write, user_sessions_key, AuthedActor,
 };
@@ -30,7 +30,7 @@ use crate::docdb::{encode_str_key, successor};
 use crate::general::handlers::AppState;
 use crate::models::{metal_from_bson, metal_to_bson, Session};
 use crate::ops::{
-    bson_now_ms, clean_list, new_token, new_uuid, ok_val, send_mail, spawn_audit,
+    bson_now_ms, clean_list, new_token, new_uuid, ok_val, spawn_audit,
     title_words, valid_day, valid_email, AppErr, MAX_MONEY, MAX_WEIGHT,
 };
 use crate::commodities::metals::valid_metal_name;
@@ -49,10 +49,6 @@ const PIN_VERSION: i64 = 2;
 const PIN_MAX_AGE_SECS: i64 = 60 * 24 * 3600;
 const PIN_IDLE_SECS: i64 = 90 * 24 * 3600;
 const DELETE_LOCK_IN_SECS: i64 = 15 * 24 * 3600;
-const OTP_TTL_SECS: u64 = 600;
-const OTP_WAIT_SECS: u64 = 60;
-const OTP_DAILY: i64 = 10;
-const OTP_ATTEMPTS: i64 = 5;
 
 static PIN_SECRET_CACHE: LazyLock<DashMap<String, (Vec<u8>, String)>> = LazyLock::new(DashMap::new);
 
@@ -64,19 +60,6 @@ const COMMON_PINS: &[&str] = &[
     "999000", "000999", "123000", "000123", "111222", "222111", "101101", "696969",
     "131313", "520520", "007007", "786786",
 ];
-
-static OTP_CHECK_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
-    redis::Script::new(
-        "local h = redis.call('HGET', KEYS[1], 'hash')\n\
-         if not h or h == '' then return -1 end\n\
-         local tries = redis.call('HINCRBY', KEYS[1], 'tries', 1)\n\
-         local maxTries = tonumber(ARGV[2])\n\
-         if tries > maxTries then redis.call('DEL', KEYS[1]); return -2 end\n\
-         if ARGV[1] ~= '' and h == ARGV[1] then redis.call('DEL', KEYS[1]); return 0 end\n\
-         if tries >= maxTries then redis.call('DEL', KEYS[1]); return -2 end\n\
-         return 1",
-    )
-});
 
 // =========================================================================
 // Helpers: host check, crypto, OTP, sessions, BSON <-> JSON
@@ -101,6 +84,7 @@ pub fn valid_username(u: &str) -> bool {
     (3..=30).contains(&u.len())
         && u.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
         && u.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.' || b == b'-')
+        && !super::auth::phone_like(u)
 }
 
 pub fn valid_password(p: &str) -> bool { (8..=72).contains(&p.len()) }
@@ -157,15 +141,7 @@ fn hash12(s: &str) -> String {
 }
 
 fn fail_key(ip: &str, login: &str) -> String {
-    format!("annexprime:fail:{}:{}", ip, login_hash(login))
-}
-
-fn otp_key(purpose: &str, email: &str) -> String {
-    format!("annexprime:otp:{purpose}:{}", hex::encode(Sha256::digest(email.as_bytes())))
-}
-
-fn otp_hash(purpose: &str, email: &str, code: &str) -> String {
-    hex::encode(Sha256::digest(format!("{purpose}\0{email}\0{code}").as_bytes()))
+    format!("annexprime:fail:{}:{}", super::util::net_of(ip), login_hash(login))
 }
 
 fn clear_session_cookie(resp: &mut Response) {
@@ -307,6 +283,11 @@ async fn pin_check(
     let Some((doc, _)) = state.db.get_doc(&state.db.main_db, "mpins", &pk).await.map_err(|e| AppErr::Internal(e).into_response("pin_check"))? else {
         return Err(fail_resp(404, "This company has no M-Pin on this device. Add it under Settings → Devices."));
     };
+    // On a browser two people use, the M-Pin kept for a company may be a team member's: it opens the company for them, as
+    // their role, and never for another account.
+    if gstr(&doc, "uid") != actor.user_id {
+        return Err(fail_resp(404, "This company has no M-Pin on this device. Add it under Settings → Devices."));
+    }
     let key_b64 = gstr(&doc, "key");
     if !pin_proof(state, device, &key_b64, purpose, company_id, nonce, sig).await {
         return Err(fail_resp(403, "This browser could not prove it is the device the M-Pin was saved on. Try again; if it keeps failing, use the password and add the M-Pin again."));
@@ -356,78 +337,15 @@ async fn pin_check(
     Ok(after)
 }
 
-async fn send_otp_code(state: &Arc<AppState>, purpose: &str, email: &str) -> Result<String, Response> {
-    let key = otp_key(purpose, email);
-    let wait_k = format!("{key}:wait");
-    if !state.redis.set_nx_ex(&wait_k, "1", OTP_WAIT_SECS).await.unwrap_or(false) {
-        return Err(fail_resp(429, "Wait a minute before asking for another code"));
-    }
-    let day_k = format!("{key}:day");
-    if state.redis.incr_rate_limit(&day_k, 24 * 3600).await.unwrap_or(1) > OTP_DAILY {
-        return Err(fail_resp(429, "Too many codes for this email today. Try again tomorrow."));
-    }
-    let code = {
-        let mut buf = [0u8; 4];
-        getrandom::fill(&mut buf).expect("the system has random numbers");
-        format!("{:06}", u32::from_be_bytes(buf) % 1_000_000)
-    };
-    let Some(client) = state.redis.client.as_ref() else {
-        return Err(fail_resp(503, "Verification service unavailable; try again"));
-    };
-    let Ok(mut conn) = client.get_multiplexed_async_connection().await else {
-        return Err(fail_resp(503, "Verification service unavailable; try again"));
-    };
-    let h = otp_hash(purpose, email, &code);
-    let mut pipe = redis::pipe();
-    pipe.atomic()
-        .cmd("DEL").arg(&key).ignore()
-        .cmd("HSET").arg(&key).arg("hash").arg(&h).arg("tries").arg(0).ignore()
-        .cmd("EXPIRE").arg(&key).arg(OTP_TTL_SECS as i64).ignore();
-    let _: Result<(), _> = pipe.query_async(&mut conn).await;
-
-    let what = match purpose {
-        "main" => "make a device your main AnnexOne device, the one that signs out your others",
-        "delete" => "delete your AnnexOne account",
-        "password" => "change your AnnexOne password",
-        "firm-new" => "register another company on your AnnexOne account",
-        p if p.starts_with("firm-delete:") => "delete a company and all its data from your AnnexOne account",
-        _ => "verify your AnnexOne action",
-    };
-    let st = state.clone();
-    let to = email.to_string();
-    let subj = format!("Your AnnexOne code: {code}");
-    let body = format!("Your code to {what} is {code}.\r\n\r\nIt expires in 10 minutes. If you did not ask for it, ignore this email.\r\n");
-    tokio::spawn(async move {
-        if send_mail(&st.cfg, &to, &subj, &body).await.is_err() {
-            st.redis.del_many(&[key, wait_k]).await;
-        }
-    });
-    Ok(format!("We sent a 6-digit code to {email}. It expires in 10 minutes."))
+/// The emailed codes are mail.rs's: one place makes, limits and checks them, with Redis or without it.
+async fn send_otp_code(_: &Arc<AppState>, purpose: &str, email: &str) -> Result<String, Response> {
+    let Some(a) = crate::general::live::app() else { return Err(fail_resp(503, "Verification service unavailable; try again")) };
+    crate::general::mail::new_code(&a, purpose, email).await.map_err(|e| fail_resp(e.0, e.1))
 }
 
-async fn check_otp_code(state: &AppState, purpose: &str, email: &str, code: &str) -> Result<(), Response> {
-    let trimmed = code.trim();
-    let expected = if trimmed.len() == 6 { otp_hash(purpose, email, trimmed) } else { String::new() };
-    let key = otp_key(purpose, email);
-    let Some(client) = state.redis.client.as_ref() else {
-        return Err(fail_resp(503, "Verification service unavailable; try again"));
-    };
-    let Ok(mut conn) = client.get_multiplexed_async_connection().await else {
-        return Err(fail_resp(503, "Verification service unavailable; try again"));
-    };
-    let res: i64 = OTP_CHECK_SCRIPT
-        .key(&key)
-        .arg(&expected)
-        .arg(OTP_ATTEMPTS)
-        .invoke_async(&mut conn)
-        .await
-        .map_err(|_| fail_resp(503, "Verification service unavailable; try again"))?;
-    match res {
-        0 => Ok(()),
-        -1 => Err(fail_resp(422, "The code has expired; ask for a new one")),
-        -2 => Err(fail_resp(422, "Too many wrong codes; ask for a new one")),
-        _ => Err(fail_resp(422, "The code is incorrect")),
-    }
+async fn check_otp_code(_: &AppState, purpose: &str, email: &str, code: &str) -> Result<(), Response> {
+    let Some(a) = crate::general::live::app() else { return Err(fail_resp(503, "Verification service unavailable; try again")) };
+    crate::general::mail::check_code(&a, purpose, email, code).await.map_err(Response::from)
 }
 
 pub async fn sessions_of(state: &AppState, user_id: &str) -> Result<BTreeMap<String, Session>, AppErr> {
@@ -450,35 +368,62 @@ pub async fn sessions_of(state: &AppState, user_id: &str) -> Result<BTreeMap<Str
     Ok(live)
 }
 
-async fn end_sessions(state: &AppState, user_id: &str, keep_key: &str) {
-    let Ok(map) = sessions_of(state, user_id).await else { return };
-    let skey = user_sessions_key(user_id);
-    let mut to_del = Vec::new();
-    for k in map.keys() {
-        if k != keep_key {
-            to_del.push(k.clone());
-            state.auth.hot_sessions.remove(k);
-            state.redis.srem_str(&skey, k).await;
-        }
+/// end_sessions signs a person out everywhere but the session keep_key, computers too when none is kept, and removes
+/// their M-Pins but the device keep_dev's. It answers whether all of that was done: a caller who promises it must say so
+/// when it was not.
+async fn end_sessions(user_id: &str, keep_key: &str, keep_dev: &str) -> bool {
+    let Some(a) = super::live::app() else { return false };
+    let ended = super::auth::end_sessions(&a, user_id, keep_key).await;
+    let pins = super::pins::drop_pins(&a, user_id, keep_dev).await;
+    if let Err(e) = &ended {
+        tracing::warn!("signing {user_id} out everywhere: {e}");
     }
-    state.redis.del_many(&to_del).await;
-    if keep_key.is_empty() {
-        end_printers_for_user(state, user_id).await;
+    if let Err(e) = &pins {
+        tracing::warn!("removing the M-Pins of {user_id}: {e}");
+    }
+    ended.is_ok() && pins.is_ok()
+}
+
+/// forget_session drops a session from the memory of both families of modules, so it ends at once in each.
+fn forget_session(state: &AppState, key: &str) {
+    state.auth.hot_sessions.remove(key);
+    if let Some(a) = super::live::app() {
+        a.hot.sessions.forget(key);
     }
 }
 
-async fn end_sessions_in_firm(state: &AppState, user_id: &str, tid: &str, keep_key: &str) {
-    let Ok(map) = sessions_of(state, user_id).await else { return };
-    let skey = user_sessions_key(user_id);
-    let mut to_del = Vec::new();
-    for (k, s) in map {
-        if k != keep_key && s.tenant_id == tid {
-            to_del.push(k.clone());
-            state.auth.hot_sessions.remove(&k);
-            state.redis.srem_str(&skey, &k).await;
+const NOT_ALL_OUT: &str = "but not every other device could be signed out. Try Sign out everywhere again in a minute.";
+
+/// people_in is everyone who can work in a company: its team, and the account that owns it (whose own first company may
+/// be another).
+async fn people_in(state: &AppState, tid: &str, owner: &str) -> Vec<String> {
+    let team = state.db.find_docs_by_tid(&state.db.main_db, "users", tid).await.unwrap_or_default();
+    let mut ids: Vec<String> = team.iter().map(|(d, _)| gstr(d, "_id")).filter(|id| id != owner).collect();
+    ids.push(owner.to_string());
+    ids
+}
+
+/// end_in_firm signs these people out of one company, on the web and in AnnexOne Desktop. keep_key is the session of the
+/// person doing it, which stays; stays says which other devices may.
+async fn end_in_firm(state: &AppState, tid: &str, people: &[String], keep_key: &str, stays: impl Fn(&str) -> bool) {
+    for user_id in people {
+        let Ok(map) = sessions_of(state, user_id).await else { continue };
+        let skey = user_sessions_key(user_id);
+        let mut to_del = Vec::new();
+        for (k, s) in map {
+            if k != keep_key && s.tenant_id == tid && !stays(&s.device) {
+                forget_session(state, &k);
+                state.redis.srem_str(&skey, &k).await;
+                to_del.push(k);
+            }
+        }
+        state.redis.del_many(&to_del).await;
+    }
+    for (d, _) in state.db.find_docs_by_tid(&state.db.main_db, "printing_devices", tid).await.unwrap_or_default() {
+        if people.contains(&gstr(&d, "uid")) && !stays(&super::desktop::device_id_of(&d)) {
+            end_printer(state, &d, "This company signed out its computers. Sign in again.").await;
         }
     }
-    state.redis.del_many(&to_del).await;
 }
 
 pub async fn end_printers_for_user(state: &AppState, user_id: &str) {
@@ -488,27 +433,26 @@ pub async fn end_printers_for_user(state: &AppState, user_id: &str) {
         .await
         .unwrap_or_default();
     for (d, _) in rows {
-        let did = gstr(&d, "_id");
-        let tid = gstr(&d, "tid");
-        let _ = state.db.update_doc_with(&state.db.main_db, "printing_devices", &did, |old| {
-            let mut n = old.clone();
-            n.remove("tok_h");
-            Ok(Some((n, ())))
-        }).await;
-        let chan = format!("annexprime:{}:print:chan:{tid}:{did}", state.cfg.database);
-        let payload = json!({ "e": "revoked", "d": { "message": "The account that signed in this computer was signed out everywhere." } }).to_string();
-        let _ = state.redis.publish_raw(&chan, &payload).await;
-        state.redis.del(&format!("annexprime:{}:print:device:{tid}:{did}", state.cfg.database)).await;
-        state.redis.publish_changed(&tid, "printing", "", false);
+        end_printer(state, &d, "The account that signed in this computer was signed out everywhere.").await;
     }
 }
 
-async fn drop_pins(state: &AppState, user_id: &str, keep_dev: &str) {
-    let rows = state.db.query_idx_docs(&state.db.main_db, "mpins", "uid_1_c_at_1", encode_str_key(user_id), None, None, false, false, None).await.unwrap_or_default();
-    for (d, _) in rows {
-        if !keep_dev.is_empty() && gstr(&d, "dev") == keep_dev { continue; }
-        let _ = state.db.delete_doc(&state.db.main_db, "mpins", &gstr(&d, "_id")).await;
+/// end_printer signs one computer out of AnnexOne Desktop: its token stops at once, and the app hears why.
+pub async fn end_printer(state: &AppState, d: &Document, why: &str) {
+    if gstr(d, "tok_h").is_empty() {
+        return;
     }
+    let (did, tid) = (gstr(d, "_id"), gstr(d, "tid"));
+    let _ = state.db.update_doc_with(&state.db.main_db, "printing_devices", &did, |old| {
+        let mut n = old.clone();
+        n.remove("tok_h");
+        Ok(Some((n, ())))
+    }).await;
+    super::desktop::forget_token(d);
+    let chan = format!("annexprime:{}:print:chan:{tid}:{did}", state.cfg.database);
+    let _ = state.redis.publish_raw(&chan, &json!({ "e": "revoked", "d": { "message": why } }).to_string()).await;
+    state.redis.del(&format!("annexprime:{}:print:device:{tid}:{did}", state.cfg.database)).await;
+    state.redis.publish_changed(&tid, "printing", "", false);
 }
 
 async fn drop_pins_in_firm(state: &AppState, tid: &str) {
@@ -520,12 +464,17 @@ async fn drop_pins_in_firm(state: &AppState, tid: &str) {
 
 async fn save_session_keep_ttl(state: &AppState, key: &str, sess: &Session) -> bool {
     let Ok(data) = serde_json::to_vec(sess) else { return false };
-    let Some(client) = state.redis.client.as_ref() else { return false };
-    let Ok(mut conn) = client.get_multiplexed_async_connection().await else { return false };
-    let r: Result<Option<String>, _> = redis::cmd("SET").arg(key).arg(data).arg("KEEPTTL").arg("XX").query_async(&mut conn).await;
-    if matches!(r, Ok(Some(_))) {
-        state.auth.hot_sessions.remove(key);
-        return true;
+    // Written over the session as it stands, never made anew: one ended meanwhile stays ended.
+    for _ in 0..4 {
+        let Ok(Some(old)) = state.redis.get_bytes(key).await else { return false };
+        match state.redis.one(crate::kv::Op::Swap(key.to_string(), old.to_vec(), data.clone())).await {
+            Ok(v) if v.int() == 1 => {
+                forget_session(state, key);
+                return true;
+            }
+            Ok(_) => {}
+            Err(_) => return false,
+        }
     }
     false
 }
@@ -1003,8 +952,19 @@ async fn valid_images(state: &AppState, tid: &str, ids: &[String]) -> Result<(),
     Ok(())
 }
 
-async fn password_is(_state: &AppState, user_doc: &Document, password: &str) -> bool {
-    bcrypt_ok(password, &gstr(user_doc, "pwd_h")).await
+/// password_is checks the account's password before a change that asks for it again. After 30 wrong ones in 15 minutes
+/// it takes none, so a session left open somewhere is no way to guess the password.
+async fn password_is(state: &AppState, user_doc: &Document, password: &str) -> bool {
+    let key = format!("annexprime:password-check:{}", gstr(user_doc, "_id"));
+    let wrong = state.redis.get_bytes(&key).await.ok().flatten().and_then(|n| String::from_utf8_lossy(&n).parse::<i64>().ok()).unwrap_or(0);
+    if wrong >= 30 {
+        return false;
+    }
+    let right = bcrypt_ok(password, &gstr(user_doc, "pwd_h")).await;
+    if !right && !password.is_empty() {
+        let _ = state.redis.incr_rate_limit(&key, 900).await;
+    }
+    right
 }
 
 async fn taken_check(state: &AppState, username: &str, slug: &str, gstin: &str) -> Result<String, AppErr> {
@@ -1022,7 +982,7 @@ async fn taken_check(state: &AppState, username: &str, slug: &str, gstin: &str) 
         }
     if !gstin.is_empty()
         && state.db.find_one_unique(&state.db.main_db, "companies", "gstin_1", &encode_str_key(gstin)).await?.is_some() {
-            return Ok("This GSTIN is already registered".into());
+            return Ok(crate::general::web::taken_words("gstin").into());
         }
     Ok(String::new())
 }
@@ -1049,12 +1009,19 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     let Some((co_doc, _)) = co_res.ok().flatten() else { return fail_resp(404, "Company not found") };
     let firms = firm_list_json(&state, &user_doc, &sess).await;
     let access = access_res.ok();
+    let mut company = company_doc_to_json(&co_doc);
+    // What employees are paid for a process is for people who read works or wages.
+    if !can_read(&actor.role, "works") && !can_read(&actor.role, "wages") {
+        for t in company["processTypes"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+            t.retain(|k, _| !k.starts_with("employee"));
+        }
+    }
     (
         StatusCode::OK,
         Json(json!({
             "message": "Signed in",
             "user": user_doc_to_json(&user_doc),
-            "company": company_doc_to_json(&co_doc),
+            "company": company,
             "csrfToken": sess.csrf,
             "root": gbool(&user_doc, "root"),
             "firms": firms,
@@ -1068,6 +1035,7 @@ pub async fn save_signature(State(state): State<Arc<AppState>>, headers: HeaderM
     let (actor, _, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_csrf(&Method::PUT, &headers, &actor) { return r; }
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
+    if let Err(r) = enforce_plan(&actor, "", &state.db, &state.redis, &state.auth).await { return r; }
     let img = body.get("image").and_then(Value::as_str).unwrap_or("").trim().to_string();
     if !img.is_empty() {
         if let Err(e) = valid_images(&state, &actor.tenant_id, std::slice::from_ref(&img)).await {
@@ -1185,13 +1153,26 @@ async fn update_company_details(state: &AppState, actor: &AuthedActor, in_v: &Va
 
     if !bank_ok { return fail_resp(400, "Check the bank details: an account number of letters and digits, and an 11-character IFSC"); }
 
+    // Another account's email is not taken over by writing it here.
+    if actor.role == "owner" && !email.is_empty() {
+        let (Ok(Some((co, _))), Ok(Some((owner, _)))) = (state.db.get_doc(&state.db.main_db, "companies", tid).await, state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await) else {
+            return fail_resp(503, "Could not check the email; try again in a moment");
+        };
+        if email != gstr(&co, "email") {
+            if let Err(r) = email_free(state, &email, &owner).await { return r; }
+        }
+    }
     let mut email_err: Option<&'static str> = None;
+    let mut badge_off = false;
     let res = state.db.update_doc_with(&state.db.main_db, "companies", tid, |old| {
         if email != gstr(old, "email") && actor.role != "owner" {
             email_err = Some("Only the company owner can change the business email");
             return Ok(None);
         }
         let mut d = old.clone();
+        // AnnexOne gave the verified badge to this name and GSTIN; another one is looked at again before it carries it.
+        badge_off = gbool(old, "verified") && (!gstr(old, "name").eq_ignore_ascii_case(&name) || gstr(old, "gstin") != gstin);
+        if badge_off { d.remove("verified"); d.remove("verified_at"); }
         d.insert("name", &name);
         set_s(&mut d, "b_type", &b_type);
         set_s(&mut d, "email", &email);
@@ -1214,7 +1195,8 @@ async fn update_company_details(state: &AppState, actor: &AuthedActor, in_v: &Va
     state.auth.hot_companies.remove(tid);
     state.redis.publish_changed(tid, "company", "", false);
     spawn_audit(&state.db, actor, "updated company", "companies", tid, &name, "PATCH", "/api/company", Some(&company_doc_to_json(&before)), Some(&company_doc_to_json(&after)));
-    ok_val(StatusCode::OK, "Business details saved", company_doc_to_json(&after))
+    let said = if badge_off { "Business details saved. The verified badge is off until AnnexOne has checked the new name or GSTIN" } else { "Business details saved" };
+    ok_val(StatusCode::OK, said, company_doc_to_json(&after))
 }
 
 async fn update_company_logo(state: &AppState, actor: &AuthedActor, body: &Value) -> Response {
@@ -1506,10 +1488,17 @@ async fn update_company_settings(state: &AppState, actor: &AuthedActor, in_v: &V
     };
     state.auth.hot_companies.remove(tid);
     let after_co = crate::auth::load_company_fresh(&state.db, &state.auth, tid).await.unwrap_or(before_co.clone());
-    let mut reworked = 0usize;
+    let (mut reworked, mut left) = (0usize, String::new());
     for nm in metal_names {
         if before_co.known_metal(&nm) && before_co.fine_step(&nm) != after_co.fine_step(&nm) {
-            reworked += rework_fine_for_metal(state, actor, &after_co, &nm).await.unwrap_or(0);
+            match rework_fine_for_metal(state, actor, &after_co, &nm).await {
+                Ok(n) => reworked += n,
+                Err(e) => {
+                    let why = if let AppErr::Biz(w) | AppErr::Conflict(w) = &e { format!(" ({w})") } else { String::new() };
+                    tracing::warn!("rounding the fine of {nm} for {tid}: {e:?}");
+                    left.push_str(&format!(". The fine of open {nm} entries could not be rounded{why}: round it again here"));
+                }
+            }
         }
     }
     // Product auto-remove applies at once when it is saved on, as rack auto-remove does, then every hour.
@@ -1519,6 +1508,7 @@ async fn update_company_settings(state: &AppState, actor: &AuthedActor, in_v: &V
     let mut msg = if reworked > 0 {
         format!("Settings saved. Fine of open bills, payments and balances is now to the new decimals ({reworked} changed)")
     } else { "Settings saved".to_string() };
+    msg.push_str(&left);
     if cleared > 0 { msg.push_str(&format!(". {cleared} small unused stock line{} came off products", if cleared == 1 { "" } else { "s" })); }
     ok_val(StatusCode::OK, &msg, company_doc_to_json(&after))
 }
@@ -1595,6 +1585,9 @@ async fn save_process_types(state: &AppState, actor: &AuthedActor, body: &Value)
     ok_val(StatusCode::OK, "Process types saved", company_doc_to_json(&after))
 }
 
+const MAX_RANGE_GROUPS: usize = 300;
+const MAX_GROUP_PRODUCTS: usize = 2000;
+
 async fn save_range_group(state: &AppState, actor: &AuthedActor, body: &Value) -> Response {
     let tid = &actor.tenant_id;
     let drop_id = body.get("dropRangeGroup").and_then(Value::as_str).unwrap_or("").trim().to_string();
@@ -1616,11 +1609,29 @@ async fn save_range_group(state: &AppState, actor: &AuthedActor, body: &Value) -
             let min_wt = rg.get("minStockMg").and_then(Value::as_i64).unwrap_or(0);
             if !(0..=MAX_WEIGHT).contains(&min_wt) { err_msg = Some("Enter a valid minimum stock (0 is no alert)".into()); return Ok(None); }
             let raw_id = rg.get("id").and_then(Value::as_str).unwrap_or("").trim();
+            // The groups are kept in the company's own document, read with every request: how many and how large is limited.
+            if raw_id.is_empty() && groups.len() >= MAX_RANGE_GROUPS {
+                err_msg = Some(format!("A company keeps up to {MAX_RANGE_GROUPS} range groups"));
+                return Ok(None);
+            }
+            if !raw_id.is_empty() && !groups.iter().any(|x| gstr(x, "id") == raw_id) {
+                err_msg = Some("This group was deleted meanwhile; reload the page".into());
+                return Ok(None);
+            }
             let id = if raw_id.is_empty() { new_uuid() } else { raw_id.to_string() };
-            let mut pids: Vec<String> = rg.get("productIds").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
+            let parent = rg.get("parent").and_then(Value::as_str).unwrap_or("");
+            if !parent.is_empty() && (parent == id || !groups.iter().any(|x| gstr(x, "id") == parent)) {
+                err_msg = Some("The group it goes inside is not there; reload the page".into());
+                return Ok(None);
+            }
+            let mut pids: Vec<String> = rg.get("productIds").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).filter(|s| uuid::Uuid::parse_str(s).is_ok()).map(String::from).collect()).unwrap_or_default();
             pids.sort(); pids.dedup();
+            if pids.len() > MAX_GROUP_PRODUCTS {
+                err_msg = Some(format!("A group takes up to {MAX_GROUP_PRODUCTS} products"));
+                return Ok(None);
+            }
             let mut gd = doc! { "id": &id, "name": &name, "c": metal_to_bson(rg.get("metal").and_then(Value::as_str).unwrap_or("Gold")) };
-            set_s(&mut gd, "par", rg.get("parent").and_then(Value::as_str).unwrap_or(""));
+            set_s(&mut gd, "par", parent);
             if max_t > 0 { set_i(&mut gd, "min_t", min_t); set_i(&mut gd, "max_t", max_t); }
             set_i(&mut gd, "min_wt", min_wt);
             if !pids.is_empty() { gd.insert("pro_ids", &pids); }
@@ -1727,10 +1738,10 @@ pub async fn save_categories(State(state): State<Arc<AppState>>, headers: Header
             let nm = raw.split_whitespace().collect::<Vec<_>>().join(" ");
             if nm.is_empty() || list.iter().any(|x: &String| x.eq_ignore_ascii_case(&nm)) { continue; }
             if nm.chars().count() > MAX_CATEGORY_NAME { return fail_resp(400, "A category name is at most 80 characters"); }
+            if list.len() == MAX_CATEGORIES { return fail_resp(400, "Keep up to 200 categories"); }
             list.push(nm);
         }
     }
-    if list.len() > MAX_CATEGORIES { return fail_resp(400, "Keep up to 200 categories"); }
     let mut colors_doc = Document::new();
     if let Some(cm) = body.get("colors").and_then(Value::as_object) {
         for (k, v) in cm {
@@ -1766,7 +1777,7 @@ pub async fn update_account(State(state): State<Arc<AppState>>, headers: HeaderM
     if let Err(r) = enforce_csrf(&Method::PATCH, &headers, &actor) { return r; }
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
     let uname = body.get("username").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
-    if !valid_username(&uname) { return fail_resp(400, "Username must be 3–30 lowercase letters, digits, ., _ or -"); }
+    if !valid_username(&uname) { return fail_resp(400, "Username must be 3–30 lowercase letters, digits, ., _ or -, and not a phone number or a GSTIN"); }
     let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
@@ -1810,15 +1821,26 @@ pub async fn sign_in_safety(State(state): State<Arc<AppState>>, headers: HeaderM
         let rows = state.db.query_idx_docs(&state.db.main_db, "signins", "lk_1_at_-1", encode_str_key(&lh), None, None, false, false, Some(25)).await.unwrap_or_default();
         for (d, _) in rows { events.push(d); }
     }
+    // Somebody else may have had this email or username before: what happened before this account was made is theirs.
+    let made = gdt_ms(&user_doc, "c_at");
+    events.retain(|d| gdt_ms(d, "at") >= made);
     events.sort_by_key(|d| std::cmp::Reverse(gdt_ms(d, "at")));
     events.truncate(25);
     let out: Vec<Value> = events.iter().map(|d| json!({
         "at": bson_dt_rfc(d, "at").unwrap_or_default(),
-        "action": gstr(d, "act"), "score": gi64(d, "score"),
-        "decision": gstr(d, "dec"), "ip": gstr(d, "ip"),
-        "device": gstr(d, "dev"), "reasons": d.get_array("why").ok().map(|a| a.iter().filter_map(Bson::as_str).collect::<Vec<_>>()).unwrap_or_default(),
+        "action": gstr(d, "action"), "score": gi64(d, "score"),
+        "decision": gstr(d, "decision"), "ip": gstr(d, "ip"),
+        "device": gstr(d, "device"), "reasons": d.get_array("reasons").ok().map(|a| a.iter().filter_map(Bson::as_str).collect::<Vec<_>>()).unwrap_or_default(),
     })).collect();
     ok_val(StatusCode::OK, &format!("{} sign-in decisions", out.len()), json!({ "events": out, "wrongNow": wrong, "medium": 35, "high": 70, "lockAt": 5 }))
+}
+
+/// told writes a change of somebody's own sign-in, or of who opens a company, to that company's activity log: what was done,
+/// never the password, the M-Pin or a hash.
+fn told(state: &AppState, actor: &AuthedActor, tid: &str, action: &str, detail: &str) {
+    let mut by = actor.clone();
+    by.tenant_id = tid.to_string();
+    spawn_audit(&state.db, &by, action, "users", &actor.user_id, detail, "POST", "/api/account", None::<&Value>, None::<&Value>);
 }
 
 pub async fn account_password(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
@@ -1841,6 +1863,9 @@ pub async fn account_password(State(state): State<Arc<AppState>>, headers: Heade
     if !password_is(&state, &user_doc, current).await {
         return fail_resp(422, "Your current password is not right");
     }
+    if password_taken(&state, &user_doc, &gstr(&user_doc, "tid"), new_pw).await {
+        return fail_resp(409, "One of your companies already has this password. Each needs its own.");
+    }
     if code.trim().is_empty() {
         return match send_otp_code(&state, "password", &actor.email).await {
             Ok(m) => ok_val(StatusCode::OK, &m, Value::Null),
@@ -1849,13 +1874,17 @@ pub async fn account_password(State(state): State<Arc<AppState>>, headers: Heade
     }
     if let Err(r) = check_otp_code(&state, "password", &actor.email, code).await { return r; }
     let Ok(hash) = bcrypt_hash(new_pw).await else { return fail_resp(500, "Unable to secure password") };
-    let _ = state.db.update_doc_with(&state.db.main_db, "users", &actor.user_id, |old| {
+    let saved = state.db.update_doc_with(&state.db.main_db, "users", &actor.user_id, |old| {
         let mut n = old.clone(); n.insert("pwd_h", &hash); Ok(Some((n, ())))
     }).await;
+    if !matches!(saved, Ok(Some(_))) { return fail_resp(503, "Your password could not be saved, so it is still the old one. Try again in a minute."); }
+    told(&state, &actor, &actor.tenant_id, "changed account password", &format!("{} changed their own password", actor.name));
     forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
-    end_sessions(&state, &actor.user_id, &sess_key).await;
-    drop_pins(&state, &actor.user_id, &sess.device).await;
+    let out = end_sessions(&actor.user_id, &sess_key, &sess.device).await;
+    // Computers in AnnexOne Desktop too: whoever knew the old password may have signed one in.
+    end_printers_for_user(&state, &actor.user_id).await;
     state.redis.publish_changed(&actor.tenant_id, "devices", "", false);
+    if !out { return ok_val(StatusCode::OK, &format!("Password changed, {NOT_ALL_OUT}"), Value::Null); }
     ok_val(StatusCode::OK, "Password changed. Your other devices are signed out.", Value::Null)
 }
 
@@ -1879,9 +1908,10 @@ pub async fn account_delete(State(state): State<Arc<AppState>>, headers: HeaderM
     if let Err(r) = check_otp_code(&state, "delete", &actor.email, code).await { return r; }
     let del_at = Utc::now() + chrono::Duration::seconds(DELETE_LOCK_IN_SECS);
     let del_bson = BsonDateTime::from_millis(del_at.timestamp_millis());
-    let _ = state.db.update_doc_with(&state.db.main_db, "users", &actor.user_id, |old| {
+    let locked = state.db.update_doc_with(&state.db.main_db, "users", &actor.user_id, |old| {
         let mut n = old.clone(); n.insert("del_at", del_bson); Ok(Some((n, ())))
     }).await;
+    if !matches!(locked, Ok(Some(_))) { return fail_resp(503, "Your account could not be locked, so nothing changed. Try again in a minute."); }
     let fids = firm_ids(&user_doc);
     if actor.role == "owner" {
         for fid in &fids {
@@ -1889,11 +1919,13 @@ pub async fn account_delete(State(state): State<Arc<AppState>>, headers: HeaderM
                 let mut n = old.clone(); n.insert("del_at", del_bson); Ok(Some((n, ())))
             }).await;
             state.auth.hot_companies.remove(fid);
+            // Its team is locked out with it.
+            end_in_firm(&state, fid, &people_in(&state, fid, &actor.user_id).await, "", |_| false).await;
         }
     }
+    told(&state, &actor, &actor.tenant_id, "asked to delete account", &format!("{} asked to delete their account", actor.name));
     forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
-    end_sessions(&state, &actor.user_id, "").await;
-    drop_pins(&state, &actor.user_id, "").await;
+    end_sessions(&actor.user_id, "", "").await;
     let when = day_label(del_at);
     ok_val(StatusCode::OK, &format!("Your account is locked and will be deleted on {when}. To keep it, sign in before then and tick Keep my account."), json!({ "deleteAt": del_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true) }))
 }
@@ -1970,10 +2002,20 @@ pub async fn switch_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
     } else {
         return fail_resp(423, &format!("Enter the M-Pin of {co_name} to switch to it."));
     }
+    let from = sess.clone();
     sess.tenant_id = id.clone();
     if proved { sess.home = true; }
     if !save_session_keep_ttl(&state, &sess_key, &sess).await {
         return fail_resp(503, "Could not switch company; try again");
+    }
+    // Made private while this switch was under way: the sessions in it are being ended, and this one goes back.
+    let holds = match crate::general::live::app() {
+        Some(a) => crate::general::auth::secrets_hold(&a, &actor.user_id, &gstr(&user_doc, "pwd_h"), &id, &gstr(&co_doc, "fpw_h"), false).await,
+        None => false,
+    };
+    if !holds {
+        if !save_session_keep_ttl(&state, &sess_key, &from).await { state.redis.del(&sess_key).await; forget_session(&state, &sess_key); }
+        return fail_resp(409, &format!("{co_name} changed a moment ago; try again"));
     }
     let _ = state.db.update_doc_with(&state.db.main_db, "users", &actor.user_id, |old| {
         let mut n = old.clone(); n.insert("last_tid", &id); Ok(Some((n, ())))
@@ -2016,6 +2058,7 @@ pub async fn firm_password(State(state): State<Arc<AppState>>, headers: HeaderMa
     let (actor, sess, sess_key) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_csrf(&Method::POST, &headers, &actor) { return r; }
     if let Err(r) = enforce_rate_limit_named(&actor, "password", 10, 60, &state.redis).await { return r; }
+    if let Err(r) = enforce_plan(&actor, "", &state.db, &state.redis, &state.auth).await { return r; }
     let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
@@ -2033,6 +2076,19 @@ pub async fn firm_password(State(state): State<Arc<AppState>>, headers: HeaderMa
         return fail_resp(404, "Company not found");
     };
     let old_h = gstr(&co, "fpw_h");
+    // A private company opens with nothing but its own password, so the account's alone does not replace it from outside: that
+    // takes a code sent to the owner's email as well.
+    if gbool(&co, "priv") && sess.tenant_id != id {
+        let purpose = format!("firm-password:{id}");
+        let code = body.get("code").and_then(Value::as_str).unwrap_or("");
+        if code.trim().is_empty() {
+            return match send_otp_code(&state, &purpose, &actor.email).await {
+                Ok(m) => ok_val(StatusCode::OK, &m, json!({ "codeNeeded": true })),
+                Err(r) => r,
+            };
+        }
+        if let Err(r) = check_otp_code(&state, &purpose, &actor.email, code).await { return r; }
+    }
     if bcrypt_ok(new_pw, &old_h).await {
         return fail_resp(409, &format!("Choose a new password different from the current password of {}", gstr(&co, "name")));
     }
@@ -2040,10 +2096,14 @@ pub async fn firm_password(State(state): State<Arc<AppState>>, headers: HeaderMa
         return fail_resp(409, "Your account or another of its companies has this password. Each company needs its own.");
     }
     let Ok(hash) = bcrypt_hash(new_pw).await else { return fail_resp(500, "Could not set the password") };
-    let _ = state.db.update_doc_with(&state.db.main_db, "companies", &id, |old| {
+    let saved = state.db.update_doc_with(&state.db.main_db, "companies", &id, |old| {
         let mut n = old.clone(); n.insert("fpw_h", &hash); Ok(Some((n, ())))
     }).await;
-    end_sessions_in_firm(&state, &actor.user_id, &id, &sess_key).await;
+    if !matches!(saved, Ok(Some(_))) { return fail_resp(503, "The password could not be saved, so it is still the old one. Try again in a minute."); }
+    // Whoever opened it with the old password goes: the account's sessions in it, its computers and its M-Pins there.
+    end_in_firm(&state, &id, std::slice::from_ref(&actor.user_id), &sess_key, |_| false).await;
+    drop_pins_in_firm(&state, &id).await;
+    told(&state, &actor, &id, "changed company password", &format!("{} changed the password this company opens with", actor.name));
     forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
     let firms = firm_list_json(&state, &user_doc, &sess).await;
     ok_val(StatusCode::OK, &format!("{} opens with its own password now", gstr(&co, "name")), json!({ "firms": firms }))
@@ -2053,6 +2113,7 @@ pub async fn firm_privacy_post(State(state): State<Arc<AppState>>, headers: Head
     let (actor, sess, sess_key) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_csrf(&Method::POST, &headers, &actor) { return r; }
     if let Err(r) = enforce_rate_limit_named(&actor, "password", 10, 60, &state.redis).await { return r; }
+    if let Err(r) = enforce_plan(&actor, "", &state.db, &state.redis, &state.auth).await { return r; }
     let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
@@ -2063,6 +2124,11 @@ pub async fn firm_privacy_post(State(state): State<Arc<AppState>>, headers: Head
     }
     let account = body.get("account").and_then(Value::as_str).unwrap_or("");
     if !password_is(&state, &user_doc, account).await { return fail_resp(422, "Your password is not right"); }
+    // It signs other devices out and says which may come back, so it is the main device's, as signing out and the password are.
+    let main_dev = gstr(&user_doc, "main_dev");
+    if !main_dev.is_empty() && sess.device != main_dev {
+        return fail_resp(403, "Only your main device can change who may open a company");
+    }
     let priv_on = body.get("private").and_then(Value::as_bool).unwrap_or(false);
     let mode_in = body.get("mode").and_then(Value::as_str).unwrap_or("");
     if !matches!(mode_in, "" | "any" | "selected" | "this") {
@@ -2075,8 +2141,8 @@ pub async fn firm_privacy_post(State(state): State<Arc<AppState>>, headers: Head
     if priv_on && !main && gstr(&co, "fpw_h").is_empty() {
         return fail_resp(409, &format!("Give {} a password of its own first: a private company opens with nothing else", gstr(&co, "name")));
     }
-    if !priv_on && gbool(&co, "priv") && sess.tenant_id != id {
-        return fail_resp(403, &format!("Sign in to {} to make it open to the company switch again", gstr(&co, "name")));
+    if gbool(&co, "priv") && sess.tenant_id != id {
+        return fail_resp(403, &format!("{} is private: sign in to it to change its privacy", gstr(&co, "name")));
     }
     let (mode, allowed): (&str, Vec<String>) = if !priv_on || mode_in.is_empty() || mode_in == "any" {
         ("", Vec::new())
@@ -2122,10 +2188,13 @@ pub async fn firm_privacy_post(State(state): State<Arc<AppState>>, headers: Head
     if priv_on {
         drop_pins_in_firm(&state, &id).await;
         let keep = if sess.tenant_id == id && (mode.is_empty() || allowed.contains(&sess.device)) { sess_key.as_str() } else { "" };
-        end_sessions_in_firm(&state, &actor.user_id, &id, keep).await;
+        // Everyone in it signs in again, unless it was private already and still opens on their device.
+        let was = gbool(&co, "priv");
+        end_in_firm(&state, &id, &people_in(&state, &id, &actor.user_id).await, keep, |dev| was && (mode.is_empty() || allowed.iter().any(|a| a == dev))).await;
         if sess.tenant_id == id && keep.is_empty() { state.redis.del(&sess_key).await; }
     }
     state.auth.hot_companies.remove(&id);
+    told(&state, &actor, &id, "changed who may open the company", &format!("{} made it {}", actor.name, if gbool(&after, "priv") { "private, or changed which devices open it" } else { "open to its other devices again" }));
     forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
     state.redis.publish_changed(&id, "devices", "", false);
     let firms = firm_list_json(&state, &user_doc, &sess).await;
@@ -2157,17 +2226,25 @@ pub async fn firm_unblock_device(State(state): State<Arc<AppState>>, headers: He
     };
     state.auth.hot_companies.remove(&id);
     state.redis.publish_changed(&id, "devices", "", false);
+    told(&state, &actor, &id, "unblocked device", "A blocked device may ask to open this company again");
     ok_val(StatusCode::OK, "Device unblocked", json!({ "privacy": privacy_of_json(&after, id == main_tid, &sess.device) }))
 }
 
+/// whole_account says this session was opened with the account's own password, or works in the company it registered:
+/// one opened with a single firm's password answers for that firm alone.
+async fn whole_account(state: &AppState, actor: &AuthedActor, sess: &Session) -> bool {
+    sess.home || state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten().is_some_and(|(u, _)| gstr(&u, "tid") == sess.tenant_id)
+}
+
 pub async fn list_privacy_requests(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let (actor, _, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
+    let (actor, sess, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if actor.role != "owner" { return ok_val(StatusCode::OK, "No pending requests", Vec::<Value>::new()); }
+    let whole = whole_account(&state, &actor, &sess).await;
     let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
     let mut out = Vec::new();
-    for cid in firm_ids(&user_doc) {
+    for cid in firm_ids(&user_doc).into_iter().filter(|cid| whole || *cid == sess.tenant_id) {
         let set_k = format!("priv:reqs:{cid}");
         for id in state.redis.smembers_str(&set_k).await {
             let rk = format!("priv:req:{id}");
@@ -2177,7 +2254,7 @@ pub async fn list_privacy_requests(State(state): State<Arc<AppState>>, headers: 
             };
             if let Ok(mut v) = serde_json::from_slice::<Value>(&raw) {
                 if v.get("status").and_then(Value::as_str) == Some("pending") {
-                    if let Some(o) = v.as_object_mut() { o.remove("secret"); o.remove("deviceId"); }
+                    if let Some(o) = v.as_object_mut() { o.remove("secret"); o.remove("deviceId"); o.remove("proof"); }
                     out.push(v);
                 }
             }
@@ -2187,7 +2264,7 @@ pub async fn list_privacy_requests(State(state): State<Arc<AppState>>, headers: 
 }
 
 pub async fn decide_privacy_request(State(state): State<Arc<AppState>>, headers: HeaderMap, AxPath(id): AxPath<String>, Json(body): Json<Value>) -> Response {
-    let (actor, _, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
+    let (actor, sess, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_csrf(&Method::POST, &headers, &actor) { return r; }
     if let Err(r) = enforce_rate_limit_named(&actor, "privacy-decide", 30, 60, &state.redis).await { return r; }
     if actor.role != "owner" { return fail_resp(403, "Only the company owner can accept or block devices"); }
@@ -2204,10 +2281,13 @@ pub async fn decide_privacy_request(State(state): State<Arc<AppState>>, headers:
     let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
-    if !firm_ids(&user_doc).contains(&cid) { return fail_resp(403, "Not allowed for this company"); }
+    if !firm_ids(&user_doc).contains(&cid) || (cid != sess.tenant_id && !whole_account(&state, &actor, &sess).await) { return fail_resp(403, "Not allowed for this company"); }
     if req.get("status").and_then(Value::as_str) != Some("pending") { return ok_val(StatusCode::OK, "Already handled", Value::Null); }
     let now = bson_now_ms();
-    let _ = state.db.update_doc_with(&state.db.main_db, "companies", &cid, |old| {
+    let decided = state.db.update_doc_with(&state.db.main_db, "companies", &cid, |old| {
+        // The company changed to one device only, or is private no longer, since this device asked: that took the account's
+        // password, and an answer to an old question does not undo it.
+        if dec == "accept" && (!gbool(old, "priv") || gstr(old, "dev_mode") == "this") { return Ok(None); }
         let mut n = old.clone();
         let mut pds: Vec<Document> = n.get_array("priv_dev").ok().map(|a| a.iter().filter_map(Bson::as_document).filter(|d| gstr(d, "id") != dev_id).cloned().collect()).unwrap_or_default();
         pds.insert(0, doc! { "id": &dev_id, "name": &dev_nm, "at": now });
@@ -2220,12 +2300,14 @@ pub async fn decide_privacy_request(State(state): State<Arc<AppState>>, headers:
         n.insert("block_dev", block);
         Ok(Some((n, ())))
     }).await;
+    if !matches!(decided, Ok(Some(_))) { return fail_resp(409, "Who may open this company changed since the device asked; reload the page"); }
     req.as_object_mut().unwrap().insert("status".into(), json!(if dec == "accept" { "accepted" } else { "blocked" }));
     if let Ok(b) = serde_json::to_vec(&req) { let _ = state.redis.set_bytes_ex(&rk, &b, 300).await; }
     state.redis.srem_str(&format!("priv:reqs:{cid}"), &id).await;
     state.auth.hot_companies.remove(&cid);
     state.redis.publish_changed(&cid, "devices", "", false);
     state.redis.publish_changed(&cid, "priv-requests", "", false);
+    told(&state, &actor, &cid, "decided on a device", &format!("{} {}ed {dev_nm}", actor.name, dec));
     ok_val(StatusCode::OK, &format!("{dev_nm} {}ed", dec), Value::Null)
 }
 
@@ -2302,6 +2384,7 @@ pub async fn create_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
         n.insert("firms", fs);
         Ok(Some((n, ())))
     }).await;
+    told(&state, &actor, &actor.tenant_id, "created company", &format!("{} registered {name} on the same account", actor.name));
     forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
     ok_val(StatusCode::CREATED, &format!("{name} registered. Switch to it with its own password."), company_doc_to_json(&co))
 }
@@ -2310,6 +2393,7 @@ pub async fn delete_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
     let (actor, sess, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_csrf(&Method::POST, &headers, &actor) { return r; }
     if let Err(r) = enforce_rate_limit_named(&actor, "password", 10, 60, &state.redis).await { return r; }
+    if let Err(r) = enforce_plan(&actor, "", &state.db, &state.redis, &state.auth).await { return r; }
     let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
@@ -2344,8 +2428,10 @@ pub async fn delete_firm(State(state): State<Arc<AppState>>, headers: HeaderMap,
     let _ = state.db.update_doc_with(&state.db.main_db, "companies", &id, |old| {
         let mut n = old.clone(); n.insert("del_at", now); Ok(Some((n, ())))
     }).await;
+    told(&state, &actor, &actor.tenant_id, "deleted company", &format!("{} deleted {}", actor.name, gstr(&co, "name")));
     forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
     state.auth.hot_companies.remove(&id);
+    end_in_firm(&state, &id, &people_in(&state, &id, &actor.user_id).await, "", |_| false).await;
     ok_val(StatusCode::OK, &format!("{} is deleted with all its data", gstr(&co, "name")), Value::Null)
 }
 
@@ -2359,15 +2445,18 @@ pub async fn list_devices(State(state): State<Arc<AppState>>, headers: HeaderMap
     let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
-    let sessions = sessions_of(&state, &actor.user_id).await.unwrap_or_default();
-    let companies = firm_companies(&state, &user_doc).await;
+    let full = whole_account(&state, &actor, &sess).await;
+    let mut sessions = sessions_of(&state, &actor.user_id).await.unwrap_or_default();
+    sessions.retain(|_, s| full || s.tenant_id == sess.tenant_id);
+    let mut companies = firm_companies(&state, &user_doc).await;
+    companies.retain(|c| full || gstr(c, "_id") == sess.tenant_id);
     let mut co_names = BTreeMap::new();
     for c in &companies { co_names.insert(gstr(c, "_id"), gstr(c, "name")); }
     let kid = load_pin_secret(&state).map(|(_, k)| k).unwrap_or_default();
     let pin_rows = state.db.query_idx_docs(&state.db.main_db, "mpins", "uid_1_c_at_1", encode_str_key(&actor.user_id), None, None, false, false, None).await.unwrap_or_default();
     let mut pins_by_dev: BTreeMap<String, Vec<Document>> = BTreeMap::new();
     for (p, _) in pin_rows {
-        if !kid.is_empty() && pin_live(&p, &kid) {
+        if !kid.is_empty() && pin_live(&p, &kid) && (full || gstr(&p, "tid") == sess.tenant_id) {
             pins_by_dev.entry(gstr(&p, "dev")).or_default().push(p);
         }
     }
@@ -2437,20 +2526,23 @@ pub async fn remove_device(State(state): State<Arc<AppState>>, headers: HeaderMa
     };
     let key = format!("annexprime:session:{id}");
     let sessions = sessions_of(&state, &actor.user_id).await.unwrap_or_default();
-    let Some(target) = sessions.get(&key) else { return fail_resp(404, "This device is already signed out") };
+    let full = whole_account(&state, &actor, &sess).await;
+    let Some(target) = sessions.get(&key).filter(|s| full || s.tenant_id == sess.tenant_id) else { return fail_resp(404, "This device is already signed out") };
     let main_dev = gstr(&user_doc, "main_dev");
     if key != mine && !main_dev.is_empty() && sess.device != main_dev {
         return fail_resp(403, "Only your main device can sign out your other devices");
     }
     state.redis.del(&key).await;
-    state.auth.hot_sessions.remove(&key);
+    forget_session(&state, &key);
+    if state.redis.exists(&key).await { return fail_resp(503, "That device could not be signed out; try again in a minute"); }
     state.redis.srem_str(&user_sessions_key(&actor.user_id), &key).await;
     if !target.device.is_empty() && target.device != sess.device {
         let rows = state.db.query_idx_docs(&state.db.main_db, "mpins", "dev_1", encode_str_key(&target.device), None, None, false, false, None).await.unwrap_or_default();
         for (p, _) in rows {
-            if gstr(&p, "uid") == actor.user_id { let _ = state.db.delete_doc(&state.db.main_db, "mpins", &gstr(&p, "_id")).await; }
+            if gstr(&p, "uid") == actor.user_id && (full || gstr(&p, "tid") == sess.tenant_id) { let _ = state.db.delete_doc(&state.db.main_db, "mpins", &gstr(&p, "_id")).await; }
         }
     }
+    told(&state, &actor, &actor.tenant_id, "signed out device", &format!("{} signed out {}", actor.name, device_name(&target.agent)));
     let mut resp = ok_val(StatusCode::OK, &format!("{} signed out", device_name(&target.agent)), Value::Null);
     if key == mine { clear_session_cookie(&mut resp); }
     resp
@@ -2468,16 +2560,30 @@ pub async fn sign_out_all(State(state): State<Arc<AppState>>, headers: HeaderMap
         return fail_resp(403, "Only your main device can sign out your other devices");
     }
     let keep_this = body.and_then(|Json(v)| v.get("keepThis").and_then(Value::as_bool)).unwrap_or(false);
+    if !whole_account(&state, &actor, &sess).await {
+        end_in_firm(&state, &sess.tenant_id, std::slice::from_ref(&actor.user_id), if keep_this { &mine } else { "" }, |_| false).await;
+        for (dev, p) in state.db.find_docs_by_tid(&state.db.main_db, "mpins", &sess.tenant_id).await.unwrap_or_default().into_iter().map(|(p, _)| (gstr(&p, "dev"), p)) {
+            if gstr(&p, "uid") == actor.user_id && !(keep_this && dev == sess.device) { let _ = state.db.delete_doc(&state.db.main_db, "mpins", &gstr(&p, "_id")).await; }
+        }
+        state.redis.publish_changed(&sess.tenant_id, "devices", "", false);
+        told(&state, &actor, &actor.tenant_id, "signed out devices", &format!("{} signed out of this company on their other devices", actor.name));
+        let mut resp = ok_val(StatusCode::OK, "Signed out of this company on your other devices. Your other companies stay signed in: sign them out with your account's password.", json!({ "keptThis": keep_this }));
+        if !keep_this { clear_session_cookie(&mut resp); }
+        return resp;
+    }
     let sessions = sessions_of(&state, &actor.user_id).await.unwrap_or_default();
     let keep = if keep_this { mine.as_str() } else { "" };
     if keep_this { end_printers_for_user(&state, &actor.user_id).await; }
-    end_sessions(&state, &actor.user_id, keep).await;
-    drop_pins(&state, &actor.user_id, if keep_this { &sess.device } else { "" }).await;
+    if !end_sessions(&actor.user_id, keep, if keep_this { &sess.device } else { "" }).await {
+        return fail_resp(503, "Not every device could be signed out; try again in a minute");
+    }
     let others = if keep_this && sessions.contains_key(&mine) { sessions.len().saturating_sub(1) } else { sessions.len() };
     for fid in firm_ids(&user_doc) { state.redis.publish_changed(&fid, "devices", "", false); }
     let mut resp = if keep_this {
+        told(&state, &actor, &actor.tenant_id, "signed out devices", &format!("{} signed out of their {others} other device(s)", actor.name));
         ok_val(StatusCode::OK, &format!("Signed out of {others} other device(s)"), json!({ "signedOut": others, "keptThis": true }))
     } else {
+        told(&state, &actor, &actor.tenant_id, "signed out devices", &format!("{} signed out of every device", actor.name));
         ok_val(StatusCode::OK, "Signed out of every device", json!({ "signedOut": others, "keptThis": false }))
     };
     if !keep_this { clear_session_cookie(&mut resp); }
@@ -2500,6 +2606,7 @@ pub async fn set_main_device(State(state): State<Arc<AppState>>, headers: Header
     let _ = state.db.update_doc_with(&state.db.main_db, "users", &actor.user_id, |old| {
         let mut n = old.clone(); n.insert("main_dev", &sess.device); Ok(Some((n, ())))
     }).await;
+    told(&state, &actor, &actor.tenant_id, "changed main device", &format!("{} made {} the main device", actor.name, device_name(&sess.agent)));
     forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
     ok_val(StatusCode::OK, &format!("{} is now your main device", device_name(&sess.agent)), Value::Null)
 }
@@ -2572,9 +2679,18 @@ pub async fn set_pin(State(state): State<Arc<AppState>>, headers: HeaderMap, Jso
         if let Err(e) = state.db.insert_doc(&state.db.main_db, "mpins", &pk, &pdoc).await {
             return AppErr::from(e).into_response("set_pin");
         }
+        let holds = match crate::general::live::app() {
+            Some(a) => crate::general::auth::secrets_hold(&a, &actor.user_id, &gstr(&user_doc, "pwd_h"), &cid, &gstr(p_co, "fpw_h"), false).await,
+            None => false,
+        };
+        if !holds {
+            let _ = state.db.delete_doc(&state.db.main_db, "mpins", &pk).await;
+            return fail_resp(409, crate::general::auth::CHANGED_NOW);
+        }
         names.push(gstr(p_co, "name"));
     }
     state.redis.publish_changed(&actor.tenant_id, "devices", "", false);
+    told(&state, &actor, &actor.tenant_id, "saved M-Pin", &format!("{} saved an M-Pin on {}", actor.name, device_name(&sess.agent)));
     ok_val(StatusCode::OK, &format!("M-Pin saved on this device for {}", names.join(", ")), Value::Null)
 }
 
@@ -2588,12 +2704,14 @@ pub async fn remove_pin(State(state): State<Arc<AppState>>, headers: HeaderMap, 
     let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
         return fail_resp(404, "Account not found");
     };
+    if !whole_account(&state, &actor, &sess).await && gstr(&p, "tid") != sess.tenant_id { return fail_resp(404, "This M-Pin is already removed"); }
     let main_dev = gstr(&user_doc, "main_dev");
     if gstr(&p, "dev") != sess.device && !main_dev.is_empty() && sess.device != main_dev {
         return fail_resp(403, "Only your main device can remove the M-Pin of another device");
     }
     let _ = state.db.delete_doc(&state.db.main_db, "mpins", &gstr(&p, "_id")).await;
     state.redis.publish_changed(&actor.tenant_id, "devices", "", false);
+    told(&state, &actor, &actor.tenant_id, "removed M-Pin", &format!("{} removed the M-Pin on {}", actor.name, device_name(&gstr(&p, "agent"))));
     ok_val(StatusCode::OK, &format!("Removed from {}", device_name(&gstr(&p, "agent"))), Value::Null)
 }
 
@@ -2636,6 +2754,10 @@ async fn team_role(state: &AppState, tid: &str, given: &str) -> Option<(String, 
     Some((r.written(), r.id))
 }
 
+/// TEAM_ROOM is held from the count of a plan's members to the save of one more, so two added at once cannot both take the
+/// last place.
+static TEAM_ROOM: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub async fn create_team_user(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let (actor, _, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_csrf(&Method::POST, &headers, &actor) { return r; }
@@ -2645,20 +2767,24 @@ pub async fn create_team_user(State(state): State<Arc<AppState>>, headers: Heade
     let email = body.get("email").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
     let uname = body.get("username").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
     let pw = body.get("password").and_then(Value::as_str).unwrap_or("");
+    let Some(a) = crate::general::live::app() else { return fail_resp(503, "The server is restarting; try again in a moment") };
+    // A role of the company's own is copied to the member: it must not change between the read and the save (roles.rs).
+    let _lock = a.lock_tenant(&actor.tenant_id).await;
     let found = team_role(&state, &actor.tenant_id, body.get("role").and_then(Value::as_str).unwrap_or("")).await;
     let (role, role_id) = found.clone().unwrap_or_default();
     if !(2..=100).contains(&name.chars().count()) || !valid_email(&email) || !valid_password(pw) || found.is_none() {
         return fail_resp(400, "Provide name, email, username, role, and a 8–72 character initial password");
     }
-    if !valid_username(&uname) { return fail_resp(400, "Username must be 3–30 lowercase letters, digits, ., _ or -"); }
+    if !valid_username(&uname) { return fail_resp(400, "Username must be 3–30 lowercase letters, digits, ., _ or -, and not a phone number or a GSTIN"); }
     if actor.role == "admin" && role == "admin" { return fail_resp(403, "Only the company owner can appoint administrators"); }
+    let Ok(hash) = bcrypt_hash(pw).await else { return fail_resp(500, "Cannot secure password") };
+    let _room = TEAM_ROOM.lock().await;
     if let Err(r) = room_for_member(&state, &actor.tenant_id).await { return r; }
     match taken_check(&state, &uname, "", "").await {
         Ok(m) if !m.is_empty() => return fail_resp(409, &m),
         Err(e) => return e.into_response("create_user"),
         _ => {}
     }
-    let Ok(hash) = bcrypt_hash(pw).await else { return fail_resp(500, "Cannot secure password") };
     let id = new_uuid();
     let mut udoc = doc! {
         "_id": &id, "tid": &actor.tenant_id, "name": &name, "email": &email,
@@ -2678,11 +2804,19 @@ pub async fn update_team_user(State(state): State<Arc<AppState>>, headers: Heade
     if let Err(r) = enforce_csrf(&Method::PATCH, &headers, &actor) { return r; }
     if let Err(r) = enforce_plan(&actor, "", &state.db, &state.redis, &state.auth).await { return r; }
     if let Err(r) = require_write(&actor, "team") { return r; }
+    let Some(a) = crate::general::live::app() else { return fail_resp(503, "The server is restarting; try again in a moment") };
+    let _lock = a.lock_tenant(&actor.tenant_id).await;
     let Some((role, role_id)) = team_role(&state, &actor.tenant_id, body.get("role").and_then(Value::as_str).unwrap_or("")).await else { return fail_resp(400, "Select a valid role"); };
     let active = body.get("active").and_then(Value::as_bool).unwrap_or(false);
+    let _room = if active { Some(TEAM_ROOM.lock().await) } else { None };
     if active {
-        let already_active = state.db.get_doc(&state.db.main_db, "users", &id).await.ok().flatten()
-            .is_some_and(|(d, _)| gstr(&d, "tid") == actor.tenant_id && gbool(&d, "active"));
+        let now_is = state.db.get_doc(&state.db.main_db, "users", &id).await.ok().flatten().map(|(d, _)| d).filter(|d| gstr(d, "tid") == actor.tenant_id);
+        let already_active = now_is.as_ref().is_some_and(|d| gbool(d, "active"));
+        // Letting somebody in again, or giving them a role of the company's own, is what the plan's team part is for; taking
+        // rights away is open to every plan.
+        if !already_active || (!role_id.is_empty() && now_is.as_ref().is_none_or(|d| gstr(d, "role_id") != role_id)) {
+            if let Err(r) = enforce_plan(&actor, "team", &state.db, &state.redis, &state.auth).await { return r; }
+        }
         if !already_active {
             if let Err(r) = room_for_member(&state, &actor.tenant_id).await { return r; }
         }
@@ -2710,7 +2844,10 @@ pub async fn update_team_user(State(state): State<Arc<AppState>>, headers: Heade
         return fail_resp(404, "Record not found");
     };
     forget_user_cache(&state.auth, &state.redis, &state.db, &id);
-    if !active { end_sessions(&state, &id, "").await; }
+    if !active {
+        end_sessions(&id, "", "").await;
+        crate::general::storage::end_uploads(&state, &actor.tenant_id, &id).await;
+    }
     // Their open pages start again with what the new role opens.
     state.redis.publish_changed(&actor.tenant_id, "role", &id, false);
     let role = crate::general::roles::label(&role);
@@ -2789,6 +2926,7 @@ fn bson_to_json_val(v: Option<&Bson>) -> Value {
 pub async fn list_audit(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<AuditQuery>) -> Response {
     let (actor, _, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
+    if let Err(r) = enforce_plan(&actor, "", &state.db, &state.redis, &state.auth).await { return r; }
     if q.entity.as_deref() == Some("products") && q.record_id.as_deref().is_some_and(|s| !s.is_empty()) && q.action.as_deref() == Some("adjusted stock") {
         if let Err(r) = require_read(&actor, "products") { return r; }
     } else if let Err(r) = require_write(&actor, "team") { return r; }
@@ -2841,18 +2979,34 @@ pub async fn list_audit(State(state): State<Arc<AppState>>, headers: HeaderMap, 
     // those up to this page and one more.
     let more = filtered.len() > skip + limit as usize;
     let total = if read_all { filtered.len() as i64 } else { (skip + slice.len()) as i64 + i64::from(more) };
-    let data: Vec<Value> = slice.iter().map(|d| audit_to_json(d, false)).collect();
+    let mut data: Vec<Value> = slice.iter().map(|d| audit_to_json(d, false)).collect();
+    let files: Vec<String> = slice.iter().filter(|d| gstr(d, "entity") == "storage").map(|d| gstr(d, "rec_id")).collect();
+    let hidden = crate::general::storage::hidden_from(&state, tid, &actor.user_id, &actor.role, actor.root, &files).await;
+    for m in data.iter_mut().filter_map(Value::as_object_mut).filter(|m| m.get("entity") == Some(&json!("storage")) && m.get("recordId").and_then(Value::as_str).is_some_and(|id| hidden.iter().any(|h| h == id))) {
+        m.insert("detail".into(), json!("A private file"));
+        m.remove("changes");
+    }
+    // A product's stock history says who changed it; where from and with what is for who runs the team.
+    if !crate::auth::can_write(&actor.role, "team") {
+        for m in data.iter_mut().filter_map(Value::as_object_mut) {
+            for k in ["actorEmail", "ip", "userAgent"] { m.insert(k.into(), json!("")); }
+        }
+    }
     (StatusCode::OK, Json(json!({ "data": data, "total": total, "more": more, "page": page, "limit": limit }))).into_response()
 }
 
 pub async fn get_audit(State(state): State<Arc<AppState>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
     let (actor, _, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
     if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
+    if let Err(r) = enforce_plan(&actor, "", &state.db, &state.redis, &state.auth).await { return r; }
     if let Err(r) = require_write(&actor, "team") { return r; }
     let Some((doc, _)) = state.db.get_doc(&state.db.main_db, "audit", &id).await.ok().flatten() else {
         return fail_resp(404, "Record not found");
     };
     if gstr(&doc, "tid") != actor.tenant_id || is_master_audit(&doc) { return fail_resp(404, "Record not found"); }
+    if gstr(&doc, "entity") == "storage" && !crate::general::storage::hidden_from(&state, &actor.tenant_id, &actor.user_id, &actor.role, actor.root, &[gstr(&doc, "rec_id")]).await.is_empty() {
+        return fail_resp(403, "This file is private to others");
+    }
     ok_val(StatusCode::OK, &gstr(&doc, "action"), audit_to_json(&doc, true))
 }
 

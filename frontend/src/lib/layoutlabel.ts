@@ -24,6 +24,10 @@ export function elementText(e: LayoutElement, vars: LabelVars): string {
 /** The text a QR code or barcode holds: its variable, or its value with {{key}}. */
 export const codeText = (e: LayoutElement, vars: LabelVars) => e.field ? vars[e.field] ?? '' : fill(e.value ?? '', vars);
 const height = (l: LabelLayout) => l.heightMm || 25;
+// A layout's sizes and places go into SVG markup as they are, and a layout is what somebody with the printing right sent: each
+// is made a number first, so text in the place of a number cannot become markup in the page of whoever opens the label.
+const num = (v: unknown, other = 0) => { const n = Number(v); return Number.isFinite(n) ? n : other; };
+const tidy = (l: LabelLayout): LabelLayout => ({ ...l, widthMm: num(l.widthMm, 50), heightMm: num(l.heightMm), elements: (Array.isArray(l.elements) ? l.elements : []).map(e => ({ ...e, x: num(e.x), y: num(e.y), width: num(e.width), height: num(e.height), fontSize: num(e.fontSize), rotate: num(e.rotate), stroke: num(e.stroke) })) });
 // An element's own code look, as AnnexOne Desktop draws it (its layout.js withLook), so the preview here is what it prints: what
 // the designer set on the element wins, and the rest follows the company's look (Settings → Printing).
 const lookOf = (e: LayoutElement): CodeLook => { const c = companyLook(); return { qrLevel: (e.ecc || c.qrLevel || 'M') as CodeLook['qrLevel'], dark: e.color || c.dark || '#000000', light: e.fill || c.light || '#ffffff', quiet: String(e.quiet ?? c.quiet ?? 0) as CodeLook['quiet'], qrStyle: (e.codeStyle || c.qrStyle || 'square') as CodeLook['qrStyle'], barWidth: 'normal' }; };
@@ -34,7 +38,8 @@ const place = (svg: string, x: number, y: number, w: number, h: number, turn: st
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /** The label drawn as SVG markup for the preview, 1 unit a millimetre. */
-export async function layoutSvg(l: LabelLayout, vars: LabelVars): Promise<string> {
+export async function layoutSvg(layout: LabelLayout, vars: LabelVars): Promise<string> {
+ const l = tidy(layout);
  const w = l.widthMm, h = height(l);
  const parts: string[] = [`<rect x="0" y="0" width="${w}" height="${h}" fill="#fff"/>`];
  for (const e of l.elements) {
@@ -62,8 +67,9 @@ export async function layoutSvg(l: LabelLayout, vars: LabelVars): Promise<string
 }
 
 /** Labels drawn from a layout into a PDF, one label a page at the layout's size, each as many times as its copies. */
-export async function layoutLabelsPDF(l: LabelLayout, labels: { vars: LabelVars; copies: number }[]): Promise<{ document: jsPDF; filename: string }> {
+export async function layoutLabelsPDF(layout: LabelLayout, labels: { vars: LabelVars; copies: number }[]): Promise<{ document: jsPDF; filename: string }> {
  const { jsPDF } = await import('jspdf');
+ const l = tidy(layout);
  const w = l.widthMm, h = height(l);
  const doc = new jsPDF({ unit: 'mm', format: [w, h], orientation: w >= h ? 'landscape' : 'portrait' });
  let first = true;

@@ -16,12 +16,12 @@ use crate::auth::{
 };
 use crate::docdb::{encode_datetime_key, encode_str_key, successor};
 use crate::general::handlers::AppState;
-use crate::general::labels::{consume_product_labels, valid_label_tag};
+use crate::general::labels::{consume_product_labels, valid_label_tag, MAX_BILL_LABELS};
 use crate::models::{metal_from_bson, metal_to_bson, Company};
 use crate::general::industry::valid_hsn;
 use crate::ops::{
     bson_now_ms, code_of, half_away, ist_today, new_uuid, ok_val, qty_label, rev_of,
-    round_fine, spawn_audit, title_words, touch_label, valid_day, AppErr, MAX_MONEY, MAX_WEIGHT,
+    round_fine, spawn_audit, title_words, touch_label, tx, valid_day, AppErr, MAX_MONEY, MAX_WEIGHT,
 };
 use crate::general::reminders::{sync_reminder, ReminderLink};
 
@@ -608,6 +608,14 @@ async fn list_kind_impl(state: &AppState, headers: &HeaderMap, kind: &'static st
         }
     }
 
+    // Whatever is not a delta walks the whole list: it takes one of the seats for heavy reads, as the other lists do.
+    let _seat = match super::live::app() {
+        Some(a) => match super::guard::take_seat(&a).await {
+            Ok(p) => Some(p),
+            Err(r) => return r,
+        },
+        None => None,
+    };
     // Keyset pagination (?after=<cursor>)
     if let Some(ref after) = q.after {
         let limit = q.limit.unwrap_or(15);
@@ -919,10 +927,10 @@ pub(crate) async fn move_rack(
                 ));
                 return Ok(None);
             }
-            // A line whose stock is gone leaves the rack: no weight and no pieces, or no weight left on a line that
-            // counted weight (pieces a weight line still names are not stock on their own).
+            // A line whose stock is gone leaves the rack: no weight and no pieces, or no weight left on a line at a
+            // touch, whose pieces are not stock on their own (an imitation's, at touch 0, are). ledger.rs does the same.
             match pos {
-                Some(i) if hw + delta == 0 && (hp + pcs == 0 || hw > 0) => { items.remove(i); }
+                Some(i) if hw + delta == 0 && (hp + pcs == 0 || (touch_bps > 0 && hw > 0)) => { items.remove(i); }
                 Some(i) => {
                     set_i(&mut items[i], "wt", hw + delta);
                     set_i(&mut items[i], "pcs", hp + pcs);
@@ -1088,6 +1096,10 @@ async fn post_rack_deltas(
     for ((pid, touch), (dw, dp_raw)) in deltas {
         let dp = if touch > 0 { 0 } else { dp_raw };
         if dw == 0 && dp == 0 { continue; }
+        // What a rack takes or gives beyond the stock there is changes the product's stock, which is the products' right.
+        if !keep_stock && !crate::auth::can_write(&actor.role, "products") {
+            return Err(AppErr::Forbidden("Your role may place stock on racks but not change it; keep the products' stock as it is".into()));
+        }
         let Some(p) = get_live_doc(state, tid, "products", &pid).await? else {
             return Err(AppErr::Biz("A product on this rack is unavailable".into()));
         };
@@ -1334,6 +1346,10 @@ pub async fn update_commodity(State(state): State<Arc<AppState>>, headers: Heade
     }) else {
         return fail_resp(404, "Record not found");
     };
+    // Its melting batch keeps the same fine in step: changing the entry alone would count it twice.
+    if !gstr(&cur, "melt_id").is_empty() {
+        return fail_resp(422, "This metal stock entry belongs to a melting batch; change the batch instead");
+    }
     let name = title_words(body.get("name").and_then(Value::as_str).unwrap_or(""));
     let purity = body.get("purity").and_then(Value::as_str).unwrap_or("").to_string();
     let notes = body.get("notes").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1411,6 +1427,10 @@ pub async fn delete_commodity(State(state): State<Arc<AppState>>, headers: Heade
     }) else {
         return fail_resp(404, "Record not found");
     };
+    // Its melting batch keeps the same fine in step: changing the entry alone would count it twice.
+    if !gstr(&cur, "melt_id").is_empty() {
+        return fail_resp(422, "This metal stock entry belongs to a melting batch; change the batch instead");
+    }
     if !gstr(&cur, "pay_id").is_empty() {
         return fail_resp(422, "This metal stock entry was made by a fine payment; delete or edit the payment instead");
     }
@@ -1452,8 +1472,17 @@ pub async fn delete_commodity(State(state): State<Arc<AppState>>, headers: Heade
     ok_val(StatusCode::OK, &format!("Metal stock entry {code} deleted"), Value::Null)
 }
 
+/// rework_fine_for_metal rounds the fine of a metal's open bills, payments and balances to its decimals, all of it or
+/// none: a bill and its party's balance never disagree, and what someone saves meanwhile is read again, not undone.
 pub async fn rework_fine_for_metal(state: &AppState, actor: &AuthedActor, co: &Company, metal: &str) -> Result<usize, AppErr> {
     if co.is_imitation(metal) { return Ok(0); }
+    let n = tx(|| rework_fine(state, actor, co, metal)).await;
+    // The metal stock kept in memory may have been read while the change was not settled yet.
+    state.auth.hot_companies.remove(&actor.tenant_id);
+    n
+}
+
+async fn rework_fine(state: &AppState, actor: &AuthedActor, co: &Company, metal: &str) -> Result<usize, AppErr> {
     let tid = &actor.tenant_id;
     let step = co.fine_step(metal);
     let metal_b = metal_to_bson(metal);
@@ -1473,7 +1502,8 @@ pub async fn rework_fine_for_metal(state: &AppState, actor: &AuthedActor, co: &C
     for kind in ["invoices", "estimates", "orders"] {
         let rows = state.db.query_idx_docs(&state.db.main_db, kind, "live_1", encode_str_key(tid), None, None, false, false, None).await?;
         for (doc, _) in rows {
-            if !is_live(&doc) || gstr(&doc, "c") != metal_b { continue; }
+            // What the other business accepted on AES stays as it was accepted.
+            if !is_live(&doc) || gstr(&doc, "c") != metal_b || doc.contains_key("aes_accept") { continue; }
             let id = gstr(&doc, "_id");
             let mut touched = false;
             let mut diff = 0i64;
@@ -1509,7 +1539,7 @@ pub async fn rework_fine_for_metal(state: &AppState, actor: &AuthedActor, co: &C
 
     let pay_rows = state.db.query_idx_docs(&state.db.main_db, "payments", "live_1", encode_str_key(tid), None, None, false, false, None).await?;
     for (doc, _) in pay_rows {
-        if !is_live(&doc) || gstr(&doc, "c") != metal_b { continue; }
+        if !is_live(&doc) || gstr(&doc, "c") != metal_b || doc.contains_key("aes_accept") { continue; }
         let id = gstr(&doc, "_id");
         let sign = if gstr(&doc, "dir") == "paid" { -1 } else { 1 };
         let mut next = doc.clone();
@@ -1664,6 +1694,9 @@ pub async fn create_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
     if name.chars().count() < 2 || name.len() > 160 || grp.len() > 240 || notes.len() > 2000 {
         return fail_resp(422, "A name or description of at least 2 characters is required");
     }
+    if ["code", "qrCode"].iter().any(|k| body.get(*k).and_then(Value::as_str).is_some_and(|s| s.len() > 160)) {
+        return fail_resp(422, "A rack's code is too long; shorten it");
+    }
     if !(0..=MAX_WEIGHT).contains(&min_wt) || !(0..=MAX_WEIGHT).contains(&box_wt) {
         return fail_resp(422, "Weights and opening balances are outside the supported range");
     }
@@ -1675,9 +1708,6 @@ pub async fn create_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
         Ok(v) => v,
         Err(e) => return e.into_response("create_rack_items"),
     };
-    if let Err(e) = post_rack_deltas(&state, &actor, &name, &[], &items, keep_stock, "/api/records/racks").await {
-        return e.into_response("create_rack_stock");
-    }
     let id = new_uuid();
     let code = body.get("code").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| code_of("RAC", &id));
     let qr = body.get("qrCode").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| code.clone());
@@ -1693,11 +1723,17 @@ pub async fn create_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
     set_b(&mut doc, "box", is_box);
     set_i(&mut doc, "box_wt", box_wt);
     set_b(&mut doc, "tmp", temp);
-    if !items.is_empty() { doc.insert("r_items", items.into_iter().map(Bson::Document).collect::<Vec<_>>()); }
+    if !items.is_empty() { doc.insert("r_items", items.iter().cloned().map(Bson::Document).collect::<Vec<_>>()); }
     rack_total(&mut doc);
     reset_fills(&mut doc);
-    if let Err(e) = state.db.insert_doc(&state.db.main_db, "racks", &id, &doc).await {
-        return AppErr::from(e).into_response("create_rack");
+    // The stock it takes and the rack itself land together.
+    let saved = tx(|| async {
+        post_rack_deltas(&state, &actor, &name, &[], &items, keep_stock, "/api/records/racks").await?;
+        state.db.insert_doc(&state.db.main_db, "racks", &id, &doc).await?;
+        Ok(())
+    });
+    if let Err(e) = saved.await {
+        return e.into_response("create_rack");
     }
     state.redis.index_record_search(tid, "racks", &id, &doc);
     state.redis.publish_changed(tid, "records", &tab_header(&headers), true);
@@ -1738,6 +1774,12 @@ pub async fn update_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
     if name.chars().count() < 2 || name.len() > 160 || grp.len() > 240 || notes.len() > 2000 {
         return fail_resp(422, "A name or description of at least 2 characters is required");
     }
+    if qr.len() > 160 {
+        return fail_resp(422, "A rack's code is too long; shorten it");
+    }
+    if !(0..=MAX_WEIGHT).contains(&min_wt) || !(0..=MAX_WEIGHT).contains(&box_wt) {
+        return fail_resp(422, "Weights and opening balances are outside the supported range");
+    }
     if !matches!(r_qty.as_str(), "" | "weight" | "piece" | "both") {
         return fail_resp(422, "Choose weight, pieces or both");
     }
@@ -1747,12 +1789,15 @@ pub async fn update_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
         Ok(v) => v,
         Err(e) => return e.into_response("update_rack_items"),
     };
-    if let Err(e) = post_rack_deltas(&state, &actor, &name, &before_items, &next_items, keep_stock, &format!("/api/records/racks/{id}")).await {
-        return e.into_response("update_rack_stock");
-    }
     let now = bson_now_ms();
-    let res = state.db.update_doc_with(&state.db.main_db, "racks", &id, |old| {
-        if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) { return Ok(None); }
+    let path = format!("/api/records/racks/{id}");
+    let rev = gdt_ms(&before, "u_at");
+    // The stock is worked out from the rack as it was read, so a rack changed since then is not overwritten: both land
+    // together or neither does.
+    let res = tx(|| async {
+      post_rack_deltas(&state, &actor, &name, &before_items, &next_items, keep_stock, &path).await?;
+      let done = state.db.update_doc_with(&state.db.main_db, "racks", &id, |old| {
+        if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) || gdt_ms(old, "u_at") != rev { return Ok(None); }
         let mut d = old.clone();
         d.insert("name", &name);
         d.insert("qr", &qr);
@@ -1770,10 +1815,10 @@ pub async fn update_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
         if edited || temp { reset_fills(&mut d); }
         d.insert("u_at", now);
         Ok(Some((d, ())))
+      }).await?;
+      done.map(|(_, after, _)| after).ok_or_else(|| AppErr::Conflict("This rack changed while you were editing it; open it again".into()))
     }).await;
-    let Some((_, after, _)) = (match res { Ok(v) => v, Err(e) => return AppErr::Internal(e).into_response("update_rack") }) else {
-        return fail_resp(404, "Record not found");
-    };
+    let after = match res { Ok(v) => v, Err(e) => return e.into_response("update_rack") };
     state.redis.index_record_search(tid, "racks", &id, &after);
     state.redis.publish_changed(tid, "records", &tab_header(&headers), true);
     let names = load_name_maps(&state, tid, &[before.clone(), after.clone()]).await;
@@ -1869,6 +1914,10 @@ pub async fn rack_stock(State(state): State<Arc<AppState>>, headers: HeaderMap, 
     };
     let metal = metal_from_bson(&gstr(&rack, "c"));
     let imitation = co.is_imitation(&metal);
+    let own = metal_from_bson(&gstr(&prod, "c"));
+    if own != metal && !remove {
+        return fail_resp(422, &format!("Rack {} holds {metal}, not {own}", gstr(&rack, "name")));
+    }
     if !valid_touch(imitation, touch) {
         return fail_resp(422, &if imitation { format!("{metal} has no touch") } else { "Each line needs a touch of 0.01–100%".into() });
     }
@@ -2186,6 +2235,7 @@ async fn ease_fill(state: &AppState, tid: &str, rack_id: &str, pid: &str, touch:
 /// keeps the most of that product, where it can go. Lines kept as unfinished goods stay off racks and are left out.
 pub async fn rack_unracked(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<RefillQuery>) -> Response {
     let actor = match auth_kind(&state, &Method::GET, &headers, "racks", false).await { Ok(a) => a, Err(r) => return r };
+    if let Err(r) = require_read(&actor, "products") { return r; }
     let tid = &actor.tenant_id;
     let (racks, prods) = match (super::pages::list(&state, tid, "racks").await, super::pages::list(&state, tid, "products").await) {
         (Ok(r), Ok(p)) => (r, p),
@@ -2479,6 +2529,11 @@ async fn price_order_or_invoice_lines(
             (raw_pid.to_string(), gstr(p, "name"), gstr(p, "hsn"), gi64(p, "tax"), v.get("rackId").and_then(Value::as_str).unwrap_or("").trim().to_string())
         } else {
             let d = title_words(v.get("description").and_then(Value::as_str).unwrap_or("Custom Item"));
+            // A line of no product keeps what was typed for it, so that is checked as a product's own would be.
+            let (h, t) = (v.get("hsn").and_then(Value::as_str).unwrap_or(""), v.get("taxBps").and_then(Value::as_i64).unwrap_or(0));
+            if d.len() > 500 || (!h.is_empty() && !valid_hsn(h)) || !(0..=10_000).contains(&t) {
+                return Err(AppErr::Biz("A line's description may be up to 500 letters, its HSN code 4–8 digits, and its GST 0 to 100 percent".into()));
+            }
             (String::new(), if d.is_empty() { "Custom Item".into() } else { d }, v.get("hsn").and_then(Value::as_str).unwrap_or("").to_string(), v.get("taxBps").and_then(Value::as_i64).unwrap_or(0), String::new())
         };
         if !rid.is_empty() {
@@ -2527,6 +2582,9 @@ async fn price_order_or_invoice_lines(
         }
         let mut tags = Vec::new();
         if let Some(ts) = v.get("tags").and_then(Value::as_array) {
+            if ts.len() + seen_tags.len() > MAX_BILL_LABELS {
+                return Err(AppErr::Biz(format!("A bill takes up to {MAX_BILL_LABELS} labels; make another bill for the rest")));
+            }
             for rt in ts.iter().filter_map(Value::as_str) {
                 let up = rt.trim().to_ascii_uppercase();
                 if !up.is_empty() && valid_label_tag(&up) && !pid.is_empty() && up != tag && !tags.contains(&up) {
@@ -2572,6 +2630,7 @@ async fn price_order_or_invoice_lines(
             if let Some(lf) = v.get("lowFor").and_then(Value::as_array) {
                 let mut clean_lf = Vec::new();
                 for x in lf.iter().filter_map(Value::as_str) {
+                    if clean_lf.len() > 50 { break; }
                     let t = x.trim();
                     if !t.is_empty() && t.len() <= 64 && !clean_lf.iter().any(|y: &String| y == t) {
                         clean_lf.push(t.to_string());
@@ -2638,16 +2697,21 @@ async fn post_balance(
 ) -> Result<Document, AppErr> {
     let tid = &actor.tenant_id;
     let now = bson_now_ms();
+    let mut over = false;
     let res = state.db.update_doc_with(&state.db.main_db, "customers", customer_id, |old| {
         if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) { return Ok(None); }
         let mut d = old.clone();
-        add_closing_amount_metal(&mut d, metal, paise);
+        let of_metal = add_closing_amount_metal(&mut d, metal, paise);
         let next_cl = gi64(&d, "cl_amt") + paise;
         set_i(&mut d, "cl_amt", next_cl);
-        add_metal_i64(&mut d, "cl_", metal, fine_mg);
+        let fine = add_metal_i64(&mut d, "cl_", metal, fine_mg);
+        // The limits a bill saved on its own keeps to (ledger.rs, post_party).
+        over = next_cl.abs() > MAX_MONEY || of_metal.abs() > MAX_MONEY || fine.abs() > MAX_WEIGHT;
+        if over { return Ok(None); }
         d.insert("u_at", now);
         Ok(Some((d, ())))
     }).await?;
+    if over { return Err(AppErr::Biz("The customer balance would be outside the supported range".into())); }
     let Some((before, after, _)) = res else { return Err(AppErr::Biz("Select a customer from this company".into())) };
     let b_amt = before.get_document("cl_ax").ok().map(|m| gi64(m, metal)).unwrap_or(0);
     let a_amt = after.get_document("cl_ax").ok().map(|m| gi64(m, metal)).unwrap_or(0);
@@ -2677,6 +2741,9 @@ pub async fn create_order(State(state): State<Arc<AppState>>, headers: HeaderMap
         Ok(m) => m,
         Err(e) => return e.into_response("create_order_metal"),
     };
+    if order_text_long(&body) {
+        return fail_resp(422, "The order's name or notes are too long; shorten them");
+    }
     let cus_id = body.get("customerId").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let Some(party) = (match get_live_doc(&state, tid, "customers", &cus_id).await {
         Ok(v) => v,
@@ -2732,6 +2799,13 @@ pub async fn update_order(State(state): State<Arc<AppState>>, headers: HeaderMap
     };
     let cur_status = gstr(&before, "status");
     let new_status = body.get("status").and_then(Value::as_str).unwrap_or("").trim();
+    // What the supplier accepted on AES stays as it is until both take the acceptance back; only the order's steps go on.
+    if before.contains_key("aes_accept") && (new_status.is_empty() || new_status == cur_status || new_status == "cancelled") {
+        return fail_resp(422, &accepted_on_aes(&before));
+    }
+    if order_text_long(&body) {
+        return fail_resp(422, "The order's name or notes are too long; shorten them");
+    }
     let now = bson_now_ms();
     let after = if !new_status.is_empty() && new_status != cur_status {
         let ok_move = match cur_status.as_str() {
@@ -2784,11 +2858,21 @@ pub async fn update_order(State(state): State<Arc<AppState>>, headers: HeaderMap
         next.insert("igst", igst);
         next.insert("lines", lines.into_iter().map(Bson::Document).collect::<Vec<_>>());
         next.insert("u_at", now);
+        // The business that reads the order on AES is that of its supplier now, not of the one before.
+        if let Err(e) = share_again(tid, &mut next).await {
+            return e.into_response("update_order_share");
+        }
         next
     };
+    // The order is written over the one read above alone: one invoiced, accepted or deleted meanwhile stays so.
     let after_c = after.clone();
-    if let Err(e) = state.db.update_doc_with(&state.db.main_db, "orders", &id, |_| Ok(Some((after_c.clone(), ())))).await {
-        return AppErr::Internal(e).into_response("update_order");
+    let rev = gdt_ms(&before, "u_at");
+    match state.db.update_doc_with(&state.db.main_db, "orders", &id, |old| {
+        Ok((is_live(old) && gdt_ms(old, "u_at") == rev).then(|| (after_c.clone(), ())))
+    }).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return fail_resp(409, "This order changed while you were editing it; open it again"),
+        Err(e) => return AppErr::Internal(e).into_response("update_order"),
     }
     sync_order_reminder(&state, tid, &after).await;
     state.redis.index_record_search(tid, "orders", &id, &after);
@@ -2799,12 +2883,44 @@ pub async fn update_order(State(state): State<Arc<AppState>>, headers: HeaderMap
     ok_val(StatusCode::OK, &format!("Order {code} updated"), record_to_json("orders", &after, &names))
 }
 
+/// order_text_long says whether an order's own words are longer than a record's may be (see records::validate_record).
+fn order_text_long(body: &Value) -> bool {
+    [("name", 160), ("notes", 2000)].iter().any(|(k, n)| body.get(*k).and_then(Value::as_str).is_some_and(|s| s.len() > *n))
+}
+
+/// accepted_on_aes is why an order its supplier accepted cannot change (record_ops::aes_locked says the same of bills).
+fn accepted_on_aes(d: &Document) -> String {
+    format!("{} is accepted by the business it was sent to on AES: take the acceptance back first (both businesses agree)", gstr(d, "code"))
+}
+
+/// share_again stamps an edited order with the business it reaches now (aes::share_order), or takes the stamp off.
+async fn share_again(tid: &str, d: &mut Document) -> Result<(), AppErr> {
+    let Some(a) = crate::general::live::app() else { return Ok(()) };
+    let mut r: crate::mdl::Record = crate::m::from_doc(d.clone()).map_err(AppErr::Internal)?;
+    r.kind = "orders".into();
+    let internal = |e: crate::general::web::E| AppErr::Internal(anyhow::anyhow!("sharing an order: {e:?}"));
+    crate::general::aes::share_order(&a, tid, &mut r).await.map_err(internal)?;
+    let set = crate::m::to_doc(&r);
+    for k in ["aes_to", "aes_at", "aes_add", "aes_rem"] {
+        match set.get(k) {
+            Some(v) => { d.insert(k, v.clone()); }
+            None => { d.remove(k); }
+        }
+    }
+    Ok(())
+}
+
 pub async fn delete_order(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     let actor = match auth_kind(&state, &Method::DELETE, &headers, "orders", true).await { Ok(a) => a, Err(r) => return r };
     let tid = &actor.tenant_id;
+    match get_live_doc(&state, tid, "orders", &id).await {
+        Ok(Some(d)) if d.contains_key("aes_accept") => return fail_resp(422, &accepted_on_aes(&d)),
+        Ok(_) => {}
+        Err(e) => return e.into_response("delete_order"),
+    }
     let now = bson_now_ms();
     let res = state.db.update_doc_with(&state.db.main_db, "orders", &id, |old| {
-        if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) { return Ok(None); }
+        if old.get_str("tid").ok() != Some(tid.as_str()) || !is_live(old) || old.contains_key("aes_accept") { return Ok(None); }
         let mut d = old.clone();
         d.insert("is_delete", true);
         d.insert("d_at", now);
@@ -2823,32 +2939,81 @@ pub async fn delete_order(State(state): State<Arc<AppState>>, headers: HeaderMap
     ok_val(StatusCode::OK, &format!("Order {code} deleted"), Value::Null)
 }
 
-/// POST /api/records/orders/{id}/convert
+/// Converted is an order made into an invoice: the order before and after, the invoice, the products whose stock moved,
+/// and how many of the order's lines were taken.
+struct Converted {
+    order: Document,
+    after: Document,
+    invoice: Document,
+    products: Vec<(String, Document)>,
+    taken: usize,
+}
+
+/// POST /api/records/orders/{id}/convert issues an invoice from an order. With no body it invoices every line as
+/// ordered. Convert to invoice (OrderConvert in the app) sends what was chosen on the way: {type, customerId, date,
+/// dueDate, notes, noTax, lines (as the invoice form sends them), orderLines (the order's line numbers taken)}.
+/// The invoiced lines leave the order; the lines not taken stay in it as they were, and the order stays open until
+/// its last line is invoiced, when it completes.
 pub async fn convert_order_to_invoice(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
     body: Option<Json<Value>>,
 ) -> Response {
-    // POST /api/records/orders/{id}/convert issues an invoice from an order. With no body it invoices every line as
-    // ordered. Convert to invoice (OrderConvert in the app) sends what was chosen on the way: {type, customerId, date,
-    // dueDate, notes, noTax, lines (as the invoice form sends them), orderLines (the order's line numbers taken)}.
-    // The invoiced lines leave the order; the lines not taken stay in it as they were, and the order stays open until
-    // its last line is invoiced, when it completes.
     let actor = match auth_kind(&state, &Method::POST, &headers, "orders", true).await { Ok(a) => a, Err(r) => return r };
     if let Err(r) = require_write(&actor, "invoices") { return r; }
+    if let Err(r) = enforce_plan(&actor, "invoices", &state.db, &state.redis, &state.auth).await { return r; }
     let tid = &actor.tenant_id;
     let body = body.map(|Json(v)| v).unwrap_or(Value::Null);
-    let Some(order) = (match get_live_doc(&state, tid, "orders", &id).await { Ok(v) => v, Err(e) => return e.into_response("convert_order") }) else {
-        return fail_resp(404, "Record not found");
+    let co = match load_company(&state.db, &state.auth, tid).await {
+        Ok(c) => c,
+        Err(e) => return AppErr::Internal(e).into_response("convert_order_co"),
+    };
+    let path = format!("/api/records/orders/{id}/convert");
+    // The stock, racks, labels and balance the invoice moves, the invoice and the order's change land together, so an
+    // order is never half invoiced, nor invoiced twice by two people at once.
+    let done = match tx(|| convert_order(&state, &actor, &co, &id, &body, &path)).await {
+        Ok(d) => d,
+        Err(e) => return e.into_response("convert_order"),
+    };
+    let Converted { order, after, invoice, products, taken } = done;
+    sync_order_reminder(&state, tid, &after).await;
+    for (pid, p) in &products {
+        state.redis.index_record_search(tid, "products", pid, p);
+    }
+    let inv_id = gstr(&invoice, "_id");
+    let inv_code = gstr(&invoice, "code");
+    state.redis.index_record_search(tid, "invoices", &inv_id, &invoice);
+    state.redis.index_record_search(tid, "orders", &id, &after);
+    state.redis.publish_changed(tid, "records", &tab_header(&headers), true);
+    let names = load_name_maps(&state, tid, std::slice::from_ref(&invoice)).await;
+    let inv_json = record_to_json("invoices", &invoice, &names);
+    let lines = order.get_array("lines").map(Vec::len).unwrap_or(0);
+    let partial = taken < lines;
+    spawn_audit(&state.db, &actor, "created invoices", "invoices", &inv_id, &format!("{inv_code} · from {}", gstr(&order, "code")), "POST", &path, None::<&Value>, Some(&inv_json));
+    spawn_audit(&state.db, &actor, if partial { "partially invoiced order" } else { "converted order" }, "orders", &id, &inv_code, "POST", &path, Some(&order), Some(&after));
+    let who = if gstr(&invoice, "type") == "purchase" { "supplier" } else { "customer" };
+    let msg = if partial {
+        format!("Invoice {inv_code} issued for {taken} of {lines} lines; the other {} stay in order {}.", lines - taken, gstr(&order, "code"))
+    } else {
+        format!("Invoice {inv_code} issued. Stock and the {who} balance are posted, and order {} is completed.", gstr(&order, "code"))
+    };
+    ok_val(StatusCode::CREATED, &msg, inv_json)
+}
+
+/// convert_order makes the invoice and all it moves, inside convert_order_to_invoice's transaction.
+async fn convert_order(state: &AppState, actor: &AuthedActor, co: &Company, id: &str, body: &Value, path: &str) -> Result<Converted, AppErr> {
+    let tid = &actor.tenant_id;
+    let Some(order) = get_live_doc(state, tid, "orders", id).await? else {
+        return Err(AppErr::NotFound("Record not found".into()));
     };
     let st = gstr(&order, "status");
     if !matches!(st.as_str(), "open" | "in_progress" | "ready" | "completed") || !gstr(&order, "conv_id").is_empty() {
-        return fail_resp(422, &format!("Only an order not invoiced yet and not cancelled can be invoiced; this one is {}", st.replace('_', " ")));
+        return Err(AppErr::Biz(format!("Only an order not invoiced yet and not cancelled can be invoiced; this one is {}", st.replace('_', " "))));
     }
     let ord_lines: Vec<Document> = order.get_array("lines").ok().map(|a| a.iter().filter_map(Bson::as_document).cloned().collect()).unwrap_or_default();
     if ord_lines.is_empty() {
-        return fail_resp(422, "Add product lines before invoicing");
+        return Err(AppErr::Biz("Add product lines before invoicing".into()));
     }
     // The order's lines this invoice takes: those named, else all of them.
     let mut picked: Vec<usize> = match body.get("orderLines").and_then(Value::as_array) {
@@ -2858,16 +3023,16 @@ pub async fn convert_order_to_invoice(
     picked.sort_unstable();
     picked.dedup();
     if picked.is_empty() || picked.iter().any(|&i| i >= ord_lines.len()) {
-        return fail_resp(422, "Choose the order's lines to invoice");
+        return Err(AppErr::Biz("Choose the order's lines to invoice".into()));
     }
     let partial = picked.len() < ord_lines.len();
+    // The rest of the order gets other lines and another total, which is not what the supplier accepted.
+    if partial && order.contains_key("aes_accept") {
+        return Err(AppErr::Biz(accepted_on_aes(&order)));
+    }
     let cus_id = body.get("customerId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| gstr(&order, "cus_id"));
-    let Some(party) = get_live_doc(&state, tid, "customers", &cus_id).await.ok().flatten() else {
-        return fail_resp(422, &format!("The customer of {} is deleted; edit it to choose another first", gstr(&order, "code")));
-    };
-    let co = match load_company(&state.db, &state.auth, tid).await {
-        Ok(c) => c,
-        Err(e) => return AppErr::Internal(e).into_response("convert_order_co"),
+    let Some(party) = get_live_doc(state, tid, "customers", &cus_id).await? else {
+        return Err(AppErr::Biz(format!("The customer of {} is deleted; edit it to choose another first", gstr(&order, "code"))));
     };
     let metal = metal_from_bson(&gstr(&order, "c"));
     let bill_type = match body.get("type").and_then(Value::as_str) {
@@ -2879,7 +3044,7 @@ pub async fn convert_order_to_invoice(
     let date = body.get("date").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(ist_today);
     let due = body.get("dueDate").and_then(Value::as_str).unwrap_or("").trim().to_string();
     if !valid_day(&date) || (!due.is_empty() && (!valid_day(&due) || due < date)) {
-        return fail_resp(422, "Dates must use YYYY-MM-DD, and the due date cannot be before the bill date");
+        return Err(AppErr::Biz("Dates must use YYYY-MM-DD, and the due date cannot be before the bill date".into()));
     }
     let notes = body.get("notes").and_then(Value::as_str).map(String::from).unwrap_or_else(|| gstr(&order, "notes"));
     // An order line as the invoice form would send it, for lines invoiced as ordered and for the lines left.
@@ -2900,19 +3065,13 @@ pub async fn convert_order_to_invoice(
         Some(a) => a.clone(),
         None => picked.iter().map(|&i| raw_of(&ord_lines[i])).collect(),
     };
-    let (lines, total, igst) = match price_order_or_invoice_lines(&state, &co, tid, "invoices", &metal, &party, no_tax, 0, &raw_lines).await {
-        Ok(v) => v,
-        Err(e) => return e.into_response("convert_order_lines"),
-    };
+    let (lines, total, igst) = price_order_or_invoice_lines(state, co, tid, "invoices", &metal, &party, no_tax, 0, &raw_lines).await?;
     // The lines the order keeps, priced again as the order's own (its party, its tax).
     let left: Vec<Value> = (0..ord_lines.len()).filter(|i| !picked.contains(i)).map(|i| raw_of(&ord_lines[i])).collect();
     let kept = if partial {
-        let o_party = if gstr(&order, "cus_id") == cus_id { Some(party.clone()) } else { get_live_doc(&state, tid, "customers", &gstr(&order, "cus_id")).await.ok().flatten() };
-        let Some(o_party) = o_party else { return fail_resp(422, "The order's customer is deleted; edit the order first") };
-        match price_order_or_invoice_lines(&state, &co, tid, "orders", &metal, &o_party, gbool(&order, "no_tax"), 0, &left).await {
-            Ok(v) => Some(v),
-            Err(e) => return e.into_response("convert_order_left"),
-        }
+        let o_party = if gstr(&order, "cus_id") == cus_id { Some(party.clone()) } else { get_live_doc(state, tid, "customers", &gstr(&order, "cus_id")).await? };
+        let Some(o_party) = o_party else { return Err(AppErr::Biz("The order's customer is deleted; edit the order first".into())) };
+        Some(price_order_or_invoice_lines(state, co, tid, "orders", &metal, &o_party, gbool(&order, "no_tax"), 0, &left).await?)
     } else {
         None
     };
@@ -2920,19 +3079,8 @@ pub async fn convert_order_to_invoice(
     let imitation = co.is_imitation(&metal);
     let inv_id = new_uuid();
     let inv_code = code_of("INV", &inv_id);
-    let path = format!("/api/records/orders/{id}/convert");
     let mut total_fine = 0i64;
-    // What moved so far, to put back if a later line cannot (stock short): (product, touch, weight, pieces).
-    let mut moved: Vec<(String, i64, i64, i64)> = Vec::new();
-    let undo = |moved: Vec<(String, i64, i64, i64)>| {
-        let state = state.clone();
-        let tid = tid.to_string();
-        async move {
-            for (pid, touch, w, p) in moved {
-                let _ = move_stock(&state, &tid, &pid, touch, -w, -p).await;
-            }
-        }
-    };
+    let mut products: Vec<(String, Document)> = Vec::new();
     for ln in &lines {
         total_fine += gi64(ln, "fine");
         let pid = gstr(ln, "pro_id");
@@ -2940,22 +3088,12 @@ pub async fn convert_order_to_invoice(
         let net = if gi64(ln, "net") == 0 && !imitation { gi64(ln, "wt") } else { gi64(ln, "net") };
         let pcs = if imitation { gi64(ln, "pcs") } else { 0 };
         let touch = touch_of_line(ln);
-        let after_prod = match move_stock(&state, tid, &pid, touch, -sign * net, -sign * pcs).await {
-            Ok(Some((_, ap))) => ap,
-            Ok(None) => {
-                undo(moved).await;
-                return fail_resp(422, &format!("Insufficient stock for {}{}", gstr(ln, "desc"), touch_at(touch)));
-            }
-            Err(e) => {
-                undo(moved).await;
-                return e.into_response("convert_order_stock");
-            }
+        let Some((_, after_prod)) = move_stock(state, tid, &pid, touch, -sign * net, -sign * pcs).await? else {
+            return Err(AppErr::Biz(format!("Insufficient stock for {}{}", gstr(ln, "desc"), touch_at(touch))));
         };
-        moved.push((pid.clone(), touch, -sign * net, -sign * pcs));
-        state.redis.index_record_search(tid, "products", &pid, &after_prod);
         let rid = gstr(ln, "rac_id");
         if !rid.is_empty() {
-            if let Some(rack) = get_live_doc(&state, tid, "racks", &rid).await.ok().flatten() {
+            if let Some(rack) = get_live_doc(state, tid, "racks", &rid).await? {
                 let (use_wt, use_pcs) = rack_holds(&rack, imitation);
                 let r_net = if use_wt { -sign * net } else { 0 };
                 let mut r_pcs = if use_pcs { -sign * gi64(ln, "pcs") } else { 0 };
@@ -2965,25 +3103,17 @@ pub async fn convert_order_to_invoice(
                 let r_net = if r_net < 0 { -(-r_net).min(hw) } else { r_net };
                 if r_net != 0 || r_pcs != 0 {
                     let mode = if r_net > 0 || r_pcs > 0 { Fill::Raise } else { Fill::Keep };
-                    if let Err(e) = move_rack(&state, &actor, &rid, &pid, touch, r_net, r_pcs, &format!("{inv_code} · {}", gstr(&after_prod, "code")), &path, mode).await {
-                        undo(moved).await;
-                        return e.into_response("convert_order_rack");
-                    }
+                    move_rack(state, actor, &rid, &pid, touch, r_net, r_pcs, &format!("{inv_code} · {}", gstr(&after_prod, "code")), path, mode).await?;
                 }
             }
         }
         if sign > 0 {
-            let _ = trim_racks(&state, &actor, &after_prod, touch, &format!("{inv_code} · {}", gstr(&after_prod, "code")), &path).await;
+            trim_racks(state, actor, &after_prod, touch, &format!("{inv_code} · {}", gstr(&after_prod, "code")), path).await?;
         }
+        products.push((pid, after_prod));
     }
-    if sign > 0 { consume_product_labels(&state, tid, &lines).await; }
-    let bal = match post_balance(&state, &actor, &cus_id, &format!("{inv_code} · {bill_type}"), &metal, sign * total, sign * total_fine, &path).await {
-        Ok(b) => b,
-        Err(e) => {
-            undo(moved).await;
-            return e.into_response("convert_order_bal");
-        }
-    };
+    if sign > 0 { consume_product_labels(state, tid, &lines).await; }
+    let bal = post_balance(state, actor, &cus_id, &format!("{inv_code} · {bill_type}"), &metal, sign * total, sign * total_fine, path).await?;
     let now = bson_now_ms();
     let mut inv_doc = doc! {
         "_id": &inv_id, "tid": tid, "code": &inv_code, "c": metal_to_bson(&metal),
@@ -2994,9 +3124,7 @@ pub async fn convert_order_to_invoice(
     };
     set_s(&mut inv_doc, "notes", notes.trim());
     set_s(&mut inv_doc, "due", &due);
-    if let Err(e) = state.db.insert_doc(&state.db.main_db, "invoices", &inv_id, &inv_doc).await {
-        return AppErr::from(e).into_response("convert_order_inv");
-    }
+    state.db.insert_doc(&state.db.main_db, "invoices", &inv_id, &inv_doc).await?;
     let mut after_ord = order.clone();
     // The order remembers every invoice that took its lines, so its page can list them.
     let mut invs: Vec<Bson> = order.get_array("invs").cloned().unwrap_or_default();
@@ -3011,20 +3139,6 @@ pub async fn convert_order_to_invoice(
         after_ord.insert("conv_id", &inv_id);
     }
     after_ord.insert("u_at", now);
-    let _ = state.db.update_doc_with(&state.db.main_db, "orders", &id, |_| Ok(Some((after_ord.clone(), ())))).await;
-    sync_order_reminder(&state, tid, &after_ord).await;
-    state.redis.index_record_search(tid, "invoices", &inv_id, &inv_doc);
-    state.redis.index_record_search(tid, "orders", &id, &after_ord);
-    state.redis.publish_changed(tid, "records", &tab_header(&headers), true);
-    let names = load_name_maps(&state, tid, std::slice::from_ref(&inv_doc)).await;
-    let inv_json = record_to_json("invoices", &inv_doc, &names);
-    spawn_audit(&state.db, &actor, "created invoices", "invoices", &inv_id, &format!("{inv_code} · from {}", gstr(&order, "code")), "POST", &path, None::<&Value>, Some(&inv_json));
-    spawn_audit(&state.db, &actor, if partial { "partially invoiced order" } else { "converted order" }, "orders", &id, &inv_code, "POST", &path, Some(&order), Some(&after_ord));
-    let who = if bill_type == "purchase" { "supplier" } else { "customer" };
-    let msg = if partial {
-        format!("Invoice {inv_code} issued for {} of {} lines; the other {} stay in order {}.", picked.len(), ord_lines.len(), ord_lines.len() - picked.len(), gstr(&order, "code"))
-    } else {
-        format!("Invoice {inv_code} issued. Stock and the {who} balance are posted, and order {} is completed.", gstr(&order, "code"))
-    };
-    ok_val(StatusCode::CREATED, &msg, inv_json)
+    state.db.update_doc_with(&state.db.main_db, "orders", id, |_| Ok(Some((after_ord.clone(), ())))).await?;
+    Ok(Converted { order, after: after_ord, invoice: inv_doc, products, taken: picked.len() })
 }

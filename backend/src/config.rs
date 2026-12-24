@@ -32,6 +32,9 @@ pub struct Config {
     pub care_email: String,
     /// root_email picks the root account of the whole server: the first company owner signed up with it.
     pub root_email: String,
+    /// root_reset lets the root account's password be reset by email on a device it never signed in on, for when all of
+    /// its devices are lost. Set for that one reset, then taken out again.
+    pub root_reset: bool,
     pub domain: String,
     pub backup_dir: String,
     /// The S3 bucket the database backups go to (general/s3.rs), in production with both keys; a blank bucket name
@@ -41,6 +44,8 @@ pub struct Config {
     pub aws_region: String,
     pub s3_bucket: String,
     pub s3_endpoint: String,
+    /// s3_owner is the AWS account number the bucket must belong to; blank: not checked.
+    pub s3_owner: String,
     /// log_dir keeps a copy of every activity-log entry of every company, a file per day.
     pub log_dir: String,
     /// static_dir is the built frontend the server hands out in production.
@@ -119,7 +124,8 @@ impl Config {
             origins: Vec::new(),
             trusted_proxies: list(env_str("TRUSTED_PROXIES", "")),
             care_email: env_str("CARE_EMAIL", "").trim().to_string(),
-            root_email: env_str("ROOT_EMAIL", "yashkorat17@gmail.com").trim().to_lowercase(),
+            root_email: env_str("ROOT_EMAIL", "").trim().to_lowercase(),
+            root_reset: env_yes("ROOT_RESET"),
             domain: env_str("DOMAIN", "").trim().trim_matches('.').to_lowercase(),
             backup_dir,
             // Development never reads the keys: its backups would push the business's own out of the newest five.
@@ -128,6 +134,7 @@ impl Config {
             aws_region: env_str("AWS_REGION", "ap-south-1"),
             s3_bucket: env_str("S3_BUCKET", ""),
             s3_endpoint: env_str("S3_ENDPOINT", ""),
+            s3_owner: env_str("S3_BUCKET_OWNER", ""),
             log_dir,
             static_dir: env_str("STATIC_DIR", ""),
             mpin_key: env_str("MPIN_KEY", ""),

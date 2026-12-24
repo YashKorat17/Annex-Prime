@@ -3,8 +3,8 @@
 //! its network (posts.rs).
 //!
 //! Who sees a profile: every business on AnnexOne, unless the profile is private (profiles.private, Edit profile). A
-//! private profile shows only to its network (customers and suppliers on AnnexOne) and to the businesses it follows:
-//! following back opens it. Following, unfollowing and the profile's settings take write access to posts; the follow
+//! private profile shows only to the businesses it keeps as customers on AnnexOne and to those it follows: following
+//! back opens it. A business that merely saved the private one as its own customer sees nothing. Following, unfollowing and the profile's settings take write access to posts; the follow
 //! and its notice go through an event (events.rs).
 //!
 //! AnnexMart (AM), the businesses' social side of AnnexOne (Profile, Reels, Messages), adds what goes around them:
@@ -21,6 +21,7 @@
 //! Follows, blocks, likes and profiles are between companies by design: each names the two businesses it joins.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bson::{doc, Bson, Document};
@@ -34,6 +35,7 @@ use super::posts::{company_cards, network, visible_post, with_card, Post, PostNe
 use super::store::{col, find_records, read_company};
 use super::util::now;
 use super::web::{db_error, done, fail, ok, Ctx, Res};
+use crate::commodities::metals::settings_of;
 use super::{audit, live, A};
 use crate::algorithms::rank;
 use crate::db::{DbError, FindOpts};
@@ -47,6 +49,8 @@ const PAGE_OF_CARDS: usize = 50;
 const MAX_LINK: usize = 200;
 const TREND_DAYS: i64 = 30;
 const TRENDING_TAGS: usize = 20;
+/// TREND_POSTS is how many of the newest posts the hashtags are counted from.
+const TREND_POSTS: i64 = 5000;
 
 model! {
     /// ProfileSettings is a business's own profile settings; a business without a document is public with no bio.
@@ -88,6 +92,7 @@ fn private_key(a: &A) -> String {
 /// private_profiles is every business whose profile is private, sorted; kept a minute in Redis.
 async fn private_profiles(a: &A) -> Result<Vec<String>, DbError> {
     let key = private_key(a);
+    let round = PRIVATE_ROUND.load(Ordering::Acquire);
     if let Ok(v) = a.kv.one(Op::SMembers(key.clone())).await {
         let raw = v.strings();
         if !raw.is_empty() {
@@ -101,10 +106,18 @@ async fn private_profiles(a: &A) -> Result<Vec<String>, DbError> {
     let mut members = vec!["-".to_string()];
     members.extend(out.iter().cloned());
     let _ = a.kv.run(vec![Op::Del(vec![key.clone()]), Op::SAdd(key.clone(), members), Op::Expire(key, Duration::from_secs(60))]).await;
+    // A profile went private while this was read: the list may be the one from before, so it is not kept.
+    if PRIVATE_ROUND.load(Ordering::Acquire) != round {
+        let _ = a.kv.one(Op::Del(vec![private_key(a)])).await;
+    }
     Ok(out)
 }
 
+/// PRIVATE_ROUND goes up each time a profile is made private or public again.
+static PRIVATE_ROUND: AtomicU64 = AtomicU64::new(0);
+
 async fn forget_private(a: &A) {
+    PRIVATE_ROUND.fetch_add(1, Ordering::AcqRel);
     let _ = a.kv.one(Op::Del(vec![private_key(a)])).await;
 }
 
@@ -140,25 +153,22 @@ pub struct Relation {
 }
 
 impl Audience {
-    /// sees: its own, its network's, any public profile's, and a private one's that follows the reader; never a
-    /// business that blocked it or that it blocked.
+    /// sees: its own, any public profile's, and a private one's that lets the reader in: one that follows the reader or
+    /// has it as its customer. That the reader keeps the private one as a customer lets it see nothing: the reader
+    /// alone wrote that. Never a business that blocked it or that it blocked.
     pub fn sees(&self, owner: &str) -> bool {
         if owner != self.me && (has(&self.blocking, owner) || has(&self.blocked_by, owner)) {
             return false;
         }
-        owner == self.me || self.network.has(owner) || !has(&self.private, owner) || has(&self.followers, owner)
+        owner == self.me || !has(&self.private, owner) || self.network.known(owner) || has(&self.followers, owner)
     }
 
     /// close is the businesses whose stories and posts reach the reader without searching: its network and those it
     /// follows (that it may see), sorted.
     pub fn close(&self) -> Vec<String> {
-        let mut out = self.network.companies.clone();
-        for id in &self.following {
-            if self.sees(id) && !out.contains(id) {
-                out.push(id.clone());
-            }
-        }
+        let mut out: Vec<String> = self.network.companies.iter().chain(&self.following).filter(|id| self.sees(id)).cloned().collect();
         out.sort();
+        out.dedup();
         out
     }
 
@@ -415,7 +425,7 @@ async fn most_followed(a: &A) -> Result<Vec<String>, DbError> {
     let mut n: HashMap<String, i64> = HashMap::new();
     a.mart
         .collection("follows")
-        .scan_each(|d| {
+        .scan_each(doc! {}, |d| {
             if let Ok(b) = d.get_str("b") {
                 *n.entry(b.to_string()).or_insert(0) += 1;
             }
@@ -463,10 +473,10 @@ async fn blocks_of(a: &A, reader: &str) -> Result<(Vec<String>, Vec<String>), Db
     Ok((blocking, blocked_by))
 }
 
-/// blocked_either says whether one of the two blocked the other.
+/// blocked_either says whether one of the two blocked the other; while that cannot be read, they count as blocked.
 pub async fn blocked_either(a: &A, x: &str, y: &str) -> bool {
     let ids = vec![format!("{x}/{y}"), format!("{y}/{x}")];
-    a.mart.collection("biz_blocks").count_limit(doc! {"_id": {"$in": ids}}, 1).await.is_ok_and(|n| n > 0)
+    a.mart.collection("biz_blocks").count_limit(doc! {"_id": {"$in": ids}}, 1).await.map_or(true, |n| n > 0)
 }
 
 /// block_business: POST /posts/block/:tid. Follows between the two end; the other business is not told.
@@ -492,7 +502,9 @@ pub async fn block_business(a: A, c: Ctx) -> Res {
 pub async fn unblock_business(a: A, c: Ctx) -> Res {
     require_write(&c, "posts")?;
     let (me, other) = (c.tenant().to_string(), c.param("tid").to_string());
-    a.mart.collection("biz_blocks").delete_one(doc! {"_id": format!("{me}/{other}")}).await?;
+    if a.mart.collection("biz_blocks").delete_one(doc! {"_id": format!("{me}/{other}")}).await? == 0 {
+        return done(200, "Unblocked");
+    }
     live::changed(&a, &me, "posts", "");
     live::changed(&a, &other, "posts", "");
     done(200, "Unblocked")
@@ -556,7 +568,9 @@ pub async fn like_post(a: A, c: Ctx) -> Res {
             let _ = a.mart.collection("reel_taste").upsert_one(doc! {"_id": &me}, doc! {"$inc": learn}).await;
         }
         a.mart.collection("posts").update_one(doc! {"_id": &p.id}, doc! {"$inc": inc}).await?;
-        if warm {
+        // Its owner hears of a like once a day, however often it is taken back and given again.
+        let told = format!("annexprime:liked:{key}");
+        if warm && a.kv.one(Op::SetNx(told, b"1".to_vec(), Some(Duration::from_secs(24 * 3600)))).await.is_ok_and(|v| v.int() > 0) {
             let cards = company_cards(&a, std::slice::from_ref(&me)).await.unwrap_or_default();
             if let Some(name) = cards.get(&me).map(|c| c.name.clone()).filter(|n| !n.is_empty()) {
                 let what = if p.kind == "reel" { "reel" } else { "post" };
@@ -616,6 +630,10 @@ pub async fn profile_contact(a: A, c: Ctx) -> Res {
         return Err(fail(404, "Profile not found"));
     }
     let Ok(co) = read_company(&a, &tid).await else { return Err(fail(404, "Profile not found")) };
+    // Find on the AES page gives the same details, and none of a business that turned receiving off.
+    if settings_of(&co).aes_receive_off {
+        return Err(fail(404, "This business does not share its contact details"));
+    }
     let mut uname = co.username.clone();
     if uname.is_empty() {
         let owner = a.db.collection("users").find_one_as::<User>(doc! {"tid": &tid, "role": "owner"}, FindOpts::new().projection(doc! {"uname": 1})).await;
@@ -652,8 +670,8 @@ pub async fn trending_tags(a: A, c: Ctx) -> Res {
 /// first among equals.
 async fn trending(a: &A, visible: Document) -> Result<Vec<TagCount>, DbError> {
     let since = now().add_ms(-TREND_DAYS * 86_400_000);
-    let filter = doc! {"$and": [visible, {"kind": {"$in": ["image", "reel"]}, "at": {"$gt": since.bson()}}]};
-    let rows = a.mart.collection("posts").find(filter, FindOpts::new().projection(doc! {"tags": 1, "hot": 1})).await?;
+    let filter = doc! {"$and": [visible, {"kind": {"$in": ["image", "reel"]}, "at": {"$gt": since.bson()}, "tags.0": {"$exists": true}}]};
+    let rows = a.mart.collection("posts").find(filter, FindOpts::new().projection(doc! {"tags": 1, "hot": 1}).sort(doc! {"at": -1}).limit(TREND_POSTS)).await?;
     let mut by_tag: HashMap<String, (i64, f64)> = HashMap::new();
     for r in &rows {
         let hot = r.get_f64("hot").unwrap_or(0.0);

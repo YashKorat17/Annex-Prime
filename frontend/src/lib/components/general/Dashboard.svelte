@@ -1,7 +1,8 @@
 <script module lang="ts">
  // Overview's last reply by company and metal, for this visit alone: coming back to Overview shows it at once while it is
  // asked for again behind it (v1.84).
- const kept=new Map<string,unknown>();
+ // One person's: the next one to sign in on this tab starts with none of them.
+ const kept=new Map<string,unknown>();let keptFor='';
 </script>
 <script lang="ts">
  import { untrack } from 'svelte';
@@ -23,7 +24,7 @@
  import { normalize, money, grams, dateLabel, lowList, metalStock, isImitation, qtyLabel, settingsOf, reminderDue, reminderState, reminderWhen, type ERPRecord, type Company, type Metal, type Reminder } from '$lib/types';
  // records are those of the metal the app works in, plus customers (whose amount and fine shown are that metal's). reminders: Annex Reminder's,
  // for those who see finance (none for the rest).
- let {records, company, metal, reminders=[], canWrite=()=>false, liveRate=false, stamp=0, ready}: {records:ERPRecord[];company:Company;metal:Metal;reminders?:Reminder[];canWrite?:(kind:string)=>boolean;liveRate?:boolean;stamp?:number;ready?:()=>Promise<ERPRecord[]>}=$props();
+ let {records, company, who, metal, reminders=[], canWrite=()=>false, liveRate=false, stamp=0, ready}: {records:ERPRecord[];company:Company;who:string;metal:Metal;reminders?:Reminder[];canWrite?:(kind:string)=>boolean;liveRate?:boolean;stamp?:number;ready?:()=>Promise<ERPRecord[]>}=$props();
  // v1.68: the figures, the latest invoices and the open orders come from the server (/overview), worked out from the lists it
  // holds, so the first page after sign-in downloads no whole list. Products come as name, minimum and stock alone, for the low
  // stock list worked out here as before. Asked again when the metal changes or records change elsewhere (stamp).
@@ -33,7 +34,7 @@
  let loading=$derived(!ov&&!ovError);
  // By the company's ID, not the company: that object is replaced by every load, which would ask again each time.
  let place=$derived(`${company.id}|${metal}`);
- $effect(()=>{const m=metal,at=place;void stamp;let gone=false;untrack(()=>{ov=(kept.get(at) as Overview|undefined)??null;ovError=''});
+ $effect(()=>{const m=metal,at=place;if(keptFor!==`${company.id}/${who}`){kept.clear();keptFor=`${company.id}/${who}`}void stamp;let gone=false;untrack(()=>{ov=(kept.get(at) as Overview|undefined)??null;ovError=''});
   api<{data:Overview}>(`/overview?metal=${encodeURIComponent(m)}`).then(r=>{kept.set(at,r.data);keepHomeMetal(m);if(!gone){ov=r.data;ovError=''}}).catch(e=>{if(!gone)ovError=(e as Error).message});return()=>{gone=true}});
  // Right-click an invoice or order (long-press on a phone) for its menu: View, Edit, Print, Instant Print, PDF.
  const menu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable:canWrite(r.kind),ready});

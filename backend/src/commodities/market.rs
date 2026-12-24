@@ -194,6 +194,19 @@ pub fn date_label(d: &str) -> String {
     NaiveDate::parse_from_str(d, "%Y-%m-%d").map(|t| t.format("%-d %b %Y").to_string()).unwrap_or_else(|_| d.to_string())
 }
 
+/// read_up_to reads an outside server's reply and stops with an error once it passes max bytes, so no reply of theirs
+/// can fill this server's memory.
+pub async fn read_up_to(mut res: reqwest::Response, max: usize) -> anyhow::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(part) = res.chunk().await? {
+        if body.len() + part.len() > max {
+            anyhow::bail!("the reply is over {max} bytes");
+        }
+        body.extend_from_slice(&part);
+    }
+    Ok(body)
+}
+
 /// get reads a Moneycontrol page or price, as a browser asks for it.
 async fn get(a: &A, url: &str) -> anyhow::Result<(Vec<u8>, u16)> {
     let res = a
@@ -206,9 +219,7 @@ async fn get(a: &A, url: &str) -> anyhow::Result<(Vec<u8>, u16)> {
         .send()
         .await?;
     let status = res.status().as_u16();
-    let mut body = res.bytes().await?.to_vec();
-    body.truncate(2 << 20);
-    Ok((body, status))
+    Ok((read_up_to(res, 2 << 20).await?, status))
 }
 
 /// expiries_from_html reads the expiry <select> options from Moneycontrol's commodity futures page.
@@ -514,15 +525,23 @@ pub async fn mcx_prices(a: A, c: Ctx) -> Res {
     if !can_live_rate(&c) {
         return Err(fail(403, "Live rates are for the root account and the people it lets in"));
     }
+    // One request at a time asks Moneycontrol; the ones waiting get what it brought, a failure too for half a minute.
+    static ASK: tokio::sync::Mutex<Option<Instant>> = tokio::sync::Mutex::const_new(None);
+    let mut failed = ASK.lock().await;
     if let Some((at, data)) = LIVE.lock().clone() {
         if at.elapsed() < Duration::from_secs(60) {
             return ok(200, "MCX prices loaded", &data);
         }
     }
+    if failed.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+        return Err(fail(502, "Could not fetch MCX live prices right now"));
+    }
+    *failed = Some(Instant::now());
     let (silver, gold) = tokio::join!(fetch_quote(&a, "SILVER", false), fetch_quote(&a, "GOLD", false));
     let (Ok(silver), Ok(gold)) = (silver, gold) else { return Err(fail(502, "Could not fetch MCX live prices right now")) };
     let data = json!({"fetchedAt": Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(), "gold": gold, "silver": silver});
     *LIVE.lock() = Some((Instant::now(), data.clone()));
+    *failed = None;
     ok(200, "MCX prices loaded", &data)
 }
 
@@ -1054,6 +1073,9 @@ async fn store_contracts(a: &A, sym: &str, def: &str, mut contracts: Vec<Contrac
 /// mcx_history: GET /mcx/history?symbol=GOLD&hours=168&days=365 is the stored hourly prices and daily closes of a
 /// symbol, every price in paise a kilogram.
 pub async fn mcx_history(a: A, c: Ctx) -> Res {
+    if !can_live_rate(&c) {
+        return Err(fail(403, "Live rates are for the root account and the people it lets in"));
+    }
     let sym = c.query_or("symbol", "GOLD").trim().to_uppercase();
     if !SYMBOLS.contains(&sym.as_str()) {
         return Err(fail(400, "Choose GOLD or SILVER"));

@@ -91,6 +91,21 @@ pub fn record(kind: &str, d: &Document) -> Map<String, Value> {
     m
 }
 
+/// hide_pay takes who makes a product's steps and what they are paid out of its JSON (a record, or a list of them), for
+/// a role that does not read works.
+pub fn hide_pay(role: &str, kind: &str, v: &mut Value) {
+    if kind != "products" || crate::auth::can_read(role, "works") {
+        return;
+    }
+    for r in match v { Value::Array(a) => a.iter_mut().collect::<Vec<_>>(), one => vec![one] } {
+        for p in r.get_mut("processes").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+            for k in ["employeeId", "employeeIds", "employeeRatePaise", "employeeRateMilli", "employeePieceRatePaise", "employeePieceRateMilli"] {
+                p.remove(k);
+            }
+        }
+    }
+}
+
 /// The names the records API's with_names gives a record: its party (an employee on works and wages, else a customer), each line's
 /// product name (as its description) and rack, each rack line's product, and the company an AES bill went to.
 pub fn name(kind: &str, d: &Document, m: &mut Map<String, Value>, names: &NameMaps, companies: &FxHashMap<String, String>) {

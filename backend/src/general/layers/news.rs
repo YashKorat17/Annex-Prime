@@ -191,13 +191,27 @@ pub fn tells(word: &str) -> bool {
     word.split(' ').all(|w| w.len() > 1 && !HOLLOW.contains(&format!(" {w} ")))
 }
 
+/// MAX_FEED is as much of a feed's reply as is read: a hundred headlines are far under it.
+const MAX_FEED: usize = 4 << 20;
+
 /// read reads the news feeds and keeps the headlines not kept yet; headlines over 400 days old go.
 pub async fn read(a: &A) -> anyhow::Result<usize> {
     let mut kept = 0usize;
     let mut silent: Vec<String> = Vec::new();
     let col = a.pop.collection("news");
     for (region, topic, url) in FEEDS {
-        let got = async { a.http.get(url).header("User-Agent", USER_AGENT).timeout(Duration::from_secs(20)).send().await?.error_for_status()?.text().await };
+        let got = async { a.http.get(url).header("User-Agent", USER_AGENT).timeout(Duration::from_secs(20)).send().await?.error_for_status() };
+        let got = async {
+            let mut r = got.await?;
+            let mut raw: Vec<u8> = Vec::new();
+            while let Some(part) = r.chunk().await? {
+                raw.extend_from_slice(&part);
+                if raw.len() > MAX_FEED {
+                    break;
+                }
+            }
+            Ok::<_, reqwest::Error>(String::from_utf8_lossy(&raw).into_owned())
+        };
         let text = match got.await {
             Ok(t) => t,
             Err(e) => {
@@ -210,7 +224,7 @@ pub async fn read(a: &A) -> anyhow::Result<usize> {
             let body = &item[1];
             let get = |t: &str| TAG_RE.get(t).and_then(|re| re.captures(body)).map(|c| decode(&c[1])).unwrap_or_default();
             let (title, link, src) = (get("title"), get("link"), get("source"));
-            if title.len() < 10 || !link.starts_with("http") {
+            if !(10..=500).contains(&title.len()) || src.len() > 200 || link.len() > 2000 || !link.starts_with("http") {
                 continue;
             }
             let at: DateTime<Utc> = DateTime::parse_from_rfc2822(&get("pubDate")).map(|t| t.with_timezone(&Utc)).unwrap_or_else(|_| Utc::now());

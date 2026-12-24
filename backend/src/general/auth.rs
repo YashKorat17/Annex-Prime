@@ -44,10 +44,19 @@ static SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9]+(?:-[a-z0
 /// A username has no @, so it can never read as someone's email at sign-in.
 static USERNAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9._-]{2,29}$").expect("username pattern"));
 
-pub const USERNAME_RULE: &str = "A username is 3–30 letters, numbers, dots, hyphens or underscores, starting with a letter or number";
+pub const USERNAME_RULE: &str = "A username is 3–30 letters, numbers, dots, hyphens or underscores, starting with a letter or number, and not a phone number or a GSTIN";
 
 pub fn username_ok(s: &str) -> bool {
     USERNAME.is_match(s)
+}
+
+/// phone_like: a username of digits alone, or one that reads as a GSTIN (27abcde1234f1z5). A customer may be looked for by
+/// their mobile number or GSTIN, so nobody may take somebody's as a username and receive what is sent to it. People who
+/// have one from before v1.92 keep it.
+pub fn phone_like(s: &str) -> bool {
+    let b = s.as_bytes();
+    let gstin = b.len() == 15 && b[..2].iter().all(u8::is_ascii_digit) && b[2..7].iter().all(u8::is_ascii_alphabetic) && b[7..11].iter().all(u8::is_ascii_digit) && b[11].is_ascii_alphabetic();
+    gstin || (s.len() >= 7 && b.iter().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_')))
 }
 
 pub fn slug_ok(s: &str) -> bool {
@@ -57,6 +66,13 @@ pub fn slug_ok(s: &str) -> bool {
 pub fn valid_password(p: &str) -> bool {
     (8..=72).contains(&p.len())
 }
+
+/// The domains Yahoo and Microsoft give addresses at, by country. Each is named: anybody can register a domain that only
+/// begins with a provider's name (live.example), and make as many addresses at it as they like.
+const YAHOO: &str = "com in co.in co.uk fr de it es ca ie gr ro pl se no dk fi nl be pt hu at ch com.ar com.au com.br com.co com.hk com.mx com.my com.ph com.sg com.tr com.tw com.vn co.id co.il co.jp co.kr co.nz co.th co.za ne.jp";
+const OUTLOOK: &str = "com in co fr de it es at be cl cz dk hu ie jp kr lv my ph pt sa sg sk com.ar com.au com.br com.gr com.tr com.vn co.id co.il co.th";
+const HOTMAIL: &str = "com fr de it es be ca ch cl cz dk fi gr hu lt lv my nl no ph rs se sg sk co.id co.il co.in co.jp co.kr co.nz co.th co.uk co.za com.ar com.au com.br com.hk com.tr com.tw com.vn";
+const LIVE: &str = "com in fr de it at be ca cl cn dk fi hk ie jp nl no ru se co.kr co.uk co.za com.ar com.au com.mx com.my com.ph com.pk com.pt com.sg";
 
 /// allowed_email_domain: sign-ups and business emails come from the mail providers people really use, so a made-up
 /// or throwaway address cannot hold an account.
@@ -73,16 +89,17 @@ pub fn allowed_email_domain(domain: &str) -> bool {
     if matches!(d.as_str(), "gmail.com" | "googlemail.com" | "google.com") {
         return true;
     }
-    // Yahoo
-    if d == "yahoo.com" || d == "ymail.com" || d.starts_with("yahoo.") || d.ends_with(".yahoo.com") {
+    if d.ends_with(".yahoo.com") {
         return true;
     }
-    // Microsoft (Outlook, Hotmail, Live, MSN)
-    if matches!(d.as_str(), "outlook.com" | "hotmail.com" | "live.com" | "msn.com" | "microsoft.com") || d.starts_with("outlook.") || d.starts_with("hotmail.") || d.starts_with("live.") {
+    let by_country = [("yahoo", YAHOO), ("outlook", OUTLOOK), ("hotmail", HOTMAIL), ("live", LIVE)];
+    if let Some((name, ending)) = d.split_once('.')
+        && by_country.iter().any(|(n, ends)| *n == name && ends.split(' ').any(|e| e == ending))
+    {
         return true;
     }
     // Common trusted providers
-    matches!(d.as_str(), "icloud.com" | "me.com" | "mac.com" | "zoho.com" | "zoho.in" | "proton.me" | "protonmail.com")
+    matches!(d.as_str(), "ymail.com" | "rocketmail.com" | "msn.com" | "microsoft.com" | "icloud.com" | "me.com" | "mac.com" | "zoho.com" | "zoho.in" | "proton.me" | "protonmail.com")
 }
 
 /// atext is a character an address's dot-atom may hold (RFC 5322 3.2.3, and UTF-8).
@@ -178,7 +195,7 @@ pub fn born_migrated(c: &mut Company) {
 
 /// fail_key counts wrong passwords for one login from one address.
 pub fn fail_key(ip: &str, login: &str) -> String {
-    format!("annexprime:login-fails:{}", super::util::sha256_hex(&format!("{ip}\0{login}")))
+    format!("annexprime:login-fails:{}", super::util::sha256_hex(&format!("{}\0{login}", super::util::net_of(ip))))
 }
 
 /// account_fail_key counts wrong passwords for one account from every address.
@@ -186,15 +203,43 @@ pub fn account_fail_key(user_id: &str) -> String {
     format!("annexprime:login-fails-account:{user_id}")
 }
 
-/// locked_out: so many wrong passwords on this key lately that it rests.
-pub async fn locked_out(a: &A, key: &str, max: i64) -> bool {
-    matches!(a.kv.one(Op::Get(key.to_string())).await, Ok(v) if v.int() >= max)
+const WRONG_CODE: &str = "The code is incorrect or has expired; ask for a new one";
+
+/// known_key marks a device that signed in to an account before: a stranger's wrong passwords never lock that device
+/// out of the account.
+fn known_key(user_id: &str, device: &str) -> String {
+    format!("annexprime:login-known:{user_id}:{device}")
 }
 
-pub async fn count_fail(a: &A, key: &str) {
-    if let Err(e) = a.kv.run(vec![Op::Incr(key.to_string()), Op::Expire(key.to_string(), FAIL_WINDOW)]).await {
-        tracing::warn!("counting a wrong password failed: {e}");
+/// remember_device marks this device as one that signed in to the account (half a year from its last sign-in).
+pub async fn remember_device(a: &A, user_id: &str, device: &str) {
+    if !device.is_empty() {
+        let _ = a.kv.one(Op::Set(known_key(user_id, device), b"1".to_vec(), Some(Duration::from_secs(180 * 86400)))).await;
     }
+}
+
+/// account_try_key is the count an account's password tries go on: the account's own, shared by every address, or for a
+/// device that signed in to it before, that device's own. So nobody can keep an owner out by trying wrong passwords.
+pub async fn account_try_key(a: &A, user_id: &str, device: &str) -> String {
+    let known = !device.is_empty() && a.kv.one(Op::Exists(known_key(user_id, device))).await.is_ok_and(|v| v.int() > 0);
+    if known { format!("{}:{device}", account_fail_key(user_id)) } else { account_fail_key(user_id) }
+}
+
+/// spend_try counts one password try on a key before the password is checked, so tries sent together cannot all pass
+/// on the count from before them. False: too many lately, and the key rests for FAIL_WINDOW from the first of them.
+/// give_try takes a right password's try back.
+pub async fn spend_try(a: &A, key: &str, max: i64) -> bool {
+    match a.kv.one(Op::IncrWindow(key.to_string(), 1, FAIL_WINDOW)).await {
+        Ok(v) => v.int() <= max,
+        Err(e) => {
+            tracing::warn!("counting a password try failed: {e}");
+            true
+        }
+    }
+}
+
+pub async fn give_try(a: &A, key: &str) {
+    let _ = a.kv.one(Op::IncrWindow(key.to_string(), -1, FAIL_WINDOW)).await;
 }
 
 /// find_login_target resolves an email or username (the account's, or a company's) into the active person, their
@@ -270,7 +315,7 @@ pub async fn password_taken(a: &A, u: &User, firm: &str, password: &str) -> bool
 /// authenticate_login checks the password against the company the login named (a company's username), or across the
 /// owner's companies with passwords of their own (a login by email). It answers the company it opens, whether that
 /// is the registered one, and whether the password matched.
-async fn authenticate_login(a: &A, u: &User, mut company: Company, target: &str, password: &str, allow_firms: bool) -> (Company, bool, bool) {
+pub async fn authenticate_login(a: &A, u: &User, mut company: Company, target: &str, password: &str, allow_firms: bool) -> (Company, bool, bool) {
     if !target.is_empty() {
         if target == u.tenant_id {
             let ok = account_password_async(u, password).await;
@@ -319,6 +364,10 @@ async fn dummy(password: &str) {
     let _ = tokio::task::spawn_blocking(move || spend_dummy(&p)).await;
 }
 
+/// WRONG_TAKES is how long a wrong sign-in takes at least. An owner's password is checked against each of their companies
+/// too, so without it the wait told how many an email has, and that it has an account at all.
+const WRONG_TAKES: Duration = Duration::from_millis(1500);
+
 /// login: POST /auth/login {login, password, keep, code}.
 pub async fn login(a: A, mut c: Ctx) -> Res {
     #[derive(Deserialize, Default)]
@@ -335,42 +384,44 @@ pub async fn login(a: A, mut c: Ctx) -> Res {
         Ok(x) if !(x.password.len() > 72 || x.password.is_empty() || x.login.trim().is_empty() || x.login.len() > 254) => x,
         _ => return err(400, "Enter your email or username, and your password"),
     };
+    let started = tokio::time::Instant::now();
     let fails = fail_key(&c.ip, &x.login.trim().to_lowercase());
-    if locked_out(&a, &fails, MAX_FAILS).await {
+    if !spend_try(&a, &fails, MAX_FAILS).await {
         return err(429, "Too many wrong passwords. Try again in 15 minutes, or reset your password.");
     }
     let (u, company, target) = match find_login_target(&a, &x.login).await {
         Ok(v) => v,
         Err(_) => {
             dummy(&x.password).await;
-            count_fail(&a, &fails).await;
+            tokio::time::sleep_until(started + WRONG_TAKES).await;
             return err(401, "Email, username or password is incorrect");
         }
     };
+    c.locals.lock().login = u.email.clone();
     // The account's password opens the company it registered; a firm opens with its own password or its own username
     // and password, or with its M-Pin on a device. The master console takes the account's password alone.
-    if locked_out(&a, &account_fail_key(&u.id), MAX_ACCOUNT_FAILS).await {
+    let tries = account_try_key(&a, &u.id, &device_of(&c)).await;
+    if !spend_try(&a, &tries, MAX_ACCOUNT_FAILS).await {
         dummy(&x.password).await;
         return err(429, "Too many wrong passwords. Try again in 15 minutes, or reset your password.");
     }
     let (company, home, matched) = authenticate_login(&a, &u, company, &target, &x.password, !c.master).await;
     if !matched {
-        count_fail(&a, &fails).await;
-        count_fail(&a, &account_fail_key(&u.id)).await;
+        tokio::time::sleep_until(started + WRONG_TAKES).await;
         return err(401, "Email, username or password is incorrect");
     }
+    give_try(&a, &tries).await;
     // The master console signs in the root account alone; anyone else hears what a wrong password hears.
     if c.master && !u.root {
-        count_fail(&a, &fails).await;
         block::strike(&a, c.who(), STRIKE_ROOT, "tried to sign in to the master console without being root".into());
         return err(401, "Email, username or password is incorrect");
     }
     // The master console's second step: the right password emails a 10-digit code (202, no session yet), and the
     // password with that code signs in.
+    let _ = a.kv.one(Op::Del(vec![fails])).await;
     if c.master {
         master_code(&a, &mut c, &u, &x.code).await?;
     }
-    let _ = a.kv.one(Op::Del(vec![fails])).await;
     private_gate(&a, &mut c, &u, &company, home, x.keep).await?;
     finish_login(&a, &mut c, u, company, home, x.keep).await
 }
@@ -384,7 +435,8 @@ pub async fn finish_login(a: &A, c: &mut Ctx, mut u: User, mut company: Company,
             c.resume = u.last_firm.clone();
         }
     }
-    lock_in(a, c, &mut u, &mut company, keep).await?;
+    lock_in(a, c, &mut u, &mut company, home, keep).await?;
+    remember_device(a, &u.id, &device_of(c)).await;
     drop_old_session(a, c, &u.id).await;
     new_session(a, c, u, company, home).await
 }
@@ -484,6 +536,10 @@ pub async fn new_session(a: &A, c: &mut Ctx, u: User, company: Company, home: bo
     if a.kv.run(ops).await.is_err() {
         return err(503, "Cannot start a session; try signing in again");
     }
+    if !secrets_hold(a, &u.id, &u.password_hash, &company.id, &company.firm_password, company.private).await {
+        let _ = a.kv.run(vec![Op::Del(vec![key.clone(), root_unlock_for(a, &key)]), Op::SRem(user_sessions_key(&u.id), vec![key])]).await;
+        return err(409, CHANGED_NOW);
+    }
     // A private company is open on one device at a time.
     if company.private {
         private_signed_in(a, &u, &company, &key, &s).await;
@@ -527,12 +583,32 @@ pub async fn new_session(a: &A, c: &mut Ctx, u: User, company: Company, home: bo
     reply(200, &Out { access, company: &company, csrf_token: &s.csrf, firms, message, resume: &resume, root: u.root, user: &u })
 }
 
+/// secrets_hold reads again what a sign-in was checked against, once its session, token or M-Pin is stored: the person's
+/// password, the company's own, whether it is private. A password change saves the new one before it signs everything
+/// out, so a sign-in under way at that moment sees it here, and its caller takes back what it stored.
+pub async fn secrets_hold(a: &A, user_id: &str, password: &str, tid: &str, firm_password: &str, private: bool) -> bool {
+    let (users, companies) = (a.db.collection("users"), a.db.collection("companies"));
+    let (u, co) = tokio::join!(
+        users.find_one(doc! {"_id": user_id}, FindOpts::new().projection(doc! {"pwd_h": 1, "active": 1})),
+        companies.find_one(doc! {"_id": tid}, FindOpts::new().projection(doc! {"fpw_h": 1, "priv": 1})),
+    );
+    let (Ok(Some(u)), Ok(Some(co))) = (u, co) else { return false };
+    u.get_bool("active").unwrap_or(false) && u.get_str("pwd_h").unwrap_or("") == password && co.get_str("fpw_h").unwrap_or("") == firm_password && co.get_bool("priv").unwrap_or(false) == private
+}
+
+/// CHANGED_NOW is what a sign-in hears when secrets_hold says no.
+pub const CHANGED_NOW: &str = "The password or the company changed a moment ago; sign in again";
+
 /// end_sessions signs a person out everywhere but the session keep (blank: everywhere), after a password change.
 /// Everywhere takes in the computers they signed in to AnnexOne Desktop.
 pub async fn end_sessions(a: &A, user_id: &str, keep: &str) -> anyhow::Result<()> {
     if keep.is_empty() {
         crate::general::settings::end_printers_for_user(&a.old, user_id).await;
     }
+    // Kept on the account first: Redis may have dropped the list below when it was full, and a session the list no longer
+    // names must end too (guard.rs and the older auth.rs check it).
+    a.db.collection("users").update_one(doc! {"_id": user_id}, doc! {"$set": {"out_at": super::util::now().bson(), "out_keep": keep}}).await?;
+    a.forget_user(&[user_id]).await;
     let mut keys: Vec<String> = a.kv.one(Op::SMembers(user_sessions_key(user_id))).await?.strings();
     keys.retain(|k| k != keep);
     let mut ops = Vec::new();
@@ -579,14 +655,18 @@ pub fn day_label(t: Time) -> String {
 }
 
 /// lock_in answers a sign-in to an account waiting to be deleted. keep stops the deletion, for the person who asked
-/// (the owner, for a business); anyone else is refused until it goes.
-pub async fn lock_in(a: &A, c: &mut Ctx, u: &mut User, company: &mut Company, keep: bool) -> Result<(), Response> {
-    if u.delete_at.is_none() && u.role != "owner" {
+/// (the owner, for a business); anyone else is refused until it goes. home: the account's own password opened this
+/// sign-in. One firm's password does not keep the whole account.
+pub async fn lock_in(a: &A, c: &mut Ctx, u: &mut User, company: &mut Company, home: bool, keep: bool) -> Result<(), Response> {
+    if u.role != "owner" {
         if let Some(at) = company.delete_at {
             return err(403, format!("{} is being deleted on {} and is locked until then. Ask its owner.", company.name, day_label(at)));
         }
     }
     let Some(at) = u.delete_at.or(company.delete_at) else { return Ok(()) };
+    if keep && !home {
+        return err(423, format!("This account is locked and will be deleted on {}. Sign in with the account's own password to keep it.", day_label(at)));
+    }
     if !keep {
         return err(423, format!("This account is locked and will be deleted on {}. Tick Keep my account to stop that and sign in.", day_label(at)));
     }
@@ -754,7 +834,7 @@ pub async fn register(a: A, mut c: Ctx) -> Res {
         msg = "Company ID must be 3–50 lowercase letters, numbers and single hyphens";
     } else if msg.is_empty() && !(2..=100).contains(&name.len()) {
         msg = "Your name must be 2–100 characters";
-    } else if msg.is_empty() && !username_ok(&username) {
+    } else if msg.is_empty() && (!username_ok(&username) || phone_like(&username)) {
         msg = USERNAME_RULE;
     } else if msg.is_empty() && !valid_password(&x.password) {
         msg = "Password must be 8–72 characters";
@@ -767,7 +847,7 @@ pub async fn register(a: A, mut c: Ctx) -> Res {
     if !words.is_empty() {
         return err(409, words);
     }
-    mail::check_code(&a, "register", &company.email, &x.otp).await?;
+    mail::check_public_code(&a, &c, "register", &company.email, &x.otp).await?;
     create_company(&a, &mut c, company, &name, &username, &x.password).await
 }
 
@@ -798,7 +878,12 @@ async fn create_company(a: &A, c: &mut Ctx, mut company: Company, name: &str, us
     let res: Result<(), E> = audit::tx(a, || async move {
         // The unique index covers registered companies; a firm may carry its owner's email, never someone else's.
         if a.db.collection("companies").count_limit(doc! {"email": &co.email}, 1).await? > 0 {
-            return Err(biz(super::web::taken_words("email")));
+            if a.db.collection("users").count_limit(doc! {"email": &co.email}, 1).await? > 0 {
+                return Err(biz(super::web::taken_words("email")));
+            }
+            // Another business only wrote it among its details, and nobody signs in with it. Whoever registers now has
+            // proved it theirs with the emailed code, so it goes to them.
+            a.db.collection("companies").update_many(doc! {"email": &co.email}, doc! {"$unset": {"email": ""}}).await?;
         }
         a.db.collection("companies").insert_one(crate::m::to_doc(co)).await?;
         a.db.collection("users").insert_one(crate::m::to_doc(us)).await?;
@@ -809,7 +894,7 @@ async fn create_company(a: &A, c: &mut Ctx, mut company: Company, name: &str, us
     .await;
     res?;
     super::aes::claimed(a, &company).await;
-    super::aes::link_by_phone(a, &company, &u.username).await;
+    super::aes::joined_notices(a, &company).await;
     let _ = store::ensure_self_employee(a, &company.id).await;
     // The first owner signed up with ROOT_EMAIL becomes the server's one root account.
     if claim_root(a).await == u.id {
@@ -837,10 +922,22 @@ pub async fn reset_password(a: A, mut c: Ctx) -> Res {
         return err(400, "Enter your email or username, the code and a new 8–72 character password");
     }
     // Answered as an expired code would be for an account that exists, so nobody learns which logins exist.
-    let Ok((u, company, target)) = find_login_target(&a, &login).await else { return err(400, "The code has expired; ask for a new one") };
-    mail::check_code(&a, "reset", &u.email, &x.otp).await?;
+    let Ok((u, company, target)) = find_login_target(&a, &login).await else { return err(422, WRONG_CODE) };
+    // One answer for a wrong code, an expired one and a login that has no account, so nobody learns who has one.
+    match mail::check_public_code(&a, &c, "reset", &u.email, &x.otp).await {
+        Err(E::Biz(_)) => return err(422, WRONG_CODE),
+        r => r?,
+    };
     let target = if target.is_empty() { u.tenant_id.clone() } else { target };
     let is_firm = target != u.tenant_id;
+    // The root account's mailbox receives the master console's codes as well, so an emailed reset from any browser would
+    // leave that mailbox the only thing between a stranger and every company. It takes a device that signed in before.
+    if u.root && !is_firm && !a.cfg.root_reset {
+        let device = device_of(&c);
+        if device.is_empty() || (device != u.main_device && !a.kv.one(Op::Exists(known_key(&u.id, &device))).await.is_ok_and(|v| v.int() > 0)) {
+            return err(403, "This account's password is reset only on a device that signed in to it before. Use one of those, or ask whoever runs the server.");
+        }
+    }
     if is_firm {
         if !company.firm_password.is_empty() && bcrypt_ok(&x.password, &company.firm_password).await {
             return err(409, format!("Choose a new password different from the current password of {}", company.name));
@@ -872,15 +969,21 @@ pub async fn reset_password(a: A, mut c: Ctx) -> Res {
     res?;
     a.forget_user(&[&u.id]).await;
     a.hot.companies.forget(&company.id);
+    let mut out = true;
     if let Err(e) = end_sessions(&a, &u.id, "").await {
         tracing::warn!("password reset: could not end the old sessions of {}: {e}", u.id);
+        out = false;
     }
     if let Err(e) = pins::drop_pins(&a, &u.id, "").await {
         tracing::warn!("password reset: could not remove the M-Pins of {}: {e}", u.id);
+        out = false;
     }
     super::live::changed(&a, &target, "devices", "");
     let keys = vec![fail_key(&c.ip, &u.email), fail_key(&c.ip, &u.username), fail_key(&c.ip, &company.username), account_fail_key(&u.id)];
     let _ = a.kv.one(Op::Del(keys)).await;
+    if !out {
+        return done(200, &format!("Password changed for {}, but the devices signed in before could not all be signed out. Sign in with your new password, then sign them out in Profile → Devices.", company.name));
+    }
     done(200, &format!("Password changed for {}. Sign in with your new password.", company.name))
 }
 
@@ -926,9 +1029,16 @@ pub struct PrivLoginRequest {
     pub device_name: String,
     pub home: bool,
     pub keep: bool,
+    /// proof ties the request to the passwords of its day (password_proof): once one changes, it opens nothing.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub proof: String,
     /// status: pending, accepted or blocked.
     pub status: String,
     pub at: Time,
+}
+
+fn password_proof(u: &User, company: &Company) -> String {
+    super::util::sha256_hex(&format!("{}\0{}", u.password_hash, company.firm_password))[..24].to_string()
 }
 
 pub fn priv_req_key(id: &str) -> String {
@@ -954,6 +1064,13 @@ pub fn device_mode(c: &Company) -> (&'static str, Vec<String>) {
     }
 }
 
+/// device_kept_out says that a private company no longer opens on a device that signed in before: its owner blocked it,
+/// or holds the company to devices it is not among. A blank device (a session from before devices had IDs) is one too.
+pub fn device_kept_out(c: &Company, device: &str) -> bool {
+    let (mode, allowed) = device_mode(c);
+    c.private && (c.blocked_devices.iter().any(|d| d == device) || (mode != "any" && !allowed.iter().any(|d| d == device)))
+}
+
 /// priv_owner_tenant is the registered company of a private company's owner, whose tabs hear of its requests.
 async fn priv_owner_tenant(a: &A, u: &User, company: &Company) -> String {
     if !u.id.is_empty() && !u.tenant_id.is_empty() && u.role == "owner" {
@@ -976,44 +1093,11 @@ pub fn notify_priv_requests(a: &A, company_id: &str, owner_tenant: &str) {
     }
 }
 
-/// private_gate: a private company held to selected devices asks its owner's signed-in tabs to approve a device it
-/// does not open on yet (unless blocked); "this" refuses every other device outright.
+/// private_gate holds a sign-in on the web to a private company's devices (device_gate): one that waits for its owner
+/// answers 202 with what the page needs to ask again (login_approval).
 async fn private_gate(a: &A, c: &mut Ctx, u: &User, company: &Company, home: bool, keep: bool) -> Result<(), Response> {
-    let (mode, allowed) = device_mode(company);
-    let dev = device_id(a, c);
-    if !company.private || mode == "any" || allowed.contains(&dev) {
-        return Ok(());
-    }
-    if mode == "this" {
-        tracing::info!("private company {}: a sign-in from another device was refused", company.id);
-        return err(403, format!("{} opens only on the one device chosen for it under Settings → Companies", company.name));
-    }
-    if company.blocked_devices.contains(&dev) {
-        tracing::info!("private company {}: a blocked device tried to sign in", company.id);
-        return err(403, format!("{} blocked this device from signing in", company.name));
-    }
-    let owner_tenant = priv_owner_tenant(a, u, company).await;
-    let req = PrivLoginRequest {
-        id: new_id(),
-        secret: random_token(),
-        company_id: company.id.clone(),
-        company_name: company.name.clone(),
-        user_id: u.id.clone(),
-        owner_tenant: owner_tenant.clone(),
-        device_ref: dev_ref(&dev),
-        device_id: dev,
-        device_name: device_name(c.ua()),
-        home,
-        keep,
-        status: "pending".into(),
-        at: Time::now(),
-    };
-    let raw = crate::db::mode::with_json(|| serde_json::to_vec(&req)).map_err(|_| fail(500, "Could not start device approval"))?;
-    if let Err(e) = a.kv.one(Op::Set(priv_req_key(&req.id), raw, Some(PRIV_REQ_TTL))).await {
-        return Err(db_error(&DbError::db(e)));
-    }
-    let _ = a.kv.run(vec![Op::SAdd(priv_comp_reqs_key(&company.id), vec![req.id.clone()]), Op::Expire(priv_comp_reqs_key(&company.id), PRIV_REQ_TTL)]).await;
-    notify_priv_requests(a, &company.id, &owner_tenant);
+    let ask = PrivLoginRequest { id: new_id(), device_id: device_id(a, c), device_name: device_name(c.ua()), home, keep, ..Default::default() };
+    let Some(req) = device_gate(a, u, company, ask).await? else { return Ok(()) };
     Err(reply_resp(
         202,
         &json!({
@@ -1025,6 +1109,45 @@ async fn private_gate(a: &A, c: &mut Ctx, u: &User, company: &Company, home: boo
             "secret": req.secret,
         }),
     ))
+}
+
+/// device_gate says whether a sign-in from ask's device may open a company; every way of signing in passes it (the web,
+/// AnnexOne Desktop). None: it may. A private company held to one device refuses every other outright, and one held to
+/// selected devices refuses those it blocked and asks its owner's signed-in tabs about a new one: that request, kept
+/// under ask's ID, is the answer.
+pub async fn device_gate(a: &A, u: &User, company: &Company, ask: PrivLoginRequest) -> Result<Option<PrivLoginRequest>, Response> {
+    let (mode, allowed) = device_mode(company);
+    if !company.private || mode == "any" || allowed.contains(&ask.device_id) {
+        return Ok(None);
+    }
+    if mode == "this" {
+        tracing::info!("private company {}: a sign-in from another device was refused", company.id);
+        return err(403, format!("{} opens only on the one device chosen for it under Settings → Companies", company.name));
+    }
+    if company.blocked_devices.contains(&ask.device_id) {
+        tracing::info!("private company {}: a blocked device tried to sign in", company.id);
+        return err(403, format!("{} blocked this device from signing in", company.name));
+    }
+    let owner_tenant = priv_owner_tenant(a, u, company).await;
+    let req = PrivLoginRequest {
+        secret: random_token(),
+        company_id: company.id.clone(),
+        company_name: company.name.clone(),
+        user_id: u.id.clone(),
+        owner_tenant: owner_tenant.clone(),
+        proof: password_proof(u, company),
+        device_ref: dev_ref(&ask.device_id),
+        status: "pending".into(),
+        at: Time::now(),
+        ..ask
+    };
+    let raw = crate::db::mode::with_json(|| serde_json::to_vec(&req)).map_err(|_| fail(500, "Could not start device approval"))?;
+    if let Err(e) = a.kv.one(Op::Set(priv_req_key(&req.id), raw, Some(PRIV_REQ_TTL))).await {
+        return Err(db_error(&DbError::db(e)));
+    }
+    let _ = a.kv.run(vec![Op::SAdd(priv_comp_reqs_key(&company.id), vec![req.id.clone()]), Op::Expire(priv_comp_reqs_key(&company.id), PRIV_REQ_TTL)]).await;
+    notify_priv_requests(a, &company.id, &owner_tenant);
+    Ok(Some(req))
 }
 
 /// private_signed_in runs once a session starts in a private company: the person's other sessions in it end (one
@@ -1085,9 +1208,11 @@ pub async fn login_approval(a: A, mut c: Ctx) -> Res {
                 _ => return err(401, "Account is not active"),
             };
             let Ok(company) = read_company(&a, &req.company_id).await else { return err(401, "Company not found") };
-            let (mode, allowed) = device_mode(&company);
-            if company.private && mode == "selected" && !allowed.contains(&req.device_id) {
+            if device_kept_out(&company, &req.device_id) {
                 return err(403, format!("{} no longer permits this device", company.name));
+            }
+            if req.proof != password_proof(&u, &company) {
+                return err(410, "The password changed since this login request. Sign in again.");
             }
             finish_login(&a, &mut c, u, company, req.home, req.keep).await
         }

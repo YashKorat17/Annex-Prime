@@ -10,11 +10,12 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 
 use super::guard::{require_read, take_seat};
+use super::labels::MAX_BILL_LABELS;
 use super::industry::{gst_of, slab_for, tax_free, valid_gstin, valid_hsn, valid_phone};
 use super::ledger::{normalize_rate, rate_milli_of, type_of, PAY_METHODS};
 use crate::commodities::metals::{fine_step, gram_step, is_imitation, round_fine, settings_of, valid_metal_name, MAX_MONEY, MAX_WEIGHT, METAL_KINDS};
 use super::store::{col, find_records, page_after, read_company, records_by_id, text_filter, with_names};
-use super::util::{new_id, title_words, valid_day};
+use super::util::{new_id, past, title_words, valid_day};
 use super::web::{biz, fail, Ctx, Res, E};
 use super::A;
 use crate::db::{DbError, FindOpts};
@@ -128,9 +129,9 @@ pub fn validate_record(r: &Record) -> Result<(), E> {
         || r.box_weight_mg > MAX_WEIGHT
         || r.min_stock_mg < 0
         || r.min_stock_mg > MAX_WEIGHT
-        || r.opening_paise.abs() > MAX_MONEY
-        || r.opening_fine_gold_mg.abs() > MAX_WEIGHT
-        || r.opening_fine_silver_mg.abs() > MAX_WEIGHT
+        || past(r.opening_paise, MAX_MONEY)
+        || past(r.opening_fine_gold_mg, MAX_WEIGHT)
+        || past(r.opening_fine_silver_mg, MAX_WEIGHT)
     {
         return Err(biz("Weights and opening balances are outside the supported range"));
     }
@@ -166,7 +167,7 @@ pub fn validate_record(r: &Record) -> Result<(), E> {
     if r.opening_fine.len() > 30 || r.opening_amounts.len() > 30 || r.metals.len() > 30 {
         return Err(biz("Too many metals in the opening balance"));
     }
-    if r.opening_fine.iter().any(|(m, mg)| !valid_metal_name(m) || mg.abs() > MAX_WEIGHT) || r.opening_amounts.iter().any(|(m, p)| !valid_metal_name(m) || p.abs() > MAX_MONEY) {
+    if r.opening_fine.iter().any(|(m, mg)| !valid_metal_name(m) || past(*mg, MAX_WEIGHT)) || r.opening_amounts.iter().any(|(m, p)| !valid_metal_name(m) || past(*p, MAX_MONEY)) {
         return Err(biz("Opening balances are outside the supported range"));
     }
     if r.kind == "commodities" && r.direction != "check" && (r.weight_mg <= 0 || (r.direction != "in" && r.direction != "out")) {
@@ -175,7 +176,7 @@ pub fn validate_record(r: &Record) -> Result<(), E> {
     if r.kind == "expenses" && r.amount_paise <= 0 {
         return Err(biz("Amount must be greater than zero"));
     }
-    if r.kind == "wages" && (r.amount_paise < 0 || r.fine_mg.abs() > MAX_WEIGHT || (r.amount_paise == 0 && r.fine_mg == 0 && r.weight_mg == 0)) {
+    if r.kind == "wages" && (r.amount_paise < 0 || past(r.fine_mg, MAX_WEIGHT) || (r.amount_paise == 0 && r.fine_mg == 0 && r.weight_mg == 0)) {
         return Err(biz("Enter an amount or a weight"));
     }
     // Expenses & Incomes: an entry is money spent (direction "", or "expense") or money that came in ("income").
@@ -256,6 +257,13 @@ pub fn price_line(line: &mut Line, p: &Record, imitation: bool, step: i64, g_ste
     } else {
         if line.description.trim().is_empty() {
             line.description = "Custom Item".into();
+        }
+        if line.description.len() > 500 {
+            return Err(biz("A line's description is too long; shorten it"));
+        }
+        // A line of no product keeps the HSN and GST sent for it, so they are checked here for every rate.
+        if (!hsn.is_empty() && !valid_hsn(&hsn)) || !(0..=10000).contains(&gst) {
+            return Err(biz("HSN code must be 4–8 digits, and GST between 0 and 100 percent"));
         }
         line.description = title_words(&line.description);
     }
@@ -412,6 +420,7 @@ pub async fn price_lines(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
     let products = records_by_id(a, tid, "products", &product_ids).await?;
     let racks = records_by_id(a, tid, "racks", &rack_ids).await?;
     let mut subtotal = 0i64;
+    let mut labels = 0usize;
     for i in 0..r.lines.len() {
         let (done, rest) = r.lines.split_at_mut(i);
         let line = &mut rest[0];
@@ -467,6 +476,11 @@ pub async fn price_lines(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
         line.tag = line.tag.trim().to_uppercase();
         if !line.tag.is_empty() && (!label_tag(&line.tag) || line.product_id.is_empty()) {
             line.tag.clear();
+        }
+        // Every label is compared with the others of the bill, so a bill names a bounded number of them.
+        labels += line.tags.len();
+        if labels > MAX_BILL_LABELS {
+            return Err(biz(format!("A bill takes up to {MAX_BILL_LABELS} labels; make another bill for the rest")));
         }
         let mut clean_tags: Vec<String> = Vec::new();
         for raw in &line.tags {
@@ -960,11 +974,15 @@ pub async fn list_records(a: A, c: Ctx) -> Res {
     if kind == "employees" && after.as_deref().unwrap_or("").is_empty() && since.as_deref().unwrap_or("").is_empty() && q.is_empty() {
         let _ = super::store::ensure_self_employee(&a, c.tenant()).await;
     }
+    let role = c.actor().role.as_str();
     let mut filter = scope(&c);
     if q.len() > 100 {
         return Err(fail(400, "Search is too long"));
     }
+    // A text search looks the names up first, so it takes its seat here; a plain list takes it where it reads.
+    let mut early = None;
     if !q.is_empty() {
+        early = Some(take_seat(&a).await?);
         let or = text_filter(&a, c.tenant(), &q).await.map_err(super::web::E::from)?;
         filter.insert("$or", or);
     }
@@ -984,44 +1002,64 @@ pub async fn list_records(a: A, c: Ctx) -> Res {
             return Err(fail(400, format!("Limit must be 1–{MAX_KEYSET_PAGE}")));
         }
         if after.is_empty() && q.is_empty() {
-            let key = format!("{}|{kind}|{limit}", c.tenant());
-            if let Some(r) = held_list(&a, &c, &key, &kind, || first_page(&a, &kind, &filter, limit)).await {
+            let key = list_key(&c, &kind, &format!("{kind}|{limit}"));
+            if let Some(r) = held_list(&a, &c, &key, &kind, || first_page(&a, role, &kind, &filter, limit)).await {
                 return r;
             }
         }
-        let seat = take_seat(&a).await?;
+        let seat = match early {
+            Some(s) => s,
+            None => take_seat(&a).await?,
+        };
         // Taken before the read, so a save that lands while the pages load comes again in the first delta.
         let cursor = sync_cursor();
         let (mut rows, next) = page_after(&a, &kind, &filter, &after, limit).await?;
         with_names(&a, &mut rows).await;
         drop(seat); // the seat covers the reading, not the sending
-        return super::web::reply(200, &json!({"message": format!("{} {kind} found", rows.len()), "data": crate::m::json(&rows), "next": next, "limit": limit, "cursor": cursor}));
+        return super::web::reply(200, &json!({"message": format!("{} {kind} found", rows.len()), "data": shown(role, &kind, &rows), "next": next, "limit": limit, "cursor": cursor}));
     }
     if !(1..=500).contains(&page) || !(1..=200).contains(&limit) {
         return Err(fail(400, "Page must be 1–500 and limit 1–200"));
     }
     if page == 1 && q.is_empty() {
-        let key = format!("{}|p|{kind}|{page}|{limit}", c.tenant());
-        if let Some(r) = held_list(&a, &c, &key, &kind, || paged(&a, &kind, &filter, page, limit)).await {
+        let key = list_key(&c, &kind, &format!("p|{kind}|{page}|{limit}"));
+        if let Some(r) = held_list(&a, &c, &key, &kind, || paged(&a, role, &kind, &filter, page, limit)).await {
             return r;
         }
     }
-    let seat = take_seat(&a).await?;
-    let body = paged(&a, &kind, &filter, page, limit).await?;
+    let seat = match early {
+        Some(s) => s,
+        None => take_seat(&a).await?,
+    };
+    let body = paged(&a, role, &kind, &filter, page, limit).await?;
     drop(seat);
     super::web::reply(200, &body)
 }
 
+/// shown is a list as a role reads it: products without who makes their steps and what they are paid, for a role that
+/// does not read works.
+fn shown(role: &str, kind: &str, rows: &[Record]) -> Value {
+    let mut v = crate::m::json(&rows);
+    super::rowjson::hide_pay(role, kind, &mut v);
+    v
+}
+
+/// list_key names a kept first page: products read otherwise by a role that does not read works (see shown).
+fn list_key(c: &Ctx, kind: &str, rest: &str) -> String {
+    let pay = if kind == "products" && !super::guard::can_read(&c.actor().role, "works") { "|nopay" } else { "" };
+    format!("{}|{rest}{pay}", c.tenant())
+}
+
 /// first_page is a keyset list's first page as the app loads it.
-async fn first_page(a: &A, kind: &str, filter: &Document, limit: i64) -> Result<Value, E> {
+async fn first_page(a: &A, role: &str, kind: &str, filter: &Document, limit: i64) -> Result<Value, E> {
     let cursor = sync_cursor();
     let (mut rows, next) = page_after(a, kind, filter, "", limit).await?;
     with_names(a, &mut rows).await;
-    Ok(json!({"message": format!("{} {kind} found", rows.len()), "data": crate::m::json(&rows), "next": next, "limit": limit, "cursor": cursor}))
+    Ok(json!({"message": format!("{} {kind} found", rows.len()), "data": shown(role, kind, &rows), "next": next, "limit": limit, "cursor": cursor}))
 }
 
 /// paged is one page of a list by its number, newest first, with the list's total.
-async fn paged(a: &A, kind: &str, filter: &Document, page: i64, limit: i64) -> Result<Value, E> {
+async fn paged(a: &A, role: &str, kind: &str, filter: &Document, page: i64, limit: i64) -> Result<Value, E> {
     let mut rows = find_records(a, kind, filter.clone(), FindOpts::new().sort(doc! {"c_at": -1, "_id": 1}).skip((page - 1) * limit).limit(limit)).await?;
     with_names(a, &mut rows).await;
     // Only a full page can have more after it; a short one is the end of the list, so its total needs no count.
@@ -1029,7 +1067,7 @@ async fn paged(a: &A, kind: &str, filter: &Document, page: i64, limit: i64) -> R
     if rows.len() as i64 == limit {
         total = col(a, kind).count(filter.clone()).await?;
     }
-    Ok(json!({"message": format!("{total} {kind} found"), "data": crate::m::json(&rows), "total": total, "page": page, "limit": limit}))
+    Ok(json!({"message": format!("{total} {kind} found"), "data": shown(role, kind, &rows), "total": total, "page": page, "limit": limit}))
 }
 
 /// changed_since answers ?since=<cursor>: the live records of the kind changed at or after it (data, with their
@@ -1041,6 +1079,7 @@ async fn changed_since(a: &A, c: &Ctx, kind: &str, since: &str) -> Res {
         return Err(fail(400, "This list position is not valid; reload the page"));
     }
     let cursor = sync_cursor();
+    let _seat = take_seat(a).await?;
     let rows = find_records(a, kind, doc! {"tid": c.tenant(), "u_at": {"$gte": Time::from_ms(ms).bson()}}, FindOpts::new().sort(doc! {"u_at": 1}).limit(MAX_DELTA + 1)).await?;
     if rows.len() as i64 > MAX_DELTA {
         return super::web::reply(200, &json!({"message": "Reload the list", "full": true, "data": [], "cursor": cursor}));
@@ -1054,7 +1093,7 @@ async fn changed_since(a: &A, c: &Ctx, kind: &str, since: &str) -> Res {
         }
     }
     with_names(a, &mut live).await;
-    super::web::reply(200, &json!({"message": format!("{} {kind} changed", live.len() + gone.len()), "data": crate::m::json(&live), "gone": gone, "cursor": cursor}))
+    super::web::reply(200, &json!({"message": format!("{} {kind} changed", live.len() + gone.len()), "data": shown(&c.actor().role, kind, &live), "gone": gone, "cursor": cursor}))
 }
 
 /// NAME_SOURCES are the kinds a list's names come from, whose changes change the list too.

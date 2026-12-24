@@ -1,7 +1,7 @@
 import { api, sendFile, sendPart, prepareImage, type Reply } from './api';
 // Business profiles, as on Instagram (backend posts.rs): photo posts (up to 10 at once), reels (videos of any length) and stories
 // (photos and videos for 24 hours; a long video becomes one-minute parts), each with a caption and hashtags. Every business on
-// AnnexOne sees a public profile; a private one shows to its network (customers and suppliers on AnnexOne) and the businesses it
+// AnnexOne sees a public profile; a private one shows to the customers and suppliers it saved itself and the businesses it
 // follows (follows.rs). The overview shows the stories of the network and the businesses followed as a row of rings (StoryBar),
 // the customer list rings each customer whose story is live, and either opens the story viewer (StoryViewer, mounted once in
 // App) or the profile (/profile/<company>). Reels are ranked for the business (posts.rs).

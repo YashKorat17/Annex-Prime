@@ -6,6 +6,8 @@
 //!
 //! A change through replace_doc_cas lands only on the document as it was read (compare and set): another writer's
 //! change in between makes it fail, and update_doc_with reads again and retries.
+//!
+//! A change of several documents runs in ops::tx: every call here made inside it joins one MongoDB transaction.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,15 +17,32 @@ use bson::raw::{RawBsonRef, RawDocument};
 use bson::{doc, Bson, DateTime as BsonDateTime, Document, RawDocumentBuf};
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
-use futures::stream::{self, StreamExt, TryStreamExt};
+use futures::stream::{self, StreamExt};
 use mongodb::options::ClientOptions;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::auth::AuthState;
 use crate::config::Config;
-use crate::db::{map_err, DbError};
+use crate::db::{current_tx, map_err, with_session, DbError, Rows, Tx};
 use crate::docidx::{encode_bson_val, entries_of, fnv1a_bucket, spec_entries, specs_for, unique_keys, IdxSpec, GLOBAL_BUCKETS};
 use crate::models::{metal_from_bson, metal_to_bson, AiPredictionDoc, FcPredDoc, McxDayBar, McxExpiryDoc, McxTickPoint};
+
+tokio::task_local! {
+    /// JOINED marks what an older module runs in its own transaction (ops::tx), whose calls here all join it. A newer
+    /// module's transaction is left alone: what it asks of the older ones inside it (an order's reminder, with its
+    /// notice) is written at once, whatever becomes of the transaction, as it may run several times.
+    static JOINED: ();
+}
+
+/// joined runs f with every DocDb call it makes joining the task's transaction.
+pub async fn joined<F: std::future::Future>(f: F) -> F::Output {
+    JOINED.scope((), f).await
+}
+
+/// tx is the transaction DocDb's calls join: an older module's own, or none.
+fn tx() -> Option<Arc<Tx>> {
+    JOINED.try_with(|()| ()).ok().and_then(|()| current_tx())
+}
 
 /// DocRow is a document as read: its key, its BSON bytes and its version.
 pub type DocRow = (Vec<u8>, Vec<u8>, i64);
@@ -137,13 +156,12 @@ impl DocDb {
             }
             find = find.limit(n);
         }
-        let found: Vec<RawDocumentBuf> = find.await?.try_collect().await?;
-        Ok(found.into_iter().filter_map(row_of).collect())
+        Ok(Rows::start(find, tx()).await?.all().await?.into_iter().filter_map(row_of).collect())
     }
 
     pub async fn get_doc_raw(&self, dbn: &str, col: &str, id_key: &[u8]) -> Result<Option<(Vec<u8>, i64, String)>> {
         let Some(id) = id_of(id_key) else { return Ok(None) };
-        let found = self.raw(dbn, col).find_one(doc! {"_id": id}).await?;
+        let found = with_session!(tx(), self.raw(dbn, col).find_one(doc! {"_id": id})).map_err(map_err)?;
         Ok(found.map(|r| {
             let b = r.into_bytes();
             let v = ver_of(&b);
@@ -162,8 +180,7 @@ impl DocDb {
             .map(|ids| {
                 let coll = coll.clone();
                 async move {
-                    let found: Vec<RawDocumentBuf> = coll.find(doc! {"_id": {"$in": ids}}).await?.try_collect().await?;
-                    Ok::<_, anyhow::Error>(found)
+                    Ok(Rows::start(coll.find(doc! {"_id": {"$in": ids}}), tx()).await?.all().await?)
                 }
             })
             .buffer_unordered(8)
@@ -186,7 +203,7 @@ impl DocDb {
         if tid.is_empty() {
             return Ok(Vec::new());
         }
-        let found: Vec<RawDocumentBuf> = self.raw(dbn, col).find(doc! {"tid": tid}).await?.try_collect().await?;
+        let found = Rows::start(self.raw(dbn, col).find(doc! {"tid": tid}), tx()).await?.all().await?;
         let mut rows: Vec<DocRow> = found.into_iter().filter(|r| r.get_str("tid").ok() == Some(tid)).filter_map(row_of).collect();
         rows.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(rows)
@@ -202,7 +219,8 @@ impl DocDb {
         if tid.is_empty() {
             return Ok(Vec::new());
         }
-        self.rows(&self.main_db, "invoices", doc! {"aes_to": tid}, doc! {"aes_at": -1, "_id": 1}, None).await
+        // The newest 5,000: anyone may send a company bills, and no sender may make its book heavy to work out.
+        self.rows(&self.main_db, "invoices", doc! {"aes_to": tid, "is_delete": {"$ne": true}}, doc! {"aes_at": -1, "_id": 1}, Some(5000)).await
     }
 
     pub async fn find_mcx_expiry_doc(&self, commodity: &str) -> Result<McxExpiryDoc> {
@@ -633,7 +651,7 @@ impl DocDb {
 
     /// insert_doc adds a document under its ID; a taken ID or unique value fails as "duplicate key error on col.index".
     pub async fn insert_doc(&self, dbn: &str, col: &str, id: &str, doc: &Document) -> Result<()> {
-        match self.coll(dbn, col).insert_one(with_id(id, doc)).await {
+        match with_session!(tx(), self.coll(dbn, col).insert_one(with_id(id, doc))) {
             Ok(_) => Ok(()),
             Err(e) => Err(dup_or(col, e)),
         }
@@ -644,7 +662,7 @@ impl DocDb {
     pub async fn replace_doc_cas(&self, dbn: &str, col: &str, id: &str, expect_ver: i64, old_doc: &Document, new_doc: &Document) -> Result<bool> {
         let _ = expect_ver;
         let filter = doc! {"_id": id, "$expr": {"$eq": ["$$ROOT", {"$literal": old_doc.clone()}]}};
-        match self.coll(dbn, col).replace_one(filter, with_id(id, new_doc)).await {
+        match with_session!(tx(), self.coll(dbn, col).replace_one(filter, with_id(id, new_doc))) {
             Ok(r) => Ok(r.matched_count == 1),
             Err(e) => Err(dup_or(col, e)),
         }
@@ -669,7 +687,7 @@ impl DocDb {
     }
 
     pub async fn delete_doc(&self, dbn: &str, col: &str, id: &str) -> Result<Option<Document>> {
-        Ok(self.coll(dbn, col).find_one_and_delete(doc! {"_id": id}).await?)
+        Ok(with_session!(tx(), self.coll(dbn, col).find_one_and_delete(doc! {"_id": id})).map_err(map_err)?)
     }
 
     /// find_one_unique finds the document holding a key (each field's equality key, in order) in a unique index.
@@ -685,8 +703,8 @@ impl DocDb {
             off += len;
         }
         let q = with_filter(q, &spec.filter());
-        let mut cur = self.raw(dbn, col).find(q).sort(doc! {"_id": 1}).limit(64).await?;
-        while let Some(raw) = cur.try_next().await? {
+        let mut cur = Rows::start(self.raw(dbn, col).find(q).sort(doc! {"_id": 1}).limit(64), tx()).await?;
+        while let Some(raw) = cur.next().await? {
             let doc: Document = bson::deserialize_from_slice(raw.as_bytes())?;
             if unique_keys(col, &doc).iter().any(|(n, k)| n == idx_name && k.as_slice() == uk) {
                 let ver = ver_of(raw.as_bytes());
@@ -749,9 +767,10 @@ impl DocDb {
         let r = Range { p: Some(&p), lo: c_lo.as_deref(), hi: c_hi.as_deref(), ..Range::default() };
         let Some(sh) = self.shape(col, idx_name) else { return Ok(0) };
         let Some((q, _)) = plan(&sh, &r) else { return Ok(0) };
-        let mut cur = self.coll(dbn, col).find(q).await?;
+        let mut cur = Rows::start(self.raw(dbn, col).find(q), tx()).await?;
         let mut n = 0i64;
-        while let Some(doc) = cur.try_next().await? {
+        while let Some(raw) = cur.next().await? {
+            let doc: Document = bson::deserialize_from_slice(raw.as_bytes())?;
             let Some(id) = doc.get("_id") else { continue };
             n += sh.entries(&doc, &key_of(id)).into_iter().filter(|(p, c)| entry_in(&sh, &r, p, c)).count() as i64;
         }
@@ -809,7 +828,7 @@ impl DocDb {
         if let Some(l) = r.limit {
             find = find.batch_size(l.saturating_add(8).clamp(16, 1000) as u32);
         }
-        let mut cur = find.await?;
+        let mut cur = Rows::start(find, tx()).await?;
         let buckets = GLOBAL_BUCKETS as usize;
         let mut hits: Vec<Hit> = Vec::new();
         let mut ents: Vec<(Vec<u8>, usize)> = Vec::new();
@@ -817,7 +836,7 @@ impl DocDb {
         // edge: once the limit is reached, the entry the last document starts at. Documents tied with it still come
         // (the final order breaks ties by key); the first one past it ends the read.
         let mut edge: Option<Vec<u8>> = None;
-        while let Some(raw) = cur.try_next().await? {
+        while let Some(raw) = cur.next().await? {
             let Ok(doc) = bson::deserialize_from_slice::<Document>(raw.as_bytes()) else { continue };
             let Some(id) = doc.get("_id") else { continue };
             let key = key_of(id);

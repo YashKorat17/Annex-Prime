@@ -141,13 +141,20 @@ async fn ensure(a: &A) -> anyhow::Result<bool> {
 fn escape_tag(s: &str) -> String {
     let mut b = String::with_capacity(s.len() + 8);
     for r in s.chars() {
-        if ",.<>{}[]\"':;!@#$%^&*()-+=~|\\/ ".contains(r) {
+        // A control character cannot be escaped there and is in no code or name, so it is left out.
+        if r.is_ascii_control() {
+            continue;
+        }
+        if r.is_ascii() && !r.is_ascii_alphanumeric() {
             b.push('\\');
         }
         b.push(r);
     }
     b
 }
+
+/// MAX_TEXT is the most of a record's text that is searched, in bytes: every record of every company lies in Redis's RAM.
+const MAX_TEXT: usize = 20_000;
 
 /// record_text is what a record is found by: its names, codes and details, its phones (also as bare digits), its
 /// lines' descriptions and racks, a rack's products and a product's stock groups.
@@ -175,7 +182,9 @@ fn record_text(r: &Record) -> String {
         parts.push(&g.name);
     }
     parts.push(&r.group);
-    parts.join(" ")
+    let mut text = parts.join(" ");
+    text.truncate(text.floor_char_boundary(MAX_TEXT));
+    text
 }
 
 /// upsert writes records as compact Redis hashes in one pipeline round trip.
@@ -384,7 +393,7 @@ async fn search(a: &A, tid: &str, kind: &str, text: &str, limit: i64) -> anyhow:
         filter += &format!(" @kind:{{{}}}", escape_tag(kind));
     }
     let mut parts = Vec::new();
-    if !clean.is_empty() && !clean.contains([' ', '\t', '\r', '\n']) {
+    if clean.chars().any(char::is_alphanumeric) && !clean.contains([' ', '\t', '\r', '\n']) {
         let esc = escape_tag(&clean);
         parts.push(format!("@code:{{{esc}}}"));
         parts.push(format!("@qr:{{{esc}}}"));
@@ -396,11 +405,18 @@ async fn search(a: &A, tid: &str, kind: &str, text: &str, limit: i64) -> anyhow:
         parts.push(format!("@name:({joined})"));
         parts.push(format!("@txt:({joined})"));
     }
+    if parts.is_empty() {
+        return Ok(Vec::new());
+    }
     let query = format!("{filter} ({})", parts.join(" | "));
     let res = match run_cmd(a, redis::cmd("FT.SEARCH").arg(&ix.idx_name).arg(&query).arg("NOCONTENT").arg("WITHSCORES").arg("LIMIT").arg("0").arg(limit.to_string()).arg("DIALECT").arg("2"), 2).await {
         Ok(r) => r,
         Err(e) => {
-            ix.failed();
+            // The index rests, for every company, when Redis does not answer. An answer that refuses this one query says
+            // nothing about the next.
+            if e.downcast_ref::<redis::RedisError>().is_none_or(|r| r.is_io_error() || r.is_connection_dropped() || r.is_timeout()) {
+                ix.failed();
+            }
             return Err(e);
         }
     };
@@ -610,7 +626,7 @@ pub fn enqueue(a: &A, rows: Vec<Record>) {
 
 /// enqueue_ext is enqueue for the older modules, which hand over a stored document.
 pub fn enqueue_ext(kind: &str, d: &Document) {
-    if let Some(a) = super::live::APP.get().and_then(std::sync::Weak::upgrade) {
+    if let Some(a) = super::live::app() {
         let mut r: Record = crate::m::from_doc(d.clone()).unwrap_or_default();
         if r.id.is_empty() {
             return;
@@ -815,7 +831,12 @@ pub async fn search_records(a: A, c: Ctx) -> Res {
     // MongoDB's scan of the text runs only when RediSearch failed or found fewer than asked for.
     let mut literal = Vec::new();
     if hit.is_err() || ((exact.len() + similar.len()) as i64) < limit {
-        let or: Vec<Bson> = text_filter(&a, &tid, &q).await?;
+        // The names of parties, products and racks are looked through within the same time as the scan below; past it the
+        // records' own fields alone are searched.
+        let or: Vec<Bson> = match tokio::time::timeout(Duration::from_millis(800), text_filter(&a, &tid, &q)).await {
+            Ok(r) => r?,
+            Err(_) => super::store::text_match(&q),
+        };
         literal = find_in(&a, &searched, &base, |_| doc! {"$or": or.clone()}, limit.max(30), Some(Duration::from_millis(800))).await?;
     }
     // Nearest matches: when every way above found fewer than a screenful (12), the named records nearest what was typed

@@ -101,6 +101,27 @@ pub fn short_text(s: &str, n: usize) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(n).collect()
 }
 
+/// past is whether v lies beyond max on either side of zero. (abs() of the smallest number there is stays negative, so
+/// a check with it lets that one through.)
+pub fn past(v: i64, max: i64) -> bool {
+    !(-max..=max).contains(&v)
+}
+
+/// net_of is what an address counts as in limits and blocks: an IPv4 address itself, an IPv6 one its /64 network. A
+/// home or a phone is given a whole /64, so one client could otherwise come from a new address for every try.
+pub fn net_of(ip: &str) -> String {
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let s = v6.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        },
+        _ => ip.to_string(),
+    }
+}
+
 /// title_words is how every name is stored: single spaces, each word starting with a capital letter while keeping
 /// any capitals typed ("silver payal" → "Silver Payal", "RK gold" → "RK Gold").
 pub fn title_words(s: &str) -> String {

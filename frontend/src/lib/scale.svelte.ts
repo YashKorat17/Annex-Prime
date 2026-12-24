@@ -80,6 +80,13 @@ class ScaleController {
     return this.connected && this.hasOpenOnlinePort(this.lastInput.deviceId);
   }
 
+  /** Whether a reading came from a scale on a port (this computer's, or one that is open and online), not typed on a page. */
+  fromScale(d: DeviceInput): boolean {
+    if (d.local) return true;
+    const from = printing.devices.find(x => x.id === d.deviceId);
+    return !!(from?.connected && from.online && from.portConfig?.open);
+  }
+
   private feed(data: DeviceInput) {
     this.lastInput = data;
     this.lastReceivedAt = Date.now();

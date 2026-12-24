@@ -40,14 +40,16 @@
   } catch (err) { form.error = (err as Error).message; } finally { form.busy = false; }
  }
  // A company's own password: set, changed, or taken away (a private one keeps it).
- let pw = $state({ id: '', account: '', password: '', confirm: '', busy: false, error: '' });
- const openPw = (id: string) => { pw = { id, account: '', password: '', confirm: '', busy: false, error: '' }; };
+ // A private company worked in from outside also takes a code: the first save emails it to the owner (sent), the second carries it.
+ let pw = $state({ id: '', account: '', password: '', confirm: '', code: '', sent: '', busy: false, error: '' });
+ const openPw = (id: string) => { pw = { id, account: '', password: '', confirm: '', code: '', sent: '', busy: false, error: '' }; };
  async function savePassword(e: SubmitEvent, remove = false) {
   e.preventDefault(); pw.error = '';
   if (!remove && pw.password !== pw.confirm) { pw.error = 'The two passwords do not match.'; return; }
   pw.busy = true;
   try {
-   const r = await api<Reply<{ firms: Firm[] }>>(`/firms/${pw.id}/password`, 'POST', { account: pw.account, password: remove ? '' : pw.password });
+   const r = await api<Reply<{ firms: Firm[]; codeNeeded?: boolean }>>(`/firms/${pw.id}/password`, 'POST', { account: pw.account, password: remove ? '' : pw.password, code: pw.code.trim() });
+   if (r.data.codeNeeded) { pw.sent = r.message; return; }
    store.firms = r.data.firms; toast.success(r.message); if (pw.id === here.id) void load(); openPw('');
   } catch (err) { pw.error = (err as Error).message; } finally { pw.busy = false; }
  }
@@ -82,6 +84,7 @@
      <label class="grid gap-1.5"><span class="label">Your account’s password</span><Input type="password" required maxlength={72} autocomplete="current-password" bind:value={pw.account}/></label>
      <label class="grid gap-1.5"><span class="label">New password of {f.name}</span><Input type="password" required minlength={8} maxlength={72} autocomplete="new-password" bind:value={pw.password}/></label>
      <label class="grid gap-1.5"><span class="label">The same again</span><Input type="password" required minlength={8} maxlength={72} autocomplete="new-password" bind:value={pw.confirm}/></label>
+     {#if pw.sent}<label class="grid gap-1.5"><span class="label">Code from your email</span><Input required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength={6} title="The 6 digits we emailed you" bind:value={pw.code}/></label><p class="label self-end sm:col-span-2">{pw.sent}</p>{/if}
     </fieldset>
     {#if pw.error}<p class="text-destructive text-sm" role="alert">{pw.error}</p>{/if}
     <div class="flex flex-wrap gap-2"><Button type="submit" size="sm" disabled={pw.busy}>{pw.busy ? 'Saving…' : 'Save password'}</Button>

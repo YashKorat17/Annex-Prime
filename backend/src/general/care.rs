@@ -215,6 +215,11 @@ pub async fn open_ticket(
         return fail_resp(404, "We could not find this business. Check its company ID.");
     };
     let tid = co_doc.get_str("_id").unwrap_or_default().to_string();
+    // Whoever sends them, a business gets at most 200 reports a day through this form and 10 emails about them an hour.
+    if state.redis.incr_rate_limit(&format!("annexprime:limit:care-in:{tid}"), 86400).await.is_ok_and(|n| n > 200) {
+        return fail_resp(429, "This business has many reports waiting. Call them, or try again tomorrow.");
+    }
+    let mails = state.redis.incr_rate_limit(&format!("annexprime:limit:care-in-mail:{tid}"), 3600).await.is_ok_and(|n| n <= 10);
     let co_name = co_doc.get_str("name").unwrap_or_default().to_string();
     let co_email = co_doc.get_str("email").unwrap_or_default().to_string();
     let id = new_uuid();
@@ -242,11 +247,11 @@ pub async fn open_ticket(
         let notice_txt = format!("New customer care report {code_c} from {name_c}");
         create_notice(&st.db, &tid_c, "care", &notice_txt, "/care", &name_c, &code_c).await;
         st.redis.publish_changed(&tid_c, "notices", "", false);
-        if !co_email.is_empty() {
+        if mails && !co_email.is_empty() {
             let body_txt = format!("{notice_txt}:\r\n\r\n{text}\r\n\r\nAnswer it in AnnexOne under Customer care.\r\n");
             let _ = send_mail(&st.cfg, &co_email, &format!("New customer care report {code_c}"), &body_txt).await;
         }
-        if !st.cfg.care_email.is_empty() && SAFETY_TOPICS.contains(&topic.as_str()) {
+        if mails && !st.cfg.care_email.is_empty() && SAFETY_TOPICS.contains(&topic.as_str()) {
             let body_txt = format!("Business: {co_name} ({slug})\r\nTopic: {topic}\r\nFrom: {name_c}, {phone} {email}\r\n\r\n{text}\r\n");
             let _ = send_mail(&st.cfg, &st.cfg.care_email, &format!("Customer safety report {code_c}"), &body_txt).await;
         }
@@ -356,20 +361,15 @@ pub async fn list_tickets(
 /// GET /api/care/safety
 pub async fn safety_report(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let actor = match auth_care(&state, &Method::GET, &headers, true).await { Ok(a) => a, Err(r) => return r };
-    let docs = match state.db.find_docs_by_tid(&state.db.main_db, "tickets", &actor.tenant_id).await {
-        Ok(d) => d,
-        Err(e) => return AppErr::Internal(e).into_response("safety_report"),
+    // Counted in the database: anyone may send a business reports, however many.
+    let open = doc! { "tid": &actor.tenant_id, "status": { "$ne": "resolved" } };
+    let mut danger = open.clone();
+    danger.insert("topic", doc! { "$in": SAFETY_TOPICS.to_vec() });
+    let Some(a) = super::live::app() else { return fail_resp(503, "The server is restarting; try again in a moment") };
+    let tickets = a.db.collection("tickets");
+    let (Ok(waiting), Ok(safety)) = tokio::join!(tickets.count(open), tickets.count(danger)) else {
+        return fail_resp(500, "Something went wrong");
     };
-    let mut waiting = 0i64;
-    let mut safety = 0i64;
-    for (d, _) in docs {
-        if d.get_str("status").ok() != Some("resolved") {
-            waiting += 1;
-            if d.get_str("topic").is_ok_and(|t| SAFETY_TOPICS.contains(&t)) {
-                safety += 1;
-            }
-        }
-    }
     ok_val(StatusCode::OK, "Safety report", json!({ "waiting": waiting, "safety": safety }))
 }
 
@@ -396,6 +396,8 @@ pub async fn patch_ticket(
         if !(2..=2000).contains(&text.chars().count()) {
             return fail_resp(400, "Write a reply of up to 2,000 characters");
         }
+        // A reply is emailed to an address nobody confirmed: 60 an hour is plenty for a shop and useless for spam.
+        if let Err(r) = enforce_rate_limit_named(&actor, "care-email", 60, 3600, &state.redis).await { return r; }
         let now = bson_now_ms();
         let msg = doc! { "id": new_uuid(), "from": "team", "by": &actor.name, "text": &text, "at": now };
         let res = state.db.update_doc_with(&state.db.main_db, "tickets", &id, |old| {
@@ -422,7 +424,7 @@ pub async fn patch_ticket(
             let st = state.clone();
             let pub_u = public_url(&state).to_string();
             tokio::spawn(async move {
-                let mail_body = format!("There is a reply to your report {code}:\r\n\r\n{text}\r\n\r\nRead it and answer here: {pub_u}/help/{track}\r\n\r\nThis address is private to you; do not share it.\r\n");
+                let mail_body = format!("There is a reply to your report {code}:\r\n\r\n{text}\r\n\r\nRead it and answer here: {pub_u}/help/{track}\r\n\r\nWhoever sent the report can read what is written there. If you did not send it, do not answer; ignore this email.\r\n");
                 let _ = send_mail(&st.cfg, &email, &format!("A reply to your report {code}"), &mail_body).await;
             });
         }

@@ -109,7 +109,7 @@
     <div class="flex justify-between"><dt>Paid</dt><dd>{money(bill.paidPaise)}</dd></div>
     <div class="flex justify-between font-semibold"><dt>Balance due</dt><dd>{money(bill.amountPaise-bill.paidPaise)}</dd></div>
    </dl>{/if}
-   <AesAccept {store} id={bill.id} code={bill.code} accept={bill.aesAccept} buyer other={bill.from.name} {writable}/>
+   <AesAccept {store} id={bill.id} code={bill.code} accept={bill.aesAccept} rev={bill.rev} total={bill.amountPaise} buyer other={bill.from.name} {writable}/>
    {#if writable}<label class="no-print flex items-center gap-2 rounded-md border p-3 font-medium"><Checkbox checked={!!bill.aesAdded} disabled={marking===bill.id} onCheckedChange={v=>mark(bill!,v)}/>Added to my books{#if !bill.aesAdded}<span class="label font-normal">· a reminder comes two days after it arrived or changed</span>{/if}</label>{/if}
    {#if bill.notes}<div><div class="label">Notes</div><p class="whitespace-pre-wrap">{bill.notes}</p></div>{/if}
    {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}

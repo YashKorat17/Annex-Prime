@@ -120,6 +120,8 @@ static DROPPED: AtomicU64 = AtomicU64::new(0);
 /// record queues a finished request's entry for the log. It never waits: a full queue drops it (and counts it).
 pub fn record(a: &A, here: &Here, s: Seen) {
     let who = here.who.lock().clone().unwrap_or_default();
+    // A link to a shared file or a care ticket opens for whoever holds its token: the log keeps the route, not the token.
+    let path = if s.path.starts_with("/api/public/storage/") || s.path.starts_with("/api/public/care/") { s.route } else { s.path };
     let e = ReqLog {
         id: new_id(),
         tenant_id: who.tid,
@@ -128,8 +130,8 @@ pub fn record(a: &A, here: &Here, s: Seen) {
         actor_id: who.uid,
         actor_role: who.role,
         method: s.method.to_string(),
-        path: cut(s.path, 512),
-        route: if s.route == s.path { String::new() } else { cut(s.route, 200) },
+        path: cut(path, 512),
+        route: if s.route == path { String::new() } else { cut(s.route, 200) },
         status: s.status as i64,
         ms: s.took.as_millis() as i64,
         ip: s.ip.to_string(),
@@ -171,7 +173,12 @@ struct Line<'a> {
     master: bool,
 }
 
-type Files = HashMap<String, std::io::BufWriter<std::fs::File>>;
+/// A day's file and how long it is.
+type Files = HashMap<String, (std::io::BufWriter<std::fs::File>, u64)>;
+
+/// MAX_OPEN is how long a day's file grows with requests of nobody signed in: past it, only those of the companies are
+/// written, so a flood from outside cannot fill the disk the databases are on.
+const MAX_OPEN: u64 = 512 << 20;
 
 /// write_lines appends entries to their day's file in LOG_DIR/requests (mode 600), holding at most four days open.
 fn write_lines(dir: &std::path::Path, batch: &[ReqLog], files: &mut Files) {
@@ -201,7 +208,7 @@ fn write_lines(dir: &std::path::Path, batch: &[ReqLog], files: &mut Files) {
         let day = ist_day(e.at.chrono());
         if !files.contains_key(&day) {
             if files.len() >= 4 {
-                for (_, mut w) in files.drain() {
+                for (_, (mut w, _)) in files.drain() {
                     let _ = w.flush();
                 }
             }
@@ -211,7 +218,8 @@ fn write_lines(dir: &std::path::Path, batch: &[ReqLog], files: &mut Files) {
             std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
             match o.open(dir.join(format!("{day}.jsonl"))) {
                 Ok(f) => {
-                    files.insert(day.clone(), std::io::BufWriter::with_capacity(64 * 1024, f));
+                    let long = f.metadata().map_or(0, |m| m.len());
+                    files.insert(day.clone(), (std::io::BufWriter::with_capacity(64 * 1024, f), long));
                 }
                 Err(err) => {
                     tracing::warn!("request log file: {err}");
@@ -219,7 +227,11 @@ fn write_lines(dir: &std::path::Path, batch: &[ReqLog], files: &mut Files) {
                 }
             }
         }
-        if let Some(w) = files.get_mut(&day) {
+        if let Some((w, long)) = files.get_mut(&day) {
+            if e.tenant_id.is_empty() && *long > MAX_OPEN {
+                continue;
+            }
+            *long += raw.len() as u64;
             let _ = w.write_all(&raw);
         }
     }
@@ -240,7 +252,7 @@ pub async fn worker(a: std::sync::Weak<super::App>, dir: String, mut rx: mpsc::R
                 None => break,
             },
             _ = tick.tick() => {
-                for w in files.values_mut() {
+                for (w, _) in files.values_mut() {
                     let _ = w.flush();
                 }
                 let lost = DROPPED.load(Ordering::Relaxed);
@@ -274,7 +286,7 @@ pub async fn worker(a: std::sync::Weak<super::App>, dir: String, mut rx: mpsc::R
             drop(seat);
         });
     }
-    for (_, mut w) in files {
+    for (_, (mut w, _)) in files {
         let _ = w.flush();
     }
 }

@@ -210,17 +210,24 @@ fn post_tags(caption: &str, extra: &str) -> Vec<String> {
     out
 }
 
-/// PostNetwork is what network finds for a company: the companies in its network, sorted, and which of its own
-/// customers is which of them (customer record ID → company).
+/// PostNetwork is what network finds for a company: the companies in its network, sorted, which of its own customers
+/// is which of them (customer record ID → company), and which companies have it as their customer (known_by, sorted).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PostNetwork {
     pub companies: Vec<String>,
     pub parties: BTreeMap<String, String>,
+    pub known_by: Vec<String>,
 }
 
 impl PostNetwork {
     pub fn has(&self, tid: &str) -> bool {
         self.companies.binary_search_by(|x| x.as_str().cmp(tid)).is_ok()
+    }
+
+    /// known says that company tid itself keeps this one as its customer. A company in the network only because this one
+    /// keeps it as a customer has agreed to nothing: anybody can save a customer with anybody's username.
+    pub fn known(&self, tid: &str) -> bool {
+        self.known_by.binary_search_by(|x| x.as_str().cmp(tid)).is_ok()
     }
 }
 
@@ -236,11 +243,12 @@ pub async fn network(a: &A, tid: &str) -> Result<PostNetwork, DbError> {
     struct Kept {
         companies: Vec<String>,
         parties: Option<BTreeMap<String, String>>,
+        known_by: Option<Vec<String>>,
     }
     let key = network_key(a, tid);
     if let Some(raw) = a.kv.one(Op::Get(key.clone())).await.ok().and_then(|v| v.bytes()) {
-        if let Ok(Kept { companies, parties: Some(parties) }) = serde_json::from_slice::<Kept>(&raw) {
-            return Ok(PostNetwork { companies, parties });
+        if let Ok(Kept { companies, parties: Some(parties), known_by: Some(known_by) }) = serde_json::from_slice::<Kept>(&raw) {
+            return Ok(PostNetwork { companies, parties, known_by });
         }
     }
     let mut n = PostNetwork::default();
@@ -288,8 +296,10 @@ pub async fn network(a: &A, tid: &str) -> Result<PostNetwork, DbError> {
         for s in sellers.iter().filter_map(Bson::as_str) {
             if s != tid && !s.is_empty() {
                 found.insert(s.to_string());
+                n.known_by.push(s.to_string());
             }
         }
+        n.known_by.sort();
     }
     n.companies = found.into_iter().collect();
     n.companies.sort();
@@ -372,7 +382,9 @@ pub async fn story_rings(a: A, c: Ctx) -> Res {
     let mut tids = vec![me.clone()];
     tids.extend(x.close());
     let filter = doc! {"tid": {"$in": tids}, "kind": "story", "exp": {"$gt": now().bson()}};
-    let stories = find_posts(&a, filter, FindOpts::new().sort(doc! {"at": 1, "part": 1}).limit(3000)).await?;
+    // The newest are read, so a business with very many cannot push out everybody else's; they show oldest first.
+    let mut stories = find_posts(&a, filter, FindOpts::new().sort(doc! {"at": -1, "part": -1}).limit(3000)).await?;
+    stories.reverse();
     let (mut ids, mut owners) = (Vec::with_capacity(stories.len()), vec![me.clone()]);
     for s in &stories {
         ids.push(s.id.clone());
@@ -795,7 +807,9 @@ pub async fn edit_post(a: A, c: Ctx) -> Res {
     })
     .await
     .map_err(|e| db_error(&e))?;
-    emit(&a, Event { kind: "post.published".into(), tid: p.tenant_id.clone(), uid: c.actor().id.clone(), id: p.id.clone(), what: p.kind.clone(), tags: p.tags.clone(), ..Default::default() });
+    if *af != *bf {
+        emit(&a, Event { kind: "post.published".into(), tid: p.tenant_id.clone(), uid: c.actor().id.clone(), id: p.id.clone(), what: p.kind.clone(), tags: p.tags.clone(), ..Default::default() });
+    }
     let tid = p.tenant_id.clone();
     ok(200, "Caption saved", &shown(p, &tid))
 }
@@ -1026,6 +1040,7 @@ pub async fn start_upload(a: A, c: Ctx) -> Res {
     if uploads.count(doc! {"tid": &tid}).await? >= MAX_OPEN_UPLOADS {
         return Err(fail(429, "Too many uploads are open; post or cancel some first"));
     }
+    super::files::room_for(&a, &tid, i.size).await?;
     let id = new_id();
     let u = PostUpload { path: format!("{tid}/tmp/{id}.part"), id, tenant_id: tid, by: c.actor().id.clone(), size: i.size, got: 0, at: now() };
     let path = upload_path(&a, &u.path);
@@ -1349,9 +1364,12 @@ pub async fn watch_reel(a: A, c: Ctx) -> Res {
     let Some(i) = c.json::<In>().ok().filter(|i| (0.0..=MAX_WATCH_SECS).contains(&i.seconds)) else { return Err(fail(400, "Invalid watch time")) };
     if p.kind == "reel" && p.tenant_id != c.tenant() && (i.seconds >= 1.0 || i.whole) {
         let length = p.media.first().map(|m| m.length).unwrap_or(0.0);
+        // One watch a person a reel a day, and one more when it is watched whole: the event's ID says which, so the
+        // same one sent again and again (reel_watched counts each ID once) does not lift the reel.
+        let day = now().chrono().format("%Y%m%d");
         let e = Event {
             kind: "reel.watched".into(),
-            event_id: new_id(),
+            event_id: format!("{}/{}/{day}{}", p.id, c.actor().id, if i.whole { "/whole" } else { "" }),
             tid: p.tenant_id,
             id: p.id,
             tags: p.tags,

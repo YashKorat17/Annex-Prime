@@ -195,6 +195,8 @@ pub async fn save_role(a: A, c: Ctx) -> Res {
         return Err(fail(409, format!("{name} is a role every company has; choose another name")));
     }
     let tid = c.tenant().to_string();
+    // A member given this role meanwhile (settings.rs) would keep what it was.
+    let _lock = a.lock_tenant(&tid).await;
     let rows = roles_of(&a, &tid).await?;
     let id = c.param("id").to_string();
     if rows.iter().any(|r| r.id != id && r.name.to_lowercase() == lower) {
@@ -240,6 +242,7 @@ pub async fn save_role(a: A, c: Ctx) -> Res {
 /// delete_role: DELETE /api/roles/:id, only while nobody has it.
 pub async fn delete_role(a: A, c: Ctx) -> Res {
     require_write(&c, "team")?;
+    let _lock = a.lock_tenant(c.tenant()).await;
     let Some(r) = a.db.collection("roles").find_one_as::<Role>(doc! {"_id": c.param("id"), "tid": c.tenant()}, FindOpts::new()).await? else {
         return Err(fail(404, "No such role"));
     };
@@ -287,12 +290,19 @@ pub async fn reset_member_password(a: A, c: Ctx) -> Res {
     })
     .await?;
     a.forget_user(&[&u.id]).await;
+    let mut left = false;
     if let Err(e) = super::auth::end_sessions(&a, &u.id, "").await {
         tracing::warn!("member password: could not end the sessions of {}: {e}", u.id);
+        left = true;
     }
     if let Err(e) = super::pins::drop_pins(&a, &u.id, "").await {
         tracing::warn!("member password: could not remove the M-Pins of {}: {e}", u.id);
+        left = true;
     }
     live::changed(&a, c.tenant(), "devices", "");
+    // Said plainly: whoever resets a password to shut somebody out must know that they are still in.
+    if left {
+        return Err(fail(503, format!("{} has the new password, but could not be signed out everywhere. Set it again in a minute.", u.name)));
+    }
     done(200, &format!("{} signs in with the new password now", u.name))
 }

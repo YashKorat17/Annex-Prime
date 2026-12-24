@@ -777,9 +777,12 @@ pub fn fit_gamma_gamma(n: &[f64], m: &[f64]) -> Option<GammaGamma> {
     if scale <= 0.0 || n.len() < 10 {
         return None;
     }
+    // A fit on 5,000 customers spread over all of them says what one on every customer would, in a bounded time.
+    let every = (n.len() / 5000).max(1);
     let ms_n: Vec<(f64, f64, f64, f64)> = m
         .iter()
         .zip(n)
+        .step_by(every)
         .map(|(&mv, &nv)| {
             let ms = mv / scale;
             (nv, ms * nv, ms.ln(), nv.ln())

@@ -375,7 +375,7 @@ pub async fn pin_login(a: A, mut c: Ctx) -> Res {
     if x.keep && (u.delete_at.is_some() || company.delete_at.is_some()) {
         return err(423, "Sign in with your password to keep your account.");
     }
-    lock_in(&a, &mut c, &mut u, &mut company, x.keep).await?;
+    lock_in(&a, &mut c, &mut u, &mut company, false, x.keep).await?;
     drop_old_session(&a, &c, &u.id).await;
     let home = company.id == u.tenant_id;
     new_session(&a, &mut c, u, company, home).await
@@ -389,7 +389,8 @@ pub async fn forget_pin(a: A, mut c: Ctx) -> Res {
     }
     let pins: Vec<MPin> = match a.db.collection("mpins").find_as(doc! {"dev": &device}, FindOpts::new().projection(doc! {"hash": 0, "salt": 0})).await {
         Ok(p) if !p.is_empty() => p,
-        _ => return done(200, "No M-Pin on this device"),
+        Ok(_) => return done(200, "No M-Pin on this device"),
+        Err(e) => return Err(db_error(&e)),
     };
     a.db.collection("mpins").delete_many(doc! {"dev": &device}).await.map_err(|e| db_error(&e))?;
     if let Ok(Some(u)) = a.db.collection("users").find_one_as::<User>(doc! {"_id": &pins[0].user_id}, FindOpts::new()).await {

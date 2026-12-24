@@ -29,13 +29,28 @@ use crate::ops::{
     bson_now_ms, new_token, new_uuid, ok_val, spawn_audit, AppErr,
 };
 use crate::general::records_ext::{bson_dt_rfc, gbool, gdt_ms, gi64, gstr, set_s};
-use crate::general::util::{bcrypt_ok, DUMMY_HASH};
+use crate::general::auth::{
+    account_try_key, authenticate_login, device_gate, fail_key, find_login_target, give_try, remember_device, spend_try, PrivLoginRequest, MAX_ACCOUNT_FAILS,
+};
+use crate::general::guard::const_eq;
+use crate::general::live;
+use crate::general::util::{bcrypt_ok, sha256_hex, DUMMY_HASH};
+use crate::kv::Op;
 use crate::general::settings::{company_doc_to_json, firm_companies, load_pin_secret, pin_hash, pin_live, update_company_print};
 
 const PRINTER_PREFIX: &str = "apt_";
 const PRINTER_ONLINE_TTL: u64 = 45;
 const PRINTER_BEAT_DEFAULT: i64 = 60;
 const MAX_LAYOUTS: usize = 100;
+/// MAX_LAYOUT_BYTES is one layout with the pictures drawn into it. All of a company's are read together to list them.
+const MAX_LAYOUT_BYTES: usize = 2 << 20;
+/// MAX_JOB_TEXT is what a print job may carry in itself; a PDF or a picture is a file of its own.
+const MAX_JOB_TEXT: usize = 1 << 20;
+/// MAX_WAITING is how many jobs wait for one computer.
+const MAX_WAITING: usize = 50;
+/// Wrong passwords for one login from one address before AnnexOne Desktop's sign-in rests for 15 minutes.
+const MAX_DESKTOP_FAILS: i64 = 5;
+const TOO_MANY_WRONG: &str = "Too many wrong passwords. Try again in 15 minutes, or reset your password.";
 const MAX_PRINT_FILE: usize = 10 << 20;
 
 static INPUT_LAST_DOC: std::sync::LazyLock<DashMap<String, Document>> = std::sync::LazyLock::new(DashMap::new);
@@ -58,6 +73,36 @@ fn short_text(s: &str, max_chars: usize) -> String {
 fn printer_beat_ttl(every: i64) -> u64 {
     let e = if every <= 0 { PRINTER_BEAT_DEFAULT } else { every.clamp(10, 120) };
     (e * 5 / 2) as u64
+}
+
+/// device_id_of is the device a computer is to a private company: its install ID.
+pub fn device_id_of(dev: &Document) -> String {
+    let cid = gstr(dev, "cid");
+    format!("desktop:{}", sha256_hex(if cid.is_empty() { gstr(dev, "_id") } else { cid }.as_str()))
+}
+
+/// kept_out says a private company no longer opens on this computer, though it signed in before (its owner made the
+/// company private since, or blocked the computer). It answers from the kept copy of the company, so each request asks.
+async fn kept_out(dev: &Document, tid: &str) -> bool {
+    let Some(a) = crate::general::live::app() else { return true };
+    match crate::general::store::read_company(&a, tid).await {
+        Ok(c) => crate::general::auth::device_kept_out(&c, &device_id_of(dev)),
+        Err(_) => true,
+    }
+}
+
+/// forget_token has a computer's token read nothing more at once (desktop_owner keeps tokens a minute).
+pub fn forget_token(dev: &Document) {
+    DESKTOP_TOKENS.remove(&gstr(dev, "tok_h"));
+}
+
+/// companies_of is the companies this computer may switch to, as AnnexOne Desktop lists them. A private one shows only
+/// while the computer works in it: the web app's switch hides them too, and they open by signing in with their own
+/// username.
+async fn companies_of(state: &AppState, user: &Document, here: &Document) -> Vec<Value> {
+    let all = firm_companies(state, user).await;
+    let out: Vec<Value> = all.iter().filter(|c| !gbool(c, "priv") || gstr(c, "_id") == gstr(here, "_id")).map(printer_co_json).collect();
+    if out.is_empty() { vec![printer_co_json(here)] } else { out }
 }
 
 /// Who may sign a computer in to AnnexOne Desktop: owner, admin, manager, or a custom role that opens Printing.
@@ -297,6 +342,9 @@ async fn authenticate_printer(state: &AppState, headers: &HeaderMap, feature: &s
     };
     let tid = gstr(&dev, "tid");
     let uid = gstr(&dev, "uid");
+    if kept_out(&dev, &tid).await {
+        return Err(fail_resp(401, "This company is private now and does not open on this computer. Sign in again, and its owner can accept the computer."));
+    }
     let user = active_user_public(&state.db, &state.redis, &state.auth, &uid, &tid).await?;
     if !printer_role_ok(&user.role) {
         let did = gstr(&dev, "_id");
@@ -341,7 +389,7 @@ pub async fn desktop_owner(db: &crate::docdb::DocDb, tok: &str) -> Option<(Strin
     let (dev, _) = db.find_one_unique(&db.main_db, "printing_devices", "tok_h_1", &encode_str_key(&th)).await.ok().flatten()?;
     let (tid, uid) = (gstr(&dev, "tid"), gstr(&dev, "uid"));
     let (user, _) = db.get_doc(&db.main_db, "users", &uid).await.ok().flatten()?;
-    if !printer_role_ok(&gstr(&user, "role")) {
+    if !printer_role_ok(&gstr(&user, "role")) || kept_out(&dev, &tid).await {
         DESKTOP_TOKENS.remove(&th);
         return None;
     }
@@ -368,29 +416,8 @@ async fn online_flags(state: &AppState, devs: &[Document]) -> Vec<bool> {
     ex.chunks(2).map(|c| c.first().copied().unwrap_or(false) && c.get(1).copied().unwrap_or(false)).collect()
 }
 
-async fn find_login_user(state: &AppState, login: &str) -> Option<(Document, Document, String)> {
-    let lk = encode_str_key(login);
-    if login.contains('@') {
-        let (u, _) = state.db.find_one_unique(&state.db.main_db, "users", "email_1", &lk).await.ok().flatten()?;
-        let tid = gstr(&u, "tid");
-        let (co, _) = state.db.get_doc(&state.db.main_db, "companies", &tid).await.ok().flatten()?;
-        return Some((u, co, tid));
-    }
-    if let Some((u, _)) = state.db.find_one_unique(&state.db.main_db, "users", "uname_1", &lk).await.ok().flatten() {
-        let tid = gstr(&u, "tid");
-        let (co, _) = state.db.get_doc(&state.db.main_db, "companies", &tid).await.ok().flatten()?;
-        return Some((u, co, tid));
-    }
-    let (co, _) = state.db.find_one_unique(&state.db.main_db, "companies", "uname_1", &lk).await.ok().flatten()?;
-    let own = gstr(&co, "own");
-    let uid = if !own.is_empty() { own } else {
-        state.db.find_docs_by_tid(&state.db.main_db, "users", &gstr(&co, "_id")).await.ok()?
-            .into_iter().find(|(u, _)| gstr(u, "role") == "owner").map(|(u, _)| gstr(&u, "_id"))?
-    };
-    let (u, _) = state.db.get_doc(&state.db.main_db, "users", &uid).await.ok().flatten()?;
-    let co_id = gstr(&co, "_id");
-    Some((u, co, co_id))
-}
+/// MAX_DEVICES is how many computers a company has in AnnexOne Desktop.
+const MAX_DEVICES: usize = 100;
 
 async fn upsert_printing_device(
     state: &AppState,
@@ -410,6 +437,9 @@ async fn upsert_printing_device(
     let existing = state.db.find_one_unique(&state.db.main_db, "printing_devices", "tid_1_cid_1", &uk).await?;
     let mut dev = if let Some((old, _)) = existing {
         let id = gstr(&old, "_id");
+        // Whoever was signed in on it before stops hearing of its jobs now: their open stream ends with their token.
+        forget_token(&old);
+        let _ = to_printer(state, tid, &id, "replaced", json!({})).await;
         let res = state.db.update_doc_with(&state.db.main_db, "printing_devices", &id, |cur| {
             let mut n = cur.clone();
             n.insert("name", name); set_s(&mut n, "hostname", hostname); set_s(&mut n, "os", os);
@@ -419,6 +449,17 @@ async fn upsert_printing_device(
         }).await?;
         res.map(|(_, a, _)| a).unwrap_or(old)
     } else {
+        // The computers signed in longest ago make room, so the list stays one a person can look through.
+        let mut held = state.db.find_docs_by_tid(&state.db.main_db, "printing_devices", tid).await?;
+        if held.len() >= MAX_DEVICES {
+            held.sort_by_key(|(d, _)| gdt_ms(d, "seen"));
+            for (old, _) in held.iter().take(held.len() + 1 - MAX_DEVICES) {
+                forget_token(old);
+                let old_id = gstr(old, "_id");
+                let _ = to_printer(state, tid, &old_id, "replaced", json!({})).await;
+                state.db.delete_doc(&state.db.main_db, "printing_devices", &old_id).await?;
+            }
+        }
         let id = new_uuid();
         let mut d = doc! {
             "_id": &id, "tid": tid, "cid": cid, "name": name, "ip": ip, "seen": now,
@@ -457,30 +498,38 @@ pub async fn printer_login(State(state): State<Arc<AppState>>, headers: HeaderMa
         return fail_resp(400, "Update AnnexOne Desktop: this copy sent no install ID");
     }
     let ip = client_ip(&headers);
-    let fk = format!("annexprime:fail:{ip}:{}", hex::encode(Sha256::digest(login.as_bytes())));
-    let cur_f = state.redis.get_bytes(&fk).await.ok().flatten().and_then(|b| String::from_utf8_lossy(&b).trim().parse::<i64>().ok()).unwrap_or(0);
-    if cur_f >= 5 { return fail_resp(429, "Too many wrong passwords. Try again in 15 minutes, or reset your password."); }
-    let Some((user_doc, mut co_doc, _)) = find_login_user(&state, &login).await else {
+    let wrong = || fail_resp(401, "Email, username or password is incorrect");
+    let Some(a) = live::app() else { return fail_resp(503, "The server is restarting; try again in a moment") };
+    // The same checks as signing in on the web (auth.rs), with the same counts: an active account, wrong passwords from
+    // this address and for the account from every address, the company the login or its password names, and the devices
+    // a private company opens on.
+    let fails = fail_key(&ip, &login);
+    if !spend_try(&a, &fails, MAX_DESKTOP_FAILS).await { return fail_resp(429, TOO_MANY_WRONG); }
+    let Ok((user, company, target)) = find_login_target(&a, &login).await else {
         // As long as a real check takes, so the time of the answer does not say whether the account exists.
         bcrypt_ok(pw, DUMMY_HASH).await;
-        let _ = state.redis.incr_rate_limit(&fk, 15 * 60).await;
-        return fail_resp(401, "Email, username or password is incorrect");
+        return wrong();
     };
-    let u_hash = gstr(&user_doc, "pwd_h");
-    let f_hash = gstr(&co_doc, "fpw_h");
-    let mut matched = bcrypt_ok(pw, &u_hash).await;
-    if !matched && bcrypt_ok(pw, &f_hash).await { matched = true; }
-    if !matched && gstr(&user_doc, "role") == "owner" {
-        for fc in firm_companies(&state, &user_doc).await {
-            let h = gstr(&fc, "fpw_h");
-            if bcrypt_ok(pw, &h).await { co_doc = fc; matched = true; break; }
-        }
+    let device = device_id_of(&doc! {"cid": cid});
+    let tries = account_try_key(&a, &user.id, &device).await;
+    if !spend_try(&a, &tries, MAX_ACCOUNT_FAILS).await {
+        bcrypt_ok(pw, DUMMY_HASH).await;
+        return fail_resp(429, TOO_MANY_WRONG);
+    }
+    let (company, home, mut matched) = authenticate_login(&a, &user, company, &target, pw, true).await;
+    // A company without a password of its own opens with the account's, as it does on the company switch below.
+    if !matched && company.id == target && company.firm_password.is_empty() && !company.private {
+        matched = bcrypt_ok(pw, &user.password_hash).await;
     }
     if !matched {
-        let _ = state.redis.incr_rate_limit(&fk, 15 * 60).await;
-        return fail_resp(401, "Email, username or password is incorrect");
+        return wrong();
     }
-    state.redis.del(&fk).await;
+    give_try(&a, &tries).await;
+    state.redis.del(&fails).await;
+    let (user_doc, co_doc) = match (state.db.get_doc(&state.db.main_db, "users", &user.id).await, state.db.get_doc(&state.db.main_db, "companies", &company.id).await) {
+        (Ok(Some((u, _))), Ok(Some((c, _)))) => (u, c),
+        _ => return fail_resp(503, "Could not sign in; try again in a moment"),
+    };
     if !printer_role_ok(&gstr(&user_doc, "role")) {
         return fail_resp(403, "Only the owner, an admin or a manager can sign in AnnexOne Desktop");
     }
@@ -498,10 +547,19 @@ pub async fn printer_login(State(state): State<Arc<AppState>>, headers: HeaderMa
     if !access.has("printing") {
         return fail_resp(402, "Your plan does not include AnnexOne Desktop, or the account is suspended. Ask AnnexOne to change your plan.");
     }
-    let token = format!("{PRINTER_PREFIX}{}", new_token());
     let name_in = short_text(body.get("name").and_then(Value::as_str).unwrap_or(""), 60);
     let host_in = short_text(body.get("hostname").and_then(Value::as_str).unwrap_or(""), 80);
     let name = if !name_in.is_empty() { name_in } else if !host_in.is_empty() { host_in.clone() } else { "Printing computer".into() };
+    // This computer is one device to a private company, by its install ID. Asking again renews the request it made, so
+    // the owner is asked once; once they accept it, signing in here again goes through.
+    remember_device(&a, &user.id, &device).await;
+    let ask = PrivLoginRequest { id: sha256_hex(&format!("{tid}:{device}"))[..32].into(), device_id: device, device_name: format!("AnnexOne Desktop on {name}"), home, ..Default::default() };
+    match device_gate(&a, &user, &company, ask).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return fail_resp(403, &format!("{} opens only on devices its owner accepted. Accept this computer in AnnexOne on a device already signed in, then sign in here again.", company.name)),
+        Err(r) => return r,
+    }
+    let token = format!("{PRINTER_PREFIX}{}", new_token());
     let dev = match upsert_printing_device(
         &state, &tid, cid, &gstr(&user_doc, "_id"), &p_tok_hash(&token), &name, &host_in,
         &short_text(body.get("os").and_then(Value::as_str).unwrap_or(""), 80),
@@ -510,15 +568,22 @@ pub async fn printer_login(State(state): State<Arc<AppState>>, headers: HeaderMa
         Ok(d) => d,
         Err(e) => return e.into_response("printer_login"),
     };
+    if !crate::general::auth::secrets_hold(&a, &user.id, &user.password_hash, &company.id, &company.firm_password, company.private).await {
+        super::settings::end_printer(&state, &dev, crate::general::auth::CHANGED_NOW).await;
+        return fail_resp(409, crate::general::auth::CHANGED_NOW);
+    }
     state.redis.publish_changed(&tid, "printing", "", false);
-    let all_cos: Vec<Value> = firm_companies(&state, &user_doc).await.iter().map(printer_co_json).collect();
+    spawn_audit(&state.db, &AuthedActor {
+        tenant_id: tid.clone(), user_id: gstr(&user_doc, "_id"), name: gstr(&user_doc, "name"), email: gstr(&user_doc, "email"), role: gstr(&user_doc, "role"),
+        root: false, ai_full: false, csrf: String::new(), bearer: true, ip: ip.clone(), ua: "AnnexOne Desktop".into(),
+    }, "signed in on AnnexOne Desktop", "printing_devices", &gstr(&dev, "_id"), &format!("Signed in on {name}"), "POST", "/api/desktop/login", None::<&Value>, None::<&Value>);
     ok_val(
         StatusCode::OK,
         &format!("Signed in as {} · {}", gstr(&user_doc, "name"), gstr(&co_doc, "name")),
         json!({
             "token": token, "device": device_to_json(&dev, &gstr(&user_doc, "name"), false),
             "user": printer_user_json(&user_doc), "company": printer_co_json(&co_doc),
-            "companies": if all_cos.is_empty() { vec![printer_co_json(&co_doc)] } else { all_cos },
+            "companies": companies_of(&state, &user_doc, &co_doc).await,
             "plan": desktop_plan(&access),
         }),
     )
@@ -533,14 +598,13 @@ pub async fn printer_me(State(state): State<Arc<AppState>>, headers: HeaderMap) 
         return fail_resp(401, "Account unavailable");
     };
     let on = online_flags(&state, std::slice::from_ref(&dev)).await.first().copied().unwrap_or(false);
-    let all_cos: Vec<Value> = firm_companies(&state, &u).await.iter().map(printer_co_json).collect();
     ok_val(
         StatusCode::OK,
         &format!("Signed in as {} · {}", actor.name, gstr(&co, "name")),
         json!({
             "device": device_to_json(&dev, &actor.name, on), "user": printer_user_json(&u),
             "company": printer_co_json(&co),
-            "companies": if all_cos.is_empty() { vec![printer_co_json(&co)] } else { all_cos },
+            "companies": companies_of(&state, &u, &co).await,
             "plan": desktop_plan(&access),
         }),
     )
@@ -568,14 +632,26 @@ pub async fn printer_switch_company(State(state): State<Arc<AppState>>, headers:
     if t_access.free || t_access.plan.eq_ignore_ascii_case("free") || !t_access.has("printing") {
         return fail_resp(402, "Free plan accounts cannot use AnnexOne Desktop. Please upgrade to a paid plan.");
     }
+    // Tries are counted before they are checked, so ones sent side by side cannot pass the limit, and for the person and
+    // the company they switch to, from whatever computer: an M-Pin has only a million values.
+    let tries = format!("annexprime:desktop-switch:{}:{target_id}", actor.user_id);
+    let tries_day = format!("{tries}:day");
+    for (key, secs, most) in [(&tries, 15 * 60, 5), (&tries_day, 24 * 3600, 20)] {
+        match state.redis.incr_rate_limit(key, secs).await {
+            Ok(n) if n <= most => {}
+            Ok(_) => return fail_resp(429, &format!("Too many wrong tries for {}. Try again later, or sign in to it with its own username and password.", gstr(&target_co, "name"))),
+            Err(_) => return fail_resp(503, "Could not switch company; try again in a moment"),
+        }
+    }
     let mut matched = false;
-    if let Ok((secret, kid)) = load_pin_secret(&state) {
+    let digits = mpin.len() == 6 && mpin.bytes().all(|b| b.is_ascii_digit());
+    if let (true, Ok((secret, kid))) = (digits, load_pin_secret(&state)) {
         let rows = state.db.query_idx_docs(&state.db.main_db, "mpins", "uid_1_c_at_1", encode_str_key(&actor.user_id), None, None, false, false, None).await.unwrap_or_default();
         for (p, _) in rows {
             if gstr(&p, "tid") != target_id || !pin_live(&p, &kid) { continue; }
             let salt = p.get_binary_generic("salt").map(|b| b.as_slice()).unwrap_or(&[]);
             let hash = p.get_binary_generic("hash").map(|b| b.as_slice()).unwrap_or(&[]);
-            if pin_hash(&secret, &gstr(&p, "dev"), &target_id, mpin, salt) == hash {
+            if const_eq(&pin_hash(&secret, &gstr(&p, "dev"), &target_id, mpin, salt), hash) {
                 matched = true;
                 let pk = gstr(&p, "_id");
                 let now = bson_now_ms();
@@ -591,6 +667,9 @@ pub async fn printer_switch_company(State(state): State<Arc<AppState>>, headers:
         matched = bcrypt_ok(mpin, &h).await;
     }
     if !matched { return fail_resp(422, &format!("Incorrect M-PIN or password for {}", gstr(&target_co, "name"))); }
+    // Only wrong tries count: this one is taken off the day's again.
+    state.redis.del(&tries).await;
+    let _ = state.redis.one(Op::IncrWindow(tries_day, -1, Duration::from_secs(24 * 3600))).await;
 
     let cid = if gstr(&dev, "cid").is_empty() { gstr(&dev, "_id") } else { gstr(&dev, "cid") };
     let token = format!("{PRINTER_PREFIX}{}", new_token());
@@ -601,6 +680,14 @@ pub async fn printer_switch_company(State(state): State<Arc<AppState>>, headers:
         Ok(d) => d,
         Err(e) => return e.into_response("printer_switch_company"),
     };
+    let holds = match live::app() {
+        Some(a) => crate::general::auth::secrets_hold(&a, &actor.user_id, &gstr(&u, "pwd_h"), &target_id, &gstr(&target_co, "fpw_h"), false).await,
+        None => false,
+    };
+    if !holds {
+        super::settings::end_printer(&state, &new_dev, crate::general::auth::CHANGED_NOW).await;
+        return fail_resp(409, crate::general::auth::CHANGED_NOW);
+    }
     if gstr(&dev, "tid") != target_id {
         let old_id = gstr(&dev, "_id");
         let _ = state.db.update_doc_with(&state.db.main_db, "printing_devices", &old_id, |old| {
@@ -611,14 +698,13 @@ pub async fn printer_switch_company(State(state): State<Arc<AppState>>, headers:
         state.redis.publish_changed(&gstr(&dev, "tid"), "printing", "", false);
     }
     state.redis.publish_changed(&target_id, "printing", "", false);
-    let all_cos: Vec<Value> = firm_companies(&state, &u).await.iter().map(printer_co_json).collect();
     ok_val(
         StatusCode::OK,
         &format!("Switched to {}", gstr(&target_co, "name")),
         json!({
             "token": token, "device": device_to_json(&new_dev, &actor.name, false),
             "user": printer_user_json(&u), "company": printer_co_json(&target_co),
-            "companies": if all_cos.is_empty() { vec![printer_co_json(&target_co)] } else { all_cos },
+            "companies": companies_of(&state, &u, &target_co).await,
             "plan": desktop_plan(&t_access),
         }),
     )
@@ -676,8 +762,7 @@ pub async fn printer_logout(State(state): State<Arc<AppState>>, headers: HeaderM
     let _ = state.db.update_doc_with(&state.db.main_db, "printing_devices", &did, |old| {
         let mut n = old.clone(); n.remove("tok_h"); Ok(Some((n, ())))
     }).await;
-    // Its token reads nothing more at once (desktop_owner keeps tokens a minute).
-    DESKTOP_TOKENS.remove(&gstr(&dev, "tok_h"));
+    forget_token(&dev);
     let _ = to_printer(&state, &actor.tenant_id, &did, "revoked", json!({ "message": "Signed out" })).await;
     state.redis.del(&print_dev_key(&state, &actor.tenant_id, &did)).await;
     state.redis.publish_changed(&actor.tenant_id, "printing", "", false);
@@ -688,6 +773,9 @@ pub async fn printer_events(State(state): State<Arc<AppState>>, headers: HeaderM
     let (actor, dev, _) = match authenticate_printer(&state, &headers, "").await { Ok(v) => v, Err(r) => return r };
     let tid = actor.tenant_id.clone();
     let did = gstr(&dev, "_id");
+    let Some(slot) = crate::general::live::app().and_then(|a| crate::general::live::open_stream(&a, &format!("desktop:{did}"))) else {
+        return fail_resp(429, "This computer has too many connections open; the app tries again");
+    };
     let mut ps = match state.redis.pubsub().await {
         Ok(p) => p,
         Err(_) => return fail_resp(503, "Live printing is unavailable; the app tries again"),
@@ -709,7 +797,7 @@ pub async fn printer_events(State(state): State<Arc<AppState>>, headers: HeaderM
         let mut c_lo = encode_str_key(&did);
         c_lo.extend_from_slice(&encode_str_key(st));
         let c_hi = successor(&c_lo);
-        let rows = state.db.query_idx_docs(&state.db.main_db, "printing_jobs", "tid_1_dev_1_status_1_c_at_1", encode_str_key(&tid), Some(c_lo), c_hi, false, false, Some(100)).await.unwrap_or_default();
+        let rows = state.db.query_idx_docs(&state.db.main_db, "printing_jobs", "tid_1_dev_1_status_1_c_at_1", encode_str_key(&tid), Some(c_lo), c_hi, false, false, Some(MAX_WAITING as i32)).await.unwrap_or_default();
         for (j, _) in rows {
             if gdt_ms(&j, "c_at") >= since_ms {
                 let data = job_doc_to_json(&j).to_string();
@@ -726,11 +814,13 @@ pub async fn printer_events(State(state): State<Arc<AppState>>, headers: HeaderM
     }
 
     let st_clone = state.clone();
+    let (role, token) = (actor.role.clone(), crate::general::guard::desktop_token(&headers).to_string());
     let tid_c = tid.clone();
     let dk_c = dk.clone();
     let conn_c = conn_id.clone();
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
     tokio::spawn(async move {
+        let _slot = slot;
         let _ = tx.send(Ok(Event::default().comment("connected"))).await;
         for ev in pending_events { if tx.send(ev).await.is_err() { return; } }
         let mut msg_stream = ps.into_on_message();
@@ -741,6 +831,11 @@ pub async fn printer_events(State(state): State<Arc<AppState>>, headers: HeaderM
                 _ = tx.closed() => break,
                 _ = ping.tick() => {
                     if !st_clone.redis.exists(&bk).await { break; }
+                    if desktop_owner(&st_clone.db, &token).await.is_none() {
+                        let gone = json!({ "message": "This computer was signed out of AnnexOne Desktop. Sign in again." }).to_string();
+                        let _ = tx.send(Ok(Event::default().event("revoked").data(gone))).await;
+                        break;
+                    }
                     let _ = st_clone.redis.set_str_ex(&dk_c, &conn_c, PRINTER_ONLINE_TTL).await;
                     if tx.send(Ok(Event::default().comment("ping"))).await.is_err() { break; }
                 }
@@ -750,6 +845,9 @@ pub async fn printer_events(State(state): State<Arc<AppState>>, headers: HeaderM
                     let Ok(ev) = serde_json::from_str::<Value>(&payload) else { continue };
                     let ename = ev.get("e").and_then(Value::as_str).unwrap_or("");
                     if ename.is_empty() { continue; }
+                    if ename == "replaced" { break; }
+                    // A notice reaches the computers of those whose role opens what it is about, as on the web.
+                    if ename == "notice" && !crate::general::roles::notice_opens(&role, ev.pointer("/d/link").and_then(Value::as_str).unwrap_or("")) { continue; }
                     let edata = ev.get("d").cloned().unwrap_or_else(|| json!({})).to_string();
                     if tx.send(Ok(Event::default().event(ename).data(edata))).await.is_err() { break; }
                     if ename == "revoked" { break; }
@@ -830,11 +928,29 @@ async fn list_layouts_inner(state: &AppState, tid: &str) -> Response {
     ok_val(StatusCode::OK, &format!("{} layouts", list.len()), list)
 }
 
+/// clean_elements is a layout's elements as they are kept: a list of up to 500. Their sizes and places are numbers and
+/// their colours read as colours, since pages and computers draw them as they come; what does not is left out.
+fn clean_elements(v: &Value) -> Option<Vec<Bson>> {
+    const NUMBERS: [&str; 8] = ["x", "y", "width", "height", "rotate", "fontSize", "stroke", "quiet"];
+    let list = v.as_array().filter(|a| a.len() <= 500)?;
+    let colour = |s: &str| s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || "#(),.% -_".contains(c));
+    let clean = |e: &Map<String, Value>| {
+        let kept = e.iter().filter(|(k, v)| match k.as_str() {
+            k if NUMBERS.contains(&k) => v.is_number() || v.as_str().is_some_and(|s| s.trim().parse::<f64>().is_ok_and(f64::is_finite)),
+            "color" | "fill" => v.as_str().is_some_and(colour),
+            _ => true,
+        });
+        json_to_bson(&Value::Object(kept.map(|(k, v)| (k.clone(), v.clone())).collect()))
+    };
+    Some(list.iter().filter_map(Value::as_object).map(clean).collect())
+}
+
 pub async fn printer_save_layout(State(state): State<Arc<AppState>>, headers: HeaderMap, id_opt: Option<Path<String>>, Json(body): Json<Value>) -> Response {
     let (actor, _, _) = match authenticate_printer(&state, &headers, "layouts").await { Ok(v) => v, Err(r) => return r };
     let id = id_opt.map(|Path(s)| s).unwrap_or_default();
     if id.starts_with("preset-") { return fail_resp(400, "A built-in layout cannot be changed; save it as a new layout"); }
     let name = short_text(body.get("name").and_then(Value::as_str).unwrap_or(""), 80);
+    if let Err(r) = require_write(&actor, "printing") { return r; }
     let ltype = body.get("type").and_then(Value::as_str).unwrap_or("custom").trim().to_string();
     let paper = body.get("paper").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let w_mm = body.get("widthMm").and_then(Value::as_f64).unwrap_or(0.0);
@@ -870,11 +986,17 @@ pub async fn printer_save_layout(State(state): State<Arc<AppState>>, headers: He
             "l": m.get("left").and_then(Value::as_f64).unwrap_or(0.0),
         });
     }
-    if let Some(els) = body.get("elements") { d.insert("elements", json_to_bson(els)); }
+    if let Some(els) = body.get("elements") {
+        let Some(els) = clean_elements(els) else { return fail_resp(400, "A layout holds up to 500 elements"); };
+        d.insert("elements", els);
+    }
     if let Some(fs) = body.get("fonts") { d.insert("fonts", json_to_bson(fs)); }
     if let Some(lp) = body.get("labelProps") { d.insert("lp", json_to_bson(lp)); }
     // Variables made for this layout alone (a label made before any API): their names, labels and sample values.
     if let Some(vs) = body.get("variables").and_then(Value::as_array) { d.insert("vars", vs.iter().take(80).map(json_to_bson).collect::<Vec<_>>()); }
+    if bson::serialize_to_vec(&d).map_or(usize::MAX, |v| v.len()) > MAX_LAYOUT_BYTES {
+        return fail_resp(413, "A layout can be up to 2 MB; use smaller pictures in it");
+    }
     if id.is_empty() {
         if let Err(e) = state.db.insert_doc(&state.db.main_db, "printing_layouts", &lid, &d).await {
             return AppErr::from(e).into_response("printer_save_layout");
@@ -900,6 +1022,7 @@ pub async fn printer_save_layout(State(state): State<Arc<AppState>>, headers: He
             }
         }
     }
+    spawn_audit(&state.db, &actor, if id.is_empty() { "created print layout" } else { "updated print layout" }, "printing", &lid, &name, if id.is_empty() { "POST" } else { "PUT" }, "/api/desktop/layouts", None::<&Value>, None::<&Value>);
     let _ = to_printer(&state, tid, "", "layouts", json!({ "id": lid })).await;
     state.redis.publish_changed(tid, "printing", "", false);
     ok_val(StatusCode::OK, &format!("{name} saved"), layout_doc_to_json(&d, false))
@@ -915,12 +1038,14 @@ pub async fn printer_update_layout(State(state): State<Arc<AppState>>, headers: 
 
 pub async fn printer_delete_layout(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     let (actor, _, _) = match authenticate_printer(&state, &headers, "layouts").await { Ok(v) => v, Err(r) => return r };
+    if let Err(r) = require_write(&actor, "printing") { return r; }
     let tid = &actor.tenant_id;
     let Some((old, _)) = state.db.get_doc(&state.db.main_db, "printing_layouts", &id).await.ok().flatten() else {
         return fail_resp(404, "No such layout");
     };
     if gstr(&old, "tid") != *tid { return fail_resp(404, "No such layout"); }
     let _ = state.db.delete_doc(&state.db.main_db, "printing_layouts", &id).await;
+    spawn_audit(&state.db, &actor, "deleted print layout", "printing", &id, &gstr(&old, "name"), "DELETE", "/api/desktop/layouts", None::<&Value>, None::<&Value>);
     let _ = to_printer(&state, tid, "", "layouts", json!({ "id": id })).await;
     state.redis.publish_changed(tid, "printing", "", false);
     state.redis.publish_changed(tid, "company", "", false);
@@ -950,13 +1075,22 @@ pub async fn desktop_records(State(state): State<Arc<AppState>>, headers: Header
     if !crate::general::desktopdata::is_source(&kind) {
         return fail_resp(404, &format!("Layouts do not print {kind}"));
     }
-    if let Err(r) = require_read(&actor, &kind) { return r; }
+    let _seat = match may_read_data(&state, &actor, &kind).await { Ok(s) => s, Err(r) => return r };
     let limit = q.limit.unwrap_or(20);
     if !(1..=200).contains(&limit) { return fail_resp(400, "Limit must be 1–200"); }
     match crate::general::desktopdata::records_of(&state, &actor, &kind, q.q.as_deref().unwrap_or(""), limit as usize).await {
         Ok(out) => ok_val(StatusCode::OK, &format!("{} {kind}", out.len()), out),
         Err(e) => AppErr::Internal(e).into_response("desktop_records"),
     }
+}
+
+/// may_read_data checks that the role and the plan open a kind of record, and takes a place among the heavy reads: this
+/// reads the company's records whole.
+async fn may_read_data(state: &AppState, actor: &AuthedActor, kind: &str) -> Result<tokio::sync::OwnedSemaphorePermit, Response> {
+    require_read(actor, kind)?;
+    crate::auth::enforce_plan(actor, crate::general::plans::kind_feature(kind), &state.db, &state.redis, &state.auth).await?;
+    let Some(a) = crate::general::live::app() else { return Err(fail_resp(503, "The server is restarting; try again in a moment")) };
+    crate::general::guard::take_seat(&a).await
 }
 
 /// layout_data_map is what a layout of type_key prints for one record: desktopdata.rs fills every variable of the type,
@@ -969,7 +1103,7 @@ async fn layout_data_map(state: &AppState, actor: &AuthedActor, type_key: &str, 
 /// relations (with: the relation keys to fill, comma separated; none: all of them). relations names each with its count.
 pub async fn desktop_record_data(State(state): State<Arc<AppState>>, headers: HeaderMap, Path((kind, id)): Path<(String, String)>, Query(q): Query<DesktopDataQuery>) -> Response {
     let (actor, _, _) = match authenticate_printer(&state, &headers, "").await { Ok(v) => v, Err(r) => return r };
-    if let Err(r) = require_read(&actor, &kind) { return r; }
+    let _seat = match may_read_data(&state, &actor, &kind).await { Ok(s) => s, Err(r) => return r };
     let tkey = q.layout_type.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| crate::general::desktopdata::type_of(&kind).to_string());
     let with: Vec<String> = q.with.as_deref().unwrap_or("").split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     match crate::general::desktopdata::record_data(&state, &actor, &tkey, &kind, &id, &with).await {
@@ -985,6 +1119,8 @@ pub async fn printer_device_input(State(state): State<Arc<AppState>>, headers: H
     let (actor, dev, _) = match authenticate_printer(&state, &headers, need).await { Ok(v) => v, Err(r) => return r };
     let port = body.get("port").and_then(Value::as_str).unwrap_or("").trim().to_string();
     if port.is_empty() { return fail_resp(400, "Port and input value required"); }
+    // A weight or a scanned code: what is longer is not one, and every open page would be sent it.
+    if serde_json::to_vec(&body).map_or(true, |v| v.len() > 4096) { return fail_resp(413, "This is too long for a scale or a scanner"); }
     let dev_id = gstr(&dev, "_id");
     let dev_name = gstr(&dev, "name");
     let now = bson_now_ms();
@@ -1028,6 +1164,7 @@ pub async fn printer_update_ports(State(state): State<Arc<AppState>>, headers: H
     let (actor, dev, _) = match authenticate_printer(&state, &headers, "").await { Ok(v) => v, Err(r) => return r };
     let did = gstr(&dev, "_id");
     let ports: Vec<String> = body.get("ports").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
+    if ports.len() > 64 || serde_json::to_vec(&body).map_or(true, |v| v.len() > 64 << 10) { return fail_resp(413, "Too many ports"); }
     let port_cfg = body.get("portConfig").filter(|v| !v.is_null()).map(json_to_bson);
     let now = bson_now_ms();
     let _ = state.db.update_doc_with(&state.db.main_db, "printing_devices", &did, |old| {
@@ -1044,7 +1181,7 @@ pub async fn printer_update_ports(State(state): State<Arc<AppState>>, headers: H
 pub async fn printer_notices(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (actor, _, _) = match authenticate_printer(&state, &headers, "").await { Ok(v) => v, Err(r) => return r };
     let rows = state.db.query_idx_docs(&state.db.main_db, "notices", "tid_1_at_-1__id_1", encode_str_key(&actor.tenant_id), None, None, false, false, Some(25)).await.unwrap_or_default();
-    let out: Vec<Value> = rows.into_iter().map(|(n, _)| n).filter(|n| !gbool(n, "arch") && !gbool(n, "read")).map(|n| {
+    let out: Vec<Value> = rows.into_iter().map(|(n, _)| n).filter(|n| !gbool(n, "arch") && !gbool(n, "read") && crate::general::roles::notice_opens(&actor.role, &gstr(n, "link"))).map(|n| {
         let kind = gstr(&n, "kind");
         let title = match kind.as_str() { "reminder" => "Reminder due", "care" => "Customer care", "problem" => "Problem report", _ => "AnnexOne" };
         json!({
@@ -1094,9 +1231,17 @@ pub async fn list_printing_devices(State(state): State<Arc<AppState>>, headers: 
     for (_, raw, _) in u_rows {
         if let Ok(u) = bson::deserialize_from_slice::<Document>(&raw) { unames.insert(gstr(&u, "_id"), gstr(&u, "name")); }
     }
+    // Every role prints and weighs, so each hears of the computers; where one is, who signed it in and what was last read
+    // on it is for a role that opens Printing.
+    let whole = crate::auth::can_read(&actor.role, "printing");
     let out: Vec<Value> = devs.iter().enumerate().map(|(i, d)| {
         let nm = unames.get(&gstr(d, "uid")).map(String::as_str).unwrap_or("");
-        device_to_json(d, nm, on.get(i).copied().unwrap_or(false))
+        let mut v = device_to_json(d, nm, on.get(i).copied().unwrap_or(false));
+        if let Some(m) = v.as_object_mut().filter(|_| !whole) {
+            for k in ["hostname", "ip", "userId", "userName"] { m.insert(k.into(), json!("")); }
+            m.remove("lastInput");
+        }
+        v
     }).collect();
     ok_val(StatusCode::OK, &format!("{} printing computer(s)", out.len()), out)
 }
@@ -1139,6 +1284,7 @@ pub async fn delete_printing_device(State(state): State<Arc<AppState>>, headers:
     };
     if gstr(&dev, "tid") != *tid { return fail_resp(404, "Record not found"); }
     let _ = state.db.delete_doc(&state.db.main_db, "printing_devices", &id).await;
+    forget_token(&dev);
     let _ = to_printer(&state, tid, &id, "revoked", json!({ "message": format!("This computer was removed from {}'s printing settings.", actor.name) })).await;
     state.redis.del(&print_dev_key(&state, tid, &id)).await;
     spawn_audit(&state.db, &actor, "removed printer", "printing_devices", &id, &format!("Removed the printing computer {}", gstr(&dev, "name")), "DELETE", &format!("/api/printing/devices/{id}"), None::<&Value>, None::<&Value>);
@@ -1183,32 +1329,16 @@ pub async fn control_device_port(State(state): State<Arc<AppState>>, headers: He
 
 pub async fn device_input_stream(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let actor = match auth_printing(&state, &Method::GET, &headers, "printing").await { Ok(a) => a, Err(r) => return r };
-    let mut ps = match state.redis.pubsub().await {
-        Ok(p) => p,
-        Err(_) => return fail_resp(503, "Live input stream is unavailable; check that Redis is running"),
-    };
-    if ps.subscribe(print_input_chan(&state, &actor.tenant_id)).await.is_err() {
-        return fail_resp(503, "Live input stream is unavailable; check that Redis is running");
-    }
-    let stream = futures::stream::once(async { Ok::<Event, Infallible>(Event::default().comment("connected")) })
-        .chain(ps.into_on_message().filter_map(|msg| async move {
-            let p = msg.get_payload::<String>().ok()?;
-            Some(Ok::<Event, Infallible>(Event::default().event("device_input").data(p)))
-        }));
-    let mut resp = Sse::new(stream)
-        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("ping"))
-        .into_response();
-    resp.headers_mut().insert(axum::http::header::HeaderName::from_static("x-accel-buffering"), HeaderValue::from_static("no"));
-    resp
+    crate::general::live::old_stream(&actor.user_id, &headers, &print_input_chan(&state, &actor.tenant_id), "device_input", "Live input stream is unavailable; check that Redis is running").await
 }
 
 pub async fn send_device_input(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(mut body): Json<Value>) -> Response {
     let actor = match auth_printing(&state, &Method::POST, &headers, "printing").await { Ok(a) => a, Err(r) => return r };
+    if actor.role == "viewer" { return fail_resp(403, "Your role does not allow this"); }
     let Some(bo) = body.as_object_mut() else { return fail_resp(400, "Send the device's input as a JSON object") };
-    if bo.get("deviceId").and_then(Value::as_str).unwrap_or("").is_empty() {
-        bo.insert("deviceId".into(), json!("WEB-MANUAL"));
-        bo.insert("deviceName".into(), json!("Manual Device Entry"));
-    }
+    // What a page types is never shown as a scale's or a scanner's: those send theirs through AnnexOne Desktop.
+    bo.insert("deviceId".into(), json!("WEB-MANUAL"));
+    bo.insert("deviceName".into(), json!("Manual Device Entry"));
     if bo.get("port").and_then(Value::as_str).unwrap_or("").is_empty() { bo.insert("port".into(), json!("VIRTUAL")); }
     bo.insert("timestamp".into(), json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)));
     let _ = state.redis.publish_raw(&print_input_chan(&state, &actor.tenant_id), &body.to_string()).await;
@@ -1318,12 +1448,24 @@ pub async fn submit_print_job(State(state): State<Arc<AppState>>, headers: Heade
         }
         job_doc.insert("type", &jtype);
         set_s(&mut job_doc, "content", body.get("content").and_then(Value::as_str).unwrap_or(""));
-        if file_doc.is_none() { set_s(&mut job_doc, "url", body.get("url").and_then(Value::as_str).unwrap_or("")); }
+        // The computer opens the address and prints what it gets, from inside the shop's own network: only AnnexOne's
+        // own files are printed by address.
+        let url = body.get("url").and_then(Value::as_str).unwrap_or("").trim();
+        if file_doc.is_none() && !url.is_empty() {
+            let own = |x: &str| crate::general::live::app().is_some_and(|a| a.cfg.origins.iter().any(|o| x.strip_prefix(o.as_str()).is_some_and(|r| r.starts_with('/'))));
+            if !own(url) && !(url.starts_with('/') && !url.starts_with("//")) {
+                return fail_resp(422, "Send the file itself; a job prints only AnnexOne's own files by address");
+            }
+            set_s(&mut job_doc, "url", url);
+        }
         if let Some(pg) = body.get("page").filter(|v| !v.is_null()) { job_doc.insert("page", json_to_bson(pg)); }
         if let Some(d) = body.get("data").filter(|v| !v.is_null()) { job_doc.insert("data", d.to_string()); }
         if title.is_empty() { title = jtype.clone(); }
     }
     set_s(&mut job_doc, "title", &title);
+    if ["content", "data"].iter().any(|k| gstr(&job_doc, k).len() > MAX_JOB_TEXT) {
+        return fail_resp(413, "This is too long to print in one job; print a shorter period or fewer pages");
+    }
     // local: the web app runs inside AnnexOne Desktop and prints on this very computer: it needs the job (a layout
     // filled with the record's values) and nothing sent to a computer, stored or queued.
     if body.get("local").and_then(Value::as_bool) == Some(true) {
@@ -1358,6 +1500,13 @@ pub async fn submit_print_job(State(state): State<Arc<AppState>>, headers: Heade
         body.get("printerName").and_then(Value::as_str).unwrap_or(""),
         &gstr(&target, "def_printer"),
     ].into_iter().find(|s| !s.is_empty()).unwrap_or("").to_string();
+    let mut waiting = encode_str_key(&dev_id);
+    waiting.extend_from_slice(&encode_str_key("queued"));
+    let past = successor(&waiting);
+    let queued = state.db.query_idx_docs(&state.db.main_db, "printing_jobs", "tid_1_dev_1_status_1_c_at_1", encode_str_key(tid), Some(waiting), past, false, false, Some(MAX_WAITING as i32)).await.unwrap_or_default();
+    if queued.len() >= MAX_WAITING {
+        return fail_resp(429, &format!("{dev_name} has {MAX_WAITING} jobs waiting; turn it on, or cancel some first"));
+    }
     job_doc.insert("dev", &dev_id);
     set_s(&mut job_doc, "printer", &printer);
 

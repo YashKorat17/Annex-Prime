@@ -5,8 +5,9 @@
 //!
 //! A company's GSTIN is typed at registration and not verified, so holding one proves nothing: anyone could register
 //! with another business's GSTIN to collect what is billed to it. A seller's customer therefore reaches a company by
-//! GSTIN only once the seller has confirmed that company (aes_ok, on the AES page or with Find). A username is the
-//! seller's own choice of company, so it needs no check.
+//! GSTIN only once the seller has confirmed that company (aes_ok, on the AES page or with Find). The same holds for a
+//! mobile number, which nobody proves at registration either. A username is the seller's own choice of company, so it
+//! needs no check; for the same reason the server never writes one into a seller's customer.
 //!
 //! This file holds the parts records and sign-up use; the AES page's own routes are in aes_page.rs.
 
@@ -22,6 +23,7 @@ use super::util::{digits_of, now};
 use super::web::{biz, E};
 use super::A;
 use crate::db::{DbError, FindAndModify, FindOpts};
+use crate::kv::Op;
 use crate::m::Time;
 use crate::mdl::{Company, Notice, Record, User, NOTICE_AES, NOTICE_MATCH};
 
@@ -73,8 +75,8 @@ fn last10(phone: &str) -> String {
     }
 }
 
-/// aes_company finds the company behind a username, GSTIN or mobile number; named says the username (or the mobile's
-/// owner) found it. NoDocuments when none does.
+/// aes_company finds the company behind a username, GSTIN or mobile number; named says the username found it: a GSTIN
+/// or a mobile number is only what that company typed about itself. NoDocuments when none does.
 pub async fn aes_company(a: &A, username: &str, gstin: &str) -> Result<(Company, bool), DbError> {
     let companies = a.db.collection("companies");
     let mut last = DbError::NoDocuments;
@@ -93,11 +95,11 @@ pub async fn aes_company(a: &A, username: &str, gstin: &str) -> Result<(Company,
             Err(e) => last = e,
         }
     }
-    // A mobile number finds the business whose phone it is.
-    let digits = digits_of(username);
-    if digits.len() >= 7 {
+    // A mobile number finds the business that gave it as its phone. All ten digits must match: fewer would find
+    // whichever business's number ends in them.
+    if digits_of(username).len() >= 10 {
         match companies.find_one_as::<Company>(doc! {"phone": {"$regex": phone_pattern(&last10(username))}}, FindOpts::new()).await {
-            Ok(Some(c)) => return Ok((c, true)),
+            Ok(Some(c)) => return Ok((c, false)),
             Ok(None) => last = DbError::NoDocuments,
             Err(e) => last = e,
         }
@@ -107,7 +109,7 @@ pub async fn aes_company(a: &A, username: &str, gstin: &str) -> Result<(Company,
 
 /// aes_target is the company an invoice to this party would reach; a blank company means none, because the party is
 /// not on AnnexOne, is the seller itself, or one of the two has turned this off. sure says it may go now; otherwise a
-/// GSTIN found it and the seller has not confirmed that company.
+/// GSTIN or a mobile number found it and the seller has not confirmed that company.
 pub async fn aes_target(a: &A, tid: &str, party: &Record) -> Result<(Company, bool), DbError> {
     if party.username.is_empty() && party.gstin.is_empty() {
         return Ok((Company::default(), false));
@@ -253,17 +255,23 @@ pub async fn share_notice(a: &A, e: &Event) -> anyhow::Result<()> {
         notice(a, &e.to, Notice { kind: NOTICE_AES.into(), text, link: format!("/aes/{}", e.id), from: from.name.clone(), reference: e.code.clone(), ..Default::default() }, false).await;
     } else {
         let text = format!("{} sent you {what} {}", from.name, e.code);
-        notice(a, &e.to, Notice { kind: NOTICE_AES.into(), text, link: format!("/aes/{}", e.id), from: from.name.clone(), reference: e.code.clone(), ..Default::default() }, true).await;
+        // The bell shows every one; email says so for the first few an hour from one sender, so nobody's inbox can be
+        // filled by saving bills to them.
+        const MAILS_AN_HOUR: i64 = 10;
+        let key = format!("annexprime:limit:aes-mail:{}:{}", e.tid, e.to);
+        let mail = a.kv.one(Op::IncrWindow(key, 1, std::time::Duration::from_secs(3600))).await.is_ok_and(|v| v.int() <= MAILS_AN_HOUR);
+        notice(a, &e.to, Notice { kind: NOTICE_AES.into(), text, link: format!("/aes/{}", e.id), from: from.name.clone(), reference: e.code.clone(), ..Default::default() }, mail).await;
     }
     Ok(())
 }
 
-/// deliver stamps a seller's saved invoices to these customers, and says how many newly reached the company.
+/// deliver stamps a seller's saved invoices to these customers, and says how many newly reached the company. One that
+/// another company has accepted stays with that company: its acceptance is theirs.
 pub async fn deliver(a: &A, tid: &str, customers: &[String], to: &Company) -> Result<i64, DbError> {
     let at = now();
     let mut sent = 0;
     for kind in AES_KINDS {
-        let f = aes_only(kind, doc! {"tid": tid, "cus_id": {"$in": customers}, "status": {"$ne": "draft"}, "is_delete": {"$ne": true}, "aes_to": {"$ne": &to.id}});
+        let f = aes_only(kind, doc! {"tid": tid, "cus_id": {"$in": customers}, "status": {"$ne": "draft"}, "is_delete": {"$ne": true}, "aes_to": {"$ne": &to.id}, "aes_accept": {"$exists": false}});
         let res = col(a, kind).update_many(f, doc! {"$set": {"aes_to": &to.id, "aes_at": at, "u_at": at}, "$unset": {"aes_add": "", "aes_rem": "", "aes_cv": ""}}).await?;
         sent += res.modified;
     }
@@ -271,7 +279,7 @@ pub async fn deliver(a: &A, tid: &str, customers: &[String], to: &Company) -> Re
 }
 
 /// share_customer delivers a customer's saved invoices after what says who they are changed, or takes them back, and
-/// says where they went, how many went and how many came back.
+/// says where they went, how many went and how many came back. An accepted one is not taken back (see deliver).
 pub async fn share_customer(a: &A, tid: &str, party: &Record) -> Result<(Company, i64, i64), DbError> {
     let (found, sure) = aes_target(a, tid, party).await?;
     if sure {
@@ -281,7 +289,7 @@ pub async fn share_customer(a: &A, tid: &str, party: &Record) -> Result<(Company
     let mut taken = 0;
     for kind in AES_KINDS {
         let res = col(a, kind)
-            .update_many(doc! {"tid": tid, "cus_id": &party.id, "aes_to": {"$gt": ""}}, doc! {"$set": {"u_at": now()}, "$unset": {"aes_to": "", "aes_at": "", "aes_add": "", "aes_rem": "", "aes_cv": ""}})
+            .update_many(doc! {"tid": tid, "cus_id": &party.id, "aes_to": {"$gt": ""}, "aes_accept": {"$exists": false}}, doc! {"$set": {"u_at": now()}, "$unset": {"aes_to": "", "aes_at": "", "aes_add": "", "aes_rem": "", "aes_cv": ""}})
             .await?;
         taken += res.modified;
     }
@@ -325,9 +333,6 @@ pub async fn claim_invoices(a: &A, company: &Company) -> Result<(i64, Vec<Record
     for u in &members {
         any.push(doc! {"uname": &u.username});
     }
-    if !company.phone.is_empty() && digits_of(&company.phone).len() >= 7 {
-        any.push(phone_match(a, &last10(&company.phone)).await);
-    }
     if any.is_empty() {
         return Ok((0, Vec::new()));
     }
@@ -353,6 +358,17 @@ pub async fn claim_invoices(a: &A, company: &Company) -> Result<(i64, Vec<Record
     Ok((claimed, waiting))
 }
 
+/// released takes usernames that are free again off the customers other businesses keep: what they bill would else go to
+/// whoever registers such a username next. Other companies' records are changed by design, this field alone.
+pub async fn released(a: &A, names: &[String]) -> Result<(), DbError> {
+    let names: Vec<&String> = names.iter().filter(|n| !n.is_empty()).collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    col(a, "customers").update_many(doc! {"uname": {"$in": names}}, doc! {"$unset": {"uname": ""}, "$set": {"u_at": now()}}).await?;
+    Ok(())
+}
+
 /// claimed runs claim_invoices, tells the company in one notice, and asks each seller who has to confirm it. A
 /// company holding a customer's GSTIN is news to the seller, so that goes by email too. What started it is already
 /// saved, so a failure is only logged.
@@ -368,20 +384,29 @@ pub async fn claimed(a: &A, company: &Company) {
     }
 }
 
-/// link_by_phone gives the customers and products other businesses keep with this joining business's phone its
-/// username, so they are connected on AnnexOne.
-pub async fn link_by_phone(a: &A, company: &Company, username: &str) {
-    if company.phone.is_empty() || username.is_empty() || digits_of(&company.phone).len() < 7 {
+/// MOST_JOINED is how many businesses hear that a customer of theirs may have joined, so one registration cannot send
+/// notices without end.
+const MOST_JOINED: i64 = 200;
+
+/// joined_notices tells the businesses that keep a customer with this joining business's phone that it is on AnnexOne
+/// now. Until v1.91 its username was written into those customers, so their bills went to it at once; but the phone is
+/// only what it typed at registration, and may be somebody else's. The seller now looks at who it is and connects them
+/// with Find on the customer's own form.
+pub async fn joined_notices(a: &A, company: &Company) {
+    if digits_of(&company.phone).len() < 10 || settings_of(company).aes_receive_off {
         return;
     }
     let mut filter = phone_match(a, &last10(&company.phone)).await;
+    filter.insert("is_delete", doc! {"$ne": true});
+    filter.insert("tid", doc! {"$ne": &company.id});
     filter.insert("$or", vec![doc! {"uname": ""}, doc! {"uname": {"$exists": false}}]);
-    for kind in ["customers", "products"] {
-        match a.db.collection(kind).update_many(filter.clone(), doc! {"$set": {"uname": username, "u_at": now()}}).await {
-            Err(e) => tracing::warn!("AES: linking {kind} by phone failed: {e}"),
-            Ok(res) if res.modified > 0 => tracing::info!("AES: linked {} {kind} record(s) with phone {} to username {username}", res.modified, company.phone),
-            Ok(_) => {}
-        }
+    let parties = match find_records(a, "customers", filter, FindOpts::new().limit(MOST_JOINED)).await {
+        Ok(p) => p,
+        Err(e) => return tracing::warn!("AES: finding the customers of {} by phone failed: {e}", company.id),
+    };
+    for p in &parties {
+        let text = format!("{} joined AnnexOne with the phone number of your customer {}. If it is them, edit the customer and press Find to connect them", company.name, p.name);
+        notice(a, &p.tenant_id, Notice { kind: NOTICE_MATCH.into(), text, link: format!("/customers/{}", p.id), from: company.name.clone(), ..Default::default() }, false).await;
     }
 }
 

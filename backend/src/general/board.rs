@@ -40,7 +40,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
-use crate::auth::{authenticate_actor, enforce_plan, enforce_rate_limit, fail_resp, load_company, require_read};
+use crate::auth::{authenticate_actor, can_read, enforce_plan, enforce_rate_limit, fail_resp, load_company, require_read};
 use crate::general::book::{day_number, day_string, first_nonzero, rate_milli_of, sale_sign, today_number, AiBook, BookRows, Rows};
 use crate::general::handlers::{json_ok_envelope, AppState};
 use crate::commodities::metalrates;
@@ -57,7 +57,9 @@ pub struct Live {
     answers: std::sync::Mutex<Vec<(AnswerKey, Instant, bytes::Bytes)>>,
 }
 
-type AnswerKey = (i32, i32, bool);
+type AnswerKey = (i32, i32, bool, bool, bool);
+/// How many answers a book keeps at once, the oldest out first.
+const MAX_ANSWERS: usize = 12;
 const ANSWER_LIFE: Duration = Duration::from_secs(60);
 
 impl Live {
@@ -69,6 +71,9 @@ impl Live {
     fn keep(&self, key: AnswerKey, answer: bytes::Bytes) {
         let mut held = self.answers.lock().unwrap_or_else(|e| e.into_inner());
         held.retain(|(k, at, _)| *k != key && at.elapsed() < ANSWER_LIFE);
+        if held.len() >= MAX_ANSWERS {
+            held.remove(0);
+        }
         held.push((key, Instant::now(), answer));
     }
 }
@@ -594,7 +599,9 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
     let from = q.from.as_deref().and_then(day_number).unwrap_or_else(|| day_number(&fy).unwrap_or(today - 365));
     let to = q.to.as_deref().and_then(day_number).unwrap_or(today).max(from);
     let full = actor.root || actor.ai_full;
-    let asked = (from, to, full);
+    // A company's own role may read statistics without retail bills or customers: it gets neither here.
+    let (see_retail, see_names) = (can_read(&actor.role, "retail"), can_read(&actor.role, "customers"));
+    let asked = (from, to, full, see_retail, see_names);
     if let Some(raw) = live.answer(asked) {
         return json_ok_envelope("AI insights", &raw);
     }
@@ -619,6 +626,9 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
             continue;
         }
         let is_retail = r.kind == "retail";
+        if is_retail && !see_retail {
+            continue;
+        }
         let in_period = d >= from && d <= to;
         let mut bill_fine = 0i64;
         let mut bill_profit = 0.0f64;
@@ -748,6 +758,11 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
         "daily": daily_rows,
     });
 
+    if !see_names {
+        for side in ["invoices", "retailBills"] {
+            out[side]["customers"] = json!([]);
+        }
+    }
     if full {
         out["predictions"] = predictions(&state, book, &metal, imitation, &hist, today).await;
     }

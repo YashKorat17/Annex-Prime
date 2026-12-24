@@ -264,6 +264,8 @@ pub async fn authenticate_actor_ex(
         };
         crate::general::reqlog::identify(&actor.tenant_id, &actor.user_id, &actor.name, &actor.role);
         opens(&actor)?;
+        // Whatever this token opens, the plan has to have AnnexOne Desktop.
+        enforce_plan(&actor, "printing", db, redis, auth).await?;
         return Ok((actor, sess, String::new()));
     }
     let (token, bearer) = extract_token(headers).ok_or_else(|| fail_resp(401, "Please sign in"))?;
@@ -284,6 +286,10 @@ pub async fn authenticate_actor_ex(
         return Err(fail_resp(401, "Please sign in"));
     }
     let user = active_user(db, redis, auth, &sess.user_id, &sess.tenant_id).await?;
+    // Signed out everywhere since this session began (general/auth.rs end_sessions).
+    if user.out_keep != key && sess.at.timestamp_millis() < user.out_at {
+        return Err(fail_resp(401, "Session expired. Please sign in."));
+    }
     if let Some(firm) = headers.get("x-firm").and_then(|h| h.to_str().ok()) {
         if !firm.is_empty() && firm != sess.tenant_id {
             return Err(fail_resp(
@@ -342,6 +348,10 @@ pub fn forget_user_cache(auth: &AuthState, redis: &RedisCache, db: &DocDb, id: &
     tokio::spawn(async move {
         r.del(&rkey).await;
     });
+    // The newer modules keep a copy of their own.
+    if let Some(a) = crate::general::live::app() {
+        a.hot.users.forget(&a.user_key(id));
+    }
 }
 
 pub async fn enforce_rate_limit(actor: &AuthedActor, redis: &RedisCache) -> Result<(), Response> {
@@ -355,9 +365,6 @@ pub async fn enforce_rate_limit_named(
     window_secs: i64,
     redis: &RedisCache,
 ) -> Result<(), Response> {
-    if !redis.enabled {
-        return Ok(());
-    }
     let bucket = Utc::now().timestamp() / window_secs;
     let key = format!("annexprime:limit:{name}:{}:{}:{bucket}", actor.tenant_id, actor.user_id);
     let n = redis
@@ -385,11 +392,8 @@ pub async fn enforce_public_rate_limit(
     window_secs: i64,
     redis: &RedisCache,
 ) -> Result<(), Response> {
-    if !redis.enabled {
-        return Ok(());
-    }
     let bucket = Utc::now().timestamp() / window_secs;
-    let key = format!("annexprime:limit:{name}:{}:{bucket}", client_ip(headers));
+    let key = format!("annexprime:limit:{name}:{}:{bucket}", crate::general::util::net_of(&client_ip(headers)));
     let n = redis
         .incr_rate_limit(&key, window_secs)
         .await
@@ -469,6 +473,9 @@ pub async fn access_for(db: &DocDb, redis: &RedisCache, auth: &AuthState, tid: &
             }
         }
     }
+    // Kept only when no change (a suspension, another plan) forgot the copies since this was read, as plans.rs does.
+    let app = crate::general::live::app();
+    let round = app.as_ref().map(|a| a.hot.access.round(&key));
     let x = read_access(db, auth, tid).await?;
     let ttl = x
         .ends_at
@@ -479,7 +486,11 @@ pub async fn access_for(db: &DocDb, redis: &RedisCache, auth: &AuthState, tid: &
             let _ = redis.set_bytes_ex(&key, &raw, ttl).await;
         }
     }
-    auth.hot_access.insert(key, (Instant::now(), x.clone()));
+    auth.hot_access.insert(key.clone(), (Instant::now(), x.clone()));
+    if app.as_ref().map(|a| a.hot.access.round(&key)) != round {
+        auth.hot_access.remove(&key);
+        let _ = redis.one(crate::kv::Op::Del(vec![key])).await;
+    }
     Ok(x)
 }
 
@@ -578,9 +589,9 @@ fn decode_plan_bson(raw: &[u8]) -> anyhow::Result<PlanRec> {
                     }
                 }
             },
-            "users" => out.max_users = raw_i64(val) as i32,
-            "firms" => out.max_firms = raw_i64(val) as i32,
-            "mb" => out.storage_mb = raw_i64(val) as i32,
+            "m_usr" => out.max_users = raw_i64(val) as i32,
+            "m_firm" => out.max_firms = raw_i64(val) as i32,
+            "st_mb" => out.storage_mb = raw_i64(val) as i32,
             _ => {}
         }
     }
@@ -761,6 +772,8 @@ fn decode_user_bson(raw: &[u8]) -> anyhow::Result<User> {
                     }
                 }
             },
+            "out_at" => if let Some(t) = val.as_datetime() { u.out_at = t.timestamp_millis(); },
+            "out_keep" => if let Some(s) = val.as_str() { u.out_keep = s.to_string(); },
             "susp" => if let Some(s) = val.as_document() {
                 u.suspended_why = Some(s.get_str("why").unwrap_or_default().to_string());
             },

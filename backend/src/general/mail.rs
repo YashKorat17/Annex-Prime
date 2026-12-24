@@ -19,7 +19,12 @@ pub const CODE_TTL: Duration = Duration::from_secs(10 * 60);
 const CODE_WAIT: Duration = Duration::from_secs(60);
 /// Five tries per code: a cap on codes is what keeps guessing a reset code from working in the end.
 const CODE_ATTEMPTS: i64 = 5;
+/// TRIES_IN_ALL is how many wrong tries from all clients end a sign-up or reset code (check_public_code).
+const TRIES_IN_ALL: i64 = 25;
 const CODES_A_DAY: i64 = 10;
+/// CODES_TO_AN_EMAIL is the same for the codes anyone may ask for without signing in (sign-up and reset), whoever asks:
+/// each asker has CODES_A_DAY, so one stranger cannot use up the day of the person whose email it is.
+const CODES_TO_AN_EMAIL: i64 = 40;
 
 /// LoginRefused means the mail server refused this server's own account, so the person's address is not at fault.
 #[derive(Debug)]
@@ -36,7 +41,13 @@ impl std::error::Error for LoginRefused {}
 async fn deliver(a: &A, m: Message) -> anyhow::Result<()> {
     let cfg = &a.cfg;
     let params = TlsParameters::new(cfg.smtp_host.clone())?;
-    let tls = if cfg.smtp_port == 465 { Tls::Wrapper(params) } else { Tls::Opportunistic(params) };
+    // Codes and this server's mail password never travel in the open: where the mail server says it has no TLS, or
+    // someone on the way took that line out, the email fails. Only a development sink without a login may do without.
+    let tls = match cfg.smtp_port {
+        465 => Tls::Wrapper(params),
+        _ if cfg.production || !cfg.smtp_user.is_empty() => Tls::Required(params),
+        _ => Tls::Opportunistic(params),
+    };
     let mut b = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&cfg.smtp_host).port(cfg.smtp_port).tls(tls).timeout(Some(Duration::from_secs(20)));
     if !cfg.smtp_user.is_empty() {
         b = b.credentials(Credentials::new(cfg.smtp_user.clone(), cfg.smtp_password.clone())).authentication(vec![Mechanism::Plain, Mechanism::Login]);
@@ -121,7 +132,7 @@ pub async fn new_code(a: &A, purpose: &str, email: &str) -> Result<String, CodeE
     }
     match a.kv.one(Op::IncrWindow(format!("{key}:day"), 1, Duration::from_secs(24 * 3600))).await {
         Err(_) => return Err(UNAVAILABLE),
-        Ok(v) if v.int() > CODES_A_DAY => return Err(CodeError(429, "Too many codes for this email today. Try again tomorrow.")),
+        Ok(v) if v.int() > if purpose == "reset" || purpose == "register" { CODES_TO_AN_EMAIL } else { CODES_A_DAY } => return Err(CodeError(429, "Too many codes for this email today. Try again tomorrow.")),
         _ => {}
     }
     let mut sent = format!("We sent a {digits}-digit code to {email}. It expires in 10 minutes.");
@@ -162,6 +173,7 @@ pub async fn new_code(a: &A, purpose: &str, email: &str) -> Result<String, CodeE
         "master" => "sign in to the AnnexOne master console",
         // firms.rs: registering another company on the account.
         "firm-new" => "register another company on your AnnexOne account",
+        p if p.starts_with("firm-password:") => "give a private company of your AnnexOne account a new password",
         // firms.rs: one company of the account, for good.
         p if p.starts_with("firm-delete:") => "delete a company and all its data from your AnnexOne account",
         _ => "",
@@ -187,6 +199,12 @@ pub async fn new_code(a: &A, purpose: &str, email: &str) -> Result<String, CodeE
     Ok(sent)
 }
 
+/// room counts one email of a kind a business sends (who: the business, or the business and an address) and says
+/// whether it still may: n a day. These emails go to any address someone typed, in AnnexOne's name.
+pub async fn room(a: &A, what: &str, who: &str, n: i64) -> bool {
+    a.kv.one(Op::IncrWindow(format!("annexprime:limit:{what}:{who}"), 1, Duration::from_secs(24 * 3600))).await.is_ok_and(|v| v.int() <= n)
+}
+
 /// mail_code emails a code for purpose and says so.
 pub async fn mail_code(a: &A, purpose: &str, email: &str) -> Res {
     match new_code(a, purpose, email).await {
@@ -195,11 +213,31 @@ pub async fn mail_code(a: &A, purpose: &str, email: &str) -> Res {
     }
 }
 
+/// check_public_code is check_code where nobody is signed in (sign-up, password reset): each client has five tries of
+/// its own, so somebody typing wrong codes for another person's address does not use up that person's. The code itself
+/// ends after TRIES_IN_ALL from everywhere, which keeps guessing it from many addresses out of reach.
+pub async fn check_public_code(a: &A, c: &Ctx, purpose: &str, email: &str, code: &str) -> Result<(), super::web::E> {
+    let mine = tries_key(purpose, email, &c.ip);
+    let n = a.kv.one(Op::IncrWindow(mine, 1, CODE_TTL)).await.map_err(|_| super::web::E::Http(503, "Verification service unavailable; try again".into()))?;
+    if n.int() > CODE_ATTEMPTS {
+        return Err(super::web::biz("Too many wrong codes; ask for a new one"));
+    }
+    try_code(a, purpose, email, code, TRIES_IN_ALL).await
+}
+
+fn tries_key(purpose: &str, email: &str, ip: &str) -> String {
+    format!("{}:from:{}", code_key(purpose, email), super::util::net_of(ip))
+}
+
 /// check_code accepts a code once; five wrong tries cancel it.
 pub async fn check_code(a: &A, purpose: &str, email: &str, code: &str) -> Result<(), super::web::E> {
+    try_code(a, purpose, email, code, CODE_ATTEMPTS).await
+}
+
+async fn try_code(a: &A, purpose: &str, email: &str, code: &str, most: i64) -> Result<(), super::web::E> {
     let trimmed = code.trim();
     let want = if trimmed.len() == code_digits(purpose) { code_hash(purpose, email, trimmed) } else { String::new() };
-    let res = a.kv.one(Op::CheckCode(code_key(purpose, email), want, CODE_ATTEMPTS)).await.map_err(|_| super::web::E::Http(503, "Verification service unavailable; try again".into()))?;
+    let res = a.kv.one(Op::CheckCode(code_key(purpose, email), want, most)).await.map_err(|_| super::web::E::Http(503, "Verification service unavailable; try again".into()))?;
     match res.int() {
         0 => Ok(()),
         -1 => Err(super::web::biz("The code has expired; ask for a new one")),
@@ -222,37 +260,50 @@ pub async fn send_otp(a: A, c: Ctx) -> Res {
         gstin: String,
     }
     let x: In = c.json().unwrap_or_default();
-    let (mut email, login) = (x.email.trim().to_lowercase(), x.login.trim().to_lowercase());
+    let (email, login) = (x.email.trim().to_lowercase(), x.login.trim().to_lowercase());
+    // Each asker's own codes a day for one address or username, before the address's own limits (new_code).
+    let asked = if x.purpose == "reset" { cmp_or(&[&email, &login]) } else { &email };
+    if !room(&a, "codes", &format!("{}:{asked}", super::util::net_of(&c.ip)), CODES_A_DAY).await {
+        return Err(fail(429, "Too many codes for this email today. Try again tomorrow."));
+    }
     if x.purpose == "reset" {
         let target = cmp_or(&[&email, &login]).to_string();
         if target.is_empty() {
             return Err(fail(400, "Enter your email or username"));
         }
-        if !super::auth::valid_email(&target) {
-            if target.contains('@') || !super::auth::username_ok(&target) {
-                return Err(fail(400, "Enter a valid email or username"));
-            }
+        let by_email = super::auth::valid_email(&target);
+        if !by_email && (target.contains('@') || !super::auth::username_ok(&target)) {
+            return Err(fail(400, "Enter a valid email or username"));
+        }
+        {
             // Username provided: resolve the owner's email silently if present; preserve the non-enumerating reply
             // otherwise. The reply names the username, never the email behind it: anyone may type a username here,
             // and the account's address is not theirs to learn. The wait between codes is counted on the username
             // itself, before it is looked up, so asking twice answers alike whether or not an account has it; the
-            // email's own limits then answer nothing back.
+            // email's own limits then answer nothing back. A typed email waits the same way, on what was typed: a wait
+            // on the account's own address would say which address a username just sent its code to.
             match a.kv.one(Op::SetNx(format!("{}:wait", code_key("reset-name", &target)), b"1".to_vec(), Some(CODE_WAIT))).await {
                 Err(_) => return Err(fail(503, "Verification service unavailable; try again")),
                 Ok(v) if v.int() != 1 => return Err(fail(429, "Wait a minute before asking for another code")),
                 _ => {}
             }
-            if let Ok((u, _, _)) = super::auth::find_login_target(&a, &target).await {
-                if !u.email.is_empty() {
-                    if let Err(CodeError(_, msg)) = new_code(&a, &x.purpose, &u.email).await {
-                        tracing::warn!("reset code for a username: {msg}");
+            let to = if by_email { target.clone() } else { super::auth::find_login_target(&a, &target).await.map(|(u, _, _)| u.email).unwrap_or_default() };
+            if !to.is_empty() {
+                match new_code(&a, &x.purpose, &to).await {
+                    // A new code brings its asker new tries.
+                    Ok(_) => {
+                        let _ = a.kv.one(Op::Del(vec![tries_key(&x.purpose, &to, &c.ip)])).await;
+                    }
+                    Err(CodeError(status, msg)) => {
+                        tracing::warn!("reset code: {msg}");
+                        if status == 503 {
+                            return Err(fail(status, msg));
+                        }
                     }
                 }
             }
             return done(200, &format!("If an account uses {target}, we sent a 6-digit code to its email. It expires in 10 minutes."));
         }
-        email = target;
-        return mail_code(&a, &x.purpose, &email).await;
     }
     if !super::auth::valid_email(&email) || x.purpose != "register" {
         return Err(fail(400, "Enter a valid email"));
@@ -261,5 +312,9 @@ pub async fn send_otp(a: A, c: Ctx) -> Res {
     if !words.is_empty() {
         return Err(fail(409, words));
     }
-    mail_code(&a, &x.purpose, &email).await
+    let sent = mail_code(&a, &x.purpose, &email).await;
+    if sent.is_ok() {
+        let _ = a.kv.one(Op::Del(vec![tries_key(&x.purpose, &email, &c.ip)])).await;
+    }
+    sent
 }

@@ -15,7 +15,7 @@ use serde::Deserialize;
 use super::aes::aes_target;
 use super::audit;
 use super::events::notice;
-use super::guard::require_write;
+use super::guard::{can_read, can_write, require_write};
 use super::ledger::{ch, post_party, rate_milli_of};
 use crate::commodities::metals::MAX_MONEY;
 use super::record_ops::{rupees, same_book};
@@ -302,7 +302,10 @@ async fn apply_process(a: &A, c: &Ctx, company: &Company, product: &Record, p: &
         }
         p.customer_id = cid.clone();
     }
-    if let Some(ids) = &input.employee_ids {
+    // A role that does not read works never saw who makes a step and what they are paid (rowjson::hide_pay), so what it
+    // sends for them is blank and changes nothing.
+    let pay = can_read(&c.actor().role, "works");
+    if let Some(ids) = input.employee_ids.as_ref().filter(|_| pay) {
         let group = employees(p);
         for id in ids {
             if !checked.contains(&format!("emp:{id}")) && !group.contains(id) {
@@ -312,7 +315,7 @@ async fn apply_process(a: &A, c: &Ctx, company: &Company, product: &Record, p: &
         }
         set_employees(p, ids);
     }
-    for (to, v) in [(&mut p.rate_paise, input.rate_paise), (&mut p.piece_rate, input.piece_rate_paise), (&mut p.emp_rate, input.employee_rate_paise), (&mut p.emp_piece_rate, input.employee_piece_rate_paise)] {
+    for (to, v) in [(&mut p.rate_paise, input.rate_paise), (&mut p.piece_rate, input.piece_rate_paise), (&mut p.emp_rate, input.employee_rate_paise.filter(|_| pay)), (&mut p.emp_piece_rate, input.employee_piece_rate_paise.filter(|_| pay))] {
         if let Some(v) = v {
             *to = v;
         }
@@ -451,6 +454,10 @@ async fn rebill(a: &A, c: &Ctx, product: &Record, ids: &[String], skip: &str) ->
         if w.process_id == was.process_id && w.process_customer_id == was.process_customer_id && w.process_customer_amount_paise == was.process_customer_amount_paise {
             continue;
         }
+        // The change reaches a saved work and a customer's balance, which the right to products alone does not open.
+        if !can_write(&c.actor().role, "works") || !can_write(&c.actor().role, "customers") {
+            return Err(biz(format!("{} is billed by this step, so changing it moves a customer's balance; someone who may change works and customers can do it", w.code)));
+        }
         col(a, "works")
             .update_one(doc! {"_id": &w.id, "tid": tid}, set_fields(doc! {"prc_id": &w.process_id, "prc_pro": &w.process_product, "prc_cus": &w.process_customer_id, "prc_c_amt": w.process_customer_amount_paise}))
             .await?;
@@ -483,8 +490,11 @@ pub async fn process_notice(a: &A, tid: &str, product_id: &str, steps: &[String]
     let Ok(maker) = read_company(a, tid).await else { return };
     let Ok(works) = step_works(a, tid, steps).await else { return };
     for s in &product.processes {
-        let Some(done_at) = s.completed_at.filter(|_| steps.contains(&s.id) && s.status == "done") else { continue };
-        let key = format!("annexprime:prc-done:{}:{}", s.id, done_at.ms());
+        if s.completed_at.is_none() || !steps.contains(&s.id) || s.status != "done" {
+            continue;
+        }
+        // Once a day for a step, however often it is taken back and finished again.
+        let key = format!("annexprime:prc-done:{}", s.id);
         let fresh = a.kv.run(vec![Op::SetNx(key, b"1".to_vec(), Some(std::time::Duration::from_secs(24 * 3600)))]).await;
         if !matches!(fresh.as_deref(), Ok([v]) if v.int() == 1) {
             continue;
@@ -607,7 +617,9 @@ async fn change_processes(a: A, c: Ctx, message: &str, change: Change) -> Res {
     })
     .await?;
     let after = named(&a, after).await;
-    ok(200, message, &after)
+    let mut shown = crate::m::json(&after);
+    super::rowjson::hide_pay(&c.actor().role, "products", &mut shown);
+    ok(200, message, &shown)
 }
 
 /// add_process puts steps at the end of a product, in order: POST /records/products/:id/processes {steps: [{name,

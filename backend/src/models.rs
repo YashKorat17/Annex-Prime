@@ -153,6 +153,9 @@ pub struct User {
     pub firms: Vec<String>,
     pub deleted: bool,
     pub suspended_why: Option<String>,
+    /// When the person was last signed out everywhere, in milliseconds, and the one session kept then (mdl.rs User).
+    pub out_at: i64,
+    pub out_keep: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

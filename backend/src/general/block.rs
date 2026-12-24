@@ -30,7 +30,6 @@ const DEVICE_BLOCK_FOR: i64 = 24 * 3600;
 const CLIENT_BLOCK_FOR: i64 = 3600;
 
 /// Points a guard gives, by what it saw.
-pub const STRIKE_ORIGIN: i64 = 3;
 pub const STRIKE_CSRF: i64 = 2;
 pub const STRIKE_NOT_OWN: i64 = 1;
 pub const STRIKE_ROLE: i64 = 2;
@@ -50,12 +49,6 @@ pub struct Who {
     pub dev: String,
     pub user: Option<User>,
     pub tid: String,
-}
-
-impl Who {
-    pub fn of_headers(ip: &str, h: &HeaderMap) -> Who {
-        Who { ip: ip.to_string(), agent: h.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("").to_string(), dev: device_of_headers(h), user: None, tid: String::new() }
-    }
 }
 
 impl Ctx {
@@ -84,10 +77,10 @@ pub fn device_of_headers(h: &HeaderMap) -> String {
     String::new()
 }
 
-/// client_of is the client a request came from: its address and the TLS fingerprint of its connection, which is
+/// client_of is the client a request came from: its address (net_of) and the TLS fingerprint of its connection, which is
 /// blank as TLS ends at the proxy.
 pub fn client_of(ip: &str) -> String {
-    hash12(&format!("{ip}|"))
+    hash12(&format!("{}|", util::net_of(ip)))
 }
 
 pub fn block_key(a: &A, kind: &str, id: &str) -> String {

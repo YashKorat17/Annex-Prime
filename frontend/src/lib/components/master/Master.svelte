@@ -33,7 +33,7 @@
   catch(err){error=(err as Error).message}finally{busy=false}}
  async function resend(){error='';busy=true;try{const r=await api<Login>('/auth/login','POST',{login,password});sent=r.message??'';toast.success('A new code is on its way')}catch(err){error=(err as Error).message}finally{busy=false}}
  function back(){step='password';code='';error='';sent=''}
- async function logout(){try{await store.logout()}catch{/* signed out here anyway */}go('/',true)}
+ async function logout(){try{await store.logout()}catch(e){toast.error(`You are still signed in on this device. ${(e as Error).message}`);return}go('/',true)}
 </script>
 
 <Toaster position="bottom-right" closeButton/>

@@ -24,13 +24,15 @@ pub fn shard_of(key: &str) -> usize {
 /// Hot keeps values for ttl, at most max over all shards before a shard starts again.
 pub struct Hot<V: Clone> {
     shards: Vec<RwLock<HashMap<String, (V, Instant)>>>,
+    /// gens counts, a shard each, how often something of it was forgotten: a value read before that is not kept after it.
+    gens: Vec<AtomicU64>,
     ttl: Duration,
     per_shard: usize,
 }
 
 impl<V: Clone> Hot<V> {
     pub fn new(ttl: Duration, total_max: usize) -> Self {
-        Hot { shards: (0..SHARDS).map(|_| RwLock::new(HashMap::new())).collect(), ttl, per_shard: (total_max / SHARDS + 1).max(64) }
+        Hot { shards: (0..SHARDS).map(|_| RwLock::new(HashMap::new())).collect(), gens: (0..SHARDS).map(|_| AtomicU64::new(0)).collect(), ttl, per_shard: (total_max / SHARDS + 1).max(64) }
     }
 
     pub fn get(&self, key: &str) -> Option<V> {
@@ -42,8 +44,27 @@ impl<V: Clone> Hot<V> {
     }
 
     pub fn put(&self, key: &str, v: V) {
+        self.put_if(key, v, None);
+    }
+
+    /// round is asked before a value is read, and given to put_since with it.
+    pub fn round(&self, key: &str) -> u64 {
+        self.gens[shard_of(key)].load(Ordering::Acquire)
+    }
+
+    /// put_since keeps a value read since round, unless the key was forgotten meanwhile: the value may then be the one
+    /// from before the change (a role taken away, a device blocked). It says whether it was kept.
+    pub fn put_since(&self, key: &str, v: V, round: u64) -> bool {
+        self.put_if(key, v, Some(round))
+    }
+
+    fn put_if(&self, key: &str, v: V, round: Option<u64>) -> bool {
         let now = Instant::now();
-        let mut s = self.shards[shard_of(key)].write();
+        let i = shard_of(key);
+        let mut s = self.shards[i].write();
+        if round.is_some_and(|g| g != self.gens[i].load(Ordering::Acquire)) {
+            return false;
+        }
         if s.len() >= self.per_shard {
             s.retain(|_, (_, until)| now < *until);
             if s.len() >= self.per_shard {
@@ -51,15 +72,21 @@ impl<V: Clone> Hot<V> {
             }
         }
         s.insert(key.to_string(), (v, now + self.ttl));
+        true
     }
 
     pub fn forget(&self, key: &str) {
-        self.shards[shard_of(key)].write().remove(key);
+        let i = shard_of(key);
+        let mut s = self.shards[i].write();
+        self.gens[i].fetch_add(1, Ordering::Release);
+        s.remove(key);
     }
 
     pub fn clear(&self) {
-        for s in &self.shards {
-            s.write().clear();
+        for (s, g) in self.shards.iter().zip(&self.gens) {
+            let mut s = s.write();
+            g.fetch_add(1, Ordering::Release);
+            s.clear();
         }
     }
 }

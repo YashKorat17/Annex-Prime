@@ -20,13 +20,15 @@
  let hidden=$state(!!item.private);
  // svelte-ignore state_referenced_locally
  let people=$state<Row[]>((item.access??[]).map(g=>({user:g.user,level:g.level,used:g.used,until:g.until,span:g.until?'kept':'0'})));
- let team=$state<User[]>([]);let loading=$state(true);let busy=$state(false);
- onMount(async()=>{try{team=(await api<Reply<User[]>>('/team?limit=200')).data.filter(u=>u.role!=='owner'&&u.active)}catch(e){toast.error((e as Error).message)}finally{loading=false}});
- const name=(id:string)=>team.find(u=>u.id===id)?.name??(loading?'…':'Someone no longer in the team');
- let rest=$derived(team.filter(u=>!people.some(p=>p.user===u.id)));
+ // team is everyone who still has an account here; only those who can sign in (active) are offered. Somebody put on hold keeps
+ // the access they were given, and so does everyone when the team did not load: nothing is saved then.
+ let team=$state<User[]>([]);let loading=$state(true);let failed=$state(false);let busy=$state(false);
+ onMount(async()=>{try{team=(await api<Reply<User[]>>('/team?limit=200')).data.filter(u=>u.role!=='owner')}catch(e){failed=true;toast.error((e as Error).message)}finally{loading=false}});
+ const name=(id:string)=>team.find(u=>u.id===id)?.name??(loading?'…':failed?'Someone in the team':'Someone no longer in the team');
+ let rest=$derived(team.filter(u=>u.active&&!people.some(p=>p.user===u.id)));
  let offered=$derived(item.type==='folder'?levels.filter(l=>l[0]!=='once'):levels);
  async function save(){busy=true;
-  try{const r=await api<Reply>(`/storage/${item.id}/access`,'PUT',{private:hidden,people:people.filter(p=>loading||team.some(u=>u.id===p.user)).map(p=>({user:p.user,level:p.level,again:!!p.again,...(p.span==='kept'?{until:p.until}:{minutes:Number(p.span)||undefined})}))});
+  try{const r=await api<Reply>(`/storage/${item.id}/access`,'PUT',{private:hidden,people:people.filter(p=>team.some(u=>u.id===p.user)).map(p=>({user:p.user,level:p.level,again:!!p.again,...(p.span==='kept'?{until:p.until}:{minutes:Number(p.span)||undefined})}))});
    toast.success(r.message);onsaved();onclose()}catch(e){toast.error((e as Error).message)}finally{busy=false}}
 </script>
 
@@ -41,8 +43,9 @@
     <Button size="icon-sm" variant="ghost" aria-label={`Remove ${name(p.user)}`} onclick={()=>people.splice(i,1)}><X/></Button></div>
    {:else}<p class="label rounded-md border border-dashed px-3 py-4 text-center">{hidden?'Nobody else sees it.':'Nobody is named: everyone sees it as their role allows.'}</p>{/each}
    {#if rest.length}<NativeSelect aria-label="Add a person" value="" onchange={e=>{const el=e.currentTarget as HTMLSelectElement;if(el.value)people.push({user:el.value,level:'load',span:'0'});el.value=''}}><option value="">Add a person…</option>{#each rest as u (u.id)}<option value={u.id}>{u.name} · {roleLabel(u.role)}</option>{/each}</NativeSelect>
+   {:else if failed}<p class="label">The team did not load, so nothing can be saved here. Close this and open it again.</p>
    {:else if !loading&&!team.length}<p class="label">Add people under Team first.</p>{/if}
   </div>
   {#if people.some(p=>p.span!=='0')}<p class="label">Once the time is over, this {item.type==='folder'?'folder':'file'} closes to that person, even if their role opens it. Take their name off to go back to their role.</p>{/if}
-  <div class="flex justify-end gap-2"><Button variant="outline" onclick={onclose}>Cancel</Button><Button disabled={busy||loading} onclick={save}>Save access</Button></div>
+  <div class="flex justify-end gap-2"><Button variant="outline" onclick={onclose}>Cancel</Button><Button disabled={busy||loading||failed} onclick={save}>Save access</Button></div>
  </div></Dialog.Content></Dialog.Root>

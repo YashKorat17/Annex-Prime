@@ -17,7 +17,7 @@
  import DeepDive from './DeepDive.svelte';
  import { route, go } from '$lib/router.svelte';
  import { demandClasses, loadInsights, loadModels, loadReorder, segments, sendReorder, weekdays, type Insights, type Measure, type PurchaseOrder, type ReorderItem, type ReorderPlan, type ReorderSent, type Segment, type Trend, type Urgency, type ModelsReport, type AnalyticsModel } from '$lib/ai';
- import { canWrite, dateLabel, fullAi, grams, money, percent, today } from '$lib/types';
+ import { canRead, canWrite, dateLabel, fullAi, grams, money, percent, today } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // AnnexOne AI: the server works it all out from the bills of the metal the app works in (ai.rs); this page shows it.
  // It loads when the page opens, and the reorder plan when its tab is opened or an option changes — nothing loads on hover.
@@ -28,7 +28,8 @@
  // Every model for root and the people root lets in (root console); for everyone else the page is Statistics: Statistics &
  // Profit, Deep Dive, Demand and Customers, and the server sends no more than those (ai.rs statisticsOnly).
  let full=$derived(fullAi(store.user));
- let shownTabs=$derived((full?tabs:tabs.filter(t=>t[0]==='statistics'||t[0]==='deepdive'||t[0]==='demand'||t[0]==='customers')).filter(t=>!only||only.includes(t[0])));
+ // Who buys comes only to a role that opens customers and retail bills (server: get_ai_insights).
+ let shownTabs=$derived((full?tabs:tabs.filter(t=>t[0]==='statistics'||t[0]==='deepdive'||t[0]==='demand'||(t[0]==='customers'&&(['customers','retail'] as const).every(k=>canRead(store.user?.role??'',k))))).filter(t=>!only||only.includes(t[0])));
  let home=$derived<Tab>(only?(shownTabs[0]?.[0]??'demand'):full?'overview':'statistics');
  let tab=$derived<Tab>((shownTabs.find(t=>t[0]===route.query.get(only?'sub':'tab'))?.[0])??home);
  const open=(t:Tab)=>go(only?`/ai?tab=models${t===home?'':`&sub=${t}`}`:`/ai${t===home?'':`?tab=${t}`}`,true);
@@ -144,7 +145,7 @@
  async function send(){sending=true;try{const body:PurchaseOrder[]=orders.map(o=>({vendorId:o.vendorId,lines:o.lines.map(l=>({productId:l.productId,touchBps:l.touchBps,weightMg:l.weightMg}))}));
   const reply=await sendReorder(store.metal,body);sent=reply.data;toast.success(reply.message);confirming=false;picked=[];void store.refresh().catch(()=>{});await makePlan()}catch(e){toast.error((e as Error).message)}finally{sending=false}}
  function reorderCSV(){const rows=[['Product','Code','Group','When','Order by','Stock (g)','Open orders (g)','On order (g)','Sells a day (g)','Trend','Lead time (days)','Reorder point (g)','Order (g)','Purity','Supplier','On AES','Margin (₹/g)'],...(plan?.items??[]).filter(r=>orderQty(r)>0).map(r=>{const v=vendorOf(r);return [r.name,r.code,r.group,urgencyWords[r.urgency],r.orderBy,(r.stock/1000).toFixed(3),(r.committed/1000).toFixed(3),(r.onOrder/1000).toFixed(3),(r.daily/1000).toFixed(3),trendWords[r.trend],r.lead.days.toFixed(1),(r.point/1000).toFixed(3),(orderQty(r)/1000).toFixed(3),r.purity.map(p=>`${percent(p.touchBps)} ${(p.weightMg/1000).toFixed(3)} g`).join('; '),v?.name??'',v?.onAes?'Yes':'',v?.margin!=null?(v.margin/100).toFixed(2):'']})];
-  const csv=rows.map(r=>r.map(v=>`"${String(v??'').replaceAll('"','""')}"`).join(',')).join('\r\n');
+  const csv=rows.map(r=>r.map(v=>`"${typeof v==='string'&&/^[=+@\-\t\r]/.test(v)&&!/^-?[\d.]+$/.test(v)?"'":''}${String(v??'').replaceAll('"','""')}"`).join(',')).join('\r\n');
   const a=Object.assign(document.createElement('a'),{href:URL.createObjectURL(new Blob(['﻿'+csv],{type:'text/csv'})),download:`reorder-${store.metal.toLowerCase()}-${today()}.csv`});a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}
  async function copyList(){try{await navigator.clipboard.writeText(toOrder.map(r=>`${r.name}${r.code?` (${r.code})`:''}: ${grams(r.qty)}${r.purity.length?` — ${r.purity.map(p=>`${percent(p.touchBps)} ${grams(p.weightMg)}`).join(', ')}`:''}${vendorOf(r)?` from ${vendorOf(r)!.name}`:''}`).join('\n'));toast.success('Order list copied')}catch{toast.error('Could not copy')}}
 

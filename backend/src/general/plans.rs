@@ -169,11 +169,12 @@ pub async fn access_for(a: &A, tid: &str) -> Result<Access, DbError> {
             return Ok(x);
         }
     }
+    let round = a.hot.access.round(&key);
     if let Ok(v) = a.kv.one(Op::Get(key.clone())).await {
         if let Some(raw) = v.bytes() {
             if let Ok(x) = crate::db::mode::with_json(|| serde_json::from_slice::<Access>(&raw)) {
                 if fresh(&x) {
-                    a.hot.access.put(&key, x.clone());
+                    a.hot.access.put_since(&key, x.clone(), round);
                     return Ok(x);
                 }
             }
@@ -184,9 +185,14 @@ pub async fn access_for(a: &A, tid: &str) -> Result<Access, DbError> {
     if let Some(e) = x.ends_at {
         ttl = ttl.min(Duration::from_millis((e.ms() - now.ms()).max(1000) as u64));
     }
-    if let Ok(raw) = crate::db::mode::with_json(|| serde_json::to_vec(&x)) {
-        let _ = a.kv.one(Op::Set(key.clone(), raw, Some(ttl))).await;
-        a.hot.access.put(&key, x.clone());
+    // Kept only when no change (a suspension, another plan) forgot the copies since this was read.
+    if a.hot.access.put_since(&key, x.clone(), round) {
+        if let Ok(raw) = crate::db::mode::with_json(|| serde_json::to_vec(&x)) {
+            let _ = a.kv.one(Op::Set(key.clone(), raw, Some(ttl))).await;
+            if a.hot.access.round(&key) != round {
+                let _ = a.kv.one(Op::Del(vec![key])).await;
+            }
+        }
     }
     Ok(x)
 }
@@ -336,6 +342,10 @@ pub fn feature_of(route: &str, method: &str, kind: &str) -> &'static str {
         }
         if route.ends_with("/marginers") || route.ends_with("/costs") {
             return "marginer";
+        }
+        // Converting makes an invoice, whatever it is made from.
+        if route.ends_with("/convert") {
+            return "invoices";
         }
         return kind_feature(kind);
     }

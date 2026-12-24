@@ -171,14 +171,14 @@ fn packets(body: &str) -> Vec<String> {
         let mut n = 0usize;
         let start = i;
         while i < chars.len() && chars[i].is_ascii_digit() {
-            n = n * 10 + chars[i].to_digit(10).unwrap_or(0) as usize;
+            n = n.saturating_mul(10).saturating_add(chars[i].to_digit(10).unwrap_or(0) as usize);
             i += 1;
         }
         if i >= chars.len() || chars[i] != ':' || i == start {
             break;
         }
         i += 1;
-        let end = (i + n).min(chars.len());
+        let end = i.saturating_add(n).min(chars.len());
         out.push(chars[i..end].iter().collect());
         i = end;
     }
@@ -190,8 +190,14 @@ fn inflate_json(b64: &str) -> Option<Value> {
     use std::io::Read;
     let raw = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;
     let mut s = String::new();
-    flate2::read::ZlibDecoder::new(raw.as_slice()).read_to_string(&mut s).ok()?;
+    // A few KB can unpack to gigabytes: past 4 MB it is cut off, and what is left does not parse.
+    flate2::read::ZlibDecoder::new(raw.as_slice()).take(4 << 20).read_to_string(&mut s).ok()?;
     serde_json::from_str(&s).ok()
+}
+
+/// feed_text is a feed's reply as text, of 1 MB at most.
+async fn feed_text(res: reqwest::Response) -> anyhow::Result<String> {
+    Ok(String::from_utf8_lossy(&super::market::read_up_to(res, 1 << 20).await?).into_owned())
 }
 
 /// Reads one snapshot from a bullion feed over Socket.IO polling: spot list and product list, or what arrived in 20 s.
@@ -204,7 +210,7 @@ async fn feed_snapshot(http: &reqwest::Client, f: &Feed) -> anyhow::Result<Value
             .header("User-Agent", MCX_USER_AGENT)
             .send()
     };
-    let hello = get(base.clone()).await?.text().await?;
+    let hello = feed_text(get(base.clone()).await?).await?;
     let sid = hello
         .split("\"sid\":\"")
         .nth(1)
@@ -228,7 +234,7 @@ async fn feed_snapshot(http: &reqwest::Client, f: &Feed) -> anyhow::Result<Value
     let until = tokio::time::Instant::now() + Duration::from_secs(20);
     while tokio::time::Instant::now() < until && (spot.is_empty() || products.is_empty()) {
         let Ok(resp) = get(url.clone()).await else { break };
-        let Ok(text) = resp.text().await else { break };
+        let Ok(text) = feed_text(resp).await else { break };
         for pk in packets(&text) {
             // A binary event ("451-[name, placeholder]") names the attachment that follows it ("b4<base64>").
             let (name, data) = if let Some(b64) = pk.strip_prefix("b4") {
@@ -306,7 +312,7 @@ async fn moneycontrol_snapshot(state: &AppState) -> anyhow::Result<Value> {
             }
             let url = format!("https://priceapi.moneycontrol.com/pricefeed/mcx/commodityfutures/{sym}?expiry={exp}");
             let resp = state.http.get(url).timeout(Duration::from_secs(12)).header("User-Agent", MCX_USER_AGENT).header("Referer", "https://www.moneycontrol.com/").send().await.ok()?;
-            let r = resp.json::<McReply>().await.ok()?;
+            let r: McReply = serde_json::from_slice(&super::market::read_up_to(resp, 1 << 20).await.ok()?).ok()?;
             let q = r.data.filter(|_| r.code == "200")?;
             let f = |s: &str| s.trim().replace(',', "").parse::<f64>().ok();
             let ltp = f(&q.last_price)?;

@@ -119,7 +119,8 @@
  const findBuyer = (b: Buyer) => { view = 'bills'; tab = 'all'; period = 'all'; q = b.phone || b.name; limit = 50; };
  // The bills shown, as a spreadsheet (CSV) for the accountant.
  function exportCsv() {
-  const cell = (v: string | number) => { const s = String(v); return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; };
+  // A name that starts like a formula is written as text, so opening the file runs nothing a buyer typed.
+  const cell = (v: string | number) => { const s = (typeof v === 'string' && /^[=+@\-\t\r]/.test(v) ? "'" : '') + v; return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; };
   const rows = [['Bill', 'Date', 'Buyer', 'Phone', 'City', 'State', 'Items', 'Net weight (g)', 'Discount (₹)', 'Total (₹)', 'Paid (₹)', 'Due (₹)', 'Paid by', 'Status'],
    ...shown.map(r => [r.code, r.date, r.name, r.phones.join(' / '), r.city, r.state, items(r), (netOf(r) / 1000).toFixed(3), (r.discountPaise / 100).toFixed(2), (r.amountPaise / 100).toFixed(2), (Math.min(r.paidPaise, r.amountPaise) / 100).toFixed(2), (due(r) / 100).toFixed(2), methods(r).join(' + '), pill[paidOf(r)][0]])];
   const url = URL.createObjectURL(new Blob(['﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));

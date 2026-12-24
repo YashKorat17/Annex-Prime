@@ -31,6 +31,8 @@ pub struct S3 {
     region: String,
     key: String,
     secret: String,
+    /// owner is the AWS account the bucket must belong to; blank: not checked.
+    owner: String,
 }
 
 fn hex256(data: &[u8]) -> String {
@@ -44,11 +46,14 @@ fn mac(key: &[u8], data: &str) -> Vec<u8> {
 }
 
 /// authorization signs one request: at is the time as 20261217T101500Z, path the path as it is sent, query its
-/// parameters encoded and in order, body the body's SHA-256. The three signed headers are the ones every request has.
-fn authorization(key: &str, secret: &str, region: &str, method: &str, host: &str, path: &str, query: &str, at: &str, body: &str) -> String {
+/// parameters encoded and in order, body the body's SHA-256. The three signed headers are the ones every request has; owner, when
+/// given, is a fourth: the account the bucket must be of.
+#[allow(clippy::too_many_arguments)]
+fn authorization(key: &str, secret: &str, region: &str, method: &str, host: &str, path: &str, query: &str, at: &str, body: &str, owner: &str) -> String {
     let day = &at[..8];
-    let signed = "host;x-amz-content-sha256;x-amz-date";
-    let request = format!("{method}\n{path}\n{query}\nhost:{host}\nx-amz-content-sha256:{body}\nx-amz-date:{at}\n\n{signed}\n{body}");
+    let (more, line) = if owner.is_empty() { ("", String::new()) } else { (";x-amz-expected-bucket-owner", format!("x-amz-expected-bucket-owner:{owner}\n")) };
+    let signed = format!("host;x-amz-content-sha256;x-amz-date{more}");
+    let request = format!("{method}\n{path}\n{query}\nhost:{host}\nx-amz-content-sha256:{body}\nx-amz-date:{at}\n{line}\n{signed}\n{body}");
     let scope = format!("{day}/{region}/s3/aws4_request");
     let text = format!("AWS4-HMAC-SHA256\n{at}\n{scope}\n{}", hex256(request.as_bytes()));
     let k = [region, "s3", "aws4_request"].iter().fold(mac(format!("AWS4{secret}").as_bytes(), day), |k, part| mac(&k, part));
@@ -84,6 +89,7 @@ impl S3 {
             region: cfg.aws_region.clone(),
             key: cfg.aws_key.clone(),
             secret: cfg.aws_secret.clone(),
+            owner: cfg.s3_owner.clone(),
         })
     }
 
@@ -93,9 +99,11 @@ impl S3 {
         let (at, sum) = (chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string(), hex256(&body));
         // Keys are made here of plain letters, digits, - . and /, which an address holds as they are.
         let path = format!("{}/{key}", self.root);
-        let auth = authorization(&self.key, &self.secret, &self.region, method.as_str(), &self.host, &path, &query, &at, &sum);
+        let auth = authorization(&self.key, &self.secret, &self.region, method.as_str(), &self.host, &path, &query, &at, &sum, &self.owner);
         let url = format!("{}/{key}{}{query}", self.base, if query.is_empty() { "" } else { "?" });
         let sent = self.http.request(method.clone(), url).header("x-amz-date", at).header("x-amz-content-sha256", sum).header("authorization", auth);
+        // S3 refuses the request when the bucket of this name is another account's, so a backup never goes to a stranger's.
+        let sent = if self.owner.is_empty() { sent } else { sent.header("x-amz-expected-bucket-owner", &self.owner) };
         // Without a body, its length still has to be said for a POST or a PUT.
         let sent = if body.is_empty() && *method != Method::GET && *method != Method::HEAD { sent.header("content-length", "0") } else { sent.body(body) };
         // The time holds for the whole reply, and a backup is read to its end only as fast as root downloads it.

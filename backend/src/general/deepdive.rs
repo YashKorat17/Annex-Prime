@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use super::board::live_book;
 use super::guard::require_read;
+use crate::auth::can_read;
 use super::layers::{self, news};
 use super::book::{day_number, day_string, sale_sign, today_number, AiBook};
 use super::patterns::{festival_days, festival_for, set_fetched_festivals};
@@ -260,6 +261,10 @@ pub async fn get_deep_dive(a: A, c: Ctx) -> Res {
             d
         }
     };
+    // Who orders again names customers and retail buyers; the stored copy is for every role.
+    if !can_read(&c.actor().role, "customers") || !can_read(&c.actor().role, "retail") {
+        dd.repeats.lines.clear();
+    }
     if !imit {
         dd.news = news_view(&a, &metal, dd.price.elasticity).await;
     }
@@ -939,7 +944,8 @@ const HOLIDAYS: &str = "https://calendar.google.com/calendar/ical/en.indian%23ho
 
 /// read_holidays reads the India holiday calendar and keeps each festival date it names.
 async fn read_holidays(a: &A) -> anyhow::Result<usize> {
-    let text = a.http.get(HOLIDAYS).header("User-Agent", USER_AGENT).timeout(Duration::from_secs(20)).send().await?.error_for_status()?.text().await?;
+    let res = a.http.get(HOLIDAYS).header("User-Agent", USER_AGENT).timeout(Duration::from_secs(20)).send().await?.error_for_status()?;
+    let text = String::from_utf8_lossy(&crate::commodities::market::read_up_to(res, 8 << 20).await?).into_owned();
     // A long line goes on in the next one, which starts with a space.
     let text = text.replace("\r\n ", "").replace("\n ", "");
     let col = a.pop.collection("festival_days");
@@ -950,8 +956,8 @@ async fn read_holidays(a: &A) -> anyhow::Result<usize> {
         for line in ev.lines() {
             if let Some(rest) = line.strip_prefix("DTSTART") {
                 let v = rest.rsplit(':').next().unwrap_or("").trim();
-                if v.len() >= 8 && v[..8].chars().all(|c| c.is_ascii_digit()) {
-                    day = format!("{}-{}-{}", &v[..4], &v[4..6], &v[6..8]);
+                if let Some(d) = v.get(..8).filter(|d| d.bytes().all(|b| b.is_ascii_digit())) {
+                    day = format!("{}-{}-{}", &d[..4], &d[4..6], &d[6..8]);
                 }
             } else if let Some(rest) = line.strip_prefix("SUMMARY") {
                 name = rest.split_once(':').map(|x| x.1).unwrap_or("").trim().to_string();

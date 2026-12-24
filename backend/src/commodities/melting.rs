@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::{
-    authenticate_actor, enforce_csrf, enforce_plan, enforce_rate_limit_named, load_company,
+    authenticate_actor, can_read, enforce_csrf, enforce_plan, enforce_rate_limit_named, load_company,
     load_company_fresh, require_read, require_write, tab_header, AuthedActor,
 };
 use crate::docdb::{encode_str_key, successor};
@@ -564,7 +564,7 @@ fn clean_batch_fields(b: &mut MeltBatch, before: Option<&MeltBatch>) -> Result<(
     // Deduplicate client-supplied row IDs so stock links never collide.
     let mut seen_in_ids: FxHashMap<String, ()> = FxHashMap::default();
     for inp in &mut b.inputs {
-        if inp.id.trim().is_empty() || seen_in_ids.contains_key(&inp.id) {
+        if inp.id.trim().is_empty() || inp.id.len() > 64 || seen_in_ids.contains_key(&inp.id) {
             inp.id = new_uuid();
         }
         seen_in_ids.insert(inp.id.clone(), ());
@@ -604,7 +604,7 @@ fn clean_batch_fields(b: &mut MeltBatch, before: Option<&MeltBatch>) -> Result<(
 
     let mut group_ids: FxHashMap<String, ()> = FxHashMap::default();
     for g in &mut b.groups {
-        if g.id.trim().is_empty() || group_ids.contains_key(&g.id) {
+        if g.id.trim().is_empty() || g.id.len() > 64 || group_ids.contains_key(&g.id) {
             g.id = new_uuid();
         }
         g.name = title_words(&g.name);
@@ -619,10 +619,13 @@ fn clean_batch_fields(b: &mut MeltBatch, before: Option<&MeltBatch>) -> Result<(
 
     let mut seen_item_ids: FxHashMap<String, ()> = FxHashMap::default();
     for it in &mut b.plan_items {
-        if it.id.trim().is_empty() || seen_item_ids.contains_key(&it.id) {
+        if it.id.trim().is_empty() || it.id.len() > 64 || seen_item_ids.contains_key(&it.id) {
             it.id = new_uuid();
         }
         seen_item_ids.insert(it.id.clone(), ());
+        if it.product_id.len() > 64 {
+            it.product_id.clear();
+        }
         it.product_name = title_words(&it.product_name);
         it.die_name = it.die_name.split_whitespace().collect::<Vec<_>>().join(" ");
         it.notes = it.notes.trim().to_string();
@@ -1265,16 +1268,21 @@ pub async fn melting_suggestions(
         Ok(a) => a,
         Err(r) => return r,
     };
-    match melting_suggestions_inner(&state, &actor.tenant_id, q).await {
+    match melting_suggestions_inner(&state, &actor, q).await {
         Ok(v) => ok_val(StatusCode::OK, "Suggestions", v),
         Err(e) => e.into_response("melting_suggestions"),
     }
 }
 
-async fn melting_suggestions_inner(state: &AppState, tid: &str, q: MeltSugQuery) -> Result<MeltSuggestions, AppErr> {
+async fn melting_suggestions_inner(state: &AppState, actor: &AuthedActor, q: MeltSugQuery) -> Result<MeltSuggestions, AppErr> {
+    let tid = &actor.tenant_id;
     let co = load_company(&state.db, &state.auth, tid).await?;
     let metal = resolve_precious_metal(&co, q.metal.as_deref())?;
     let mut sug = load_suggestions_cached(state, tid, &metal).await?;
+    // The company's product list is for people who may read products; the kept copy is everybody's.
+    if !can_read(&actor.role, "products") {
+        sug.products.clear();
+    }
     let limit = q.limit.unwrap_or(20).clamp(1, 50);
     let prod_q = q.product.as_deref().unwrap_or("").trim().to_lowercase();
     let die_q = q.die.as_deref().unwrap_or("").trim().to_lowercase();
@@ -1389,13 +1397,15 @@ async fn create_melting_inner(state: &AppState, actor: &AuthedActor, body: MeltS
     };
     clean_batch_fields(&mut b, None)?;
 
-    let stock_changed = sync_fine_stock(state, tid, &mut b, None).await?;
-    let doc = batch_to_doc(&b, tid, false);
-    if let Err(e) = state.db.insert_doc(&state.db.main_db, "melting", &b.id, &doc).await {
-        // Roll back metal stock deductions if inserting the batch failed.
-        let _ = sync_fine_stock(state, tid, &mut MeltBatch { metal: b.metal.clone(), ..Default::default() }, Some(&b)).await;
-        return Err(e.into());
-    }
+    // The batch and the metal stock it takes are saved together or not at all.
+    let (mut b, stock_changed) = crate::ops::tx(|| async {
+        let mut b = b.clone();
+        let stock_changed = sync_fine_stock(state, tid, &mut b, None).await?;
+        let doc = batch_to_doc(&b, tid, false);
+        state.db.insert_doc(&state.db.main_db, "melting", &b.id, &doc).await?;
+        Ok((b, stock_changed))
+    })
+    .await?;
     invalidate_sug(state, tid, &metal).await;
     let new_stock = if stock_changed {
         load_company_fresh(&state.db, &state.auth, tid).await.map(|c| c.stock_mg(&metal)).unwrap_or(co.stock_mg(&metal))
@@ -1428,39 +1438,41 @@ pub async fn update_melting(
 
 async fn update_melting_inner(state: &AppState, actor: &AuthedActor, id: &str, body: MeltSaveBody, tab: &str) -> Result<MeltBatch, AppErr> {
     let tid = &actor.tenant_id;
-    let Some((old_doc, ver)) = state.db.get_doc(&state.db.main_db, "melting", id).await? else {
-        return Err(AppErr::NotFound("Melting batch not found".into()));
-    };
-    if old_doc.get_str("tid").ok() != Some(tid.as_str()) || old_doc.get_bool("is_delete").unwrap_or(false) {
-        return Err(AppErr::NotFound("Melting batch not found".into()));
-    }
-    let before = doc_to_batch(&old_doc);
-    let mut next = before.clone();
-    if let Some(v) = body.name { next.name = v; }
-    if let Some(v) = body.date { next.date = v; }
-    if let Some(v) = body.status { next.status = v; }
-    if let Some(v) = body.target_touch_bps { next.target_touch_bps = v; }
-    if let Some(v) = body.fine_touch_bps { next.fine_touch_bps = v; }
-    if let Some(v) = body.target_weight_mg { next.target_weight_mg = v; }
-    if let Some(v) = body.post_melt_mg { next.post_melt_mg = v; }
-    if let Some(v) = body.actual_touch_bps { next.actual_touch_bps = v; }
-    if let Some(v) = body.notes { next.notes = v; }
-    if let Some(v) = body.inputs { next.inputs = v; }
-    if let Some(v) = body.groups { next.groups = v; }
-    if let Some(v) = body.plan_items { next.plan_items = v; }
-    let now = Utc::now();
-    next.updated_at = DateTime::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now);
-
-    clean_batch_fields(&mut next, Some(&before))?;
-    let stock_changed = sync_fine_stock(state, tid, &mut next, Some(&before)).await?;
-    let new_doc = batch_to_doc(&next, tid, false);
-    if !state.db.replace_doc_cas(&state.db.main_db, "melting", id, ver, &old_doc, &new_doc).await? {
-        if stock_changed {
-            let mut revert = before.clone();
-            let _ = sync_fine_stock(state, tid, &mut revert, Some(&next)).await;
+    // The batch and the metal stock it takes are saved together or not at all.
+    let (before, mut next, stock_changed) = crate::ops::tx(|| async {
+        let body = body.clone();
+        let Some((old_doc, ver)) = state.db.get_doc(&state.db.main_db, "melting", id).await? else {
+            return Err(AppErr::NotFound("Melting batch not found".into()));
+        };
+        if old_doc.get_str("tid").ok() != Some(tid.as_str()) || old_doc.get_bool("is_delete").unwrap_or(false) {
+            return Err(AppErr::NotFound("Melting batch not found".into()));
         }
-        return Err(AppErr::Conflict("This melting batch changed meanwhile; reload and try again".into()));
-    }
+        let before = doc_to_batch(&old_doc);
+        let mut next = before.clone();
+        if let Some(v) = body.name { next.name = v; }
+        if let Some(v) = body.date { next.date = v; }
+        if let Some(v) = body.status { next.status = v; }
+        if let Some(v) = body.target_touch_bps { next.target_touch_bps = v; }
+        if let Some(v) = body.fine_touch_bps { next.fine_touch_bps = v; }
+        if let Some(v) = body.target_weight_mg { next.target_weight_mg = v; }
+        if let Some(v) = body.post_melt_mg { next.post_melt_mg = v; }
+        if let Some(v) = body.actual_touch_bps { next.actual_touch_bps = v; }
+        if let Some(v) = body.notes { next.notes = v; }
+        if let Some(v) = body.inputs { next.inputs = v; }
+        if let Some(v) = body.groups { next.groups = v; }
+        if let Some(v) = body.plan_items { next.plan_items = v; }
+        let now = Utc::now();
+        next.updated_at = DateTime::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now);
+
+        clean_batch_fields(&mut next, Some(&before))?;
+        let stock_changed = sync_fine_stock(state, tid, &mut next, Some(&before)).await?;
+        let new_doc = batch_to_doc(&next, tid, false);
+        if !state.db.replace_doc_cas(&state.db.main_db, "melting", id, ver, &old_doc, &new_doc).await? {
+            return Err(AppErr::Conflict("This melting batch changed meanwhile; reload and try again".into()));
+        }
+        Ok((before, next, stock_changed))
+    })
+    .await?;
     invalidate_sug(state, tid, &next.metal).await;
     let co = load_company_fresh(&state.db, &state.auth, tid).await?;
     let stk = co.stock_mg(&next.metal);
@@ -1490,63 +1502,67 @@ pub async fn add_melting_fine(
 
 async fn add_melting_fine_inner(state: &AppState, actor: &AuthedActor, id: &str, body: AddFineBody, tab: &str) -> Result<(MeltBatch, i64), AppErr> {
     let tid = &actor.tenant_id;
-    let Some((old_doc, ver)) = state.db.get_doc(&state.db.main_db, "melting", id).await? else {
-        return Err(AppErr::NotFound("Melting batch not found".into()));
-    };
-    if old_doc.get_str("tid").ok() != Some(tid.as_str()) || old_doc.get_bool("is_delete").unwrap_or(false) {
-        return Err(AppErr::NotFound("Melting batch not found".into()));
-    }
-    let before = doc_to_batch(&old_doc);
-    let co = load_company_fresh(&state.db, &state.auth, tid).await?;
-    let mut calc_copy = before.clone();
-    compute_calc(&mut calc_copy, co.stock_mg(&before.metal));
-
-    let weight_mg = if body.weight_mg > 0 {
-        body.weight_mg
-    } else if calc_copy.calc.suggestion.fine_needed_mg > 0 {
-        calc_copy.calc.suggestion.fine_needed_mg
-    } else {
-        calc_copy.calc.suggestion.min_fine_for_touch_mg
-    };
-    if !(1..=MAX_WEIGHT).contains(&weight_mg) {
-        return Err(AppErr::Biz("No fine metal is currently required, or enter a weight above zero".into()));
-    }
-    let touch_bps = if body.touch_bps > 0 && body.touch_bps <= 10_000 {
-        body.touch_bps
-    } else {
-        before.fine_touch_bps
-    };
-    let deduct = body.deduct_stock.unwrap_or(true);
-    let fine_mg = half_away(weight_mg.saturating_mul(touch_bps), 10_000);
-    let label = if body.label.trim().is_empty() {
-        "Fine Added".into()
-    } else {
-        body.label.trim().to_string()
-    };
-
-    let mut next = before.clone();
-    next.inputs.push(MeltInput {
-        id: new_uuid(),
-        label,
-        kind: "fine".into(),
-        weight_mg,
-        touch_bps,
-        fine_mg,
-        deduct_stock: deduct,
-        commodity_id: String::new(),
-    });
-    let now = Utc::now();
-    next.updated_at = DateTime::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now);
-
-    let stock_changed = sync_fine_stock(state, tid, &mut next, Some(&before)).await?;
-    let new_doc = batch_to_doc(&next, tid, false);
-    if !state.db.replace_doc_cas(&state.db.main_db, "melting", id, ver, &old_doc, &new_doc).await? {
-        if stock_changed {
-            let mut revert = before.clone();
-            let _ = sync_fine_stock(state, tid, &mut revert, Some(&next)).await;
+    // The batch and the metal stock it takes are saved together or not at all.
+    let (before, mut next, stock_changed, fine_mg) = crate::ops::tx(|| async {
+        let Some((old_doc, ver)) = state.db.get_doc(&state.db.main_db, "melting", id).await? else {
+            return Err(AppErr::NotFound("Melting batch not found".into()));
+        };
+        if old_doc.get_str("tid").ok() != Some(tid.as_str()) || old_doc.get_bool("is_delete").unwrap_or(false) {
+            return Err(AppErr::NotFound("Melting batch not found".into()));
         }
-        return Err(AppErr::Conflict("This melting batch changed meanwhile; reload and try again".into()));
-    }
+        let before = doc_to_batch(&old_doc);
+        let co = load_company_fresh(&state.db, &state.auth, tid).await?;
+        let mut calc_copy = before.clone();
+        compute_calc(&mut calc_copy, co.stock_mg(&before.metal));
+
+        let weight_mg = if body.weight_mg > 0 {
+            body.weight_mg
+        } else if calc_copy.calc.suggestion.fine_needed_mg > 0 {
+            calc_copy.calc.suggestion.fine_needed_mg
+        } else {
+            calc_copy.calc.suggestion.min_fine_for_touch_mg
+        };
+        if !(1..=MAX_WEIGHT).contains(&weight_mg) {
+            return Err(AppErr::Biz("No fine metal is currently required, or enter a weight above zero".into()));
+        }
+        let touch_bps = if body.touch_bps > 0 && body.touch_bps <= 10_000 {
+            body.touch_bps
+        } else {
+            before.fine_touch_bps
+        };
+        let deduct = body.deduct_stock.unwrap_or(true);
+        let fine_mg = half_away(weight_mg.saturating_mul(touch_bps), 10_000);
+        if before.inputs.len() >= MAX_INPUTS || body.label.chars().count() > 100 {
+            return Err(AppErr::Biz(format!("A batch takes up to {MAX_INPUTS} metals, each with a label of up to 100 characters")));
+        }
+        let label = if body.label.trim().is_empty() {
+            "Fine Added".into()
+        } else {
+            body.label.trim().to_string()
+        };
+
+        let mut next = before.clone();
+        next.inputs.push(MeltInput {
+            id: new_uuid(),
+            label,
+            kind: "fine".into(),
+            weight_mg,
+            touch_bps,
+            fine_mg,
+            deduct_stock: deduct,
+            commodity_id: String::new(),
+        });
+        let now = Utc::now();
+        next.updated_at = DateTime::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now);
+
+        let stock_changed = sync_fine_stock(state, tid, &mut next, Some(&before)).await?;
+        let new_doc = batch_to_doc(&next, tid, false);
+        if !state.db.replace_doc_cas(&state.db.main_db, "melting", id, ver, &old_doc, &new_doc).await? {
+            return Err(AppErr::Conflict("This melting batch changed meanwhile; reload and try again".into()));
+        }
+        Ok((before, next, stock_changed, fine_mg))
+    })
+    .await?;
     invalidate_sug(state, tid, &next.metal).await;
     let co_after = load_company_fresh(&state.db, &state.auth, tid).await?;
     let stk = co_after.stock_mg(&next.metal);
@@ -1582,34 +1598,30 @@ pub async fn delete_melting(
 
 async fn delete_melting_inner(state: &AppState, actor: &AuthedActor, id: &str, tab: &str) -> Result<(String, i64), AppErr> {
     let tid = &actor.tenant_id;
-    let Some((old_doc, ver)) = state.db.get_doc(&state.db.main_db, "melting", id).await? else {
-        return Err(AppErr::NotFound("Melting batch not found".into()));
-    };
-    if old_doc.get_str("tid").ok() != Some(tid.as_str()) || old_doc.get_bool("is_delete").unwrap_or(false) {
-        return Err(AppErr::NotFound("Melting batch not found".into()));
-    }
-    let before = doc_to_batch(&old_doc);
-    let restored: i64 = before
-        .inputs
-        .iter()
-        .filter(|x| x.deduct_stock && x.kind != "alloy")
-        .map(|x| x.fine_mg)
-        .sum();
-    let mut empty = before.clone();
-    empty.inputs.clear();
-    let stock_changed = sync_fine_stock(state, tid, &mut empty, Some(&before)).await?;
-    let mut del_doc = old_doc.clone();
-    del_doc.insert("is_delete", true);
-    del_doc.insert("d_at", bson_now_ms());
-    del_doc.insert("d_by", &actor.user_id);
-    del_doc.insert("u_at", bson_now_ms());
-    if !state.db.replace_doc_cas(&state.db.main_db, "melting", id, ver, &old_doc, &del_doc).await? {
-        if stock_changed {
-            let mut revert = before.clone();
-            let _ = sync_fine_stock(state, tid, &mut revert, Some(&empty)).await;
+    // The batch goes and its fine comes back together or not at all, so two people deleting it at once return it once.
+    let (before, stock_changed) = crate::ops::tx(|| async {
+        let Some((old_doc, ver)) = state.db.get_doc(&state.db.main_db, "melting", id).await? else {
+            return Err(AppErr::NotFound("Melting batch not found".into()));
+        };
+        if old_doc.get_str("tid").ok() != Some(tid.as_str()) || old_doc.get_bool("is_delete").unwrap_or(false) {
+            return Err(AppErr::NotFound("Melting batch not found".into()));
         }
-        return Err(AppErr::Conflict("This melting batch changed meanwhile; try again".into()));
-    }
+        let before = doc_to_batch(&old_doc);
+        let mut empty = before.clone();
+        empty.inputs.clear();
+        let stock_changed = sync_fine_stock(state, tid, &mut empty, Some(&before)).await?;
+        let mut del_doc = old_doc.clone();
+        del_doc.insert("is_delete", true);
+        del_doc.insert("d_at", bson_now_ms());
+        del_doc.insert("d_by", &actor.user_id);
+        del_doc.insert("u_at", bson_now_ms());
+        if !state.db.replace_doc_cas(&state.db.main_db, "melting", id, ver, &old_doc, &del_doc).await? {
+            return Err(AppErr::Conflict("This melting batch changed meanwhile; try again".into()));
+        }
+        Ok((before, stock_changed))
+    })
+    .await?;
+    let restored: i64 = before.inputs.iter().filter(|x| x.deduct_stock && x.kind != "alloy").map(|x| x.fine_mg).sum();
     invalidate_sug(state, tid, &before.metal).await;
     state.redis.publish_changed(tid, if stock_changed { "records" } else { "melting" }, tab, stock_changed);
     spawn_audit(&state.db, actor, "deleted melting batch", "melting", &before.id, &before.code, "DELETE", &format!("/api/melting/{id}"), Some(&before), None::<&MeltBatch>);

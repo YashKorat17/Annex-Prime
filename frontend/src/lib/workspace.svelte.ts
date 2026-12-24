@@ -107,20 +107,20 @@ export class WorkspaceStore {
  has(which: readonly Kind[]) { const role = this.user?.role ?? ''; return which.every(k => !canRead(role, k) || this.loadedKinds.includes(k)); }
  /** Loads the lists of `which` not in memory yet (each once, however many pages ask) and keeps them from then on. */
  async need(which: readonly Kind[]) {
-  const role = this.user?.role ?? '';
+  const role = this.user?.role ?? '', turn = this.turn;
   const missing = which.filter(k => canRead(role, k) && !this.loadedKinds.includes(k));
   missing.forEach(k => this.wanted.add(k));
   // A whole load in flight brings what was wanted when it began; what it leaves out loads after it.
   if (this.loading) await this.loading.catch(() => {});
   const todo = missing.filter(k => !this.loadedKinds.includes(k) && !this.pendingKinds.has(k));
-  if (todo.length && this.user) {
-   const run = loadKinds(role, todo).then(({ records, cursors }) => {
-    if (!this.user) return;
+  if (todo.length && this.user && turn === this.turn) {
+   const run: Promise<void> = loadKinds(role, todo).then(({ records, cursors }) => {
+    if (turn !== this.turn) return;
     const fresh = todo.filter(k => !this.loadedKinds.includes(k));
     this.data = { ...this.data, records: merged(this.data.records, records.filter(r => fresh.includes(r.kind)), []) };
     this.cursors = { ...(this.cursors ?? {}), ...Object.fromEntries(fresh.map(k => [k, cursors[k]])) };
     this.loadedKinds = [...this.loadedKinds, ...fresh];
-   }).finally(() => todo.forEach(k => this.pendingKinds.delete(k)));
+   }).finally(() => todo.forEach(k => { if (this.pendingKinds.get(k) === run) this.pendingKinds.delete(k); }));
    todo.forEach(k => this.pendingKinds.set(k, run));
   }
   await Promise.all(missing.map(k => this.pendingKinds.get(k)).filter(Boolean));
@@ -188,7 +188,8 @@ export class WorkspaceStore {
  privacyRequests = $state<{ id: string; companyId: string; companyName: string; deviceRef: string; deviceName: string; at: string }[]>([]);
  async loadPrivacyRequests() {
   if (this.user?.role !== 'owner') { this.privacyRequests = []; return; }
-  this.privacyRequests = (await api<Reply<typeof this.privacyRequests>>('/privacy/requests')).data ?? [];
+  const turn = this.turn, asked = (await api<Reply<typeof this.privacyRequests>>('/privacy/requests')).data ?? [];
+  if (turn === this.turn) this.privacyRequests = asked;
  }
  async decidePrivacyRequest(id: string, decision: 'accept' | 'block') {
   const r = await api<Reply>(`/privacy/requests/${id}/decide`, 'POST', { decision });
@@ -256,20 +257,24 @@ export class WorkspaceStore {
  sync() { if (Date.now() - this.loadedAt > 5000) this.refresh().catch(() => { /* the next reload catches up */ }); }
  refresh(): Promise<void> {
   if (this.loading) { this.again = true; return this.loading; }
-  this.loading = this.load().finally(() => { this.loading = null; });
-  return this.loading;
+  const run: Promise<void> = this.load().finally(() => { if (this.loading === run) this.loading = null; });
+  return this.loading = run;
  }
+ // turn counts the sign-outs of this tab. A load begun before one is dropped when it answers: its lists are of the person who
+ // left, and by then somebody else may be signed in.
+ private turn = 0;
  private async load() {
   do {
    this.again = false;
    if (!this.user) return;
+   const turn = this.turn;
    this.loadedAt = Date.now();
    const role = this.user.role, cursors = this.cursors;
    const whole = !cursors || this.whole || Date.now() - this.wholeAt > wholeEvery;
    this.whole = false;
    try {
     const delta = whole ? null : await loadChanges(role, cursors);
-    if (!this.user) return;
+    if (turn !== this.turn) return;
     if (delta) {
      this.data = { records: merged(this.data.records, delta.changed, delta.gone), team: delta.team };
      this.cursors = delta.cursors; this.firms = delta.firms; this.setCompany(delta.company);
@@ -278,7 +283,7 @@ export class WorkspaceStore {
      this.knownAuth = null;
      const want = [...this.wanted];
      const { company, firms, cursors: next, ...data } = await loadWorkspace(role, known ?? undefined, want);
-     if (!this.user) return;
+     if (turn !== this.turn) return;
      this.data = data; this.cursors = next; this.wholeAt = Date.now(); this.firms = firms; this.setCompany(company);
      this.loadedKinds = want.filter(k => canRead(role, k));
      // A page that asked while this load ran gets its lists now.
@@ -289,7 +294,7 @@ export class WorkspaceStore {
     this.refreshed++;
     this.loadError = '';
     if (hasFeature('printing') && this.printingFor !== this.company.id) { this.printingFor = this.company.id; quiet(this.loadPrintingDevices()); quiet(this.loadLabels()); }
-   } catch (e) { if (this.user) this.loadError = (e as Error).message; throw e; }
+   } catch (e) { if (turn === this.turn) this.loadError = (e as Error).message; throw e; }
   } while (this.again);
  }
  // The printing computers load once for the company; after that only when one of them changes (the live update 'printing').
@@ -310,7 +315,7 @@ export class WorkspaceStore {
   if (any && !this.onlineCheck) this.onlineCheck = setInterval(() => { if (this.user && document.visibilityState === 'visible') void this.loadPrintingDevices(); }, 120000);
   else if (!any && this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; }
  }
- signedOut() { this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { this.turn++; this.loading = null; this.again = false; this.privacyRequests = []; this.categories = []; printing.labels = []; this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
  // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
  // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls
@@ -321,7 +326,8 @@ export class WorkspaceStore {
    try {
     const auth = await api<AuthResponse>('/auth/me');
     // The other tab signed in to another company: start afresh in it, as a switch does.
-    if (auth.company.id !== this.company.id) { location.assign('/'); return true; }
+    // Another person, or the same one with another role, is a fresh start too: what this tab holds was read as the one before.
+    if (auth.company.id !== this.company.id || auth.user.id !== this.user?.id || auth.user.role !== this.user?.role) { location.assign('/'); return true; }
     await this.authenticate(auth);
     return true;
    } catch (e) { return (e as { status?: number }).status !== 401; }
@@ -329,7 +335,9 @@ export class WorkspaceStore {
  }
  // A tab showing the sign-in page when the person comes back to it: signed in meanwhile in another tab, it opens too.
  async resume() { if (!this.user && !this.checking) await this.init().catch(() => { /* the sign-in page stays */ }); }
- async logout() { try { await api('/auth/logout', 'POST'); } finally { this.signedOut(); } }
+ // Signed out only once the API says so (or says there was no session): a sign-out that did not reach it leaves the session open,
+ // and a sign-in page shown over one would tell the person this computer is closed when it is not.
+ async logout() { try { await api('/auth/logout', 'POST'); } catch (e) { if ((e as { status?: number }).status !== 401) throw e; } this.signedOut(); }
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.
  private async quick<T>(call: Promise<Reply<T>>, show: (data: T) => void) { const reply = await call; show(reply.data); this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
@@ -451,7 +459,8 @@ export class WorkspaceStore {
  // A record's PDF by email (backend mail.rs): the app draws it as it prints; to is up to five addresses.
  emailRecord(r: ERPRecord, to: string, note: string, pdf: Blob, name: string) { const form = new FormData(); form.set('to', to); form.set('note', note); form.append('file', pdf, name); return sendFile<Reply>(`/records/${r.kind}/${r.id}/email`, form, () => {}); }
  // Accepting what arrived on AES (aes_pages.rs): with a click or a signature image; taking it back takes both businesses.
- async acceptAes(id: string, sign = '') { const reply = await api<Reply>(`/aes/accept/${id}`, 'POST', { sign }); await this.loadAes(); return reply; }
+ // rev is the version the person saw on the page: the API refuses an acceptance of a bill its sender changed since.
+ async acceptAes(id: string, rev: string, sign = '') { const reply = await api<Reply>(`/aes/accept/${id}`, 'POST', { sign, rev }); await this.loadAes(); return reply; }
  async unacceptAes(id: string) { const reply = await api<Reply>(`/aes/unaccept/${id}`, 'POST'); await Promise.all([this.loadAes(), this.refresh()]); return reply; }
  async keepAccepted(id: string) { const reply = await api<Reply>(`/aes/unaccept/${id}`, 'DELETE'); await Promise.all([this.loadAes(), this.refresh()]); return reply; }
  // The person's own signature (an uploaded image's ID; blank removes it).

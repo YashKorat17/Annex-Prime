@@ -199,11 +199,20 @@ async fn mail_low(a: &A, company: &Company, set: &Settings, n: &LowNotice, items
     let to = if set.mail_to.is_empty() { vec![company.email.clone()] } else { set.mail_to.clone() };
     let subject = format!("{}: {} {}{} at {}", n.title, fresh.len(), n.noun, if fresh.len() == 1 { "" } else { "s" }, company.name.split_whitespace().collect::<Vec<_>>().join(" "));
     let body = format!("{}\r\n\r\n{}\r\n\r\n{} Change who gets these in AnnexOne: Settings, Notifications.\r\n", n.intro, lines.join("\r\n"), n.after);
+    let mut sent = 0;
     for addr in to {
-        if let Err(e) = super::mail::send(a, &addr, &subject, &body).await {
-            tracing::warn!("{} email to {addr} failed: {e}", n.name);
-            // Not emailed: the next change tries again.
-            let _ = a.kv.one(Op::SRem(key.clone(), fresh.clone())).await;
+        // The addresses are what someone typed in Settings, so a day's emails to them have an end.
+        if !super::mail::room(a, "low-mail", &company.id, 60).await {
+            return;
         }
+        match super::mail::send(a, &addr, &subject, &body).await {
+            Ok(()) => sent += 1,
+            Err(e) => tracing::warn!("{} email to {addr} failed: {e}", n.name),
+        }
+    }
+    // Emailed to nobody: the next change tries again. Where one address got it, trying again for another that keeps
+    // failing would email the first one each time.
+    if sent == 0 {
+        let _ = a.kv.one(Op::SRem(key.clone(), fresh)).await;
     }
 }

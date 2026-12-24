@@ -166,11 +166,18 @@ fn put(m: &mut Map<String, Value>, k: &str, v: impl Into<Value>) {
 /// Records is a company's live records of the kinds asked for, by kind and ID, decoded once each when used.
 pub struct Records {
     docs: FxHashMap<&'static str, Vec<Arc<Document>>>,
+    /// The kinds whose people the person asking does not open: a bill still names its party, and no more than a bill has to.
+    named_only: Vec<&'static str>,
 }
 
 impl Records {
     pub async fn load(state: &AppState, tid: &str, kinds: &[&'static str]) -> anyhow::Result<Self> {
-        Ok(Records { docs: crate::general::pages::docs_of(state, tid, kinds).await? })
+        Ok(Records { docs: crate::general::pages::docs_of(state, tid, kinds).await?, named_only: Vec::new() })
+    }
+    /// for_role keeps the contacts of customers and employees from a role that does not open them.
+    pub fn for_role(mut self, role: &str) -> Self {
+        self.named_only = ["customers", "employees"].into_iter().filter(|k| !can_read(role, k)).collect();
+        self
     }
     pub fn of(&self, kind: &str) -> &[Arc<Document>] {
         self.docs.get(kind).map(Vec::as_slice).unwrap_or(&[])
@@ -182,7 +189,11 @@ impl Records {
         self.of(kind).iter().find(|d| gstr(d, "_id") == id)
     }
     pub fn record(&self, kind: &str, id: &str) -> Option<Record> {
-        self.doc(kind, id).and_then(|d| decode(d))
+        let r = self.doc(kind, id).and_then(|d| decode(d))?;
+        if !self.named_only.contains(&kind) {
+            return Some(r);
+        }
+        Some(Record { id: r.id, kind: r.kind, code: r.code, name: r.name, business_name: r.business_name, city: r.city, state: r.state, gstin: r.gstin, ..Default::default() })
     }
 }
 
@@ -624,7 +635,7 @@ pub async fn base_data(state: &AppState, actor: &AuthedActor, type_key: &str, ki
     let tid = &actor.tenant_id;
     let Some((co_doc, _)) = state.db.get_doc(&state.db.main_db, "companies", tid).await? else { return Err(AppErr::NotFound("Company not found".into())) };
     let co: Company = crate::m::from_doc(co_doc).unwrap_or_default();
-    let recs = Records::load(state, tid, &kinds_for(kind)).await.map_err(AppErr::Internal)?;
+    let recs = Records::load(state, tid, &kinds_for(kind)).await.map_err(AppErr::Internal)?.for_role(&actor.role);
     let Some(doc) = recs.doc(kind, id).cloned() else { return Err(AppErr::NotFound("Record not found".into())) };
     let Some(r) = decode(&doc) else { return Err(AppErr::NotFound("Record not found".into())) };
     let mut m = Map::new();
@@ -658,7 +669,7 @@ pub async fn base_data(state: &AppState, actor: &AuthedActor, type_key: &str, ki
     // A customer's statement: their bills and payments, oldest first, with the closing balance the books keep.
     if kind == "customers" && (type_key == "statement" || type_key == "custom") {
         let mut entries: Vec<(String, Value)> = Vec::new();
-        for k in ["invoices", "payments"] {
+        for k in ["invoices", "payments"].into_iter().filter(|k| can_read(&actor.role, k)) {
             for x in recs.of(k).iter().filter_map(|d| decode(d)).filter(|x| x.customer_id == r.id) {
                 let (debit, credit) = if k == "payments" {
                     if x.direction == "paid" { (x.amount_paise, 0) } else { (0, x.amount_paise) }
@@ -678,7 +689,9 @@ pub async fn base_data(state: &AppState, actor: &AuthedActor, type_key: &str, ki
         put(&mut m, "closingBalance", bal);
     }
     // The record as the records API sends it: any field of it prints (record.weightMg, record.lines…).
-    put(&mut m, "record", Value::Object(crate::general::rowjson::record(kind, &doc)));
+    let mut record = Value::Object(crate::general::rowjson::record(kind, &doc));
+    crate::general::rowjson::hide_pay(&actor.role, kind, &mut record);
+    put(&mut m, "record", record);
     let mut rels = Vec::new();
     for (key, label, other, many) in relations(kind) {
         if !can_read(&actor.role, other) {
@@ -702,13 +715,13 @@ pub async fn base_data(state: &AppState, actor: &AuthedActor, type_key: &str, ki
 pub async fn records_of(state: &AppState, actor: &AuthedActor, kind: &str, q: &str, limit: usize) -> anyhow::Result<Vec<Value>> {
     let Some(kind) = SOURCES.iter().map(|s| s.0).find(|k| *k == kind) else { return Ok(Vec::new()) };
     let recs = Records::load(state, &actor.tenant_id, &[kind, "customers", "employees"]).await?;
-    let q = q.trim().to_lowercase();
+    let q: String = q.trim().to_lowercase().chars().take(100).collect();
     let mut rows: Vec<Record> = recs.of(kind).iter().filter_map(|d| decode(d)).collect();
     rows.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| b.code.cmp(&a.code)));
-    let party = |r: &Record| -> String {
-        let of = if matches!(kind, "works" | "wages") { "employees" } else { "customers" };
-        recs.record(of, &r.customer_id).map(|p| p.name).unwrap_or_else(|| r.name.clone())
-    };
+    // The names are looked up by ID once, not searched for again for every record.
+    let of = if matches!(kind, "works" | "wages") { "employees" } else { "customers" };
+    let names: FxHashMap<&str, &str> = recs.of(of).iter().filter_map(|d| Some((d.get_str("_id").ok()?, d.get_str("name").unwrap_or_default()))).collect();
+    let party = |r: &Record| -> String { names.get(r.customer_id.as_str()).map_or_else(|| r.name.clone(), |n| n.to_string()) };
     let out = rows
         .into_iter()
         .filter(|r| {

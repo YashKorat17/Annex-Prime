@@ -206,6 +206,11 @@ pub fn list_ver_key(a: &A, tid: &str) -> String {
 /// APP is the running server, for the older modules' announcements (cache.rs publish_changed).
 pub static APP: OnceLock<Weak<super::App>> = OnceLock::new();
 
+/// app is the running server for an older module that needs a newer one's work; none once the server is stopping.
+pub fn app() -> Option<A> {
+    APP.get().and_then(Weak::upgrade)
+}
+
 /// changed forgets the company's cached lists and settings here at once, and announces the change to its open pages.
 pub fn changed(a: &A, tid: &str, area: &str, tab: &str) {
     changed_bump(a, tid, area, tab, !INTEL_QUIET.contains(&area));
@@ -233,7 +238,7 @@ pub fn changed_bump(a: &A, tid: &str, area: &str, tab: &str, bump: bool) {
 
 /// changed_ext is changed for the older modules, which say themselves whether the list version moves.
 pub fn changed_ext(tid: &str, area: &str, tab: &str, bump: bool) {
-    if let Some(a) = APP.get().and_then(Weak::upgrade) {
+    if let Some(a) = app() {
         changed_bump(&a, tid, area, tab, bump);
     }
 }
@@ -305,8 +310,34 @@ pub async fn stream(a: &A, who: &str, key: &str, unavailable: &str, ended: Optio
     Ok(sse_response(rx, ended, (slot, page)))
 }
 
+/// old_stream is stream for the older modules' handlers, with each message as an event of that name (blank for a plain message). It
+/// counts toward the person's MAX_STREAMS, shares the server's one Redis subscription, and ends when the session it was
+/// opened with does.
+pub async fn old_stream(who: &str, headers: &axum::http::HeaderMap, key: &str, event: &'static str, unavailable: &str) -> Response {
+    let Some(a) = app() else { return fail(503, unavailable) };
+    let session = super::util::session_key(&super::guard::token_of(headers, &axum::http::Method::GET, "", "").0);
+    let a2 = a.clone();
+    let ended: Ended = Arc::new(move |payload: String| {
+        let (a, session) = (a2.clone(), session.clone());
+        Box::pin(async move {
+            if !payload.is_empty() {
+                return None;
+            }
+            a.kv.one(Op::Exists(session)).await.is_ok_and(|v| v.int() == 0).then(Bytes::new)
+        })
+    });
+    let Some(slot) = open_stream(&a, who) else { return fail(429, "Too many open pages; close some tabs and try again") };
+    let Ok((rx, page)) = a.live.join(key).await else { return fail(503, unavailable) };
+    sse_named(rx, event, Some(ended), (slot, page))
+}
+
 /// sse_response streams messages from rx as server-sent events, keeping hold of hold until the page goes.
 pub fn sse_response<T: Send + 'static>(rx: mpsc::Receiver<String>, ended: Option<Ended>, hold: T) -> Response {
+    sse_named(rx, "", ended, hold)
+}
+
+/// sse_named is sse_response with every message sent as an event of that name.
+fn sse_named<T: Send + 'static>(rx: mpsc::Receiver<String>, event: &'static str, ended: Option<Ended>, hold: T) -> Response {
     struct St<T> {
         rx: mpsc::Receiver<String>,
         ping: tokio::time::Interval,
@@ -318,10 +349,11 @@ pub fn sse_response<T: Send + 'static>(rx: mpsc::Receiver<String>, ended: Option
     let mut ping = tokio::time::interval(Duration::from_secs(25));
     ping.reset();
     let st = St { rx, ping, ended, started: false, stop: false, _hold: hold };
-    let body = futures::stream::unfold(st, |mut st| async move {
+    let name = if event.is_empty() { String::new() } else { format!("event: {event}\n") };
+    let body = futures::stream::unfold((st, name), |(mut st, name)| async move {
         if !st.started {
             st.started = true;
-            return Some((Ok::<Bytes, std::io::Error>(Bytes::from_static(b": connected\n\n")), st));
+            return Some((Ok::<Bytes, std::io::Error>(Bytes::from_static(b": connected\n\n")), (st, name)));
         }
         if st.stop {
             return None;
@@ -331,14 +363,14 @@ pub fn sse_response<T: Send + 'static>(rx: mpsc::Receiver<String>, ended: Option
             m = st.rx.recv() => m?,
             _ = st.ping.tick() => String::new(),
         };
-        let mut out = if payload.is_empty() { b": ping\n\n".to_vec() } else { format!("data: {payload}\n\n").into_bytes() };
+        let mut out = if payload.is_empty() { b": ping\n\n".to_vec() } else { format!("{name}data: {payload}\n\n").into_bytes() };
         if let Some(f) = &st.ended {
             if let Some(last) = f(payload).await {
                 out.extend_from_slice(&last);
                 st.stop = true;
             }
         }
-        Some((Ok(Bytes::from(out)), st))
+        Some((Ok(Bytes::from(out)), (st, name)))
     });
     let mut r = Response::new(Body::from_stream(body));
     r.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));

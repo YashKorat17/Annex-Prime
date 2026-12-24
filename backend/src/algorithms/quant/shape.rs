@@ -551,6 +551,9 @@ pub fn subset_sum(values: &[i64], target: i64, tol: i64) -> Option<Vec<usize>> {
             .cmp(&b.sum)
             .then_with(|| a.mask.count_ones().cmp(&b.mask.count_ones()))
     });
+    // Of the sets with one sum only the smallest can win. Without the others, the scan below meets at most one set for
+    // each paisa of the tolerance, however many invoices are of the same amount.
+    right.dedup_by_key(|r| r.sum);
 
     let (mut best_count, mut found, mut best_l, mut best_r) = (99u32, false, 0u64, 0u64);
     for l in &left {

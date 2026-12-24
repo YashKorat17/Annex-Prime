@@ -40,6 +40,8 @@ mimalloc = { version = "0.1", default-features = false }
 # bson-3 puts it on the same bson as the rest of the server. It cannot build without TLS: rustls-tls brings aws-lc,
 # a C library, which the image's build stage compiles (with linux-headers, see the Dockerfile).
 mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls"] }
+# statvfs, how much room the disk of the uploads has left (files.rs room_for).
+nix = { version = "0.32", default-features = false, features = ["fs"] }
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
 getrandom = "0.4"
 redis = { version = "1", features = ["tokio-comp", "connection-manager"] }

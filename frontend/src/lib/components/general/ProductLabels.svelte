@@ -35,7 +35,8 @@
  type PrintState = 'no' | 'busy' | 'yes' | 'failed';
  type Row = { key: string; labelId?: string; productId: string; name: string; code: string; metal: string; touchBps: number; grossMg: number; bagMg: number; netMg: number; precision: Precision; size: string; copies: number; mode: Mode; tag: string; rangeId?: string; rangeLabel?: string; printed: PrintState; stocked: boolean; boxed: boolean; rackId?: string };
 
- const prefsKey = 'annexprime-label-maker';
+ // One person's in one company: the rack, the layout and the picture on the label are that company's own.
+ const prefsKey = `annexprime-label-maker:${untrack(() => `${store.company.id}:${store.user?.id ?? ''}`)}`;
  type Prefs = { mode: Mode; bag: number; precision: Precision; steadySec: number; auto: boolean; autoPrint: boolean; autoStock: boolean; autoRack: boolean; storeInBox: boolean; rackId: string; symbolText: string; symbolImage: string; showTouch: boolean; showSize: boolean; layoutId: string };
  const loadPrefs = (): Prefs => {
   const base: Prefs = { mode: 'weight', bag: 0, precision: 2, steadySec: 1, auto: false, autoPrint: false, autoStock: false, autoRack: false, storeInBox: false, rackId: '', symbolText: '', symbolImage: '', showTouch: true, showSize: true, layoutId: '' };
@@ -683,7 +684,9 @@
   const mg = roundPrecMg(scale.applyDeduction(raw), wUnit, prec);
   if (follow) gross = Number((mg / mgPer(wUnit)).toFixed(prec));
   if (!armed && (raw <= 0 || mg <= 0)) armed = true;
-  if (!prefs.auto || !armed || mg <= bagMg) {
+  // Added by itself only from a scale: this computer's own port, or a computer whose port is open and online. A weight typed on
+  // another page, or sent by anyone else, still fills the field, and a person adds it.
+  if (!prefs.auto || !armed || mg <= bagMg || !scale.fromScale(d)) {
    if (steadyTimer) { clearTimeout(steadyTimer); steadyTimer = null; }
    steadyTarget = mg;
    return;

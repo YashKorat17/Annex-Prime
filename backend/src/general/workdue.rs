@@ -78,6 +78,10 @@ impl DueFit {
     }
 }
 
+/// DUE_SAMPLES is how many finished works of a template, the newest, say how long the next one takes: the fit looks at
+/// every pair of them, so their number must have an end.
+const DUE_SAMPLES: usize = 300;
+
 #[inline]
 fn start_days(t: &WorkTemplate) -> i32 {
     if t.days > 0 { t.days } else { 3 }
@@ -160,7 +164,7 @@ impl DueBook {
             .collect();
 
         let mut works = Vec::new();
-        let mut samples: FxHashMap<String, Vec<(f64, f64)>> = FxHashMap::default();
+        let mut samples: FxHashMap<String, Vec<(i32, f64, f64)>> = FxHashMap::default();
         for r in rows.iter() {
             if !r.open && !r.is_settle {
                 if let (Some(s_day), Some(d_day)) = (r.date_day, day_number(&r.done_date)) {
@@ -169,7 +173,7 @@ impl DueBook {
                         samples
                             .entry(r.template_id.clone())
                             .or_default()
-                            .push((took, work_grams(r)));
+                            .push((d_day, took, work_grams(r)));
                     }
                 }
             }
@@ -179,8 +183,10 @@ impl DueBook {
         let fits = templates
             .iter()
             .map(|t| {
-                let s = samples.get(&t.id).map_or(&[][..], Vec::as_slice);
-                (t.id.clone(), fit_due(s, start_days(t)))
+                let mut s = samples.remove(&t.id).unwrap_or_default();
+                s.sort_unstable_by_key(|x| std::cmp::Reverse(x.0));
+                let newest: Vec<(f64, f64)> = s.iter().take(DUE_SAMPLES).map(|x| (x.1, x.2)).collect();
+                (t.id.clone(), fit_due(&newest, start_days(t)))
             })
             .collect();
 

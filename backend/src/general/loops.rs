@@ -16,7 +16,7 @@ use super::util::{ist, new_id, now, phone_keys, today};
 use super::A;
 use crate::db::FindOpts;
 use crate::m::Time;
-use crate::mdl::{metal_bson, Audit, Company, Notice, Record, RackItem, Settings, NOTICE_AES, NOTICE_DUE, NOTICE_WORK_DUE};
+use crate::mdl::{User, metal_bson, Audit, Company, Notice, Record, RackItem, Settings, NOTICE_AES, NOTICE_DUE, NOTICE_WORK_DUE};
 
 /// every runs a round after a first wait, then again each period, until the server stops; a round that panics is
 /// logged and the next one still runs.
@@ -106,6 +106,11 @@ async fn dates_of(a: &A, kind: &str, filter: Document) -> Result<HashMap<String,
     Ok(out)
 }
 
+/// stopped says AnnexOne suspended the company's account: its daily notices and emails rest until it opens again.
+async fn stopped(a: &A, tid: &str) -> bool {
+    super::plans::access_for(a, tid).await.map_or(true, |x| !x.suspended.is_empty())
+}
+
 /// notice_customer_dues looks at every company that asked for customer dues, from 9 in the morning.
 async fn notice_customer_dues(a: &A) {
     if Utc::now().with_timezone(&ist()).format("%H").to_string().parse::<u32>().unwrap_or(0) < 9 {
@@ -119,7 +124,7 @@ async fn notice_customer_dues(a: &A) {
         }
     };
     for company in companies {
-        if company.delete_at.is_some() {
+        if company.delete_at.is_some() || stopped(a, &company.id).await {
             continue;
         }
         if let Err(e) = customer_dues(a, &company).await {
@@ -349,7 +354,7 @@ async fn notice_late_works(a: &A) {
     };
     for tid in tids.iter().filter_map(|t| t.as_str()) {
         let Ok(company) = read_company(a, tid).await else { continue };
-        if company.delete_at.is_some() {
+        if company.delete_at.is_some() || stopped(a, tid).await {
             continue;
         }
         if let Err(e) = notice_late(a, &company).await {
@@ -455,15 +460,18 @@ async fn remind_aes(a: &A) {
         by_company.entry(r.aes_to.clone()).or_default().push(r);
     }
     for (to, rows) in by_company {
-        let Ok(company) = read_company(a, &to).await else { continue };
-        if settings_of(&company).aes_receive_off {
-            continue;
-        }
+        // A business that turned receiving off, or is gone, hears nothing, but its rows are marked all the same: left
+        // unmarked they would fill every round's read and the businesses after it would never be reminded.
+        let quiet = match read_company(a, &to).await {
+            Ok(company) => settings_of(&company).aes_receive_off,
+            Err(e) if super::records::no_docs(&e) => true,
+            Err(_) => continue,
+        };
         let mut ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut names = Vec::new();
         for r in &rows {
             ids.entry(r.kind.clone()).or_default().push(r.id.clone());
-            if names.len() < 5 {
+            if names.len() < 5 && !quiet {
                 let from = read_company(a, &r.tenant_id).await.unwrap_or_default();
                 names.push(format!("{} from {}", r.code, from.name));
             }
@@ -472,7 +480,9 @@ async fn remind_aes(a: &A) {
         if rows.len() > names.len() {
             text += " and more";
         }
-        notice(a, &to, Notice { kind: NOTICE_AES.into(), text: format!("{text}. Add them, then mark them as added on the AES page"), link: "/aes".into(), ..Default::default() }, true).await;
+        if !quiet {
+            notice(a, &to, Notice { kind: NOTICE_AES.into(), text: format!("{text}. Add them, then mark them as added on the AES page"), link: "/aes".into(), ..Default::default() }, true).await;
+        }
         for (kind, list) in ids {
             if let Err(e) = col(a, &kind).update_many(doc! {"_id": {"$in": list}}, doc! {"$set": {"aes_rem": now().bson()}}).await {
                 tracing::warn!("AES reminders: {e}");
@@ -515,7 +525,10 @@ async fn delete_due_accounts(a: &A) {
             let mut filter = doc! {"_id": &u.id};
             filter.extend(due.clone());
             res = match a.db.collection("users").delete_one(filter).await {
-                Ok(_) => {
+                Ok(n) => {
+                    if n == 1 {
+                        gone_logins(a, std::slice::from_ref(&u)).await;
+                    }
                     a.forget_user(&[u.id.as_str()]).await;
                     let entry = Audit {
                         id: new_id(),
@@ -561,6 +574,19 @@ async fn delete_due_accounts(a: &A) {
     }
 }
 
+/// gone_logins forgets what is kept under the emails and usernames of deleted accounts, which anybody may take next: the
+/// customers other businesses keep under such a username, and the sign-ins with their addresses.
+async fn gone_logins(a: &A, users: &[User]) {
+    let names: Vec<String> = users.iter().map(|u| u.username.clone()).collect();
+    if let Err(e) = super::aes::released(a, &names).await {
+        tracing::warn!("account deletion: releasing usernames failed: {e}");
+    }
+    let logins: Vec<String> = users.iter().flat_map(|u| [&u.email, &u.username]).filter(|l| !l.is_empty()).map(|l| super::risk::login_hash(l)).collect();
+    if let Err(e) = a.db.collection("signins").delete_many(doc! {"lk": {"$in": logins}}).await {
+        tracing::warn!("account deletion: removing sign-ins failed: {e}");
+    }
+}
+
 /// delete_company removes a business for good: every document holding its ID in every collection, its uploads and its
 /// backups. Its email, username and GSTIN are free again.
 pub async fn delete_company(a: &A, tid: &str) -> anyhow::Result<()> {
@@ -568,10 +594,14 @@ pub async fn delete_company(a: &A, tid: &str) -> anyhow::Result<()> {
     if a.db.collection("companies").find_one(doc! {"_id": tid, "del_at": {"$lte": now().bson()}}, FindOpts::new()).await?.is_none() {
         anyhow::bail!("company {tid} is no longer due for deletion"); // kept meanwhile
     }
-    let team = a.db.collection("users").distinct("_id", doc! {"tid": tid}).await?;
-    for id in team.iter().filter_map(|t| t.as_str()) {
-        let _ = super::auth::end_sessions(a, id, "").await;
+    let team: Vec<User> = a.db.collection("users").find_as(doc! {"tid": tid}, FindOpts::new().projection(doc! {"email": 1, "uname": 1})).await?;
+    for u in &team {
+        let _ = super::auth::end_sessions(a, &u.id, "").await;
     }
+    // Before its people go: should this stop halfway, the next round finds them again.
+    gone_logins(a, &team).await;
+    let firm: Company = a.db.collection("companies").find_one_as(doc! {"_id": tid}, FindOpts::new().projection(doc! {"uname": 1})).await?.unwrap_or_default();
+    super::aes::released(a, &[firm.username]).await?;
     // Every database holds some of the company: its books, its AnnexMart side, its uploads and its statistics' layers.
     for (main, db) in [(true, &a.db), (false, &a.mart), (false, &a.files), (false, &a.pop), (false, &a.rel), (false, &a.pred)] {
         for name in db.list_collection_names().await? {

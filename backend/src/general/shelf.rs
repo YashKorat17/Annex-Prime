@@ -88,6 +88,9 @@ pub struct Link {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub once: bool,
     pub by: String,
+    /// The maker's user ID: a link gives what its maker may still give (storage.rs). Blank on links from before v1.92.
+    #[serde(skip)]
+    pub uid: String,
     pub at: DateTime<Utc>,
 }
 
@@ -151,12 +154,18 @@ pub struct StorageItem {
     pub qualities: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub share_token: String,
+    /// Who made the standing link, as Link.uid.
+    #[serde(skip)]
+    pub share_by: String,
     /// The share link opens one download, then it is gone.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub share_once: bool,
     /// Its links for a time or for one download, those that ended left out.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Link>,
+    /// Links of it are kept, one whose single download is going out at this moment among them (links leaves that out).
+    #[serde(skip)]
+    pub given: bool,
     /// The folder the CAD Designer page keeps its designs in, and the categories the company made for them.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cad: bool,
@@ -325,11 +334,11 @@ pub fn grants_doc(list: &[Grant]) -> Vec<Bson> {
 
 impl Link {
     pub fn from_doc(d: &Document) -> Link {
-        Link { token: text(d, "t"), until: when(d, "to"), once: d.get_bool("one").unwrap_or(false), by: text(d, "by"), at: when(d, "at").unwrap_or_else(Utc::now) }
+        Link { token: text(d, "t"), until: when(d, "to"), once: d.get_bool("one").unwrap_or(false), by: text(d, "by"), uid: text(d, "uid"), at: when(d, "at").unwrap_or_else(Utc::now) }
     }
 
     pub fn to_doc(&self) -> Document {
-        let mut d = bson::doc! {"t": &self.token, "by": &self.by, "at": bson::DateTime::from_millis(self.at.timestamp_millis())};
+        let mut d = bson::doc! {"t": &self.token, "by": &self.by, "uid": &self.uid, "at": bson::DateTime::from_millis(self.at.timestamp_millis())};
         if let Some(t) = self.until {
             d.insert("to", bson::DateTime::from_millis(t.timestamp_millis()));
         }
@@ -355,8 +364,10 @@ impl StorageItem {
             med_path: text(d, "med"),
             low_path: text(d, "low"),
             share_token: text(d, "share_tok"),
+            share_by: text(d, "share_by"),
             share_once: d.get_bool("share_one").unwrap_or(false),
-            links: d.get_array("links").map(|a| a.as_slice()).unwrap_or_default().iter().filter_map(Bson::as_document).map(Link::from_doc).collect(),
+            links: d.get_array("links").map(|a| a.as_slice()).unwrap_or_default().iter().filter_map(Bson::as_document).filter(|l| !l.contains_key("took")).map(Link::from_doc).collect(),
+            given: d.contains_key("share_one") || d.get_array("links").is_ok_and(|l| !l.is_empty()),
             cad: d.get_bool("cad").unwrap_or(false),
             cats: d.get_array("cats").map(|a| a.as_slice()).unwrap_or_default().iter().filter_map(Bson::as_str).map(String::from).collect(),
             specs: d.get_document("spec").ok().map(Specs::from_doc),
@@ -470,6 +481,11 @@ impl Shelf {
                 return g.can();
             }
             if x.private {
+                return Can::default();
+            }
+            // Its folder is gone from the shelf (deleted while this was being deleted with it), and with it whether it was
+            // private: only the owner sees it.
+            if !x.parent_id.is_empty() && self.get(&x.parent_id).is_none() {
                 return Can::default();
             }
         }

@@ -387,6 +387,10 @@ model! {
         last_firm: String => "last_tid" o, "-";
         delete_at: Option<Time> => "del_at" o, "-";
         suspended: Option<Suspension> => "susp" o, "-";
+        /// When the person was last signed out everywhere (a new password does that too), and the one session kept then:
+        /// every other session from before is over, also one the list in Redis no longer names.
+        out_at: Option<Time> => "out_at" o, "-";
+        out_keep: String => "out_keep" o, "-";
     }
 }
 

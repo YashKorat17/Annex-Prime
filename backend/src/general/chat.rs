@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use sha2::Sha256;
 
 use super::events::{emit, notice, Event};
-use super::files::{serve_content, upload_path, write_file};
+use super::files::{room_for, serve_content, upload_path, write_file};
 use super::follows::{audience_of, blocked_either, can_see, Audience};
 use super::posts::{card_or, company_cards, find_posts, is_video, store_media, with_card, Post, PostMedia, MAX_THUMB_BYTES};
 use super::record_more::{pdf_file_name, read_pdf};
@@ -233,7 +233,7 @@ async fn shown_messages(a: &A, me: &str, mut msgs: Vec<ChatMessage>) -> Result<V
     for m in msgs.iter_mut() {
         m.mine = m.from == me;
         if m.unsent {
-            (m.sealed, m.media, m.post, m.reply) = (None, None, String::new(), String::new());
+            (m.sealed, m.media, m.post, m.reply, m.file_name) = (None, None, String::new(), String::new(), String::new());
             continue;
         }
         m.text = unseal(a, &m.id, &m.sealed);
@@ -398,7 +398,7 @@ async fn new_message(a: &A, ch: &Chat, other: &str, m: &ChatMessage) -> Result<(
         let found = a.mart.collection("posts").find_one_as::<Post>(doc! {"_id": &m.post}, FindOpts::new().projection(doc! {"tid": 1, "kind": 1, "tags": 1})).await;
         if let Ok(Some(p)) = found {
             if p.kind == "reel" && p.tenant_id != m.from {
-                emit(a, Event { kind: "reel.shared".into(), event_id: new_id(), tid: p.tenant_id, id: p.id, tags: p.tags, viewer_tid: m.from.clone(), viewer_uid: m.by.clone(), ..Default::default() });
+                emit(a, Event { kind: "reel.shared".into(), event_id: format!("share/{}/{}", p.id, m.from), tid: p.tenant_id, id: p.id, tags: p.tags, viewer_tid: m.from.clone(), viewer_uid: m.by.clone(), ..Default::default() });
             }
         }
     }
@@ -481,6 +481,7 @@ pub async fn send_photo(a: A, c: Ctx) -> Res {
     reply_ok(&a, &ch, &reply).await?;
     let (me, u, t, id) = (c.tenant().to_string(), c.actor(), now(), new_id());
     let rel = |ext: &str| upload_rel(&me, "chat", &id, ext, t.chrono());
+    room_for(&a, &me, file.data.len() as i64).await?;
     let mut media = match store_media(&a, file, &rel, false, true).await {
         Ok((m, "")) => m,
         Ok((_, problem)) => return Err(fail(400, problem)),
@@ -526,6 +527,7 @@ pub async fn send_chat_file(a: A, c: Ctx) -> Res {
     reply_ok(&a, &ch, &reply).await?;
     let (me, u, t, id) = (c.tenant().to_string(), c.actor(), now(), new_id());
     let rel = upload_rel(&me, "chat", &id, ".pdf", t.chrono());
+    room_for(&a, &me, data.len() as i64).await?;
     if let Err(e) = write_file(&upload_path(&a, &rel), &data).await {
         tracing::error!("chat: storing a file failed: {e}");
         return Err(fail(500, "The file could not be sent"));
@@ -608,6 +610,9 @@ pub async fn react_message(a: A, c: Ctx) -> Res {
         return Err(fail(400, "This message was unsent"));
     }
     let me = c.tenant().to_string();
+    if !i.emoji.is_empty() && blocked_either(&a, &me, &other).await {
+        return Err(fail(403, "You cannot message this business"));
+    }
     let mut change = Document::new();
     let update = if i.emoji.is_empty() {
         change.insert(format!("react.{me}"), "");
@@ -628,7 +633,7 @@ pub async fn unsend_message(a: A, c: Ctx) -> Res {
     if m.from != c.tenant() {
         return Err(fail(403, "Only your own messages can be unsent"));
     }
-    let gone = doc! {"$set": {"del": true}, "$unset": {"enc": "", "media": "", "post": "", "react": ""}};
+    let gone = doc! {"$set": {"del": true}, "$unset": {"enc": "", "media": "", "post": "", "react": "", "fname": ""}};
     a.mart.collection("chat_messages").update_one(doc! {"_id": &m.id}, gone).await?;
     drop_chat_files(&a, &m);
     let _ = audit::change(&a, &c, "unsent message", "chat", &m.id, &format!("{} message", m.kind), None, None).await;

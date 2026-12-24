@@ -31,9 +31,15 @@
  let customers=$derived(store.records.filter(r=>r.kind==='customers'&&!r.is_delete));
  const digits=(s='')=>s.replace(/\D/g,'').slice(-10);
  const same=(a='',b='')=>!!a&&a.trim().toLowerCase()===b.trim().toLowerCase();
- // The business as one of your parties: by GSTIN, else phone, else name.
- const guessParty=()=>{const f=bill.from;return customers.find(c=>f.gstin&&same(c.gstin,f.gstin))??customers.find(c=>digits(f.phone)&&c.phones.some(p=>digits(p)===digits(f.phone)))??customers.find(c=>same(c.name,f.name)||same(c.businessName,f.name))};
- let partyId=$state(guessParty()?.id??'');
+ // The business as one of your parties. It is chosen for you only when you tied the two yourself: the party you confirmed for it
+ // on AES, or the one an earlier bill of theirs went to. Its GSTIN, phone and name are what it typed about itself, so a party
+ // that only shares those is offered (alike) and you choose it: a stranger's bill must not post to your real vendor by itself.
+ const knownParty=()=>{const f=bill.from;const theirs=new Set(store.aes.filter(b=>b.from.id===f.id).map(b=>b.id));
+  const before=store.records.find(r=>r.kind==='invoices'&&!r.is_delete&&r.aesFrom&&theirs.has(r.aesFrom))?.customerId;
+  return customers.find(c=>!!f.id&&c.aesOk===f.id)??customers.find(c=>c.id===before)};
+ let partyId=$state(untrack(()=>knownParty()?.id??''));
+ let alike=$derived.by(()=>{const f=bill.from;const by=(what:string,c?:ERPRecord)=>c?{party:c,what}:undefined;
+  return by('GSTIN',customers.find(c=>f.gstin&&same(c.gstin,f.gstin)))??by('phone number',customers.find(c=>digits(f.phone)&&c.phones.some(p=>digits(p)===digits(f.phone))))??by('name',customers.find(c=>same(c.name,f.name)||same(c.businessName,f.name)))});
  let party=$derived(customers.find(c=>c.id===partyId));
  let partyOptions=$derived(customers.filter(c=>c.id===partyId||plays(c,role)).map(c=>({value:c.id,label:c.name+(c.businessName?` · ${c.businessName}`:''),hint:[c.gstin,c.phones[0],c.code].filter(Boolean).join(' · '),text:`${c.name} ${c.businessName} ${c.phones.join(' ')} ${c.code} ${c.gstin} ${c.city}`,exact:[c.code,c.gstin].filter(Boolean)})));
  let metalKnown=$derived(store.settings.metals.some(m=>m.name===bill.metal));
@@ -99,6 +105,7 @@
     <div class="grid gap-1.5">
      <span class="label">Your {role} for {bill.from.name}{bill.from.gstin?` (GSTIN ${bill.from.gstin})`:''}</span>
      <Combobox label={`Your ${role}`} placeholder="Search by name, phone, GSTIN or code" options={partyOptions} bind:value={partyId}/>
+     {#if !party&&alike}<div class="flex flex-wrap items-center gap-2 rounded-md border border-amber-600/60 bg-amber-50 px-3 py-2 text-sm text-amber-900"><span class="min-w-0 flex-1"><span translate="no">{alike.party.name}</span> has the same {alike.what}. The sender typed it themselves, so choose this party only if you know the bill is theirs.</span><Button type="button" size="sm" variant="outline" onclick={()=>partyId=alike!.party.id}>Use this party</Button></div>{/if}
      {#if !party}<div class="flex flex-wrap items-center gap-2"><span class="label">Not in your {role}s?</span><Button type="button" size="sm" variant="outline" disabled={busy} onclick={addParty}>Add {bill.from.name} as a {role}</Button></div>
      {:else}<p class="label">{party.name}{party.gstin?` · ${party.gstin}`:''}{party.phones[0]?` · ${party.phones[0]}`:''}</p>{/if}
     </div>

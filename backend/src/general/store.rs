@@ -102,9 +102,10 @@ pub async fn read_company(a: &A, id: &str) -> Result<Company, DbError> {
             return Ok((*c).clone());
         }
     }
+    let round = a.hot.companies.round(id);
     let c: Company = a.db.collection("companies").find_one_as(doc! {"_id": id}, FindOpts::new()).await?.ok_or(DbError::NoDocuments)?;
     if !in_tx {
-        a.hot.companies.put(id, Arc::new(c.clone()));
+        a.hot.companies.put_since(id, Arc::new(c.clone()), round);
     }
     Ok(c)
 }

@@ -648,6 +648,8 @@ pub fn measure_outcome(
 #[inline] pub fn first_nonzero(vals: &[i64]) -> i64 { vals.iter().copied().find(|&v| v != 0).unwrap_or(0) }
 #[inline] pub fn rate_milli_of(paise: i64, milli: i64) -> i64 { if milli != 0 { milli } else { paise * 10 } }
 
+/// rate_basis says what a step's rates are per, a gram and a piece, from the type of its work template (process.rs's
+/// rate_basis, for the statistics' own company).
 pub fn rate_basis(company: &Company, template_id: &str) -> (bool, bool) {
     company
         .work_templates
@@ -655,7 +657,7 @@ pub fn rate_basis(company: &Company, template_id: &str) -> (bool, bool) {
         .find(|t| t.id == template_id)
         .map(|t| match t.kind.as_str() {
             "piece" => (false, true),
-            "net_weight_piece" => (true, true),
+            "both" => (true, true),
             _ => (true, false),
         })
         .unwrap_or((false, false))

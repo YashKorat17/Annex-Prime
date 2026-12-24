@@ -48,12 +48,13 @@ pub const WEIGHT_SHARE: f64 = 4.0;
 pub const WEIGHT_FOLLOW: f64 = 6.0;
 
 /// watch_weight is how much a watch counts: a view, plus up to WEIGHT_WHOLE by the share of the reel watched (a loop
-/// counts once). A reel without a known length counts as a view.
+/// counts once). A reel without a known length counts as a view. The length is what the poster's browser said, so one of
+/// under five seconds counts as five: a made-up length of a moment would make every glance a whole view.
 pub fn watch_weight(seconds: f64, length: f64) -> f64 {
     if length <= 0.0 || seconds <= 0.0 {
         return WEIGHT_VIEW;
     }
-    WEIGHT_VIEW + WEIGHT_WHOLE * clamp_float(seconds / length, 0.0, 1.0)
+    WEIGHT_VIEW + WEIGHT_WHOLE * clamp_float(seconds / length.max(5.0), 0.0, 1.0)
 }
 
 /// The share watched whole every reel starts from, and how many views that prior counts as.

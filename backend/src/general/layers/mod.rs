@@ -722,10 +722,11 @@ async fn shared_sheet(a: &A, id: &'static str, metal: &str, imit: bool) -> Arc<S
 // ---------- the page ----------
 
 /// may says whether the person may see a method: their role what it is made from, and the predictions only root and the
-/// people root gave every model.
+/// people root gave every model. A business's own methods count its retail bills and name their buyers, so those need
+/// the right to retail too.
 fn may(c: &Ctx, m: &Method) -> bool {
     let who = c.actor();
-    (m.layer != Layer::Predictions || who.root || who.ai_full) && ["invoices", "products"].iter().chain(m.reads).all(|k| can_read(&who.role, k))
+    (m.layer != Layer::Predictions || who.root || who.ai_full) && (!matches!(m.how, How::Own(_)) || can_read(&who.role, "retail")) && ["invoices", "products"].iter().chain(m.reads).all(|k| can_read(&who.role, k))
 }
 
 /// tone is how a status word is coloured: good, warn, bad, or plain.

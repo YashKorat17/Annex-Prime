@@ -58,6 +58,17 @@ const MAX_UPLOAD_SIZE: u64 = 2 << 30;
 /// A part of a file sent in parts.
 const UPLOAD_CHUNK: u64 = 8 << 20;
 const MAX_OPEN_UPLOADS: usize = 30;
+/// One person's share of them, so nobody keeps the rest of the company from uploading.
+const MAX_OWN_UPLOADS: usize = 12;
+/// How deep folders go. What a person may do with an item is read up its folders to Home, for every item of a list.
+const MAX_DEPTH: usize = 30;
+/// The longest text field of an upload's form: a folder's ID, or a 1.
+const MAX_FORM_TEXT: usize = 100;
+/// The kinds of video ffmpeg may read, by its own names. It judges a file by what is in it, and some formats it knows are
+/// lists of other files and addresses to read, which nobody's upload may have it open.
+const VIDEO_KINDS: &str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,asf,flv,mpeg,mpegts,mpegvideo,m4v,ogg";
+/// The largest smaller copy of a video.
+const MAX_COPY: u64 = 1 << 30;
 const MAX_THUMB_BYTES: usize = 512 << 10;
 const UPLOAD_LIFE_SECS: i64 = 24 * 3600;
 /// What is read from the disk at a time for a file going out, and gathered before a part coming in is written.
@@ -74,6 +85,8 @@ const MAX_CAD_CATEGORIES: usize = 200;
 /// stopped part-way carries on from there.
 const PACK_SIZES: std::ops::RangeInclusive<u64> = (64 << 10)..=(64 << 20);
 
+/// The videos no smaller copy could be made of, by their path: opening one does not start the same work again.
+static UNMADE: LazyLock<DashSet<String, FxBuildHasher>> = LazyLock::new(|| DashSet::with_hasher(FxBuildHasher));
 static TRANSCODING: LazyLock<DashSet<String, FxBuildHasher>> = LazyLock::new(|| DashSet::with_hasher(FxBuildHasher));
 /// One video is made smaller at a time: ffmpeg on every core made the whole app wait.
 static ONE_VIDEO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
@@ -302,6 +315,47 @@ fn place(shelf: &Shelf, who: &Who, parent: &str) -> Result<(), AppErr> {
     }
 }
 
+/// deep refuses a folder that would lie deeper than MAX_DEPTH: the folder it goes in, and how many levels of folders go
+/// with it (itself, and when one is moved the folders inside it).
+fn deep(shelf: &Shelf, parent: &str, levels: usize) -> Result<(), AppErr> {
+    let above = shelf.get(parent).map_or(0, |p| shelf.trail(p).count());
+    if above + levels > MAX_DEPTH {
+        return Err(AppErr::Bad(format!("Folders go up to {MAX_DEPTH} deep; choose a place nearer to Home")));
+    }
+    Ok(())
+}
+
+/// levels is how many levels of folders an item is: none for a file, one for a folder with no folder in it.
+fn levels(shelf: &Shelf, it: &StorageItem) -> usize {
+    if it.kind != "folder" {
+        return 0;
+    }
+    let inside = shelf.under(&it.id);
+    1 + inside.iter().filter(|x| x.kind == "folder").map(|x| shelf.trail(x).take_while(|p| p.id != it.id).count()).max().unwrap_or(0)
+}
+
+/// end_links ends every outside link of an item, and of what is in it.
+async fn end_links(state: &AppState, tid: &str, shelf: &Shelf, it: &Arc<StorageItem>) -> Result<(), AppErr> {
+    for x in shelf.under(&it.id).iter().chain([it]).filter(|x| !x.share_token.is_empty() || x.given) {
+        alter(state, tid, &x.id, |d| {
+            for k in ["share_tok", "share_one", "links"] {
+                d.remove(k);
+            }
+            true
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// one_at_a_time is a company's turn to add files. The room left and the number of items are read and then used up, and
+/// several uploads doing that at the same moment would all find the same room.
+async fn one_at_a_time(tid: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    static ADDING: LazyLock<DashMap<String, Arc<tokio::sync::Mutex<()>>>> = LazyLock::new(DashMap::new);
+    let turn = ADDING.entry(tid.to_string()).or_default().value().clone();
+    turn.lock_owned().await
+}
+
 /// alter changes an item's document, f saying whether it did, and puts it on the shelf. Answers it before and after, or
 /// None when it is gone or f left it as it was.
 async fn alter(state: &AppState, tid: &str, id: &str, mut f: impl FnMut(&mut Document) -> bool) -> Result<Option<(StorageItem, StorageItem)>, AppErr> {
@@ -446,6 +500,7 @@ async fn create_folder_inner(state: &AppState, actor: &AuthedActor, who: &Who, b
     let parent_id = body.parent_id.unwrap_or_default().trim().to_string();
     let shelf = shelf_of(state, tid).await?;
     place(&shelf, who, &parent_id)?;
+    deep(&shelf, &parent_id, 1)?;
     if shelf.len() >= MAX_STORAGE_ITEMS {
         return Err(AppErr::Conflict("Storage item limit reached".into()));
     }
@@ -571,7 +626,12 @@ async fn cad_category_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
         return Err(AppErr::Bad("Name the category in 1 to 60 characters".into()));
     }
     let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
-    let held: Vec<&str> = in_cad(&shelf).filter(|x| x.specs.as_ref().is_some_and(|s| same(&s.category, &name))).map(|x| x.id.as_str()).collect();
+    let of_it: Vec<&StorageItem> = in_cad(&shelf).map(|x| x.as_ref()).filter(|x| x.specs.as_ref().is_some_and(|s| same(&s.category, &name))).collect();
+    // The new name goes on every design of the category, the ones the owner keeps to some people too.
+    if of_it.iter().any(|x| !shelf.can(x, who).write) {
+        return Err(AppErr::Forbidden("This category has designs you may not change; ask the owner".into()));
+    }
+    let held: Vec<&str> = of_it.iter().map(|x| x.id.as_str()).collect();
     if body.remove && !held.is_empty() {
         return Err(AppErr::Biz(format!("{} in {name}. Rename the category, or give them another one first.", if held.len() == 1 { "1 design is".into() } else { format!("{} designs are", held.len()) })));
     }
@@ -636,7 +696,9 @@ async fn keep_file(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, tab: &
             if f.mime.starts_with("video/") {
                 spawn_transcode(state.clone(), it.id.clone(), tid.clone(), f.rel, f.at);
             }
-            Ok(it)
+            // Answered as the person sees it: one who may change a file without sharing it gets no links with the reply.
+            let can = shelf_of(state, tid).await.map(|s| s.can(&it, who)).unwrap_or_default();
+            Ok(it.seen(can, who.boss))
         }
         Err(e) => {
             drop_files(state, tid, [&f.rel, &thumb_rel]).await;
@@ -647,6 +709,7 @@ async fn keep_file(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, tab: &
 
 async fn save_file(state: &AppState, actor: &AuthedActor, who: &Who, tab: &str, path: &str, f: &Arrived, thumb_rel: &str) -> Result<StorageItem, AppErr> {
     let tid = &actor.tenant_id;
+    let _turn = one_at_a_time(tid).await;
     // Checked again now that the file is here: the folder may have gone, or the space been filled, meanwhile.
     let (shelf, limit) = tokio::join!(shelf_of(state, tid), limit_of(state, tid));
     let (shelf, limit) = (shelf?, limit?);
@@ -727,6 +790,34 @@ async fn read_thumb(field: &mut axum::extract::multipart::Field<'_>) -> Option<(
     (!buf.is_empty()).then_some((buf, ext))
 }
 
+/// form_text reads a short text field of a form.
+async fn form_text(field: &mut axum::extract::multipart::Field<'_>) -> Result<String, AppErr> {
+    let mut buf = Vec::new();
+    while let Some(ch) = field.chunk().await.map_err(broken)? {
+        if buf.len() + ch.len() > MAX_FORM_TEXT {
+            return Err(AppErr::Bad("The upload's form is not one of the app's; send the file again".into()));
+        }
+        buf.extend_from_slice(&ch);
+    }
+    Ok(String::from_utf8_lossy(&buf).trim().to_string())
+}
+
+fn broken(_: axum::extract::multipart::MultipartError) -> AppErr {
+    AppErr::Bad("The file arrived incomplete; send it again".into())
+}
+
+/// Unkept is a file being written that no item has yet: it is deleted when the request ends first, however it ends. A
+/// request that takes too long is dropped where it stands, and no code after that point runs.
+struct Unkept(Option<std::path::PathBuf>);
+
+impl Drop for Unkept {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 /// Unpack undoes the gzip a browser packed a part or a small file with, to send fewer bytes over a slow line; anything else
 /// passes as it came. What comes out is at most `left` bytes, so a small body cannot grow without end.
 struct Unpack {
@@ -769,7 +860,8 @@ fn unpacked_badly() -> AppErr {
     AppErr::Bad("The file arrived damaged; send it again".into())
 }
 
-/// POST /api/storage/files (multipart form: parentId, optional gz=1 (the file comes packed with gzip), file, optional thumb)
+/// POST /api/storage/files (multipart form: parentId, optional gz=1 (the file comes packed with gzip), optional thumb, file;
+/// parentId and gz before the file, which is refused at once when the person may not add to that folder)
 pub async fn upload_storage_file(State(state): State<Arc<AppState>>, headers: HeaderMap, mut mp: Multipart) -> Response {
     let (actor, who) = match auth_storage(&state, &Method::POST, &headers, "api", 600, 60).await {
         Ok(a) => a,
@@ -784,7 +876,8 @@ pub async fn upload_storage_file(State(state): State<Arc<AppState>>, headers: He
 async fn upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, headers: &HeaderMap, mp: &mut Multipart) -> Result<StorageItem, AppErr> {
     let tid = &actor.tenant_id;
     let (shelf, limit) = tokio::join!(shelf_of(state, tid), limit_of(state, tid));
-    let (used, limit) = (shelf?.bytes, limit?);
+    let (shelf, limit) = (shelf?, limit?);
+    let used = shelf.bytes;
     let too_big = || AppErr::TooLarge("Send large files using chunked upload (up to 2 GB)".into());
     if let Some(cl) = headers.get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok()) {
         if cl > MAX_SINGLE_UPLOAD + (1 << 20) {
@@ -793,17 +886,21 @@ async fn upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, hea
         // The form itself takes a little beside the file.
         room(used, (cl as i64 - (2 << 20)).max(0), limit)?;
     }
+    if super::files::disk_full(&state.cfg.upload_dir, MAX_SINGLE_UPLOAD as i64) {
+        return Err(AppErr::TooLarge(super::files::NO_ROOM.into()));
+    }
     let mut f = Arrived { id: new_uuid(), name: String::new(), mime: String::new(), size: 0, rel: String::new(), parent: String::new(), replace: String::new(), thumb: None, at: Utc::now() };
-    let broken = |_: axum::extract::multipart::MultipartError| AppErr::Bad("The file arrived incomplete; send it again".into());
     let disk = |e: std::io::Error| AppErr::Internal(e.into());
     let mut gz = false;
+    let mut unkept = Unkept(None);
     let read: Result<(), AppErr> = async {
         while let Some(mut field) = mp.next_field().await.map_err(broken)? {
             match field.name().unwrap_or("") {
-                "parentId" => f.parent = field.text().await.map_err(broken)?.trim().to_string(),
-                "gz" => gz = field.text().await.map_err(broken)? == "1",
+                "parentId" => f.parent = form_text(&mut field).await?,
+                "gz" => gz = form_text(&mut field).await? == "1",
                 "thumb" => f.thumb = read_thumb(&mut field).await,
                 "file" if f.rel.is_empty() => {
+                    place(&shelf, who, &f.parent)?;
                     let name = clean_file_name(field.file_name().unwrap_or("file"));
                     f.name = if name.is_empty() { "file".into() } else { name };
                     f.mime = storage_mime(&f.name, field.content_type().unwrap_or(""));
@@ -813,6 +910,7 @@ async fn upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, hea
                         tokio::fs::create_dir_all(dir).await.map_err(disk)?;
                     }
                     let mut out = BufWriter::with_capacity(DISK_BUF, tokio::fs::File::create(&dst).await.map_err(disk)?);
+                    unkept.0 = Some(dst);
                     let mut unpack = Unpack::new(gz, MAX_SINGLE_UPLOAD);
                     loop {
                         let next = field.chunk().await.map_err(broken)?;
@@ -842,10 +940,9 @@ async fn upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, hea
         Ok(())
     }
     .await;
-    if let Err(e) = read {
-        drop_files(state, tid, [&f.rel]).await;
-        return Err(e);
-    }
+    read?;
+    // From here keep_file deletes it, unless an item has it.
+    unkept.0 = None;
     keep_file(state, actor, who, &tab_header(headers), "/api/storage/files", f).await
 }
 
@@ -857,6 +954,8 @@ struct Parts {
     size: u64,
     path: String,
     got: std::sync::Mutex<BTreeSet<u64>>,
+    /// Said once the file is taken over: held to read while a part is written, so no part writes into a finished file.
+    shut: tokio::sync::RwLock<bool>,
 }
 
 impl Parts {
@@ -887,6 +986,7 @@ async fn parts_of(state: &AppState, actor: &AuthedActor, id: &str) -> Result<Arc
                 size: d.get_i64("size").unwrap_or(0) as u64,
                 path: d.get_str("path").unwrap_or_default().into(),
                 got: std::sync::Mutex::new(got),
+                shut: Default::default(),
             };
             OPEN.entry(id.to_string()).or_insert_with(|| Arc::new(p)).value().clone()
         }
@@ -920,6 +1020,7 @@ async fn start_upload_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
     let tid = &actor.tenant_id;
     let parent_id = body.parent_id.unwrap_or_default().trim().to_string();
     let replace = body.replace.unwrap_or_default().trim().to_string();
+    let _turn = one_at_a_time(tid).await;
     let (shelf, limit, open) = tokio::join!(shelf_of(state, tid), limit_of(state, tid), state.db.find_docs_by_tid(&state.db.files_db, "storage_uploads", tid));
     let shelf = shelf?;
     let freed = if replace.is_empty() {
@@ -932,7 +1033,10 @@ async fn start_upload_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
     let open = open?;
     let coming: i64 = open.iter().map(|(d, _)| int_of(d, "size")).sum();
     room(shelf.bytes - freed + coming, body.size, limit?)?;
-    if open.len() >= MAX_OPEN_UPLOADS {
+    if super::files::disk_full(&state.cfg.upload_dir, body.size) {
+        return Err(AppErr::TooLarge(super::files::NO_ROOM.into()));
+    }
+    if open.len() >= MAX_OPEN_UPLOADS || open.iter().filter(|(d, _)| d.get_str("uid").ok() == Some(actor.user_id.as_str())).count() >= MAX_OWN_UPLOADS {
         return Err(AppErr::TooMany("Too many uploads are open; finish or cancel some first".into()));
     }
     let name = Some(clean_file_name(&body.name)).filter(|n| !n.is_empty()).unwrap_or_else(|| "file".into());
@@ -954,7 +1058,7 @@ async fn start_upload_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
         let _ = tokio::fs::remove_file(&full).await;
         return Err(e.into());
     }
-    OPEN.insert(id.clone(), Arc::new(Parts { tid: tid.clone(), uid: actor.user_id.clone(), size: body.size as u64, path: rel, got: Default::default() }));
+    OPEN.insert(id.clone(), Arc::new(Parts { tid: tid.clone(), uid: actor.user_id.clone(), size: body.size as u64, path: rel, got: Default::default(), shut: Default::default() }));
     Ok(serde_json::json!({ "id": id, "chunk": UPLOAD_CHUNK }))
 }
 
@@ -974,6 +1078,10 @@ async fn put_part(state: &Arc<AppState>, actor: &AuthedActor, id: &str, offset: 
     let p = parts_of(state, actor, id).await?;
     let at = u64::try_from(offset).ok().filter(|o| *o < p.size && o % UPLOAD_CHUNK == 0).ok_or_else(|| AppErr::Bad("Invalid offset".into()))?;
     let want = UPLOAD_CHUNK.min(p.size - at);
+    let shut = p.shut.read().await;
+    if *shut {
+        return Err(ended());
+    }
     let file = tokio::fs::OpenOptions::new().write(true).open(upload_path(&state.cfg, &p.path)).await.map_err(|_| ended())?;
     let mut out = BufWriter::with_capacity(DISK_BUF, file);
     let disk = |e: std::io::Error| AppErr::Internal(e.into());
@@ -1040,14 +1148,20 @@ pub async fn finish_upload(State(state): State<Arc<AppState>>, headers: HeaderMa
             }
         }
     }
-    let missing = match parts_of(&state, &actor, &id).await {
-        Ok(p) => p.missing(),
+    let p = match parts_of(&state, &actor, &id).await {
+        Ok(p) => p,
         Err(e) => return e.into_response("finish_upload"),
     };
+    let Ok(mut shut) = tokio::time::timeout(Duration::from_secs(30), p.shut.write()).await else {
+        return AppErr::Conflict("A part of this file is still arriving; try again in a moment".into()).into_response("finish_upload");
+    };
+    let missing = p.missing();
     // Parts that never arrived are named, so the sender sends those alone.
     if !missing.is_empty() {
         return (StatusCode::CONFLICT, Json(serde_json::json!({ "error": "Upload is incomplete; send the missing parts first", "missing": missing }))).into_response();
     }
+    *shut = true;
+    drop(shut);
     match finish_upload_inner(&state, &actor, &who, &id, &tab_header(&headers), thumb).await {
         Ok(it) => ok_val(StatusCode::CREATED, "File uploaded", it),
         Err(e) => e.into_response("finish_upload"),
@@ -1082,6 +1196,17 @@ async fn finish_upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &W
         at,
     };
     keep_file(state, actor, who, tab, &format!("/api/storage/uploads/{id}/finish"), f).await
+}
+
+/// end_uploads ends what a person was still sending when their access ended, so it holds no room or place any more.
+pub async fn end_uploads(state: &AppState, tid: &str, user_id: &str) {
+    let Ok(open) = state.db.find_docs_by_tid(&state.db.files_db, "storage_uploads", tid).await else { return };
+    for (d, _) in open.iter().filter(|(d, _)| d.get_str("uid").ok() == Some(user_id)) {
+        let id = d.get_str("_id").unwrap_or_default();
+        OPEN.remove(id);
+        drop_files(state, tid, [&d.get_str("path").unwrap_or_default().to_string()]).await;
+        let _ = state.db.delete_doc(&state.db.files_db, "storage_uploads", id).await;
+    }
 }
 
 /// DELETE /api/storage/uploads/:id
@@ -1177,6 +1302,7 @@ async fn update_storage_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
         return Err(AppErr::Bad("Enter a valid name".into()));
     }
     let parent = body.parent_id.as_deref().map(str::trim);
+    let mut hides = false;
     if let Some(pid) = parent.filter(|p| *p != it.parent_id) {
         if it.cad {
             return Err(AppErr::Biz("The CAD Designer keeps its designs in this folder; it stays at Home".into()));
@@ -1188,12 +1314,23 @@ async fn update_storage_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
         if shelf.get(pid).is_some_and(|f| shelf.trail(f).any(|x| x.id == id)) {
             return Err(AppErr::Bad("Cannot move a folder into itself or a folder inside it".into()));
         }
+        deep(&shelf, pid, levels(&shelf, &it))?;
+        // Moved into a folder where they were given more, it would open to them further than it was given.
+        let there = shelf.can(&StorageItem { parent_id: pid.to_string(), ..it.as_ref().clone() }, who);
+        if (there.load && !can.load) || (there.write && !can.write) || (can.once && !there.once) {
+            return Err(AppErr::Forbidden("You may do more in that folder than with this file, so someone who manages it has to move it".into()));
+        }
+        hides = !shelf.closed(&it) && shelf.get(pid).is_some_and(|f| shelf.closed(f));
     }
     let specs = match body.specs {
         Some(_) if it.kind != "file" => return Err(AppErr::Bad("Details are kept on files, not folders".into())),
         Some(s) => Some(clean_specs(state, &it, s).await?.to_doc()),
         None => None,
     };
+    // What goes into a private folder is closed to outside links, as it is when it is made private itself.
+    if hides {
+        end_links(state, tid, &shelf, &it).await?;
+    }
     let out = alter(state, tid, id, |d| {
         d.insert("u_at", bson_now_ms());
         if let Some(n) = &name {
@@ -1254,6 +1391,7 @@ async fn storage_access_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
     }
     let team = state.db.find_docs_by_tid(&state.db.main_db, "users", tid).await?;
     let mut list: Vec<Grant> = Vec::new();
+    let mut again: Vec<String> = Vec::new();
     for p in body.people {
         if !team.iter().any(|(d, _)| d.get_str("_id").ok() == Some(p.user.as_str())) {
             return Err(AppErr::Bad("Choose people of your team".into()));
@@ -1261,24 +1399,18 @@ async fn storage_access_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
         if list.iter().any(|g| g.user == p.user) {
             return Err(AppErr::Bad("Name each person once".into()));
         }
-        // A one-time download already taken stays taken unless the owner gives it again.
-        let used = it.access.iter().find(|g| g.user == p.user && g.level == Level::Once && p.level == Level::Once && !p.again).and_then(|g| g.used);
         let until = ends(p.minutes)?.or(p.until);
-        list.push(Grant { user: p.user, level: p.level, used, until });
+        if p.again { again.push(p.user.clone()); }
+        list.push(Grant { user: p.user, level: p.level, used: None, until });
     }
-    if body.private && !it.private {
-        for x in shelf.under(id).iter().chain([&it]).filter(|x| !x.share_token.is_empty() || !x.links.is_empty()) {
-            alter(state, tid, &x.id, |d| {
-                for k in ["share_tok", "share_one", "links"] {
-                    d.remove(k);
-                }
-                true
-            })
-            .await?;
-        }
-    }
+    let hides = body.private && !it.private;
     let out = alter(state, tid, id, |d| {
         d.insert("u_at", bson_now_ms());
+        // A one-time download already taken stays taken unless the owner gives it again, also one taken this moment.
+        let now = StorageItem::from_doc(d);
+        for g in list.iter_mut().filter(|g| g.level == Level::Once && !again.contains(&g.user)) {
+            g.used = now.access.iter().find(|x| x.user == g.user && x.level == Level::Once).and_then(|x| x.used);
+        }
         d.remove("priv");
         d.remove("acc");
         if body.private {
@@ -1291,6 +1423,10 @@ async fn storage_access_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
     })
     .await?;
     let Some((old, new)) = out else { return Err(not_here()) };
+    // The links end once it is private, so one made in between is found too.
+    if hides {
+        end_links(state, tid, shelf_of(state, tid).await?.as_ref(), &it).await?;
+    }
     state.redis.publish_changed(tid, "storage", tab, false);
     spawn_audit(&state.db, actor, "changed who sees a file", "storage", id, &new.name, "PUT", &format!("/api/storage/{id}/access"), Some(&old), Some(&new));
     Ok(new.seen(can, who.boss))
@@ -1327,8 +1463,10 @@ async fn delete_storage_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
 /// erase deletes an item for good, and with a folder everything in it: their documents, then their files on the disk. Who
 /// may do so is the caller's to check. Answers how many files went and the bytes they took.
 pub async fn erase(state: &AppState, tid: &str, shelf: &Shelf, it: &Arc<StorageItem>) -> Result<(usize, i64), AppErr> {
+    // The deepest first, so what is still there always has its folders, and with them whether it is private.
     let mut gone = shelf.under(&it.id);
     gone.push(it.clone());
+    gone.sort_by_cached_key(|x| std::cmp::Reverse(shelf.trail(x).count()));
     for part in gone.chunks(50) {
         let mut going = Vec::with_capacity(part.len());
         for x in part {
@@ -1366,6 +1504,10 @@ fn shareable(shelf: &Shelf, who: &Who, id: &str, once: bool) -> Result<Can, AppE
     if shelf.closed(&it) && !who.boss {
         return Err(AppErr::Forbidden("Only the owner shares a private file".into()));
     }
+    // A folder's link gives every file in it, so it asks for the same right to each of them.
+    if it.kind == "folder" && !who.boss && shelf.under(id).iter().map(|x| shelf.can(x, who)).any(|c| !(c.write && c.load) || c.once) {
+        return Err(AppErr::Forbidden("This folder holds files you may not share; share the others one by one, or ask the owner".into()));
+    }
     if once && it.kind != "file" {
         return Err(AppErr::Bad("A one-time link opens one file, not a folder".into()));
     }
@@ -1390,10 +1532,10 @@ async fn links_inner(state: &AppState, actor: &AuthedActor, who: &Who, id: &str,
     let tid = &actor.tenant_id;
     let shelf = shelf_of(state, tid).await?;
     let can = shareable(&shelf, who, id, body.once)?;
-    let link = Link { token: new_token(), until: ends(body.minutes)?, once: body.once, by: actor.name.clone(), at: Utc::now() };
+    let link = Link { token: new_token(), until: ends(body.minutes)?, once: body.once, by: actor.name.clone(), uid: actor.user_id.clone(), at: Utc::now() };
     let mut full = false;
     let out = alter(state, tid, id, |d| {
-        let held = d.get_array("links").ok().into_iter().flatten().filter_map(Bson::as_document).map(Link::from_doc);
+        let held = d.get_array("links").ok().into_iter().flatten().filter_map(Bson::as_document).filter(|l| !l.contains_key("took")).map(Link::from_doc);
         let mut list: Vec<Link> = held.filter(|l| !shelf::ended(l.until) && body.remove.as_ref() != Some(&l.token)).collect();
         if body.remove.is_none() {
             full = list.len() >= MAX_LINKS;
@@ -1411,6 +1553,11 @@ async fn links_inner(state: &AppState, actor: &AuthedActor, who: &Who, id: &str,
         return Err(AppErr::Conflict(format!("This has {MAX_LINKS} links open; end one first")));
     }
     let Some((_, new)) = out else { return Err(not_here()) };
+    // Made private while this link was being made: the owner's change ends the links, this one too.
+    if !who.boss && body.remove.is_none() && shelf_of(state, tid).await?.get(id).is_none_or(|x| x.private) {
+        alter(state, tid, id, |d| d.remove("links").is_some()).await?;
+        return Err(AppErr::Forbidden("Only the owner shares a private file".into()));
+    }
     let kind = match (link.once, body.minutes.unwrap_or(0)) {
         (true, 0) => "one download".to_string(),
         (true, m) => format!("one download within {m} minutes"),
@@ -1431,10 +1578,12 @@ async fn share_inner(state: &AppState, actor: &AuthedActor, who: &Who, id: &str,
         d.remove("share_one");
         if !body.enabled {
             d.remove("share_tok");
+            d.remove("share_by");
             return true;
         }
         if d.get_str("share_tok").unwrap_or("").is_empty() {
             d.insert("share_tok", new_token());
+            d.insert("share_by", &actor.user_id);
         }
         if body.once {
             d.insert("share_one", true);
@@ -1473,6 +1622,23 @@ fn small_copy<'a>(it: &'a StorageItem, quality: &str) -> Option<(&'a str, &'stat
     }
 }
 
+/// only_picture is whether what is asked for is the small picture of a photo alone. A video's smaller copy is the video,
+/// whole, and takes the same right as the file.
+fn only_picture(it: &StorageItem, quality: &str) -> bool {
+    small_copy(it, quality).is_some_and(|(_, kind)| kind.starts_with("image/"))
+}
+
+/// told is whether somebody's taking of a file is news: the first in an hour. A download asked for in pieces from its
+/// second byte on is one all the same, and each piece of it is not.
+fn told(uid: &str, id: &str) -> bool {
+    static TOLD: LazyLock<DashMap<(String, String), std::time::Instant>> = LazyLock::new(DashMap::new);
+    const HOUR: Duration = Duration::from_secs(3600);
+    if TOLD.len() > 20_000 {
+        TOLD.retain(|_, at| at.elapsed() < HOUR);
+    }
+    TOLD.insert((uid.to_string(), id.to_string()), std::time::Instant::now()).is_none_or(|at| at.elapsed() >= HOUR)
+}
+
 /// whole: a download that starts at the beginning, so a paused one carried on is not logged or marked again.
 fn whole(headers: &HeaderMap) -> bool {
     headers.get(RANGE).and_then(|v| v.to_str().ok()).is_none_or(|r| r.starts_with("bytes=0-"))
@@ -1494,7 +1660,9 @@ async fn download_inner(state: &Arc<AppState>, method: &Method, headers: &Header
     let tid = &actor.tenant_id;
     let shelf = shelf_of(state, tid).await?;
     let (it, can) = found(&shelf, who, id)?;
-    let full = small_copy(&it, &want.quality).is_none();
+    let full = !only_picture(&it, &want.quality);
+    // What does not open in the page goes out as a download, whatever it was asked for as.
+    let inline = want.inline && opens_here(small_copy(&it, &want.quality).map_or(it.mime.as_str(), |(_, kind)| kind));
     if full && !can.load {
         return Err(AppErr::Forbidden(if can.once { TAKEN } else { "You may see this file, but not download it" }.into()));
     }
@@ -1502,7 +1670,11 @@ async fn download_inner(state: &Arc<AppState>, method: &Method, headers: &Header
     if once && want.inline {
         return Err(AppErr::Forbidden(ONCE_INLINE.into()));
     }
-    let taking = full && !want.inline && method != Method::HEAD && (once || whole(headers));
+    let taking = full && !inline && method != Method::HEAD && (once || {
+        // Noted either way, so a download carried on after its start was logged is not logged again.
+        let news = told(&who.id, id);
+        news || whole(headers)
+    });
     let mut back: Option<GiveBack> = None;
     if once && taking {
         let at = bson_now_ms();
@@ -1552,6 +1724,43 @@ struct Opened {
     item: Arc<StorageItem>,
     once: bool,
     link: Option<Link>,
+    /// Who made the link; None for one from before links kept it.
+    maker: Option<Who>,
+}
+
+impl Opened {
+    /// gives says the link's maker may still give this item to people outside: someone who left the team, or whose role no
+    /// longer opens it, leaves no way in behind.
+    fn gives(&self, x: &StorageItem) -> bool {
+        self.maker.as_ref().is_none_or(|w| {
+            let can = self.shelf.can(x, w);
+            can.write && can.load && (w.boss || !(can.once || self.shelf.closed(x)))
+        })
+    }
+}
+
+/// hidden_from is which of these items a person may not see: private to others by themselves or by a folder. The activity
+/// log names no such file to them (settings.rs).
+pub async fn hidden_from(state: &AppState, tid: &str, user_id: &str, role: &str, root: bool, ids: &[String]) -> Vec<String> {
+    let who = Who::new(user_id, role, root);
+    if who.boss || ids.is_empty() {
+        return Vec::new();
+    }
+    let Ok(shelf) = shelf_of(state, tid).await else { return ids.to_vec() };
+    ids.iter().filter(|id| shelf.get(id).is_some_and(|x| shelf.closed(x) && !shelf.can(x, &who).see)).cloned().collect()
+}
+
+/// maker_of is what a link's maker may do in the company now. Err: they are no longer of it.
+async fn maker_of(state: &AppState, tid: &str, uid: &str) -> Result<Option<Who>, ()> {
+    if uid.is_empty() {
+        return Ok(None);
+    }
+    let Ok(Some((u, _))) = state.db.get_doc(&state.db.main_db, "users", uid).await else { return Err(()) };
+    let theirs = u.get_str("tid").ok() == Some(tid) || u.get_array("firms").is_ok_and(|f| f.iter().any(|x| x.as_str() == Some(tid)));
+    if !theirs || !u.get_bool("active").unwrap_or(false) {
+        return Err(());
+    }
+    Ok(Some(Who::new(uid, u.get_str("role").unwrap_or(""), u.get_bool("root").unwrap_or(false))))
 }
 
 /// shared finds what a share link opens. The token is looked up across companies: it is the whole right to the item.
@@ -1569,14 +1778,19 @@ async fn shared(state: &AppState, headers: &HeaderMap, token: &str) -> Result<Op
     let Some(d) = row else { return Err(gone()) };
     let Ok(shelf) = shelf_of(state, d.get_str("tid").unwrap_or_default()).await else { return Err(gone()) };
     let Some(item) = shelf.get(d.get_str("_id").unwrap_or_default()).cloned() else { return Err(gone()) };
-    if item.share_token == token {
-        return Ok(Opened { once: item.share_once, link: None, shelf, item });
+    // A business AnnexOne suspended gives out nothing, as its people open nothing.
+    if !access_for(&state.db, &state.redis, &state.auth, &item.tenant_id).await.is_ok_and(|x| x.suspended.is_empty()) {
+        return Err(gone());
     }
     let link = item.links.iter().find(|l| l.token == token && !shelf::ended(l.until)).cloned();
-    match link {
-        Some(l) => Ok(Opened { once: l.once, link: Some(l), shelf, item }),
-        None => Err(gone()),
+    let standing = item.share_token == token;
+    if !standing && link.is_none() {
+        return Err(gone());
     }
+    let Ok(maker) = maker_of(state, &item.tenant_id, link.as_ref().map_or(&item.share_by, |l| &l.uid)).await else { return Err(gone()) };
+    let once = if standing { item.share_once } else { link.as_ref().is_some_and(|l| l.once) };
+    let open = Opened { once, link: link.filter(|_| !standing), shelf, item, maker };
+    if open.gives(&open.item) { Ok(open) } else { Err(gone()) }
 }
 
 /// outside is an item as a share link's visitor gets it: nothing of who made it, its details or who else sees it.
@@ -1597,12 +1811,13 @@ fn outside(it: &StorageItem) -> StorageItem {
 
 /// GET /api/public/storage/:token
 pub async fn public_storage(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(token): Path<String>) -> Response {
-    let Opened { shelf, item, once, link } = match shared(&state, &headers, &token).await {
+    let open = match shared(&state, &headers, &token).await {
         Ok(x) => x,
         Err(r) => return r,
     };
-    // A private file inside a shared folder stays private.
-    let mut children: Vec<StorageItem> = shelf.all().filter(|x| item.kind == "folder" && x.parent_id == item.id && !x.private).map(|x| outside(x)).collect();
+    // A private file inside a shared folder stays private, and so does one the link's maker may not share.
+    let mut children: Vec<StorageItem> = open.shelf.all().filter(|x| open.item.kind == "folder" && x.parent_id == open.item.id && !x.private && open.gives(x)).map(|x| outside(x)).collect();
+    let Opened { item, once, link, .. } = open;
     children.sort_by(by_name);
     children.truncate(500);
     let owner = load_company(&state.db, &state.auth, &item.tenant_id).await.map(|c| c.name).unwrap_or_default();
@@ -1611,20 +1826,22 @@ pub async fn public_storage(State(state): State<Arc<AppState>>, headers: HeaderM
 
 /// GET /api/public/storage/:token/file
 pub async fn public_storage_file(State(state): State<Arc<AppState>>, method: Method, headers: HeaderMap, Path(token): Path<String>, Query(q): Query<FileQuery>) -> Response {
-    let Opened { shelf, item: root, once, link } = match shared(&state, &headers, &token).await {
+    let open = match shared(&state, &headers, &token).await {
         Ok(x) => x,
         Err(r) => return r,
     };
-    let mut target = root.clone();
-    if let Some(sub) = q.item.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != root.id) {
-        let Some(ch) = shelf.get(sub).filter(|x| root.kind == "folder" && x.parent_id == root.id && x.kind == "file" && !x.private) else {
+    let mut target = open.item.clone();
+    if let Some(sub) = q.item.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != open.item.id) {
+        let root = &open.item;
+        let Some(ch) = open.shelf.get(sub).filter(|x| root.kind == "folder" && x.parent_id == root.id && x.kind == "file" && !x.private && open.gives(x)) else {
             return AppErr::NotFound("File not found".into()).into_response("public_storage_file");
         };
         target = ch.clone();
     }
+    let Opened { once, link, item: root, .. } = open;
     let want = Want::of(q);
     let mut back: Option<GiveBack> = None;
-    if once && small_copy(&target, &want.quality).is_none() {
+    if once && !only_picture(&target, &want.quality) {
         if want.inline {
             return AppErr::Forbidden(ONCE_INLINE.into()).into_response("public_storage_file");
         }
@@ -1636,9 +1853,12 @@ pub async fn public_storage_file(State(state): State<Arc<AppState>>, method: Met
                     return d.get_str("share_tok").ok() == Some(token.as_str()) && d.remove("share_tok").is_some();
                 }
                 let Ok(list) = d.get_array_mut("links") else { return false };
-                let had = list.len();
-                list.retain(|l| l.as_document().and_then(|l| l.get_str("t").ok()) != Some(token.as_str()));
-                list.len() < had
+                // Marked and not removed, so it can only come back while it is still on the list: ending the link, or making
+                // the file private, takes the mark with it.
+                match list.iter_mut().filter_map(Bson::as_document_mut).find(|l| l.get_str("t").ok() == Some(token.as_str()) && !l.contains_key("took")) {
+                    Some(l) => l.insert("took", true).is_none(),
+                    None => false,
+                }
             })
             .await;
             if !matches!(took, Ok(Some(_))) {
@@ -1648,11 +1868,11 @@ pub async fn public_storage_file(State(state): State<Arc<AppState>>, method: Met
             back = Some(Box::new(move || {
                 tokio::spawn(async move {
                     let _ = alter(&state, &tid, &id, |d| {
-                        let Some(l) = &link else {
+                        if link.is_none() {
                             return d.get_bool("share_one").unwrap_or(false) && !d.contains_key("share_tok") && d.insert("share_tok", &token).is_none();
-                        };
-                        // Made private meanwhile, it opens to nobody outside: the list went, and the link with it.
-                        d.get_array_mut("links").map(|list| list.push(Bson::Document(l.to_doc()))).is_ok()
+                        }
+                        let Ok(list) = d.get_array_mut("links") else { return false };
+                        list.iter_mut().filter_map(Bson::as_document_mut).any(|l| l.get_str("t").ok() == Some(token.as_str()) && l.remove("took").is_some())
                     })
                     .await;
                 });
@@ -1680,9 +1900,11 @@ fn parse_range(hdr: &str, size: u64) -> Option<(u64, u64, bool)> {
 /// GiveBack undoes the taking of a one-time download.
 type GiveBack = Box<dyn FnOnce() + Send + Sync>;
 
-/// OneGo is a one-time download going out: when it ends before its last byte, the right to it is given back.
+/// OneGo is a one-time download going out: when it ends before half of it went, the right to it is given back. Later than
+/// that it stays used, or somebody could stop each time just before the end and keep both the file and the right.
 struct OneGo<S> {
     inner: S,
+    /// What is still to go out before the right is used for good.
     left: u64,
     back: Option<GiveBack>,
 }
@@ -1770,7 +1992,10 @@ async fn serve_storage_file(state: &AppState, headers: &HeaderMap, item: &Storag
     };
     let mut resp = Response::new(Body::empty());
     let h = resp.headers_mut();
-    for (k, v) in [(CONTENT_TYPE, ctype), (CONTENT_DISPOSITION, &named), (CACHE_CONTROL, cache), (ETAG, &tag)] {
+    // Only a picture, video, sound, PDF or plain text goes out as what it is. Anything else is nameless bytes: a file sent
+    // up as a script would else load as one of the app's own (its pages run scripts of this address alone).
+    let kind = if opens_here(ctype) { ctype } else { "application/octet-stream" };
+    for (k, v) in [(CONTENT_TYPE, kind), (CONTENT_DISPOSITION, &named), (CACHE_CONTROL, cache), (ETAG, &tag)] {
         if let Ok(v) = HeaderValue::from_str(v) {
             h.insert(k, v);
         }
@@ -1825,14 +2050,14 @@ async fn serve_storage_file(state: &AppState, headers: &HeaderMap, item: &Storag
     h.insert(CONTENT_LENGTH, HeaderValue::from(total));
     let out = ReaderStream::with_capacity(f, DISK_BUF);
     *resp.body_mut() = match back {
-        Some(back) => Body::from_stream(OneGo { inner: out, left: total, back: Some(back) }),
+        Some(back) => Body::from_stream(OneGo { inner: out, left: total.div_ceil(2), back: Some(back) }),
         None => Body::from_stream(out),
     };
     resp
 }
 
 fn spawn_transcode(state: Arc<AppState>, id: String, tid: String, rel: String, now: DateTime<Utc>) {
-    if !TRANSCODING.insert(id.clone()) {
+    if UNMADE.contains(&rel) || !TRANSCODING.insert(id.clone()) {
         return;
     }
     tokio::spawn(async move {
@@ -1855,15 +2080,22 @@ fn spawn_transcode(state: Arc<AppState>, id: String, tid: String, rel: String, n
                 let status = tokio::time::timeout(
                     Duration::from_secs(900),
                     tokio::process::Command::new("ffmpeg")
-                        .args(["-y", "-i"])
+                        .args(["-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file", "-format_whitelist", VIDEO_KINDS, "-i"])
                         .arg(&src)
-                        .args(["-vf", &format!("scale='trunc(min({scale},iw)/2)*2':-2"), "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-crf", &crf, "-c:a", "aac", "-b:a", &ab, "-movflags", "+faststart"])
+                        .args(["-vf", &format!("scale='trunc(min({scale},iw)/2)*2':-2"), "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-crf", &crf, "-c:a", "aac", "-b:a", &ab, "-movflags", "+faststart", "-fs", &MAX_COPY.to_string()])
                         .arg(&dst)
-                        .output(),
+                        // When the time is up the wait for it is dropped, and ffmpeg is stopped with it.
+                        .kill_on_drop(true)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status(),
                 )
                 .await;
+                // One that reached the largest size was cut off there, and half a video is no copy of it.
+                let size = tokio::fs::metadata(&dst).await.map_or(0, |m| m.len());
                 match status {
-                    Ok(Ok(out)) if out.status.success() => dst_rel,
+                    Ok(Ok(out)) if out.success() && (1..MAX_COPY - (1 << 20)).contains(&size) => dst_rel,
                     _ => {
                         let _ = tokio::fs::remove_file(&dst).await;
                         String::new()
@@ -1874,6 +2106,7 @@ fn spawn_transcode(state: Arc<AppState>, id: String, tid: String, rel: String, n
         let med_rel = run_one(".med", "1280", "28", "96k").await;
         let low_rel = run_one(".low", "640", "32", "64k").await;
         if med_rel.is_empty() && low_rel.is_empty() {
+            UNMADE.insert(rel);
             return;
         }
         let done = alter(&state, &tid, &id, |d| {

@@ -58,7 +58,7 @@ pub fn router(a: &A) -> axum::Router {
     r.api(get.clone(), "/api/apis", portal(), h(apis::list_apis));
     r.api(get.clone(), "/api/apis/records", portal(), h(apis::api_records));
     r.api(post.clone(), "/api/apis", portal(), h(apis::save_api));
-    r.api(post.clone(), "/api/apis/test", portal(), h(apis::test_api));
+    r.api(post.clone(), "/api/apis/test", portal().into_iter().chain([G::Seated]).collect(), h(apis::test_api));
     r.api(patch.clone(), "/api/apis/:id", portal(), h(apis::save_api));
     r.api(delete.clone(), "/api/apis/:id", portal(), h(apis::delete_api));
 
@@ -210,6 +210,7 @@ pub fn router(a: &A) -> axum::Router {
     r.api(get.clone(), "/api/root/companies/:tid/files", root_open(), h(root::root_files));
     r.api(post.clone(), "/api/root/companies/:tid/files/delete", root_open(), h(root::root_delete_files));
     r.api(put.clone(), "/api/root/companies/:tid/verified", root_open(), h(root::set_verified));
+    r.api(delete.clone(), "/api/root/companies/:tid/gstin", root_open(), h(root::release_gstin));
 
     // Business profiles (posts.rs): photo posts, reels and stories with captions and hashtags. A post is read by its
     // company and the businesses of its network, which the handlers check themselves (can_see), as AES does; only the
@@ -237,12 +238,12 @@ pub fn router(a: &A) -> axum::Router {
     r.api(delete.clone(), "/api/posts/followers/:tid", mart(vec![]), h(follows::remove_follower));
     // AnnexMart (follows.rs): blocks, products and contact on a profile, trending hashtags.
     r.api(get.clone(), "/api/posts/blocked", mart(vec![]), h(follows::blocked_list));
-    r.api(post.clone(), "/api/posts/block/:tid", mart(vec![]), h(follows::block_business));
-    r.api(delete.clone(), "/api/posts/block/:tid", mart(vec![]), h(follows::unblock_business));
+    r.api(post.clone(), "/api/posts/block/:tid", mart(vec![G::Rate("block", 60, 3600)]), h(follows::block_business));
+    r.api(delete.clone(), "/api/posts/block/:tid", mart(vec![G::Rate("block", 60, 3600)]), h(follows::unblock_business));
     r.api(get.clone(), "/api/posts/profile/:tid/products", mart(vec![]), h(follows::profile_products));
     r.api(get.clone(), "/api/posts/profile/:tid/contact", mart(vec![G::Rate("aes-find", 60, 3600)]), h(follows::profile_contact));
-    r.api(get.clone(), "/api/posts/trending", mart(vec![]), h(follows::trending_tags));
-    r.api(patch.clone(), "/api/posts/:id", mart(vec![]), h(posts::edit_post));
+    r.api(get.clone(), "/api/posts/trending", mart(vec![G::Rate("trending", 60, 60)]), h(follows::trending_tags));
+    r.api(patch.clone(), "/api/posts/:id", mart(vec![G::Rate("post-edit", 60, 3600)]), h(posts::edit_post));
     r.api(delete.clone(), "/api/posts/:id", mart(vec![]), h(posts::delete_post));
     r.api(get.clone(), "/api/posts/:id/media/:n", mart(vec![]), h(posts::post_media));
     r.api(post.clone(), "/api/posts/:id/seen", mart(vec![G::Rate("post-seen", 600, 60)]), h(posts::see_post));

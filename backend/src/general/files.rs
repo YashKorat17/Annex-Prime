@@ -19,6 +19,7 @@ use super::util::{new_id, now};
 use super::web::{fail, ok, Ctx, Res, E};
 use super::A;
 use crate::db::FindOpts;
+use crate::kv::Op;
 use crate::m::Time;
 use crate::mdl::Image;
 pub use crate::ops::{clean_file_name, upload_rel, valid_upload};
@@ -31,6 +32,42 @@ const MAX_THUMB_BYTES: usize = 512 << 10;
 /// upload_path is where a stored upload's relative path is on this computer.
 pub fn upload_path(a: &A, rel: &str) -> PathBuf {
     crate::ops::upload_path(&a.cfg, rel)
+}
+
+/// DAY_OF_FILES is how many bytes of pictures, videos and chat files one company may add in a day.
+const DAY_OF_FILES: i64 = 10 << 30;
+/// KEEP_FREE is the room the disk keeps for the database and the backups: uploads stop before they take it.
+const KEEP_FREE: u64 = 10 << 30;
+
+pub const NO_ROOM: &str = "The server has no room for more files at the moment; please try again later";
+
+/// disk_full is whether a file of this many bytes would take the room the disk keeps free (KEEP_FREE).
+pub fn disk_full(dir: &str, bytes: i64) -> bool {
+    #[cfg(unix)]
+    if let Ok(d) = nix::sys::statvfs::statvfs(Path::new(dir)) {
+        #[allow(clippy::unnecessary_cast)] // the widths differ from system to system
+        let free = d.blocks_available() as u64 * d.fragment_size() as u64;
+        if free < KEEP_FREE.saturating_add(bytes.max(0) as u64) {
+            tracing::error!("uploads refused: the disk has only {} MB free", free >> 20);
+            return true;
+        }
+    }
+    false
+}
+
+/// room_for answers 413 or 507 when a file of this many bytes may not be stored: Storage's own limit counts only its
+/// files, and everything else a company uploads shares one disk with every other company's data and the database.
+pub async fn room_for(a: &A, tid: &str, bytes: i64) -> Result<(), Response> {
+    if disk_full(&a.cfg.upload_dir, bytes) {
+        return Err(fail(507, NO_ROOM));
+    }
+    let key = format!("annexprime:files:{tid}:{}", chrono::Utc::now().format("%Y%m%d"));
+    let day = std::time::Duration::from_secs(24 * 3600);
+    if a.kv.one(Op::IncrWindow(key.clone(), bytes, day)).await.is_ok_and(|v| v.int() > DAY_OF_FILES) {
+        let _ = a.kv.one(Op::IncrWindow(key, -bytes, day)).await;
+        return Err(fail(413, "Your business has uploaded 10 GB today, the most in a day; go on tomorrow"));
+    }
+    Ok(())
 }
 
 /// write_file writes into a temporary file beside path and renames it, so no half-written file is ever served.
@@ -196,6 +233,7 @@ pub async fn upload_image(a: A, c: Ctx) -> Res {
         created_by: c.actor().id.clone(),
         ..Default::default()
     };
+    room_for(&a, &img.tenant_id, img.size).await?;
     img.path = upload_rel(&img.tenant_id, &used_for, &img.id, ext, at.chrono());
     let mut stored = write_file(&upload_path(&a, &img.path), &file.data).await;
     if let (Ok(()), Some((t, tkind, text))) = (&stored, thumb) {
@@ -245,13 +283,26 @@ pub async fn get_image(a: A, c: Ctx) -> Res {
     }
     if img.is_none() {
         for kind in ["invoices", "payments", "orders"] {
-            if col(&a, kind).count_limit(doc! {"aes_accept.sign": id, "$or": [{"tid": tid}, {"aes_to": tid}]}, 1).await.is_ok_and(|n| n > 0) {
-                img = images.find_one_as(doc! {"_id": id}, FindOpts::new()).await.map_err(E::from)?;
+            // The signature is the image of one of the record's two businesses: a record that names another company's
+            // image opens nothing.
+            let rec = col(&a, kind).find_one(doc! {"aes_accept.sign": id, "$or": [{"tid": tid}, {"aes_to": tid}]}, FindOpts::new().projection(doc! {"tid": 1, "aes_to": 1})).await.ok().flatten();
+            if let Some(d) = rec {
+                let two = [d.get_str("tid").unwrap_or(""), d.get_str("aes_to").unwrap_or("")];
+                img = images.find_one_as(doc! {"_id": id, "tid": {"$in": two.to_vec()}}, FindOpts::new()).await.map_err(E::from)?;
                 break;
             }
         }
     }
     let Some(img) = img else { return Err(super::web::db_error(&crate::db::DbError::NoDocuments)) };
+    // A design's picture is as private as the design: it shows to who may see a file of Storage that carries it, and to
+    // who sent it up, whose file is not saved yet.
+    if img.used_for == "cad" && img.created_by != c.actor().id {
+        let who = Who::new(&c.actor().id, &c.actor().role, c.actor().root);
+        let shelf = super::shelf::shelf_of(&a.old, tid).await.map_err(|_| fail(503, "The image could not be opened; try again in a moment"))?;
+        if !shelf.all().any(|x| x.specs.as_ref().is_some_and(|s| s.images.iter().any(|i| i == id)) && shelf.can(x, &who).see) {
+            return Err(super::web::db_error(&crate::db::DbError::NoDocuments));
+        }
+    }
     // The small copy when asked and it has one, else the image itself.
     let mut pick = (img.path.clone(), img.mime.clone());
     if c.query("size") == "thumb" && !img.thumb.is_empty() && valid_upload(&img.tenant_id, &img.thumb) && tokio::fs::metadata(upload_path(&a, &img.thumb)).await.is_ok() {

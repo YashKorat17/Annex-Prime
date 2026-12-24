@@ -18,6 +18,8 @@ use crate::general::book::{day_string, ymd_of_day};
 use crate::general::deepdive::{open_days, price_at};
 
 const PULL: f64 = 3.0;
+/// MAX_REFILLS is how many days a shelf was filled on are learnt from, the latest ones.
+const MAX_REFILLS: usize = 100;
 
 const fn rel(id: &'static str, name: &'static str, about: &'static str, needs: &'static [&'static str], run: fn(&Cx) -> Sheet) -> Method {
     Method { id, layer: Layer::Relations, name, about, needs, reads: &["customers"], priced: false, how: How::Own(run) }
@@ -241,17 +243,22 @@ pub fn chances(cx: &Cx) -> Vec<Chance> {
                 d.push(x.day);
             }
         }
-        for r in f.refills.iter().filter(|r| r.day + AFTER <= cx.today) {
+        // A shelf filled several times a day was filled once that day, and its latest hundred are enough to learn from: a shop
+        // that fills a shelf thousands of times would else hold every one of them against every buyer it ever had.
+        let mut filled: Vec<i32> = f.refills.iter().map(|r| r.day).filter(|d| d + AFTER <= cx.today).collect();
+        filled.sort_unstable();
+        filled.dedup();
+        for &day in &filled[filled.len().saturating_sub(MAX_REFILLS)..] {
             for (party, d) in &days {
-                let before = d.partition_point(|x| *x < r.day);
+                let before = d.partition_point(|x| *x < day);
                 if before == 0 {
                     continue;
                 }
-                let wait = d.get(before).map(|x| x - r.day).filter(|w| *w < AFTER);
+                let wait = d.get(before).map(|x| x - day).filter(|w| *w < AFTER);
                 // Its own pace until then, the first purchase itself not counted, half a purchase added for a new one.
-                let known = f64::from(r.day - d[0]).max(f64::from(AFTER));
+                let known = f64::from(day - d[0]).max(f64::from(AFTER));
                 let pace = (before as f64 - 1.0 + 0.5) / known;
-                out.push(Chance { day: r.day, shelf, party: *party, wait, usual: 1.0 - (-pace * f64::from(AFTER)).exp() });
+                out.push(Chance { day, shelf, party: *party, wait, usual: 1.0 - (-pace * f64::from(AFTER)).exp() });
             }
         }
     }

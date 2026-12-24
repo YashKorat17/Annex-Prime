@@ -82,6 +82,11 @@ fn plural(n: usize) -> &'static str {
 /// ai_send_reorder: POST /api/ai/reorder creates purchase orders, one per supplier.
 pub async fn ai_send_reorder(a: A, c: Ctx) -> Res {
     require_write(&c, "orders")?;
+    // The route is the AI's, whose plan feature it needs; what it makes are orders, which a plan has or not of its own.
+    let access = super::plans::access_for(&a, c.tenant()).await.map_err(|_| fail(503, "Could not check your plan; try again in a moment"))?;
+    if !access.has("orders") {
+        return Err(fail(402, format!("Your plan ({}) does not include Orders. Ask AnnexOne to change your plan.", access.plan)));
+    }
     let i: ReorderSend = c.bind("Invalid reorder")?;
     if i.orders.is_empty() || i.orders.len() > 20 {
         return Err(fail(400, "Send between 1 and 20 purchase orders at once"));

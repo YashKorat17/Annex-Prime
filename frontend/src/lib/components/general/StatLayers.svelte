@@ -40,13 +40,15 @@
  let layerId=$derived((method&&layers.find(l=>l.methods.some(m=>m.id===method))?.id)||(LAYERS.some(l=>l[0]===chosen)?chosen:'process'));
  let layer=$derived(layers.find(l=>l.id===layerId));
  const layerLink=(id:string)=>`/ai?tab=layers${id==='process'?'':`&layer=${id}`}`;
- const link=(id:string)=>`/ai?tab=layers&m=${id}`;
+ const link=(id:string)=>`/ai?tab=layers&m=${encodeURIComponent(id)}`;
+ // A news headline's address comes from the feed: only a page of the app or a web address becomes a link, never a script.
+ const safeLink=(h?:string)=>h&&/^(\/(?![\/\\])|https?:\/\/)/i.test(h)?h:'';
 
  async function load(){loading=true;try{const d=(await api<{data:{at:string;layers:Layer[]}}>(`/ai/layers?metal=${encodeURIComponent(store.metal)}`)).data;layers=d.layers;at=d.at;failed=''}catch(e){failed=(e as Error).message}finally{loading=false}}
  // The sheet asked for last is the one shown: a slow answer of an earlier one is let go.
  let asked=0;let shownFor='';
  async function open(id:string){const n=++asked;const what=`${store.metal}/${id}`;if(shownFor!==what){shownFor=what;sheet=null;search='';limit=50;sort=null}sheetFailed='';
-  try{const d=(await api<{data:Sheet}>(`/ai/layers/${id}?metal=${encodeURIComponent(store.metal)}`)).data;if(n!==asked)return;sheet=d;if(!d.views.some(v=>v.id===view))view=d.views[0]?.id??''}catch(e){if(n===asked)sheetFailed=(e as Error).message}}
+  try{const d=(await api<{data:Sheet}>(`/ai/layers/${encodeURIComponent(id)}?metal=${encodeURIComponent(store.metal)}`)).data;if(n!==asked)return;sheet=d;if(!d.views.some(v=>v.id===view))view=d.views[0]?.id??''}catch(e){if(n===asked)sheetFailed=(e as Error).message}}
  $effect(()=>{store.metal;untrack(()=>void load())});
  $effect(()=>{store.metal;const id=method;if(id)untrack(()=>void open(id));else{asked++;shownFor='';sheet=null}});
  // Live: after a bill or a record is saved anywhere, a moment later (once for a burst). The server works them out again at
@@ -134,7 +136,7 @@
 {#snippet value(kind:string,v:Cell)}
  {#if v===null||v===undefined}<span class="text-muted-foreground">—</span>
  {:else if kind==='status'&&typeof v==='object'}<span class={['inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap',badge[v.tone??'']??'bg-muted']}>{v.t}</span>
- {:else if typeof v==='object'}{#if v.h&&v.out}<a class="hover:underline" href={v.h} target="_blank" rel="noopener noreferrer" translate="no">{v.t}<ExternalLink class="ml-1 inline size-3 text-muted-foreground"/></a>{:else if v.h}<a class="font-medium hover:underline" href={v.h} translate="no">{v.t}</a>{:else}<span class="font-medium" translate="no">{v.t}</span>{/if}
+ {:else if typeof v==='object'}{@const to=safeLink(v.h)}{#if to&&v.out}<a class="hover:underline" href={to} target="_blank" rel="noopener noreferrer" translate="no">{v.t}<ExternalLink class="ml-1 inline size-3 text-muted-foreground"/></a>{:else if to}<a class="font-medium hover:underline" href={to} translate="no">{v.t}</a>{:else}<span class="font-medium" translate="no">{v.t}</span>{/if}
  {:else if kind==='chance'&&typeof v==='number'}<span class="inline-flex items-center gap-2"><span class="h-1.5 w-12 overflow-hidden rounded-full bg-muted" aria-hidden="true"><span class="block h-full rounded-full bg-primary" style:width={`${v/100}%`}></span></span>{write(kind,v)}</span>
  {:else}<span class={tone(kind,v)} translate={asIs(kind)}>{write(kind,v)}</span>{/if}
 {/snippet}

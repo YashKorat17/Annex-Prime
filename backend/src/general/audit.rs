@@ -183,6 +183,19 @@ pub async fn save(a: &A, e: Audit) -> Result<(), DbError> {
     save_now(a, e).await
 }
 
+/// hold keeps an older module's entry (ops::spawn_audit) with its transaction's, to be written once that commits, and
+/// gives it back when no transaction is running.
+pub fn hold(entry: Document) -> Option<Document> {
+    let Ok(batch) = BATCH.try_with(Arc::clone) else { return Some(entry) };
+    match crate::m::from_doc::<Audit>(entry.clone()) {
+        Ok(e) => {
+            batch.lock().push(e);
+            None
+        }
+        Err(_) => Some(entry),
+    }
+}
+
 async fn save_now(a: &A, mut e: Audit) -> Result<(), DbError> {
     // Its latency: how long the request that made the change had taken when it was saved.
     e.ms = super::reqlog::elapsed_ms().unwrap_or(0);
@@ -251,6 +264,14 @@ async fn write_batch(a: &A, batch: Vec<Audit>) {
 }
 
 /// keep_logs queues entries for the day's file.
+/// keep_doc is keep_logs for an entry of the older modules, which build theirs as a document.
+pub fn keep_doc(a: &A, entry: Document) {
+    match crate::m::from_doc::<Audit>(entry) {
+        Ok(e) => keep_logs(a, vec![e]),
+        Err(e) => tracing::warn!("activity log file: {e}"),
+    }
+}
+
 pub fn keep_logs(a: &A, entries: Vec<Audit>) {
     if entries.is_empty() {
         return;

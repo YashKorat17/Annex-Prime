@@ -124,7 +124,7 @@ pub fn map_err(e: mongodb::error::Error) -> DbError {
 
 /// Tx is a running transaction: its session, and whether MongoDB reported a conflict with another writer.
 pub struct Tx {
-    session: tokio::sync::Mutex<ClientSession>,
+    pub(crate) session: tokio::sync::Mutex<ClientSession>,
     conflict: AtomicBool,
 }
 
@@ -137,14 +137,17 @@ pub fn in_tx() -> bool {
     TX.try_with(|_| ()).is_ok()
 }
 
-fn current_tx() -> Option<Arc<Tx>> {
+pub(crate) fn current_tx() -> Option<Arc<Tx>> {
     TX.try_with(|t| t.clone()).ok()
 }
 
-/// with_session! runs a driver call inside the task's transaction when there is one, else on its own.
+/// with_session! runs a driver call inside the task's transaction (or the one given) when there is one, else on its own.
 macro_rules! with_session {
     ($call:expr) => {
-        match current_tx() {
+        with_session!(current_tx(), $call)
+    };
+    ($tx:expr, $call:expr) => {
+        match $tx {
             Some(tx) => {
                 let mut s = tx.session.lock().await;
                 $call.session(&mut *s).await
@@ -152,6 +155,38 @@ macro_rules! with_session {
             None => $call.await,
         }
     };
+}
+
+pub(crate) use with_session;
+
+/// Rows is a running find, read a document at a time: inside the transaction it was started in, or on its own.
+pub(crate) enum Rows {
+    Own(Box<mongodb::Cursor<RawDocumentBuf>>),
+    Joined(Arc<Tx>, Box<mongodb::SessionCursor<RawDocumentBuf>>),
+}
+
+impl Rows {
+    pub(crate) async fn start(f: mongodb::action::Find<'_, RawDocumentBuf>, tx: Option<Arc<Tx>>) -> DbResult<Rows> {
+        let Some(tx) = tx else { return Ok(Rows::Own(Box::new(f.await.map_err(map_err)?))) };
+        let cur = f.session(&mut *tx.session.lock().await).await.map_err(map_err)?;
+        Ok(Rows::Joined(tx, Box::new(cur)))
+    }
+
+    pub(crate) async fn next(&mut self) -> DbResult<Option<RawDocumentBuf>> {
+        match self {
+            Rows::Own(cur) => cur.try_next().await,
+            Rows::Joined(tx, cur) => cur.next(&mut *tx.session.lock().await).await.transpose(),
+        }
+        .map_err(map_err)
+    }
+
+    pub(crate) async fn all(mut self) -> DbResult<Vec<RawDocumentBuf>> {
+        let mut out = Vec::new();
+        while let Some(r) = self.next().await? {
+            out.push(r);
+        }
+        Ok(out)
+    }
 }
 
 fn jitter_ms() -> u64 {
@@ -407,19 +442,7 @@ impl Collection {
         if opts.limit > 0 {
             f = f.limit(opts.limit);
         }
-        let rows: Vec<RawDocumentBuf> = match current_tx() {
-            Some(tx) => {
-                let mut s = tx.session.lock().await;
-                let mut cur = f.session(&mut *s).await.map_err(map_err)?;
-                let mut out = Vec::new();
-                while let Some(r) = cur.next(&mut s).await {
-                    out.push(r.map_err(map_err)?);
-                }
-                out
-            }
-            None => f.await.map_err(map_err)?.try_collect().await.map_err(map_err)?,
-        };
-        Ok(rows.into_iter().map(Found::of).collect())
+        Ok(Rows::start(f, current_tx()).await?.all().await?.into_iter().map(Found::of).collect())
     }
 
     /// find returns every document matching the filter.
@@ -462,13 +485,13 @@ impl Collection {
         Ok(n as i64)
     }
 
-    /// scan_each streams every document of the collection to f, a batch at a time, without keeping them: for work that
-    /// reads a whole collection once (backups). It stops at the first error f gives.
-    pub async fn scan_each<F>(&self, mut f: F) -> DbResult<i64>
+    /// scan_each streams every matching document of the collection to f, a batch at a time, without keeping them: for work
+    /// that reads a whole collection (backups) or goes across companies (reminders). It stops at the first error f gives.
+    pub async fn scan_each<F>(&self, filter: Document, mut f: F) -> DbResult<i64>
     where
         F: FnMut(Document) -> DbResult<()>,
     {
-        let mut cur = self.docs.find(Document::new()).batch_size(500).await.map_err(map_err)?;
+        let mut cur = self.docs.find(filter).batch_size(500).await.map_err(map_err)?;
         let mut cnt = 0i64;
         while let Some(doc) = cur.try_next().await.map_err(map_err)? {
             f(doc)?;

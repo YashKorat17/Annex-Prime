@@ -4,13 +4,13 @@
 //! bill or work it is for. Every move is audited, inside the transaction of the document that made it.
 
 use bson::{doc, Bson};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::audit::{self, rec_snap};
 use super::guard::can_write;
 use crate::commodities::metals::{fine_step, fine_text, half_away, is_imitation, qty_label, rack_holds, round_fine, settings_for, touch_at, MAX_MONEY, MAX_WEIGHT};
 use super::store::{col, find_record, find_records, get_record, held, set_fields};
-use super::util::{new_id, now, title_words};
+use super::util::{new_id, now, past, title_words};
 use super::web::{biz, Ctx, E};
 use super::A;
 use crate::db::{DbError, FindOpts};
@@ -88,7 +88,7 @@ pub async fn post_party(a: &A, c: &Ctx, kind: &str, customer_id: &str, detail: &
         after.add_closing_fine(metal, fine_mg);
         inc.insert(fine_field("cl_", metal), fine_mg);
     }
-    if after.closing_paise.abs() > MAX_MONEY || amount(&after).abs() > MAX_MONEY || after.closing_fine_of(metal).abs() > MAX_WEIGHT {
+    if past(after.closing_paise, MAX_MONEY) || past(amount(&after), MAX_MONEY) || past(after.closing_fine_of(metal), MAX_WEIGHT) {
         return Err(biz("The customer balance would be outside the supported range"));
     }
     after.updated_at = now();
@@ -322,7 +322,9 @@ pub async fn move_rack(a: &A, c: &Ctx, rack_id: &str, product_id: &str, touch: i
         )));
     }
     match i {
-        Some(i) if held.weight_mg + delta == 0 && held.pieces + pcs == 0 => {
+        // A line whose stock is gone leaves the rack: no weight and no pieces, or no weight left on a line at a touch,
+        // whose pieces are not stock on their own (an imitation's, at touch 0, are). records_ext.rs does the same.
+        Some(i) if held.weight_mg + delta == 0 && (held.pieces + pcs == 0 || (touch > 0 && held.weight_mg > 0)) => {
             r.rack_items.remove(i);
         }
         Some(i) => {
@@ -425,7 +427,7 @@ pub fn sum_payment(r: &mut Record, step: i64) -> Result<(), E> {
     for p in r.parts.iter_mut() {
         match p.mode.as_str() {
             "cash" => {
-                if p.amount_paise == 0 || p.amount_paise.abs() > MAX_MONEY || !PAY_METHODS.contains(&p.method.as_str()) {
+                if p.amount_paise == 0 || past(p.amount_paise, MAX_MONEY) || !PAY_METHODS.contains(&p.method.as_str()) {
                     return Err(biz("Each cash row needs an amount and a method"));
                 }
                 (p.fine_mg, p.rate_paise, p.rate_kg_paise, p.weight_mg, p.touch_bps) = (0, 0, 0, 0, 0);
@@ -438,7 +440,7 @@ pub fn sum_payment(r: &mut Record, step: i64) -> Result<(), E> {
                 // Weight and purity given: the fine is worked out from them, as on a bill line (91.6% of 10 g is
                 // 9.160 g). The form leaves both off at 100%, sending the weight as the fine.
                 if p.weight_mg != 0 || p.touch_bps != 0 {
-                    if p.weight_mg == 0 || p.weight_mg.abs() > MAX_WEIGHT || p.touch_bps < 1 || p.touch_bps > 10000 {
+                    if p.weight_mg == 0 || past(p.weight_mg, MAX_WEIGHT) || p.touch_bps < 1 || p.touch_bps > 10000 {
                         return Err(biz("A fine or fine cut row with a weight needs its purity too, up to 100%"));
                     }
                     p.fine_mg = half_away(p.weight_mg * p.touch_bps, 10000);
@@ -454,14 +456,14 @@ pub fn sum_payment(r: &mut Record, step: i64) -> Result<(), E> {
                     // A rate a kg (metal weighed in kg) prices the row exactly; a rate a gram is the older and gram
                     // metals' way.
                     if p.rate_kg_paise != 0 {
-                        if p.fine_mg == 0 || p.fine_mg.abs() > MAX_WEIGHT || p.rate_kg_paise < 1 || p.rate_kg_paise > MAX_MONEY * 1_000_000 / p.fine_mg.abs() {
+                        if p.fine_mg == 0 || past(p.fine_mg, MAX_WEIGHT) || p.rate_kg_paise < 1 || p.rate_kg_paise > MAX_MONEY * 1_000_000 / p.fine_mg.abs() {
                             return Err(biz("Each fine cut row needs a weight and a rate per kg"));
                         }
                         (p.rate_paise, p.rate_milli, p.amount_paise) = (half_away(p.rate_kg_paise, 1000), 0, half_away(p.fine_mg * p.rate_kg_paise, 1_000_000));
                     } else {
                         normalize_rate(&mut p.rate_paise, &mut p.rate_milli);
                         let rm = rate_milli_of(p.rate_paise, p.rate_milli);
-                        if p.fine_mg == 0 || p.fine_mg.abs() > MAX_WEIGHT || rm < 1 || (p.fine_mg.abs() as f64) * (rm as f64) / 10000.0 > MAX_MONEY as f64 {
+                        if p.fine_mg == 0 || past(p.fine_mg, MAX_WEIGHT) || rm < 1 || (p.fine_mg.abs() as f64) * (rm as f64) / 10000.0 > MAX_MONEY as f64 {
                             return Err(biz("Each fine cut row needs a weight and a rate per gram"));
                         }
                         p.amount_paise = half_away(p.fine_mg * rm, 10000);
@@ -472,7 +474,7 @@ pub fn sum_payment(r: &mut Record, step: i64) -> Result<(), E> {
                     rates.push(if p.rate_kg_paise != 0 { p.rate_kg_paise } else { p.rate_paise * 1000 });
                     continue;
                 }
-                if p.fine_mg == 0 || p.fine_mg.abs() > MAX_WEIGHT {
+                if p.fine_mg == 0 || past(p.fine_mg, MAX_WEIGHT) {
                     return Err(biz("Each fine row needs a weight"));
                 }
                 (p.amount_paise, p.rate_paise, p.rate_kg_paise) = (0, 0, 0);
@@ -482,7 +484,7 @@ pub fn sum_payment(r: &mut Record, step: i64) -> Result<(), E> {
             _ => return Err(biz("Choose cash, fine or fine cut for each row")),
         }
     }
-    if r.amount_paise.abs() > MAX_MONEY || r.cut_paise.abs() > MAX_MONEY || r.fine_mg.abs() > MAX_WEIGHT || r.cut_fine_mg.abs() > MAX_WEIGHT {
+    if past(r.amount_paise, MAX_MONEY) || past(r.cut_paise, MAX_MONEY) || past(r.fine_mg, MAX_WEIGHT) || past(r.cut_fine_mg, MAX_WEIGHT) {
         return Err(biz("Cash, fine and fine cut totals are outside the supported range"));
     }
     check_counter(r)?;
@@ -830,12 +832,14 @@ pub async fn unpost_payment(a: &A, c: &Ctx, r: &Record) -> Result<Option<Record>
 /// line taken by range without scanning, that many of the product's labels in the range, nearest the line's weight
 /// first. Their batches' counts follow.
 pub async fn consume_product_labels(a: &A, tid: &str, lines: &[Line]) -> Result<(), E> {
-    let mut tags: Vec<String> = Vec::new();
+    // Each label with the product its line sells: a label of another product stays where it is.
+    let mut tags: Vec<(String, &str)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for l in lines {
         for t in std::iter::once(&l.tag).chain(l.tags.iter()) {
             let t = t.trim().to_uppercase();
-            if !t.is_empty() && !tags.contains(&t) {
-                tags.push(t);
+            if !t.is_empty() && seen.insert(t.clone()) {
+                tags.push((t, &l.product_id));
             }
         }
     }
@@ -850,7 +854,7 @@ pub async fn consume_product_labels(a: &A, tid: &str, lines: &[Line]) -> Result<
         }
     };
     for chunk in tags.chunks(80) {
-        let filter = if chunk.len() == 1 { doc! {"tid": tid, "tag": &chunk[0]} } else { doc! {"tid": tid, "$or": chunk.iter().map(|t| Bson::Document(doc! {"tag": t})).collect::<Vec<_>>()} };
+        let filter = doc! {"tid": tid, "$or": chunk.iter().map(|(t, p)| Bson::Document(doc! {"tag": t, "pro_id": *p})).collect::<Vec<_>>()};
         let found = labels.find(filter, FindOpts::new().projection(doc! {"_id": 1, "bat_id": 1, "net": 1})).await?;
         if found.is_empty() {
             continue;
@@ -1004,8 +1008,9 @@ pub fn commission_fixed(r: &Record) -> Result<(), E> {
 
 /// price_affiliate checks the partner a bill or work names and works out their commission, signed as the source moves
 /// their balance (a sales return's is negative: it takes commission back). It clears the partner on a document that
-/// cannot have one.
-pub async fn price_affiliate(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
+/// cannot have one. was is the document before the change: a rate it already had stays as it is.
+pub async fn price_affiliate(a: &A, c: &Ctx, r: &mut Record, was: Option<&Record>) -> Result<(), E> {
+    let tid = c.tenant();
     if r.affiliate_id.is_empty() || !AFFILIATE_KINDS.contains(&r.kind.as_str()) || r.kind_type == COMMISSION_TYPE || (r.kind == "invoices" && !affiliate_sale(type_of(&r.kind_type))) {
         (r.affiliate_id, r.affiliate_bps, r.affiliate_paise) = (String::new(), 0, 0);
         return Ok(());
@@ -1036,6 +1041,12 @@ pub async fn price_affiliate(a: &A, tid: &str, r: &mut Record) -> Result<(), E> 
     }
     if r.affiliate_bps < 1 || r.affiliate_bps > 10000 {
         return Err(biz(format!("Enter the commission of {} on this bill: 0.01–100%", partner.name)));
+    }
+    // The commission goes to the partner's balance as a work, so a rate other than the agreed one is for those who
+    // write works or employees.
+    let kept = was.is_some_and(|o| o.affiliate_id == r.affiliate_id && o.affiliate_bps == r.affiliate_bps);
+    if r.affiliate_bps != partner.aff_invoice_bps && !kept && !["works", "employees"].iter().any(|k| can_write(&c.actor().role, k)) {
+        return Err(biz(format!("The agreed commission of {} is {}.{:02}%; someone who may change works or employees can set another", partner.name, partner.aff_invoice_bps / 100, partner.aff_invoice_bps % 100)));
     }
     // before tax, after the discount
     let value: i64 = r.lines.iter().map(|l| l.amount_paise - l.discount_paise).sum();

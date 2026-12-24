@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { inflate } from 'pako';
+  import { Inflate } from 'pako';
   // @ts-ignore - socket.io-client v2 has no bundled types
   import io from 'socket.io-client';
 
@@ -80,17 +80,44 @@
 
   const textDecoder = new TextDecoder();
 
+  // The feeds are other companies' servers. A reply past what a rate list can be is let go, so a broken or hostile feed cannot
+  // fill the memory of the visitor's browser: 256 KB as sent, 4 MB opened up, 200 rows shown.
+  const MAX_FRAME = 256 * 1024;
+  const MAX_OPENED = 4 * 1024 * 1024;
+  const MAX_ROWS = 200;
+  function opened(bytes: Uint8Array): Uint8Array {
+    if (bytes.length > MAX_FRAME) throw new Error('The feed sent too much');
+    const stream = new Inflate();
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    stream.onData = (chunk: Uint8Array) => {
+      size += chunk.length;
+      if (size > MAX_OPENED) throw new Error('The feed sent too much');
+      parts.push(chunk);
+    };
+    stream.push(bytes, true);
+    if (stream.err) throw new Error(stream.msg || 'The feed sent something unreadable');
+    const out = new Uint8Array(size);
+    let at = 0;
+    for (const p of parts) {
+      out.set(p, at);
+      at += p.length;
+    }
+    return out;
+  }
+
   async function decodeZlib<T>(raw: unknown): Promise<T | null> {
     try {
       if (raw instanceof Blob) {
+        if (raw.size > MAX_FRAME) return null;
         const buf = await raw.arrayBuffer();
-        return JSON.parse(textDecoder.decode(inflate(new Uint8Array(buf)))) as T;
+        return JSON.parse(textDecoder.decode(opened(new Uint8Array(buf)))) as T;
       }
       if (raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)) {
         const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw) : new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
-        return JSON.parse(textDecoder.decode(inflate(bytes))) as T;
+        return JSON.parse(textDecoder.decode(opened(bytes))) as T;
       }
-      if (typeof raw === 'string') return JSON.parse(raw) as T;
+      if (typeof raw === 'string') return raw.length > MAX_OPENED ? null : (JSON.parse(raw) as T);
       return raw as T;
     } catch {
       return null;
@@ -100,7 +127,7 @@
   function applyRefList(list: RefItem[] | null) {
     if (!Array.isArray(list)) return;
     const map: Record<string, RefItem> = {};
-    for (const item of list) {
+    for (const item of list.slice(0, MAX_ROWS)) {
       map[item.Source] = item;
     }
     refMap = map;
@@ -109,6 +136,7 @@
   function applySpotList(list: LiveSpotItem[] | null) {
     if (!Array.isArray(list)) return;
     spotRates = list
+      .slice(0, MAX_ROWS)
       .filter((item) => {
         const ref = refMap[item.symbol];
         return ref ? ref.IsDisplay : true;
@@ -159,9 +187,10 @@
       s.emit('room', bullion.projectName);
     });
 
-    s.on('ClientData', (raw: string | RefItem[]) => {
+    s.on('ClientData', async (raw: string | RefItem[]) => {
+      const decoded = await decodeZlib<RefItem[]>(raw);
       if (seq !== connectionSeq) return;
-      applyRefList(typeof raw === 'string' ? JSON.parse(raw) : raw);
+      applyRefList(decoded);
     });
 
     s.on('refDetails', async (raw: unknown) => {
@@ -173,7 +202,7 @@
     s.on('message', (data: { Rate?: RateItem[] }) => {
       if (seq !== connectionSeq) return;
       if (data && Array.isArray(data.Rate)) {
-        rates = data.Rate.filter((r) => r.IsDisplay !== 'False');
+        rates = data.Rate.slice(0, MAX_ROWS).filter((r) => r.IsDisplay !== 'False');
         lastUpdated = new Date().toLocaleTimeString();
       }
     });
@@ -184,6 +213,7 @@
       const list = (Array.isArray(decoded) ? decoded : decoded?.Rate) as Record<string, unknown>[] | undefined;
       if (Array.isArray(list)) {
         rates = list
+          .slice(0, MAX_ROWS)
           .filter((r: Record<string, unknown>) => r.isView !== false && r.IsDisplay !== 'False')
           .map((r: Record<string, unknown>) => ({
             SymbolId: String(r.SymbolId ?? r.id ?? ''),

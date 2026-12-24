@@ -20,6 +20,10 @@ use crate::general::handlers::AppState;
 use crate::ops::{bson_now_ms, new_uuid, ok_val, AppErr, MAX_WEIGHT};
 
 const MAX_WEIGHT_RANGES: usize = 50;
+/// MAX_PRODUCT_LABELS is how many labels a product keeps at once: a product's or a batch's labels are read whole.
+const MAX_PRODUCT_LABELS: i64 = 10_000;
+/// MAX_BILL_LABELS is how many labels one bill sells.
+pub const MAX_BILL_LABELS: usize = 1000;
 
 #[inline]
 pub fn valid_label_tag(s: &str) -> bool {
@@ -331,6 +335,21 @@ async fn find_labels_by_tags(state: &AppState, tid: &str, tags: &[String]) -> Fx
     out
 }
 
+/// room_for refuses labels past what a product keeps (see MAX_PRODUCT_LABELS).
+async fn room_for(tid: &str, pid: &str, more: usize) -> Result<(), AppErr> {
+    let Some(a) = crate::general::live::app() else { return Ok(()) };
+    let have = crate::general::store::col(&a, "product_labels").count_limit(doc! {"tid": tid, "pro_id": pid}, MAX_PRODUCT_LABELS).await.map_err(|e| AppErr::Internal(e.into()))?;
+    if have + more as i64 > MAX_PRODUCT_LABELS {
+        return Err(AppErr::Biz(format!("A product keeps up to {MAX_PRODUCT_LABELS} labels; sell or remove some of them first")));
+    }
+    Ok(())
+}
+
+/// note writes a change of labels, batches or weight ranges to the activity log.
+fn note(state: &AppState, actor: &AuthedActor, action: &str, id: &str, what: &str, method: &str, path: &str) {
+    crate::ops::spawn_audit(&state.db, actor, action, "products", id, what, method, path, None::<&Value>, None::<&Value>);
+}
+
 async fn adjust_batch_totals(state: &AppState, tid: &str, deltas: FxHashMap<String, BatchDelta>) {
     if deltas.is_empty() {
         return;
@@ -383,29 +402,26 @@ async fn adjust_batch_totals(state: &AppState, tid: &str, deltas: FxHashMap<Stri
 
 /// Removes scanned or range-selected product labels when an invoice is issued.
 pub async fn consume_product_labels(state: &AppState, tid: &str, lines: &[Document]) {
-    let mut tags: Vec<String> = Vec::new();
+    // Each label with the product its line sells: a label of another product stays where it is.
+    let mut sold: FxHashMap<String, String> = FxHashMap::default();
     for l in lines {
-        if let Ok(t) = l.get_str("tag") {
+        let pid = l.get_str("pro_id").unwrap_or_default();
+        let many = l.get_array("tags").map(Vec::as_slice).unwrap_or_default();
+        for t in l.get_str("tag").ok().into_iter().chain(many.iter().filter_map(Bson::as_str)) {
             let up = t.trim().to_ascii_uppercase();
-            if !up.is_empty() && !tags.contains(&up) {
-                tags.push(up);
-            }
-        }
-        if let Ok(arr) = l.get_array("tags") {
-            for raw in arr.iter().filter_map(Bson::as_str) {
-                let up = raw.trim().to_ascii_uppercase();
-                if !up.is_empty() && !tags.contains(&up) {
-                    tags.push(up);
-                }
+            if !up.is_empty() {
+                sold.entry(up).or_insert_with(|| pid.to_string());
             }
         }
     }
+    let tags: Vec<String> = sold.keys().cloned().collect();
     let mut deltas: FxHashMap<String, BatchDelta> = FxHashMap::default();
     if !tags.is_empty() {
         let found = find_labels_by_tags(state, tid, &tags).await;
         let to_del: Vec<(String, String, i64)> = found
-            .into_values()
-            .map(|d| (d.get_str("_id").unwrap_or_default().to_string(), d.get_str("bat_id").unwrap_or_default().to_string(), gi64(&d, "net")))
+            .into_iter()
+            .filter(|(tag, d)| sold.get(tag).is_some_and(|p| d.get_str("pro_id").ok() == Some(p.as_str())))
+            .map(|(_, d)| (d.get_str("_id").unwrap_or_default().to_string(), d.get_str("bat_id").unwrap_or_default().to_string(), gi64(&d, "net")))
             .collect();
         for (_, bat, net) in &to_del {
             if !bat.is_empty() {
@@ -695,6 +711,7 @@ pub async fn add_product_weight_range(
     state.redis.publish_changed(tid, "records", "", true);
     let (out_rt, out_ranges) = read_product_ranges(&updated);
     let rjson: Vec<Value> = out_ranges.iter().map(range_to_json).collect();
+    note(&state, &actor, "saved weight ranges", pid, &format!("{} weight range(s)", rjson.len()), "POST", "/api/labels/weight-range");
     ok_val(StatusCode::OK, "Weight range saved", json!({ "rangeType": out_rt, "weightRanges": if rjson.is_empty() { Value::Null } else { Value::Array(rjson) } }))
 }
 
@@ -741,6 +758,7 @@ pub async fn delete_product_weight_range(
     state.redis.publish_changed(tid, "records", "", true);
     let (out_rt, out_ranges) = read_product_ranges(&updated);
     let rjson: Vec<Value> = out_ranges.iter().map(range_to_json).collect();
+    note(&state, &actor, "removed a weight range", pid, &format!("{} weight range(s) left", rjson.len()), "DELETE", "/api/labels/weight-range");
     ok_val(StatusCode::OK, "Weight range removed", json!({ "rangeType": out_rt, "weightRanges": if rjson.is_empty() { Value::Null } else { Value::Array(rjson) } }))
 }
 
@@ -858,6 +876,9 @@ pub async fn create_product_labels_bulk(
         tags.push(l.tag.clone());
     }
     let existing = find_labels_by_tags(&state, tid, &tags).await;
+    if let Err(e) = room_for(tid, pid, tags.len().saturating_sub(existing.len())).await {
+        return e.into_response("create_product_labels_bulk");
+    }
     let (rt, ranges) = read_product_ranges(&prod);
     let now = bson_now_ms();
     let mut to_insert = Vec::new();
@@ -967,6 +988,7 @@ pub async fn update_product_label(
         }
         None => String::new(),
     };
+    note(&state, &actor, "updated a label", updated.get_str("pro_id").unwrap_or(""), &format!("label {} · {} mg net", updated.get_str("tag").unwrap_or(""), gi64(&updated, "net")), "PATCH", &format!("/api/labels/{id}"));
     ok_val(StatusCode::OK, "Label updated", label_to_json(&updated, &matched))
 }
 
@@ -997,6 +1019,7 @@ pub async fn delete_product_label(
         map.insert(bat, BatchDelta { pieces: -1, net_mg: -gi64(&item, "net") });
         adjust_batch_totals(&state, tid, map).await;
     }
+    note(&state, &actor, "removed a label", item.get_str("pro_id").unwrap_or(""), &format!("label {} · {} mg net", item.get_str("tag").unwrap_or(""), gi64(&item, "net")), "DELETE", &format!("/api/labels/{id}"));
     ok_val(StatusCode::OK, "Label removed", Value::Null)
 }
 
@@ -1083,6 +1106,7 @@ pub async fn remove_product_labels(
         })
         .await;
     adjust_batch_totals(&state, tid, deltas).await;
+    note(&state, &actor, "removed labels", pid, &format!("{removed} label(s)"), "POST", "/api/labels/remove");
     ok_val(StatusCode::OK, &format!("Removed {removed} label(s)"), json!({ "removed": removed }))
 }
 
@@ -1180,9 +1204,11 @@ async fn upsert_batch_labels(
         if !(1..=MAX_WEIGHT).contains(&l.net_mg) || !(0..=MAX_WEIGHT).contains(&l.gross_mg) || !(0..=MAX_WEIGHT).contains(&l.bag_mg) {
             return Err(AppErr::Biz("Each label needs a valid net weight".into()));
         }
+        if !(0..=10_000).contains(&l.touch_bps) { return Err(AppErr::Biz("Enter a touch up to 100%".into())); }
         tags.push(l.tag.clone());
     }
     let existing = find_labels_by_tags(state, tid, &tags).await;
+    room_for(tid, pid, tags.len().saturating_sub(existing.len())).await?;
     let (rt, ranges) = read_product_ranges(prod);
     let now: BsonDateTime = bson_now_ms();
     let mut old_deltas: FxHashMap<String, BatchDelta> = FxHashMap::default();
@@ -1509,6 +1535,7 @@ pub async fn delete_label_batch(
         .query_idx_docs(&state.db.main_db, "product_labels", "tid_1_bat_id_1_c_at_1", encode_str_key(tid), Some(c_lo), c_hi, false, false, None)
         .await
         .unwrap_or_default();
+    note(&state, &actor, "deleted a label batch", batch.get_str("pro_id").unwrap_or(""), &format!("batch {} · {} label(s)", batch.get_str("name").unwrap_or(""), rows.len()), "DELETE", &format!("/api/labels/batches/{id}"));
     stream::iter(rows)
         .for_each_concurrent(16, |(d, _)| {
             let st = state.clone();

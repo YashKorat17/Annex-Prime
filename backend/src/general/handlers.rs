@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
@@ -101,6 +102,15 @@ async fn authorize_ai_request(
     Ok(actor)
 }
 
+/// seat is one of the places for heavy reads, held while an AI answer is worked out: the outer guard leaves /api/ai out
+/// of its lanes because its handlers take one (guard.rs heavy_read).
+async fn seat() -> Result<Option<tokio::sync::OwnedSemaphorePermit>, Response> {
+    match crate::general::live::app() {
+        Some(a) => crate::general::guard::take_seat(&a).await.map(Some),
+        None => Ok(None),
+    }
+}
+
 async fn resolve_metal(
     state: &AppState,
     tid: &str,
@@ -131,10 +141,10 @@ async fn prepare_ai_call(
     headers: &HeaderMap,
     requested_metal: Option<&str>,
     full_ai_required: bool,
-) -> Result<(AuthedActor, String, bool, String), Response> {
+) -> Result<(AuthedActor, String, bool, String, Option<tokio::sync::OwnedSemaphorePermit>), Response> {
     let actor = authorize_ai_request(headers, state, "ai", &["invoices", "products"], full_ai_required).await?;
     let (_, metal, imitation, unit) = resolve_metal(state, &actor.tenant_id, requested_metal).await?;
-    Ok((actor, metal, imitation, unit))
+    Ok((actor, metal, imitation, unit, seat().await?))
 }
 
 fn err_500(label: &str, tid: &str, err: &anyhow::Error) -> Response {
@@ -147,7 +157,7 @@ pub async fn get_ai_insights(
     headers: HeaderMap,
     Query(query): Query<MetalQuery>,
 ) -> Response {
-    let (actor, metal, imitation, unit) =
+    let (actor, metal, imitation, unit, _seat) =
         match prepare_ai_call(&state, &headers, query.metal.as_deref(), false).await {
             Ok(v) => v,
             Err(r) => return r,
@@ -164,7 +174,8 @@ pub async fn get_ai_insights(
         })
         .await
     {
-        Ok((raw, _)) if !(actor.root || actor.ai_full) => match statistics_only(&raw) {
+        // Who buys, with their phones, needs the right to customers and to retail bills, which name buyers too.
+        Ok((raw, _)) if !(actor.root || actor.ai_full) => match statistics_only(&raw, crate::auth::can_read(&actor.role, "customers") && crate::auth::can_read(&actor.role, "retail")) {
             Some(stripped) => json_ok_envelope("Statistics", &stripped),
             None => fail_resp(500, "Something went wrong"),
         },
@@ -178,7 +189,7 @@ pub async fn get_ai_reorder(
     headers: HeaderMap,
     Query(query): Query<ReorderQuery>,
 ) -> Response {
-    let (actor, metal, imitation, unit) =
+    let (actor, metal, imitation, unit, _seat) =
         match prepare_ai_call(&state, &headers, query.metal.as_deref(), false).await {
             Ok(v) => v,
             Err(r) => return r,
@@ -188,8 +199,11 @@ pub async fn get_ai_reorder(
         99 => (99, 2.3263),
         _ => (95, 1.6449),
     };
-    let cover = query.cover.unwrap_or(30).clamp(7, 180);
-    let def_lead = query.lead.unwrap_or(7).clamp(1, 120);
+    // Each plan is kept for the day, so the days asked for go up to the next step and a company has a few of them, not one
+    // for every number somebody sends.
+    let step = |v: i32, steps: &[i32]| steps.iter().copied().find(|s| v <= *s).unwrap_or(steps[steps.len() - 1]);
+    let cover = step(query.cover.unwrap_or(30), &[7, 15, 30, 45, 60, 90, 120, 180]);
+    let def_lead = step(query.lead.unwrap_or(7), &[1, 3, 7, 10, 15, 21, 30, 45, 60, 90, 120]);
     let every = query.all.as_deref() == Some("1");
     let fresh = query.fresh.as_deref() == Some("1");
     let tid = &actor.tenant_id;
@@ -217,6 +231,17 @@ pub async fn get_ai_reorder(
         })
         .await
     {
+        // How past predictions came out, with sales and profit, is part of the full AI alone, as in the insights.
+        Ok((raw, _)) if !(actor.root || actor.ai_full) => match serde_json::from_slice::<HashMap<String, Box<serde_json::value::RawValue>>>(&raw) {
+            Ok(mut plan) => {
+                plan.remove("statistics");
+                match serde_json::to_vec(&plan) {
+                    Ok(stripped) => json_ok_envelope("Reorder plan", &stripped),
+                    Err(_) => fail_resp(500, "Something went wrong"),
+                }
+            }
+            Err(_) => fail_resp(500, "Something went wrong"),
+        },
         Ok((raw, _)) => json_ok_envelope("Reorder plan", &raw),
         Err(err) => err_500("get_ai_reorder", tid, &err),
     }
@@ -227,7 +252,7 @@ pub async fn get_ai_statistics(
     headers: HeaderMap,
     Query(query): Query<MetalQuery>,
 ) -> Response {
-    let (actor, metal, imitation, _) =
+    let (actor, metal, imitation, _, _seat) =
         match prepare_ai_call(&state, &headers, query.metal.as_deref(), true).await {
             Ok(v) => v,
             Err(r) => return r,
@@ -259,24 +284,32 @@ pub async fn get_ai_statistics_summary(
     headers: HeaderMap,
     Query(query): Query<SummaryQuery>,
 ) -> Response {
-    let (actor, metal, imitation, _) =
+    let (actor, metal, imitation, _, _seat) =
         match prepare_ai_call(&state, &headers, query.metal.as_deref(), false).await {
             Ok(v) => v,
             Err(r) => return r,
         };
 
-    let period = query.period.unwrap_or_else(|| "month".into());
-    let custom_from = query.from.unwrap_or_default();
-    let custom_to = query.to.unwrap_or_default();
-    let measure = query.measure.unwrap_or_else(|| "amount".into());
-    let profit_kind = query.profit_kind.unwrap_or_else(|| "total".into());
-    let missing_scope = query.missing_scope.unwrap_or_else(|| "metal".into());
+    // Each choice is one of a few words and each day a real one: they name the kept answer, and free text there would
+    // fill Redis with reports nobody reads again, pushing out other businesses' sessions.
+    let one_of = |v: Option<String>, known: &[&str]| {
+        let v = v.unwrap_or_default();
+        known.iter().find(|k| **k == v).unwrap_or(&known[0]).to_string()
+    };
+    let period = one_of(query.period, &["1m", "2m", "6m", "12m", "all", "custom"]);
+    let custom = period == "custom";
+    let day = |v: Option<String>| v.filter(|d| custom && crate::general::util::valid_day(d)).unwrap_or_default();
+    let (custom_from, custom_to) = (day(query.from), day(query.to));
+    let measure = one_of(query.measure, &["amount", "weight", "fine"]);
+    let profit_kind = one_of(query.profit_kind, &["amount", "fine"]);
+    let missing_scope = one_of(query.missing_scope, &["sold", "all"]);
     let fresh = query.fresh.as_deref() == Some("1");
     let tid = &actor.tenant_id;
+    // What the person's role does not open stays out of the report: what works cost, who buys, and the racks.
+    let see = |k: &str| crate::auth::can_read(&actor.role, k);
+    let (works, customers, racks) = (see("works") && see("wages"), see("customers"), see("racks"));
 
-    let cache_kind = format!(
-        "sum:{period}:{custom_from}:{custom_to}:{measure}:{profit_kind}:{missing_scope}"
-    );
+    let cache_kind = format!("sum:{period}:{measure}:{profit_kind}:{missing_scope}:{}{}{}", works as u8, customers as u8, racks as u8);
     let params = SummaryParams {
         period,
         custom_from,
@@ -284,19 +317,26 @@ pub async fn get_ai_statistics_summary(
         measure,
         profit_kind,
         missing_scope,
+        works,
+        customers,
+        racks,
     };
 
-    match state
-        .redis
-        .live_cached_raw(&cache_kind, tid, &metal, fresh, |_ver, _today| async {
-            let live = live_book(&state, tid, &metal, imitation).await?;
-            let rep = tokio::task::spawn_blocking(move || build_statistics_summary(&live.book, &params))
-                .await
-                .map_err(|e| anyhow::anyhow!("summary join: {e}"))?;
-            Ok(rep)
-        })
-        .await
-    {
+    let work_out = || async {
+        let live = live_book(&state, tid, &metal, imitation).await?;
+        let rep = tokio::task::spawn_blocking(move || build_statistics_summary(&live.book, &params))
+            .await
+            .map_err(|e| anyhow::anyhow!("summary join: {e}"))?;
+        anyhow::Ok(rep)
+    };
+    // A range someone typed is worked out each time: kept a day in Redis, its answer would be there for one look.
+    if custom {
+        return match work_out().await.and_then(|rep| Ok(serde_json::to_vec(&rep)?)) {
+            Ok(raw) => json_ok_envelope("Statistics summary", &raw),
+            Err(err) => err_500("get_ai_statistics_summary", tid, &err),
+        };
+    }
+    match state.redis.live_cached_raw(&cache_kind, tid, &metal, fresh, |_ver, _today| work_out()).await {
         Ok((raw, _)) => json_ok_envelope("Statistics summary", &raw),
         Err(err) => err_500("get_ai_statistics_summary", tid, &err),
     }
@@ -307,7 +347,7 @@ pub async fn get_ai_forecast(
     headers: HeaderMap,
     Query(query): Query<MetalQuery>,
 ) -> Response {
-    let (actor, metal, imitation, _) =
+    let (actor, metal, imitation, _, _seat) =
         match prepare_ai_call(&state, &headers, query.metal.as_deref(), true).await {
             Ok(v) => v,
             Err(r) => return r,
@@ -335,7 +375,7 @@ pub async fn get_ai_models(
     headers: HeaderMap,
     Query(query): Query<MetalQuery>,
 ) -> Response {
-    let (actor, metal, imitation, _) =
+    let (actor, metal, imitation, _, _seat) =
         match prepare_ai_call(&state, &headers, query.metal.as_deref(), true).await {
             Ok(v) => v,
             Err(r) => return r,
@@ -389,6 +429,10 @@ pub async fn get_ai_works(
 ) -> Response {
     let actor = match authorize_ai_request(&headers, &state, "work", &["works"], false).await {
         Ok(a) => a,
+        Err(r) => return r,
+    };
+    let _seat = match seat().await {
+        Ok(s) => s,
         Err(r) => return r,
     };
     match due_book(&state, &actor.tenant_id).await {

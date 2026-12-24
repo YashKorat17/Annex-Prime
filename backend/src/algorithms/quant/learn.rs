@@ -260,8 +260,12 @@ pub struct StockPolicy {
 
 pub fn learn_stock(weekly: &[f64], lost: f64, fixed: f64, seed: u64) -> StockPolicy {
     let sold: Vec<f64> = weekly.iter().copied().filter(|&w| w > 0.0).collect();
-    let unit = quantile(&sold, 0.5);
-    if unit <= 0.0 || weekly.is_empty() {
+    // One unit is a usual week's sale. The table below has a row and a column for every unit of the largest week, so a
+    // few huge weeks among tiny ones would ask for more memory than the server has: the largest week is then
+    // MOST_UNITS of a larger unit.
+    const MOST_UNITS: f64 = 50.0;
+    let unit = quantile(&sold, 0.5).max(sold.iter().copied().fold(0.0, f64::max) / MOST_UNITS);
+    if unit <= 0.0 || !unit.is_finite() || weekly.is_empty() {
         return StockPolicy::default();
     }
     let mut max_d = 0usize;

@@ -676,8 +676,11 @@ impl<'a> IntelData<'a> {
             cuts.push(cut);
             cut += 7;
         }
-        if cuts.len() > 80 {
-            cuts.drain(..cuts.len() - 80);
+        // The newest 80 days asked about, fewer in a company with many thousands of parties: 200,000 rows teach the trees
+        // as much as millions would, which would take the server's memory.
+        let most = (200_000 / self.parties.len().max(1)).clamp(2, 80);
+        if cuts.len() > most {
+            cuts.drain(..cuts.len() - most);
         }
         let mut x = Vec::with_capacity(cuts.len() * self.parties.len() / 2);
         let mut y = Vec::with_capacity(x.capacity());
@@ -1209,7 +1212,8 @@ fn eval_model(d: &IntelData<'_>, spec: &ModelEntry) -> ModelEvalOut {
             );
             let mut res = serde_json::json!({ "sales": k });
             if d.rates.len() >= 3 {
-                let first = d.rates[0].day;
+                // Two years at most, as the sales: one bill dated decades back would else make a day for each since.
+                let first = d.rates[0].day.max(d.b.today - 729);
                 let mut y = vec![f64::NAN; (d.b.today - first + 1).max(1) as usize];
                 for o in &d.rates {
                     if o.day >= first && ((o.day - first) as usize) < y.len() {

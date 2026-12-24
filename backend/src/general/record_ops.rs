@@ -16,9 +16,10 @@ use super::ledger::{
     sync_commission, type_of, unpost_invoice, unpost_payment, work_stock, AFFILIATE_KINDS,
 };
 use crate::commodities::metals::{check_metal, is_imitation, purity_rules, rack_holds, settings_for, valid_touch, LINE_KINDS, MAX_WEIGHT, METAL_KINDS};
+use super::guard::can_write;
 use super::records::*;
 use super::store::{col, find_records, get_record, index_records, merge, named, save_new_record, save_record, with_names};
-use super::util::{group_path, new_id, now, spawn, title_words, today};
+use super::util::{group_path, new_id, now, past, spawn, title_words, today};
 use super::web::{biz, fail, ok, Ctx, Res, E};
 use super::A;
 use crate::db::FindOpts;
@@ -36,6 +37,11 @@ pub fn aes_locked(r: &Record) -> Result<(), E> {
 pub async fn create_record(a: A, c: Ctx) -> Res {
     let kind = c.param("kind").to_string();
     let Some(prefix) = prefix_of(&kind) else { return Err(fail(404, "Unknown module")) };
+    // These have handlers of their own with checks of their own (workforce.rs, records_ext.rs), and are reached here only by
+    // a path written so that the router does not see the kind.
+    if matches!(kind.as_str(), "employees" | "works" | "orders" | "racks" | "expenses" | "commodities") {
+        return Err(fail(405, "Method not allowed"));
+    }
     require_write(&c, &kind)?;
     let mut r: Record = c.bind("Invalid record")?;
     let tid = c.tenant().to_string();
@@ -50,6 +56,8 @@ pub async fn create_record(a: A, c: Ctx) -> Res {
     r.balance = None;
     (r.igst, r.book_mg) = (false, 0);
     (r.aes_to, r.aes_name, r.aes_at, r.aes_conv) = (String::new(), String::new(), Default::default(), String::new());
+    // Only the business a bill was sent to accepts it (accept_aes), and only that adds it to its books.
+    (r.aes_accept, r.aes_added, r.aes_remind) = (None, None, None);
     (r.is_settle, r.settle_id, r.settled_docs) = (false, String::new(), 0);
     (r.closing_paise, r.closing_fine_gold_mg, r.closing_fine_silver_mg) = (0, 0, 0);
     r.closing_fine.clear();
@@ -282,7 +290,7 @@ pub async fn create_record(a: A, c: Ctx) -> Res {
         }
         if LINE_KINDS.contains(&kind) {
             price_lines(a, tid, &mut r).await?;
-            price_affiliate(a, tid, &mut r).await?;
+            price_affiliate(a, c, &mut r, None).await?;
         }
         if kind == "retail" {
             post_invoice(a, c, &r).await?;
@@ -430,6 +438,10 @@ pub async fn invoice_order(a: &A, c: &Ctx, inv: &Record) -> Result<(), E> {
     if o.metal != inv.metal {
         return Err(biz(format!("{} is in {}: its invoice must be in {} too", o.code, o.metal, o.metal)));
     }
+    // Someone who bills but may not change orders completes only the order this bill is of: the same party, bought or sold.
+    if !can_write(&c.actor().role, "orders") && (o.customer_id != inv.customer_id || (o.kind_type == "purchase") != (invoice_sign(type_of(&inv.kind_type)) < 0)) {
+        return Err(biz(format!("{} is of another party or kind; someone who may change orders can invoice it so", o.code)));
+    }
     let mut picked = std::collections::BTreeSet::new();
     for idx in &inv.from_order_lines {
         if *idx < 0 || *idx as usize >= o.lines.len() {
@@ -438,6 +450,8 @@ pub async fn invoice_order(a: &A, c: &Ctx, inv: &Record) -> Result<(), E> {
         picked.insert(*idx as usize);
     }
     if !picked.is_empty() && picked.len() < o.lines.len() {
+        // The rest of the order gets other lines and another total, which is not what the supplier accepted.
+        aes_locked(&o)?;
         let mut after = o.clone();
         after.lines = o.lines.iter().enumerate().filter(|(i, _)| !picked.contains(i)).map(|(_, l)| l.clone()).collect();
         after.updated_at = inv.created_at;
@@ -762,6 +776,13 @@ pub async fn update_record(a: A, c: Ctx) -> Res {
                     r.aes_ok = input.aes_ok.clone();
                 }
                 relinked = r.username != before.username || r.gstin != before.gstin || r.aes_ok != before.aes_ok;
+                // Who the customer is on AES decides who reads all their bills, so it takes the right to change invoices.
+                if relinked && !can_write(&c.actor().role, "invoices") {
+                    if r.username != before.username || r.aes_ok != before.aes_ok {
+                        return Err(biz("The customer's AnnexOne account decides who reads their bills; someone who may change invoices can set it"));
+                    }
+                    relinked = false;
+                }
                 if relinked {
                     let (to, n, _) = share_customer(a, tid, &r).await?;
                     (reached, sent) = (to, n);
@@ -791,7 +812,7 @@ pub async fn update_record(a: A, c: Ctx) -> Res {
                 let imitation = is_imitation(&s, r.metal.as_str());
                 for m in &input.stock_moves {
                     let pcs = if imitation { m.pieces } else { 0 };
-                    if !valid_touch(imitation, m.touch_bps) || (m.weight_mg == 0 && pcs == 0) || m.weight_mg.abs() > MAX_WEIGHT || pcs.abs() > 1_000_000 {
+                    if !valid_touch(imitation, m.touch_bps) || (m.weight_mg == 0 && pcs == 0) || past(m.weight_mg, MAX_WEIGHT) || past(pcs, 1_000_000) {
                         return Err(biz(if imitation { "Each stock change needs a weight or pieces" } else { "Each stock change needs a touch of 0.01–100% and a weight" }));
                     }
                     r = change_stock(a, c, r, m.touch_bps, m.weight_mg, pcs, &input.stock_reason).await?;
@@ -841,7 +862,7 @@ pub async fn update_record(a: A, c: Ctx) -> Res {
                     (input.name.clone(), input.business_name.clone(), input.phones.clone(), input.city.clone(), input.lines.clone(), input.date.clone(), input.notes.clone(), input.discount_paise);
                 (r.affiliate_id, r.affiliate_bps) = (input.affiliate_id.clone(), input.affiliate_bps);
                 price_lines(a, tid, &mut r).await?;
-                price_affiliate(a, tid, &mut r).await?;
+                price_affiliate(a, c, &mut r, Some(&before)).await?;
                 post_invoice(a, c, &r).await?;
             }
             "invoices" | "estimates" => {
@@ -877,7 +898,7 @@ pub async fn update_record(a: A, c: Ctx) -> Res {
                 (r.name, r.customer_id, r.customer_name, r.lines, r.date, r.due_date, r.notes) =
                     (input.name.clone(), customer.id, customer.name, input.lines.clone(), input.date.clone(), input.due_date.clone(), input.notes.clone());
                 price_lines(a, tid, &mut r).await?;
-                price_affiliate(a, tid, &mut r).await?;
+                price_affiliate(a, c, &mut r, Some(&before)).await?;
                 // A Pending invoice saved as Pending again stays unposted; saved without it, it is confirmed and posts.
                 if kind == "invoices" && !(r.status == "draft" && input.status == "draft") {
                     r.balance = post_invoice(a, c, &r).await?;
@@ -1233,7 +1254,7 @@ pub async fn issue_invoice(a: A, c: Ctx) -> Res {
         let mut after = r.clone();
         (after.status, after.balance, after.updated_at) = ("issued".into(), balance, at);
         share_invoice(a, tid, &mut after).await?;
-        price_affiliate(a, tid, &mut after).await?;
+        price_affiliate(a, c, &mut after, Some(&r)).await?;
         save_record(a, &after).await?;
         let commission = sync_commission(a, c, &after, true).await?;
         ch(a, c, "issued invoice", "invoices", &r.id, &format!("{} · stock and balance posted", r.code), Some(&r), Some(&after)).await?;
@@ -1426,7 +1447,8 @@ pub async fn convert_to_invoice(a: A, c: Ctx) -> Res {
         (result.kind, result.kind_type, result.status, result.customer_name) = ("invoices".into(), bill_type, "issued".into(), customer.name.clone());
         result.name.clear();
         result.comments.clear();
-        (result.aes_added, result.aes_remind) = (None, None);
+        // The bill is new: what the other business accepted was the order or estimate, not this.
+        (result.aes_accept, result.aes_added, result.aes_remind) = (None, None, None);
         result.aes_conv.clear();
         result.code = format!("INV-{}", result.id[..8].to_uppercase());
         result.created_at = now();
@@ -1434,7 +1456,7 @@ pub async fn convert_to_invoice(a: A, c: Ctx) -> Res {
         // The bill is made today, at today's tax: a quote's date and validity are not a bill's date and due date.
         (result.date, result.due_date) = (today(), String::new());
         price_lines(a, tid, &mut result).await?;
-        price_affiliate(a, tid, &mut result).await?;
+        price_affiliate(a, c, &mut result, Some(&r)).await?;
         result.balance = post_invoice(a, c, &result).await?;
         share_invoice(a, tid, &mut result).await?;
         save_record(a, &result).await?;
@@ -1492,8 +1514,8 @@ pub async fn adjust_stock(a: A, c: Ctx) -> Res {
     let input: In = match c.json::<In>() {
         Ok(i)
             if !(i.delta == 0 && i.pieces == 0)
-                && i.delta.abs() <= MAX_WEIGHT
-                && i.pieces.abs() <= 1_000_000
+                && !past(i.delta, MAX_WEIGHT)
+                && !past(i.pieces, 1_000_000)
                 && i.reason.trim().len() >= 3
                 && i.reason.len() <= 500
                 && (0..=10000).contains(&i.touch_bps) =>

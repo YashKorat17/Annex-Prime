@@ -17,6 +17,14 @@ export const patterns = {
 const full = (p: string) => new RegExp(`^(?:${p})$`);
 export const validPhone = (p: string) => { const digits = p.replace(/\D/g, '').length; return full(patterns.phone).test(p) && digits >= 7 && digits <= 15; };
 export const validGSTIN = (s: string) => !s || full(patterns.gstin).test(s);
+// The domains Yahoo and Microsoft give addresses at, by country, each named (backend general/auth.rs): anybody can register a
+// domain that only begins with a provider's name.
+const countries: Record<string, string> = {
+ yahoo: 'com in co.in co.uk fr de it es ca ie gr ro pl se no dk fi nl be pt hu at ch com.ar com.au com.br com.co com.hk com.mx com.my com.ph com.sg com.tr com.tw com.vn co.id co.il co.jp co.kr co.nz co.th co.za ne.jp',
+ outlook: 'com in co fr de it es at be cl cz dk hu ie jp kr lv my ph pt sa sg sk com.ar com.au com.br com.gr com.tr com.vn co.id co.il co.th',
+ hotmail: 'com fr de it es be ca ch cl cz dk fi gr hu lt lv my nl no ph rs se sg sk co.id co.il co.in co.jp co.kr co.nz co.th co.uk co.za com.ar com.au com.br com.hk com.tr com.tw com.vn',
+ live: 'com in fr de it at be ca cl cn dk fi hk ie jp nl no ru se co.kr co.uk co.za com.ar com.au com.mx com.my com.ph com.pk com.pt com.sg',
+};
 export const isAllowedEmailDomain = (domain: string): boolean => {
  const d = domain.trim().toLowerCase();
  if (!d) return false;
@@ -24,13 +32,11 @@ export const isAllowedEmailDomain = (domain: string): boolean => {
  if (d === 'anxme.in' || d.endsWith('.anxme.in')) return true;
  // Google / Gmail
  if (d === 'gmail.com' || d === 'googlemail.com' || d === 'google.com') return true;
- // Yahoo
- if (d === 'yahoo.com' || d === 'ymail.com' || d.startsWith('yahoo.') || d.endsWith('.yahoo.com')) return true;
- // Microsoft
- if (d === 'outlook.com' || d === 'hotmail.com' || d === 'live.com' || d === 'msn.com' || d === 'microsoft.com' ||
-     d.startsWith('outlook.') || d.startsWith('hotmail.') || d.startsWith('live.')) return true;
+ if (d.endsWith('.yahoo.com')) return true;
+ const dot = d.indexOf('.'), name = d.slice(0, dot);
+ if (Object.hasOwn(countries, name) && countries[name].split(' ').includes(d.slice(dot + 1))) return true;
  // Common trusted providers
- if (d === 'icloud.com' || d === 'me.com' || d === 'mac.com' ||
+ if (d === 'ymail.com' || d === 'rocketmail.com' || d === 'msn.com' || d === 'microsoft.com' || d === 'icloud.com' || d === 'me.com' || d === 'mac.com' ||
      d === 'zoho.com' || d === 'zoho.in' ||
      d === 'proton.me' || d === 'protonmail.com') return true;
  return false;

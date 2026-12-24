@@ -103,8 +103,12 @@ pub fn features_json() -> serde_json::Value {
 /// site_plans: GET /api/public/plans, the plans that can be given now (cheapest first), every feature a plan can open,
 /// and open: no plan is the default, so a new account keeps every feature until root gives it a plan.
 pub async fn site_plans(a: A, _c: Ctx) -> Res {
-    let plans = read_plans(&a).await?;
+    let mut plans = read_plans(&a).await?;
     let open = !plans.iter().any(|p| p.default);
+    // While root keeps the Plans page off, its prices are not on show either.
+    if !site_flags(&a).await.plans_page {
+        plans.clear();
+    }
     let out: Vec<SitePlan> = plans
         .into_iter()
         .filter(|p| p.active)
@@ -149,12 +153,17 @@ static VERSION_IN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\.(\d+)\
 /// SUMS keeps each installer's SHA-256, worked out once for its size and time.
 static SUMS: LazyLock<Mutex<HashMap<PathBuf, (u64, SystemTime, String)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// sum_of is a file's SHA-256, from SUMS while its size and time stay the same.
+/// sum_of is a file's SHA-256, from SUMS while its size and time stay the same. One is worked out at a time, and who
+/// waited finds it done: this list is open to anyone, and an installer may be 1 GB.
 async fn sum_of(path: &Path, size: u64, at: SystemTime) -> std::io::Result<String> {
-    if let Some((s, t, sum)) = SUMS.lock().get(path) {
-        if *s == size && *t == at {
-            return Ok(sum.clone());
-        }
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let known = || SUMS.lock().get(path).filter(|(s, t, _)| *s == size && *t == at).map(|(_, _, sum)| sum.clone());
+    if let Some(sum) = known() {
+        return Ok(sum);
+    }
+    let _turn = TURN.lock().await;
+    if let Some(sum) = known() {
+        return Ok(sum);
     }
     let p = path.to_path_buf();
     let sum = tokio::task::spawn_blocking(move || {

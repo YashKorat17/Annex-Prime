@@ -872,10 +872,8 @@ fn fifths_scores(values: &[f64], low: bool) -> impl Fn(f64) -> i32 + '_ {
             return 3;
         }
         let lo = sorted.partition_point(|&x| x < v);
-        let mut hi = lo;
-        while hi < sorted.len() && (sorted[hi] - v).abs() == 0.0 {
-            hi += 1;
-        }
+        // Searched, not walked: with every customer at the same value a walk for each is the square of them.
+        let hi = sorted.partition_point(|&x| x <= v);
         let mid = if hi > lo { (lo + hi - 1) / 2 } else { lo.min(sorted.len() - 1) };
         let s = (1 + (mid * 5) / sorted.len()).min(5) as i32;
         if low { 6 - s } else { s }
@@ -1840,7 +1838,8 @@ pub async fn compute_insights(
     resp
 }
 
-pub fn statistics_only(raw_json: &[u8]) -> Option<Vec<u8>> {
+/// statistics_only is the insights as a person without the full AI reads them; buyers: their role opens customers.
+pub fn statistics_only(raw_json: &[u8], buyers: bool) -> Option<Vec<u8>> {
     #[derive(Deserialize)]
     struct View<'a> {
         #[serde(borrow)]
@@ -1880,7 +1879,7 @@ pub fn statistics_only(raw_json: &[u8]) -> Option<Vec<u8>> {
         today: v.today,
         demand: v.demand,
         groups: v.groups,
-        customers: v.customers,
+        customers: v.customers.filter(|_| buyers),
     })
     .ok()
 }

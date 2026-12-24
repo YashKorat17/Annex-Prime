@@ -214,6 +214,29 @@ impl Form {
 }
 
 impl Ctx {
+    /// read_body takes the request's body in, where one was sent and is not read yet. A large one waits for room first:
+    /// all of them together never hold more than BIG_BODIES megabytes; the room is given back when the answer is made.
+    pub async fn read_body(&mut self, body: Body) -> Result<Option<tokio::sync::SemaphorePermit<'static>>, Response> {
+        let most = axum::body::HttpBody::size_hint(&body).upper().unwrap_or(1 << 30);
+        if most == 0 {
+            return Ok(None);
+        }
+        let mb = u32::try_from(most >> 20).unwrap_or(u32::MAX).min(BIG_BODIES);
+        let room = if mb < 2 {
+            None
+        } else {
+            match tokio::time::timeout(std::time::Duration::from_secs(30), BIG.acquire_many(mb)).await {
+                Ok(Ok(p)) => Some(p),
+                _ => return Err(guard::busy()),
+            }
+        };
+        match axum::body::to_bytes(body, usize::MAX).await {
+            Ok(b) => self.body = b,
+            Err(_) => return Err(fail(413, "The request is too large")),
+        }
+        Ok(room)
+    }
+
     /// form reads the body as a form: multipart (fields and files) or URL-encoded; any other body is an empty form,
     /// as gin reads one. The body is already whole in memory and within its route's limit (guard.rs), so the parts are
     /// read with no limit of their own.
@@ -406,7 +429,7 @@ impl From<DbError> for Response {
 /// TAKEN_WORDS say what is already taken, by its stored field.
 pub const TAKEN_WORDS: [(&str, &str); 6] = [
     ("uname", "This username is taken; choose another"),
-    ("gstin", "This GSTIN already belongs to another company"),
+    ("gstin", "This GSTIN already belongs to another company. If it is yours, leave it blank for now and write to Customer care: we check it and free it for you"),
     ("slug", "This company ID is taken; choose another"),
     ("email", "This email already belongs to another account"),
     ("login", "Another customer already has this user ID; choose another"),
@@ -548,6 +571,10 @@ pub fn by_part(whole: Option<H>, parts: Vec<Part>) -> H {
     })
 }
 
+/// BIG_BODIES is how many megabytes of large bodies (photos, PDFs, posts) are in memory at once.
+const BIG_BODIES: u32 = 512;
+static BIG: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(BIG_BODIES as usize);
+
 /// Spec is one route: its pattern, its guards in order, its handler and whether it streams its body.
 pub struct Spec {
     pub route: &'static str,
@@ -644,7 +671,7 @@ async fn dispatch(a: A, spec: Arc<Spec>, params: Vec<(String, String)>, req: Req
     let req_id = parts.extensions.get::<ReqId>().map(|x| x.0.clone()).unwrap_or_default();
     let master = parts.extensions.get::<Master>().map(|x| x.0).unwrap_or(false);
     let prefetched = parts.extensions.get::<Prefetched>().cloned();
-    let mut c = Ctx {
+    let c = Ctx {
         method: parts.method,
         path: parts.uri.path().to_string(),
         route: spec.route,
@@ -665,16 +692,8 @@ async fn dispatch(a: A, spec: Arc<Spec>, params: Vec<(String, String)>, req: Req
         resume: String::new(),
         locals: Arc::new(Mutex::new(Locals::default())),
     };
-    if spec.stream_body {
-        *c.stream.get_mut() = Some(body);
-    } else {
-        match axum::body::to_bytes(body, usize::MAX).await {
-            Ok(b) => c.body = b,
-            Err(_) => return fail(413, "The request is too large"),
-        }
-    }
     let locals = c.locals.clone();
-    let res = REQ_ID.scope(req_id, guard::run(a, spec, c)).await;
+    let res = REQ_ID.scope(req_id, guard::run(a, spec, c, body)).await;
     let mut resp = match res {
         Ok(r) | Err(r) => r,
     };

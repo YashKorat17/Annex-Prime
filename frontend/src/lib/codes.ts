@@ -9,16 +9,20 @@ import type { CodeLook } from './types';
 
 export type Look = Required<CodeLook>;
 export const codeDefaults: Look = { barFormat: 'CODE128', barText: 'show', barHeight: 'normal', barWidth: 'normal', qrLevel: 'M', qrStyle: 'square', qrText: 'hide', quiet: '1', dark: '#000000', light: '#ffffff' };
+// A code's colours go into SVG markup as they are, and a layout's come from whoever made it: only what can be a colour does
+// (#rrggbb, a name, rgb(…)), never quotes or brackets that would end the attribute they stand in.
+export const safeColor = (c: unknown, other: string) => typeof c === 'string' && /^[#\w(),.% -]{1,40}$/.test(c) ? c : other;
+const safe = (l: Look): Look => ({ ...l, dark: safeColor(l.dark, codeDefaults.dark), light: safeColor(l.light, codeDefaults.light) });
 let look: Look = codeDefaults;
 // The workspace sets the company's look each time the company loads or changes (setCompany); Settings' preview passes its draft.
 // pdf: the look of PDFs that have their own (Settings → Printing → PDF files), for labels saved as a PDF.
-export function setCodeLook(l?: CodeLook, pdf?: CodeLook) { look = { ...codeDefaults, ...l }; chosen = l ?? {}; pdfLook = pdf; }
+export function setCodeLook(l?: CodeLook, pdf?: CodeLook) { look = safe({ ...codeDefaults, ...l }); chosen = l ?? {}; pdfLook = pdf; }
 let pdfLook: CodeLook | undefined;
 // What the company chose itself, without the defaults: a Desktop layout's codes follow it where they set nothing of their own.
 let chosen: CodeLook = {};
 export const companyLook = () => chosen;
 export const pdfCodeLook = () => pdfLook;
-export const codeLook = (over?: CodeLook): Look => over ? { ...look, ...Object.fromEntries(Object.entries(over).filter(([, v]) => v !== undefined && v !== '')) } : look;
+export const codeLook = (over?: CodeLook): Look => over ? safe({ ...look, ...Object.fromEntries(Object.entries(over).filter(([, v]) => v !== undefined && v !== '')) }) : look;
 
 // A QR code's dark modules as runs along each row ([column, row, length], in modules, the quiet edge included) and its side.
 function qrRuns(text: string, l: Look) {

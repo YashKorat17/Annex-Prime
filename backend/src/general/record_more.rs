@@ -76,6 +76,8 @@ pub async fn record_history(a: A, c: Ctx) -> Res {
     if !["customers", "invoices", "payments"].contains(&kind.as_str()) {
         return Err(fail(404, "History is not available for this record kind"));
     }
+    // The fine a customer owes, and how it moved, is the customer's.
+    require_read(&c, "customers")?;
     let (tid, id) = (c.tenant(), c.param("id"));
     let rec = get_record(&a, tid, &kind, id).await?;
     let customer_id = if kind == "customers" { id.to_string() } else { rec.customer_id.clone() };
@@ -360,6 +362,10 @@ pub async fn get_settlement(a: A, c: Ctx) -> Res {
     let tid = c.tenant();
     let s = settlement(&a, tid, c.param("id")).await?;
     require_read(&c, &s.kind_type)?;
+    // Its bills and payments, or works and wages, are of kinds of their own.
+    for kind in settle_kinds(&s.kind_type).unwrap_or(&[]) {
+        require_read(&c, kind)?;
+    }
     let party = get_record(&a, tid, &s.kind_type, &s.customer_id).await?;
     let mut docs: Vec<Record> = Vec::new();
     for kind in settle_kinds(&s.kind_type).unwrap_or(&[]) {
@@ -512,6 +518,9 @@ pub async fn email_record(a: A, c: Ctx) -> Res {
     body += "\r\nSent with AnnexOne.";
     let mut sent = Vec::new();
     for addr in &to {
+        if !super::mail::room(&a, "record-mail", c.tenant(), 300).await || !super::mail::room(&a, "record-mail", &format!("{}:{addr}", c.tenant()), 50).await {
+            return Err(fail(429, "Too many emails today; send this one tomorrow, or download the PDF and send it yourself"));
+        }
         match super::mail::send_file(&a, addr, &subject, &body, &name, "application/pdf", data.clone()).await {
             Ok(()) => sent.push(addr.clone()),
             Err(e) => tracing::warn!("record email to {addr} failed: {e}"),

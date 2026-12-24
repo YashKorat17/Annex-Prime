@@ -87,7 +87,7 @@ async fn fetch_mcx_chart(
     if !resp.status().is_success() {
         return None;
     }
-    let ch: ChartResp = resp.json().await.ok()?;
+    let ch: ChartResp = serde_json::from_slice(&super::market::read_up_to(resp, 8 << 20).await.ok()?).ok()?;
     (ch.s == "ok").then_some(ch)
 }
 

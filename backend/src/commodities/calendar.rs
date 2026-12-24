@@ -286,7 +286,8 @@ struct ZerodhaDay {
 }
 
 async fn text(a: &A, url: &str) -> anyhow::Result<String> {
-    Ok(a.http.get(url).header("User-Agent", USER_AGENT).header("Accept", "application/json, text/calendar, */*").timeout(Duration::from_secs(20)).send().await?.error_for_status()?.text().await?)
+    let res = a.http.get(url).header("User-Agent", USER_AGENT).header("Accept", "application/json, text/calendar, */*").timeout(Duration::from_secs(20)).send().await?.error_for_status()?;
+    Ok(String::from_utf8_lossy(&super::market::read_up_to(res, 8 << 20).await?).into_owned())
 }
 
 /// upstox_days are the days MCX does not hold its usual session, with the one it holds.
@@ -345,7 +346,7 @@ fn world_days(ex: &str, ics: &str) -> Vec<MarketDay> {
     for ev in ics.split("BEGIN:VEVENT").skip(1) {
         let field = |key: &str| ev.lines().find(|l| l.starts_with(key)).and_then(|l| l.split_once(':')).map(|x| x.1.trim().replace("\\,", ",")).unwrap_or_default();
         let (at, name, about) = (field("DTSTART"), field("SUMMARY"), field("DESCRIPTION"));
-        if at.len() < 8 || !at.is_char_boundary(8) || !about.starts_with("Public holiday") || name.contains("half-day") {
+        if at.len() < 8 || !at.as_bytes()[..8].iter().all(u8::is_ascii_digit) || !about.starts_with("Public holiday") || name.contains("half-day") {
             continue;
         }
         let Some(day) = day_number(&format!("{}-{}-{}", &at[..4], &at[4..6], &at[6..8])) else { continue };

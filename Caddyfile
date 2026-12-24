@@ -37,7 +37,8 @@
 
 # Live rates (the site's LiveRates.svelte) listen to two rate providers through this address. Only the socket's own path is
 # passed on, never a page or a script of theirs, which would run as a part of the app; they get no cookie or token of the
-# visitor and set none, and what they answer is shown as data alone.
+# visitor, nor the visitor's address, and set none; no header of theirs acts on this address either, and what they
+# answer is shown as data alone.
 (rates) {
 	handle /socket.io/ {
 		header Content-Security-Policy "sandbox; default-src 'none'"
@@ -47,7 +48,16 @@
 			header_up Origin https://www.adinathtrading.co.in
 			header_up -Cookie
 			header_up -Authorization
+			header_up -X-Forwarded-*
+			header_up -X-Real-IP
+			header_up -CF-*
+			header_up -True-Client-IP
+			header_up -Referer
 			header_down -Set-Cookie
+			header_down -Clear-Site-Data
+			header_down -Strict-Transport-Security
+			header_down -Service-Worker-Allowed
+			header_down -Location
 		}
 	}
 	handle /pritam/socket.io/ {
@@ -59,7 +69,16 @@
 			header_up Origin https://pritamspot.com
 			header_up -Cookie
 			header_up -Authorization
+			header_up -X-Forwarded-*
+			header_up -X-Real-IP
+			header_up -CF-*
+			header_up -True-Client-IP
+			header_up -Referer
 			header_down -Set-Cookie
+			header_down -Clear-Site-Data
+			header_down -Strict-Transport-Security
+			header_down -Service-Worker-Allowed
+			header_down -Location
 		}
 	}
 }

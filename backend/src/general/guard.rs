@@ -19,7 +19,8 @@
 //! What a request should never do gives its browser suspicious points (block.rs); enough of them in an hour block it.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -31,7 +32,7 @@ use axum::response::Response;
 use bson::doc;
 use serde_json::Value;
 
-use super::block::{self, Who};
+use super::block;
 use super::live;
 use super::plans;
 use super::risk;
@@ -122,6 +123,49 @@ const MAX_PHOTO: usize = 20 << 20;
 const MAX_STORAGE_SINGLE: usize = 250 << 20;
 const PRINT_BODY: usize = 16 << 20;
 
+/// ANON_BODY is the largest body taken from somebody not signed in: a form's worth.
+const ANON_BODY: usize = 256 << 10;
+/// BODY_WAIT is how long a small body may take to arrive.
+const BODY_WAIT: Duration = Duration::from_secs(12);
+/// MAX_SENDING is how many bodies one address may be sending at once without being signed in.
+const MAX_SENDING: usize = 40;
+
+static SENDING: LazyLock<parking_lot::Mutex<HashMap<String, usize>>> = LazyLock::new(Default::default);
+
+/// Sending counts a body on its way from an address until it is dropped.
+struct Sending(String);
+
+impl Sending {
+    fn start(ip: &str, known: bool) -> Option<Sending> {
+        if known {
+            return Some(Sending(String::new()));
+        }
+        let net = super::util::net_of(ip);
+        let mut all = SENDING.lock();
+        let n = all.entry(net.clone()).or_insert(0);
+        if *n >= MAX_SENDING {
+            return None;
+        }
+        *n += 1;
+        Some(Sending(net))
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        if self.0.is_empty() {
+            return;
+        }
+        let mut all = SENDING.lock();
+        if let Some(n) = all.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                all.remove(&self.0);
+            }
+        }
+    }
+}
+
 pub const DESKTOP_API: &str = "/api/desktop";
 pub const LEGACY_DESKTOP_API: &str = "/api/printer";
 
@@ -169,9 +213,10 @@ fn limits(method: &Method, p: &str) -> (usize, Duration) {
     if p.starts_with("/api/images") {
         (MAX_IMAGE + (1 << 20), mins(10))
     } else if p.starts_with("/api/backups") {
-        (1 << 30, mins(10))
+        // Only the upload of a backup carries a file, which its route streams to disk.
+        (if p == "/api/backups" && m(&Method::POST) { 1 << 30 } else { SMALL_BODY }, mins(10))
     } else if p.starts_with("/api/root/downloads") || p.starts_with("/api/public/downloads") {
-        (MAX_INSTALLER, mins(10))
+        (if p == "/api/root/downloads" && m(&Method::POST) { MAX_INSTALLER } else { SMALL_BODY }, mins(10))
     } else if p == "/api/posts" && m(&Method::POST) {
         (MAX_POST_UPLOAD, mins(10))
     } else if p.starts_with("/api/posts/uploads/") && m(&Method::PUT) {
@@ -374,7 +419,7 @@ fn long(route: &str) -> bool {
 
 /// heavy_read: the reads that take a seat (whole lists, AI insights, search), so they wait there and not in a lane.
 fn heavy_read(p: &str, query: &str) -> bool {
-    if p.starts_with("/api/ai") || p == "/api/search" {
+    if p.starts_with("/api/ai") || p == "/api/search" || p == "/api/melting" || p == "/api/melting/suggestions" {
         return true;
     }
     if !p.starts_with("/api/records/") || p.matches('/').count() != 3 {
@@ -385,7 +430,7 @@ fn heavy_read(p: &str, query: &str) -> bool {
     !has("since") && (has("after") || has("page") || has("q"))
 }
 
-fn busy() -> Response {
+pub fn busy() -> Response {
     let mut r = fail(503, "The server is busy; trying again in a moment");
     r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
     r
@@ -444,6 +489,11 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
         if api && ((master && !master_api(&method, &path)) || (!master && master_only(&path))) {
             break 'answer fail(404, "Not found");
         }
+        if api && super::backup::closed(&path) {
+            let mut r = fail(503, "AnnexOne is putting a backup back; try again in a few minutes");
+            r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+            break 'answer r;
+        }
         if api && !is_desktop(&path) && !desktop_token(&parts.headers).is_empty() && !desktop_reads(&method, &path) {
             break 'answer fail(403, "AnnexOne Desktop reads the API; make changes in the app");
         }
@@ -462,25 +512,14 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
             && !path.contains("/downloads")
             && !path.ends_with("/file")
             && !path.starts_with("/api/public/");
-        let _lane = if admitted {
-            let (sem, wait) = if method == Method::GET { (&a.lanes, 8) } else { (&a.write_lanes, 10) };
-            match sem.clone().try_acquire_owned() {
-                Ok(p) => Some(p),
-                Err(_) => match tokio::time::timeout(Duration::from_secs(wait), sem.clone().acquire_owned()).await {
-                    Ok(Ok(p)) => Some(p),
-                    _ => break 'answer busy(),
-                },
-            }
-        } else {
-            None
-        };
         // The request guard: body cap, time, and the browser-origin check for changes.
         let (limit, timeout) = limits(&method, &path);
         // AnnexOne Desktop's API takes its token in the Authorization header, never a cookie, so another site's
         // page cannot send it; the desktop app's requests carry no browser origin.
         if method != Method::GET && method != Method::HEAD && !is_desktop(&path) && !allowed_origin(&a, &parts.headers, &host) {
-            let who = Who::of_headers(&ip, &parts.headers);
-            block::strike(&a, who, block::STRIKE_ORIGIN, "a change sent from another site's page".into());
+            // No points for it: the visitor's browser sends these when any other site's page tells it to, and points
+            // would let that page get the visitor's whole network blocked. The refusal is all it takes.
+            tracing::info!("refused a change sent from another site's page, from {}", util::net_of(&ip));
             break 'answer fail(403, "Request origin is not allowed");
         }
         // A blocked browser or client gets no further; the status page stays open.
@@ -493,7 +532,38 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
                 Err(r) => break 'answer r,
             }
         }
-        let body = Body::new(http_body_util::Limited::new(body, limit));
+        // A body longer than the small ones is only for somebody signed in: the older routes read it before they look
+        // at who sent it.
+        let known = parts.extensions.get::<Prefetched>().is_some_and(|p| p.raw.is_some());
+        let limit = match limit {
+            n if n <= SMALL_BODY && known => n,
+            n if n <= SMALL_BODY => n.min(ANON_BODY),
+            n if known || super::desktop::desktop_owner(&a.old.db, desktop_token(&parts.headers)).await.is_some() => n,
+            _ => ANON_BODY,
+        };
+        // A small body is taken in before the request takes a lane, so senders of slow bodies hold up only themselves.
+        let body = if admitted && method != Method::GET && method != Method::HEAD && limit <= SMALL_BODY {
+            let Some(_sending) = Sending::start(&ip, known) else { break 'answer busy() };
+            match tokio::time::timeout(BODY_WAIT, axum::body::to_bytes(body, limit)).await {
+                Ok(Ok(b)) => Body::from(b),
+                Ok(Err(_)) => break 'answer fail(413, "The request is too large"),
+                Err(_) => break 'answer fail(408, "The request took too long to arrive; please try again"),
+            }
+        } else {
+            Body::new(http_body_util::Limited::new(body, limit))
+        };
+        let _lane = if admitted && limit <= SMALL_BODY {
+            let (sem, wait) = if method == Method::GET { (&a.lanes, 8) } else { (&a.write_lanes, 10) };
+            match sem.clone().try_acquire_owned() {
+                Ok(p) => Some(p),
+                Err(_) => match tokio::time::timeout(Duration::from_secs(wait), sem.clone().acquire_owned()).await {
+                    Ok(Ok(p)) => Some(p),
+                    _ => break 'answer busy(),
+                },
+            }
+        } else {
+            None
+        };
         let req = Request::from_parts(parts, body);
         match tokio::time::timeout(timeout, super::reqlog::within(here.clone(), next.run(req))).await {
             Ok(r) => r,
@@ -516,6 +586,8 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
     // Every API request goes in the request log with its latency, reads too; the status checks of monitors do not.
     if api && path != "/api/status" {
         let agent = parts_agent.as_deref().unwrap_or("");
+        // A public link's path holds its token, which opens the file: the log keeps the route's pattern instead.
+        let path = if path.starts_with("/api/public/") && !route.is_empty() { route.clone() } else { path };
         super::reqlog::record(&a, &here, super::reqlog::Seen { method: method.as_str(), path: &path, route: &route, status, took, ip: &ip, agent, req_id: &req_id, master });
     }
     resp
@@ -572,17 +644,25 @@ enum Hold {
 }
 
 /// run passes a request through its route's guards, then to its handler, then through what the guards do after.
-pub async fn run(a: A, spec: Arc<Spec>, mut c: Ctx) -> Res {
+pub async fn run(a: A, spec: Arc<Spec>, mut c: Ctx, body: Body) -> Res {
+    let mut own = false;
     let mut holds: Vec<Hold> = Vec::new();
+    // The body is read once the guards that need none of it have passed: before it, nobody makes the server hold tens of
+    // megabytes. The sign-in checks read the login from it, so theirs (small) comes first.
+    let mut unread = body;
     for g in &spec.guards {
         match g {
             G::Auth => authenticate(&a, &mut c).await?,
             G::LocalRate(scope, max, secs) => local_rate(&a, &c, scope, *max, *secs)?,
             G::Rate(scope, max, secs) => rate_limit(&a, &c, scope, *max, *secs).await?,
             G::Entitled => entitled(&a, &mut c).await?,
-            G::OwnBody => own_body(&mut c),
+            G::OwnBody => own = true,
             G::Post => holds.push(Hold::Post { tid: c.tenant().to_string(), tab: c.header("x-tab").to_string(), kind: c.param("kind").to_string() }),
-            G::Risk(action) => holds.push(Hold::Risk(Box::new(risk::check(&a, &c, action).await?))),
+            G::Risk(action) => {
+                let body = std::mem::take(&mut unread);
+                let _room = c.read_body(body).await?;
+                holds.push(Hold::Risk(Box::new(risk::check(&a, &c, action).await?)));
+            }
             G::Own(o) => own_data(&a, &c, o).await?,
             G::Permit(area) => permit(&a, &c, area)?,
             G::Seated => holds.push(Hold::Permit(seat(&a.seats).await?)),
@@ -595,6 +675,15 @@ pub async fn run(a: A, spec: Arc<Spec>, mut c: Ctx) -> Res {
             G::RootOnly => root_only(&a, &c)?,
             G::RootUnlocked => root_unlocked(&a, &c).await?,
         }
+    }
+    let _room = if spec.stream_body {
+        *c.stream.get_mut() = Some(unread);
+        None
+    } else {
+        c.read_body(unread).await?
+    };
+    if own {
+        own_body(&mut c);
     }
     let method = c.method.clone();
     let route = spec.route;
@@ -647,7 +736,7 @@ pub async fn take_seat(a: &A) -> Result<tokio::sync::OwnedSemaphorePermit, Respo
 fn identity(c: &Ctx) -> String {
     match &c.session {
         Some(s) => format!("{}:{}", s.tenant_id, s.user_id),
-        None => c.ip.clone(),
+        None => super::util::net_of(&c.ip),
     }
 }
 
@@ -710,12 +799,13 @@ const USER_TTL: Duration = Duration::from_secs(20);
 pub async fn active_user(a: &A, id: &str, tid: &str) -> Result<User, Option<crate::db::DbError>> {
     let key = a.user_key(id);
     let mut u = a.hot.users.get(&key);
+    let round = a.hot.users.round(&key);
     if u.is_none() {
         if let Ok(v) = a.kv.one(Op::Get(key.clone())).await {
             if let Some(raw) = v.bytes() {
                 if let Ok(x) = crate::m::from_raw::<User>(&raw) {
                     if x.id == id {
-                        a.hot.users.put(&key, x.clone());
+                        a.hot.users.put_since(&key, x.clone(), round);
                         u = Some(x);
                     }
                 }
@@ -727,9 +817,15 @@ pub async fn active_user(a: &A, id: &str, tid: &str) -> Result<User, Option<crat
         None => {
             let found: Option<User> = a.db.collection("users").find_one_as(doc! {"_id": id}, FindOpts::new().projection(doc! {"pwd_h": 0})).await.map_err(Some)?;
             let Some(x) = found else { return Err(None) };
-            let raw = bson::serialize_to_vec(&crate::m::to_doc(&x)).unwrap_or_default();
-            let _ = a.kv.one(Op::Set(key.clone(), raw, Some(USER_TTL))).await;
-            a.hot.users.put(&key, x.clone());
+            // A change made while this was read (a role taken away, the account closed) has forgotten the copies: this one, read
+            // before it, is then used for this request alone and kept nowhere.
+            if a.hot.users.put_since(&key, x.clone(), round) {
+                let raw = bson::serialize_to_vec(&crate::m::to_doc(&x)).unwrap_or_default();
+                let _ = a.kv.one(Op::Set(key.clone(), raw, Some(USER_TTL))).await;
+                if a.hot.users.round(&key) != round {
+                    let _ = a.kv.one(Op::Del(vec![key.clone()])).await;
+                }
+            }
             x
         }
     };
@@ -812,6 +908,10 @@ async fn authenticate(a: &A, c: &mut Ctx) -> Result<(), Response> {
         Err(None) => return Err(fail(401, "Account unavailable")),
         Err(Some(_)) => return Err(busy_retry("The server is busy; trying again")),
     };
+    // Signed out everywhere since this session began (end_sessions).
+    if u.out_keep != key && u.out_at.is_some_and(|t| s.at.ms() < t.ms()) {
+        return Err(fail(401, "Session expired. Please sign in."));
+    }
     if !bearer && c.method != Method::GET && !const_eq(c.header("x-csrf-token").as_bytes(), s.csrf.as_bytes()) {
         c.session = Some(s);
         c.user = Some(u);
@@ -867,7 +967,11 @@ async fn entitled(a: &A, c: &mut Ctx) -> Result<(), Response> {
     if !x.suspended.is_empty() && !plans::suspended_may(route) {
         return Err(fail(423, format!("AnnexOne suspended this account: {}. Report a problem from Customer care, or contact AnnexOne.", x.suspended)));
     }
-    let f = plans::feature_of(route, c.method.as_str(), c.param("kind"));
+    let mut f = plans::feature_of(route, c.method.as_str(), c.param("kind"));
+    // Whatever AnnexOne Desktop's token opens, the plan has to have AnnexOne Desktop.
+    if x.has(f) && !x.has("printing") && c.session.as_ref().is_some_and(|s| s.csrf.is_empty() && s.agent == "AnnexOne Desktop") {
+        f = "printing";
+    }
     if !x.has(f) {
         if (f == "printing" || is_desktop(route)) && (x.free || x.plan.eq_ignore_ascii_case("free")) {
             return Err(fail(402, "Free plan accounts cannot use AnnexOne Desktop. Please upgrade to a paid plan."));

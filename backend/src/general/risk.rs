@@ -69,14 +69,10 @@ pub struct After {
 
 /// peek_login reads the email or username a sign-in call names.
 fn peek_login(c: &Ctx) -> String {
-    #[derive(serde::Deserialize, Default)]
-    #[serde(default)]
-    struct In {
-        login: String,
-        email: String,
-    }
-    let x: In = serde_json::from_slice(&c.body).unwrap_or_default();
-    let login = if x.login.is_empty() { x.email } else { x.login }.trim().to_lowercase();
+    // Read field by field, so a wrong type in one does not hide the other from the count.
+    let x: serde_json::Value = serde_json::from_slice(&c.body).unwrap_or_default();
+    let of = |k: &str| x.get(k).and_then(serde_json::Value::as_str).unwrap_or("").trim().to_lowercase();
+    let login = Some(of("login")).filter(|s| !s.is_empty()).unwrap_or_else(|| of("email"));
     if login.len() > 254 {
         return String::new();
     }
@@ -130,8 +126,9 @@ struct Challenge {
 pub async fn check(a: &A, c: &Ctx, action: &str) -> Result<After, Response> {
     let (ip, agent) = (c.ip.clone(), c.ua().to_string());
     let (login, device) = (peek_login(c), util::device_of(c));
-    let client = hash12(&format!("{ip}|"));
-    let keys = vec![risk_key(&["client", &client]), risk_key(&["ip", &ip]), risk_key(&["fp", ""]), risk_key(&["login", &hash12(&login)]), risk_key(&["known", &device])];
+    let net = util::net_of(&ip);
+    let client = hash12(&format!("{net}|"));
+    let keys = vec![risk_key(&["client", &client]), risk_key(&["ip", &net]), risk_key(&["fp", ""]), risk_key(&["login", &hash12(&login)]), risk_key(&["known", &hash12(&format!("{device}|{login}"))]), risk_key(&["client", &client, &hash12(&login)])];
     let vals = a.kv.run(keys.iter().map(|k| Op::Get(k.clone())).collect()).await.map_err(|_| fail(503, "Authentication service unavailable"))?;
     let count = |i: usize| vals.get(i).map(|v| v.int()).unwrap_or(0);
     let client_fails = count(0);
@@ -251,21 +248,31 @@ fn zero_bits(b: &[u8]) -> u32 {
 /// outcome counts a wrong try (401, 422 or 410: a password, code or M-Pin that was not right) on the client, its
 /// address and the login; a success clears the client's count and remembers the device.
 pub async fn outcome(a: &A, x: After, status: u16, _route: &str, user_login: &str) {
-    let login = if x.login.is_empty() { user_login.to_string() } else { x.login.clone() };
+    // Filed under the account the call was about, when its handler found one: what the body says is only what was typed, and
+    // may name somebody else or a company's username.
+    let login = if user_login.is_empty() { x.login.clone() } else { user_login.to_lowercase() };
     if status == 401 || status == 422 || status == 410 {
         // The client's count rests a full 15 minutes from its last wrong try; the wider ones count in windows.
-        let mut ops = vec![Op::Incr(x.keys[0].clone()), Op::Expire(x.keys[0].clone(), FAIL_WINDOW), Op::IncrWindow(x.keys[1].clone(), 1, RISK_WIDE_TTL)];
+        let mut ops = vec![Op::Incr(x.keys[0].clone()), Op::Expire(x.keys[0].clone(), FAIL_WINDOW), Op::IncrWindow(x.keys[5].clone(), 1, FAIL_WINDOW), Op::IncrWindow(x.keys[1].clone(), 1, RISK_WIDE_TTL)];
         if !x.login.is_empty() {
             ops.push(Op::IncrWindow(x.keys[3].clone(), 1, FAIL_WINDOW));
         }
         let _ = a.kv.run(ops).await;
         record(a, &login, x.event, "wrong");
     } else if status < 300 {
-        let mut ops = vec![Op::Del(vec![x.keys[0].clone()])];
-        if !x.device.is_empty() && x.path != "/api/auth/otp" {
-            ops.push(Op::Set(x.keys[4].clone(), b"1".to_vec(), Some(KNOWN_TTL)));
+        // Asking for a code proves nothing. A sign-in takes back the wrong tries on its own login alone: signing in to
+        // one's own account must not wipe the tries on somebody else's.
+        if x.path != "/api/auth/otp" {
+            let mine = a.kv.one(Op::Get(x.keys[5].clone())).await.map(|v| v.int()).unwrap_or(0);
+            let mut ops = vec![Op::Del(vec![x.keys[5].clone()])];
+            if mine > 0 {
+                ops.push(Op::IncrWindow(x.keys[0].clone(), -mine, FAIL_WINDOW));
+            }
+            if !x.device.is_empty() {
+                ops.push(Op::Set(x.keys[4].clone(), b"1".to_vec(), Some(KNOWN_TTL)));
+            }
+            let _ = a.kv.run(ops).await;
         }
-        let _ = a.kv.run(ops).await;
         if x.event.level != "low" || x.path != "/api/auth/otp" {
             let signed = x.path == "/api/auth/login" || x.path == "/api/auth/mpin" || super::guard::as_desktop(&x.path) == "/api/desktop/login";
             record(a, &login, x.event, if signed { "signed in" } else { "went through" });

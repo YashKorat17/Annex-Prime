@@ -316,6 +316,21 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
         Ok(a) => a,
         Err(r) => return r,
     };
+    // A whole list (an export, labels of all listed) is heavy work: it takes one of the seats for heavy reads while it is
+    // written, and a person asks for thirty a minute at most.
+    let export = q.all.as_deref() == Some("1");
+    let mut _seat = None;
+    if export {
+        if let Err(r) = crate::auth::enforce_rate_limit_named(&actor, "page-all", 30, 60, &state.redis).await {
+            return r;
+        }
+        if let Some(a) = super::live::app() {
+            _seat = match super::guard::take_seat(&a).await {
+                Ok(p) => Some(p),
+                Err(r) => return r,
+            };
+        }
+    }
     let tid = actor.tenant_id.clone();
     let co = match load_company(&state.db, &state.auth, &tid).await {
         Ok(c) => c,
@@ -512,7 +527,6 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
         counts.insert("outPaise".into(), json!(out));
     }
     let total = picked.len();
-    let export = q.all.as_deref() == Some("1");
     let limit = if export { 5000 } else { q.limit.unwrap_or(15).clamp(1, 100) };
     let last = total.div_ceil(limit).max(1);
     let page = q.page.unwrap_or(1).clamp(1, last);
@@ -523,6 +537,30 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
     let names = load_name_maps(&state, &tid, &plain).await;
     let companies = company_names(&state, &plain).await;
     let today = ist_today();
+    // What each product of the page lies on, from one walk over the racks: looking through every rack's lines for each of
+    // an export's 5,000 products held a thread for minutes.
+    let mut on_racks: FxHashMap<String, Vec<Value>> = FxHashMap::default();
+    if kind == "products" && crate::auth::can_read(&actor.role, "racks") {
+        let mut here: FxHashMap<String, (i64, i64)> = docs.iter().map(|d| (gstr(d, "_id"), (0, 0))).collect();
+        for r in &racks {
+            let mut touched: Vec<String> = Vec::new();
+            for i in r.get_array("r_items").ok().into_iter().flatten().filter_map(Bson::as_document) {
+                let Ok(pid) = i.get_str("pro_id") else { continue };
+                let Some(e) = here.get_mut(pid) else { continue };
+                e.0 += gi64(i, "wt");
+                e.1 += gi64(i, "pcs");
+                touched.push(pid.to_string());
+            }
+            for pid in touched {
+                let Some(e) = here.get_mut(&pid) else { continue };
+                let (w, p) = std::mem::take(e);
+                if w > 0 || p > 0 {
+                    on_racks.entry(pid).or_default().push(json!({ "rack": { "id": gstr(r, "_id"), "name": gstr(r, "name"), "code": gstr(r, "code") }, "weightMg": w, "pieces": p }));
+                }
+            }
+        }
+    }
+    let credit = ["invoices", "payments"].iter().all(|k| crate::auth::can_read(&actor.role, k));
     let mut data = Vec::with_capacity(docs.len());
     for d in &docs {
         let mut m = rowjson::record(kind, d);
@@ -531,26 +569,20 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
             "invoices" => {
                 m.insert("payState".into(), json!(status_of(d)));
             }
-            "customers" => {
+            // How a customer pays is read off their bills and payments, so it takes the right to those.
+            "customers" if credit => {
                 let mine = parties.as_ref().and_then(|p| p.get(&gstr(d, "_id"))).map(Vec::as_slice).unwrap_or(&[]);
                 m.insert("credit".into(), settle::credit_score(mine, &metal, &today));
             }
             "products" => {
-                let id = gstr(d, "_id");
-                let held: Vec<Value> = racks
-                    .iter()
-                    .filter_map(|r| {
-                        let mine: Vec<&Document> = r.get_array("r_items").map(|a| a.iter().filter_map(Bson::as_document).filter(|i| gstr(i, "pro_id") == id).collect()).unwrap_or_default();
-                        let (w, p): (i64, i64) = mine.iter().fold((0, 0), |s, i| (s.0 + gi64(i, "wt"), s.1 + gi64(i, "pcs")));
-                        (w > 0 || p > 0).then(|| json!({ "rack": { "id": gstr(r, "_id"), "name": gstr(r, "name"), "code": gstr(r, "code") }, "weightMg": w, "pieces": p }))
-                    })
-                    .collect();
-                m.insert("racksHeld".into(), Value::Array(held));
+                m.insert("racksHeld".into(), Value::Array(on_racks.remove(&gstr(d, "_id")).unwrap_or_default()));
             }
             _ => {}
         }
         data.push(Value::Object(m));
     }
+    let mut data = Value::Array(data);
+    rowjson::hide_pay(&actor.role, kind, &mut data);
     let mut reply = json!({
         "message": format!("{total} {kind} found"), "data": data, "total": total, "page": page, "limit": limit,
         "counts": counts, "statuses": statuses,
@@ -590,7 +622,17 @@ pub async fn get_overview(State(state): State<Arc<AppState>>, headers: HeaderMap
     if let Err(r) = crate::auth::enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await {
         return r;
     }
-    let can = |k: &str| crate::auth::require_read(&actor, k).is_ok();
+    if let Err(r) = crate::auth::enforce_plan(&actor, "", &state.db, &state.redis, &state.auth).await {
+        return r;
+    }
+    // Each part for a role that reads it, on a plan that has it.
+    let mut open: Vec<&str> = Vec::new();
+    for k in ["invoices", "retail", "customers", "products", "orders"] {
+        if crate::auth::can_read(&actor.role, k) && crate::auth::enforce_plan(&actor, crate::general::plans::kind_feature(k), &state.db, &state.redis, &state.auth).await.is_ok() {
+            open.push(k);
+        }
+    }
+    let can = |k: &str| open.contains(&k);
     let tid = actor.tenant_id.clone();
     let co = match load_company(&state.db, &state.auth, &tid).await {
         Ok(c) => c,
@@ -599,7 +641,10 @@ pub async fn get_overview(State(state): State<Arc<AppState>>, headers: HeaderMap
     let metal = q.metal.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(String::from).unwrap_or_else(|| if co.default_metal.is_empty() { "Gold".into() } else { co.default_metal.clone() });
     let mut need: Vec<&'static str> = Vec::new();
     if can("invoices") {
-        need.extend(["invoices", "payments", "customers", "retail"]);
+        need.extend(["invoices", "payments", "customers"]);
+    }
+    if can("invoices") && can("retail") {
+        need.push("retail");
     }
     if can("customers") && !need.contains(&"customers") {
         need.push("customers");
@@ -686,6 +731,14 @@ pub async fn get_related(State(state): State<Arc<AppState>>, headers: HeaderMap,
         Err(r) => return r,
     };
     let tid = actor.tenant_id.clone();
+    // It walks every list of the company and may carry a large party's whole history: one of the seats for heavy reads.
+    let _seat = match super::live::app() {
+        Some(a) => match super::guard::take_seat(&a).await {
+            Ok(p) => Some(p),
+            Err(r) => return r,
+        },
+        None => None,
+    };
     let mut need: Vec<&'static str> = vec!["customers", "invoices", "payments", "orders", "estimates", "employees", "works", "products"];
     if !need.contains(&kind) {
         need.push(kind);
@@ -777,6 +830,16 @@ pub async fn get_related(State(state): State<Arc<AppState>>, headers: HeaderMap,
     drop(t);
     // What the person's role does not open stays out: the record alone, without the works or pay behind it.
     out.retain(|(k, _)| crate::auth::can_read(&actor.role, k));
+    let mut kinds: Vec<&str> = out.iter().map(|(k, _)| *k).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    let mut shut: Vec<&str> = Vec::new();
+    for k in kinds {
+        if crate::auth::enforce_plan(&actor, crate::general::plans::kind_feature(k), &state.db, &state.redis, &state.auth).await.is_err() {
+            shut.push(k);
+        }
+    }
+    out.retain(|(k, _)| !shut.contains(k));
     let mut docs: Vec<Document> = vec![(*rec).clone()];
     docs.extend(out.iter().map(|(_, d)| (**d).clone()));
     let names = load_name_maps(&state, &tid, &docs).await;
@@ -784,7 +847,9 @@ pub async fn get_related(State(state): State<Arc<AppState>>, headers: HeaderMap,
     let json_of = |k: &str, d: &Document| {
         let mut m = rowjson::record(k, d);
         rowjson::name(k, d, &mut m, &names, &companies);
-        Value::Object(m)
+        let mut v = Value::Object(m);
+        rowjson::hide_pay(&actor.role, k, &mut v);
+        v
     };
     let related: Vec<Value> = out.iter().map(|(k, d)| json_of(k, d)).collect();
     (StatusCode::OK, axum::Json(json!({ "message": "Record", "data": { "record": json_of(kind, &rec), "related": related } }))).into_response()

@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::http::header;
@@ -54,8 +55,14 @@ const NOT_BACKED_UP: [&str; 2] = ["mpins", "requests"];
 /// a hash in it could be cracked offline. A restore keeps the hashes each account and firm has now.
 const KEPT_HASHES: [&str; 2] = ["users", "companies"];
 
-/// SECRET_KEYS are the fields that hold them: a password's hash, a firm M-Pin's hash and its length.
-const SECRET_KEYS: [&str; 3] = ["pwd_h", "pin_h", "pin_n"];
+/// SECRET_KEYS are the fields that hold them: a password's hash (an account's, a firm's own), a firm M-Pin's hash and its
+/// length, and the hash of a computer's token for AnnexOne Desktop: computers sign in again after a restore, so one
+/// signed out since the backup stays out.
+const SECRET_KEYS: [&str; 5] = ["pwd_h", "fpw_h", "pin_h", "pin_n", "tok_h"];
+
+/// KEPT_NOW are what an account is now, whatever an older backup says of it: closed to its person, waiting to be deleted,
+/// or suspended, or signed out everywhere. A restore must not open an account again that its owner closed since.
+const KEPT_NOW: [&str; 5] = ["active", "del_at", "susp", "out_at", "out_keep"];
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -185,7 +192,7 @@ async fn write_backup(a: &A, path: &Path, files: bool) -> anyhow::Result<(BTreeM
                 let mut line = String::with_capacity(4096);
                 let n = db
                     .collection(name)
-                    .scan_each(|mut d| {
+                    .scan_each(doc! {}, |mut d| {
                         // Everything but a password or M-Pin hash.
                         for k in SECRET_KEYS {
                             d.remove(k);
@@ -532,6 +539,35 @@ struct RestoreIn {
     confirm: String,
 }
 
+/// ONE_RESTORE is held by the restore running: two at once would mix two backups.
+static ONE_RESTORE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// CLOSED while a whole database is being put back: the app answers "try again" then (guard.rs). What somebody saved in the
+/// meantime would be lost or stop the restore half-way, and a password changed then would come back as it was.
+static CLOSED: AtomicBool = AtomicBool::new(false);
+
+struct Closed;
+
+impl Closed {
+    async fn now() -> Closed {
+        CLOSED.store(true, Ordering::Release);
+        // What was already being saved ends first.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        Closed
+    }
+}
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        CLOSED.store(false, Ordering::Release);
+    }
+}
+
+/// closed says a request has to wait for the restore: all but the restore's own page and the status.
+pub fn closed(path: &str) -> bool {
+    CLOSED.load(Ordering::Acquire) && path != "/api/status" && !path.starts_with("/api/backups")
+}
+
 /// restore_backup puts a backup back: a database backup replaces every collection it holds, every company's; a backup
 /// of the files writes each of them back and deletes none; a company backup from before replaces that company's records,
 /// images and files. A safety backup of the database is taken first, and stays on this server. Accounts keep their passwords, M-Pins and the request log stay as they are, and the safety backup and restored backup entries stay ready in the list. Not one
@@ -541,6 +577,7 @@ pub async fn restore_backup(a: A, c: Ctx) -> Res {
     if !c.json::<RestoreIn>().is_ok_and(|i| i.confirm == "RESTORE") {
         return Err(fail(400, "Type RESTORE to confirm"));
     }
+    let Ok(_one) = ONE_RESTORE.try_lock() else { return Err(fail(409, "A restore is running already; wait until it ends")) };
     let b = find_backup(&a, c.param("id")).await?;
     let path = backup_path(&a, &b);
     // One in S3 is fetched beside the others first, and its copy goes when the restore ends.
@@ -583,6 +620,7 @@ pub async fn restore_backup(a: A, c: Ctx) -> Res {
             if files {
                 restore_files(&a2, &p3).map(|counts| (counts, Vec::new()))
             } else if whole {
+                let _closed = Closed::now().await;
                 restore_database(&a2, &p3, &[safety_id.as_str(), bid.as_str()]).await
             } else {
                 restore_from(&a2, &tid, &p3).await.map(|counts| (counts, vec![tid.clone()]))
@@ -753,14 +791,13 @@ fn valid_collection(name: &str) -> bool {
 
 /// password_hashes reads the password and M-Pin fields of every document in a collection that has one, by its ID.
 async fn password_hashes(a: &A, name: &str) -> Result<HashMap<String, Document>, DbError> {
-    let has: Vec<Bson> = SECRET_KEYS.iter().map(|k| Bson::Document(doc! {*k: {"$exists": true}})).collect();
-    let project: Document = SECRET_KEYS.iter().map(|k| (k.to_string(), Bson::Int32(1))).collect();
-    let rows = a.db.collection(name).find(doc! {"$or": has}, FindOpts::new().projection(project)).await?;
+    let project: Document = SECRET_KEYS.iter().chain(&KEPT_NOW).map(|k| (k.to_string(), Bson::Int32(1))).collect();
+    let rows = a.db.collection(name).find(doc! {}, FindOpts::new().projection(project)).await?;
     Ok(rows
         .into_iter()
         .map(|d| {
             let id = id_text(d.get("_id"));
-            let kept: Document = d.into_iter().filter(|(k, _)| SECRET_KEYS.contains(&k.as_str())).collect();
+            let kept: Document = d.into_iter().filter(|(k, _)| k != "_id").collect();
             (id, kept)
         })
         .collect())
@@ -854,6 +891,14 @@ async fn restore_database(a: &A, path: &Path, keep_backups: &[&str]) -> anyhow::
             }
         }
     }
+    // Who may see a Storage file stays as it is now, and no outside link comes back: one ended since the backup, or a
+    // one-time download taken since, would open again.
+    let mut shown: HashMap<String, Document> = HashMap::new();
+    if names.iter().any(|n| n == "storage_items") {
+        for d in home["storage_items"].collection("storage_items").find(doc! {}, FindOpts::new().projection(doc! {"priv": 1, "acc": 1})).await? {
+            shown.insert(id_text(d.get("_id")), d);
+        }
+    }
     let mut companies = Vec::new();
     for name in &names {
         let c = home[name].collection(name);
@@ -866,17 +911,38 @@ async fn restore_database(a: &A, path: &Path, keep_backups: &[&str]) -> anyhow::
                 let next = r.next_doc().map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
                 let end = next.is_none();
                 if let Some(mut d) = next {
+                    // A backup never sets a password, an M-Pin or a computer's token.
+                    for k in SECRET_KEYS {
+                        d.remove(k);
+                    }
                     if kept {
-                        // A backup never sets a password or an M-Pin.
-                        for k in SECRET_KEYS {
-                            d.remove(k);
-                        }
                         if let Some(h) = hashes.get(name.as_str()).and_then(|m| m.get(&id_text(d.get("_id")))) {
+                            for k in KEPT_NOW {
+                                d.remove(k);
+                            }
                             d.extend(h.clone());
                         }
                     }
+                    // Nor does it say who the root account is: that stays as it is here (keep, below).
+                    if name == "users" && !root_id.is_empty() && id_text(d.get("_id")) != root_id {
+                        d.remove("root");
+                    }
+                    if name == "meta" && id_text(d.get("_id")) == "root" && !root_id.is_empty() {
+                        continue;
+                    }
                     if name == "companies" {
                         companies.push(id_text(d.get("_id")));
+                    }
+                    if name == "storage_items" {
+                        for k in ["share_tok", "share_one", "links"] {
+                            d.remove(k);
+                        }
+                        if let Some(now) = shown.remove(&id_text(d.get("_id"))) {
+                            for k in ["priv", "acc"] {
+                                d.remove(k);
+                            }
+                            d.extend(now.into_iter().filter(|(k, _)| k != "_id"));
+                        }
                     }
                     n += 1;
                     batch.push(d);

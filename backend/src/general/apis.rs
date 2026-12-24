@@ -99,7 +99,11 @@ fn at(v: &Value, path: &str) -> Value {
     }
 }
 
-/// written fills a text's {{paths}} from a record's data.
+/// MOST_TEXT is the longest text one field answers with. A path into a list of records is written once for each time a
+/// text names it, so a short text could otherwise ask for hundreds of megabytes.
+const MOST_TEXT: usize = 32 << 10;
+
+/// written fills a text's {{paths}} from a record's data, up to MOST_TEXT.
 fn written(template: &str, data: &Value) -> String {
     let (mut out, mut rest) = (String::new(), template);
     while let Some((before, after)) = rest.split_once("{{") {
@@ -109,7 +113,12 @@ fn written(template: &str, data: &Value) -> String {
             rest = after;
             break;
         };
-        out.push_str(&text(&at(data, path.trim())));
+        let part = text(&at(data, path.trim()));
+        if out.len() + part.len() > MOST_TEXT {
+            out.extend(part.chars().take(MOST_TEXT.saturating_sub(out.len()) / 4));
+            return out;
+        }
+        out.push_str(&part);
         rest = tail;
     }
     out.push_str(rest);
@@ -271,6 +280,8 @@ pub async fn save_api(a: A, c: Ctx) -> Res {
     }
     require_read(&c, &i.kind)?;
     let tid = c.tenant().to_string();
+    // One save at a time, so two at once cannot both be the hundredth.
+    let _lock = a.lock_tenant(&tid).await;
     let rows = all(&a, &tid).await?;
     let id = c.param("id").to_string();
     let before = if id.is_empty() {

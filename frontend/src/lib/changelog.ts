@@ -5,6 +5,32 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.92', date: '2026-12-24',
+  changes: [
+   'A private company held to selected devices now asks the owner about a computer signing in with AnnexOne Desktop too, as it does for a browser: accept it on a signed-in device, then sign in on the computer again. One held to only one device does not open in AnnexOne Desktop.',
+   'AnnexOne Desktop: after 5 wrong M-Pins or passwords, switching to that company waits 15 minutes.',
+   'Saving, editing or deleting a work, and turning an order into an invoice, now happen whole or not at all: if one part cannot be saved, the balances, stock, racks, commission and the order all stay as they were, and the message says why.',
+   'A work done for a customer\'s process charges the customer the process\'s rate for each gram and piece again. Since version 1.63 it charged the rate once, whatever the weight and pieces. Open such a work and save it to correct its charge; a settled one stays as it is.',
+   'A work whose charge to the customer is already settled can no longer be deleted by mistake: undo that settlement first.',
+   'Statistics: the profit of works billed both by the gram and by the piece now counts both, and rates below one paisa are no longer rounded away.',
+   'Racks: a gold or silver line with no weight left leaves the rack wherever it was sold from, even when pieces were still written on it.',
+   'Signing in: changing or resetting a password now also ends sign-ins, M-Pins and AnnexOne Desktop computers that were just being set up with the old one, and wrong tries sent side by side are all counted.',
+   'An M-Pin opens only its own person\'s companies. A company cannot be switched to with somebody else\'s M-Pin.',
+   'Only your main device changes who may open a private company. A device that asked before you changed that can no longer be let in by the old question.',
+   'Signing out other devices while you work in one company signs them out of that company. To sign them out everywhere, sign in with your account\'s password.',
+   'The activity log now also shows changed passwords, saved and removed M-Pins, signed-out devices, the main device, who may open a company, and companies added or deleted. It never shows a password.',
+   'A username can no longer look like a mobile number or a GSTIN, so a customer you look up by either is the real one. When a business is deleted, its username leaves your customers, and your bills never go to whoever takes that name next.',
+   'The verified badge comes off when a business changes its name or GSTIN, until AnnexOne has checked the new one.',
+   'Storage: a link you end, or a file you make private, stays closed even if somebody was downloading it at that moment. A link ends when the person who made it leaves or may no longer share the file. Nobody gets more rights to a file by moving it to another folder.',
+   'Storage: the activity log no longer shows the names of private files to people who may not see them.',
+   'Paying a reminder saves the reminder and its expense together, or neither.',
+   'Plans: the number of people, companies and storage a plan includes is now checked everywhere, also when somebody is let in again.',
+   'Customer care, chat, posts and reels: limits on how often one person can write, share or change something, so nobody can flood others with notices or push a reel up.',
+   'While AnnexOne puts a whole backup back, the app asks you to wait a few minutes, so nothing saved in between is lost.',
+   'The public Customer care page no longer offers to check a link, as shopping links were removed in version 1.35.',
+  ],
+ },
+ {
   version: '1.91', date: '2026-12-23',
   changes: [
    'Database backups now include per-minute metal and MCX prices (metal_rates) and the backups list (backups). Device M-Pins (mpins), request logs (requests), and account or company password and firm M-Pin hashes stay excluded.',

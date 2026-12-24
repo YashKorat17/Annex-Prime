@@ -5,8 +5,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 
 use crate::general::book::{
-    day_number, day_string, own_charge, rate_basis, rate_milli_of, sale_sign,
-    work_units, ymd_of_day, AiBook, SELF_CUSTOMER,
+    day_number, day_string, rate_basis, rate_milli_of, sale_sign,
+    work_charge, ymd_of_day, AiBook, SELF_CUSTOMER,
 };
 use crate::models::{Line, MetalSetting, ProcessStep, RangeGroup, Record};
 
@@ -18,6 +18,10 @@ pub struct SummaryParams {
     pub measure: String,
     pub profit_kind: String,
     pub missing_scope: String,
+    /// What the reader's role opens: the works with their cost, the buyers, and the racks.
+    pub works: bool,
+    pub customers: bool,
+    pub racks: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -399,20 +403,9 @@ fn work_billed_exact(
     if step.customer_id == SELF_CUSTOMER {
         return 0;
     }
-    if w.process_own {
-        return own_charge(w);
-    }
-    let (grams, pieces) = rate_basis(&book.company, &step.template_id);
-    if grams || pieces {
-        let (mg, pcs) = work_units(w);
-        let mut s = 0i64;
-        if grams {
-            s += (mg as f64 * step.rate_paise as f64 / 1000.0).round() as i64;
-        }
-        if pieces {
-            s += pcs * step.piece_rate;
-        }
-        return s;
+    // A rate a gram or a piece bills the work as the server does, to the thousandth of a rupee the rate is kept in.
+    if w.process_own || rate_basis(&book.company, &step.template_id) != (false, false) {
+        return work_charge(&book.company, step, w, false);
     }
     let (mut total, mut count) = (0i64, 0usize);
     for &x in step_works {
@@ -933,7 +926,7 @@ pub fn build_statistics_summary(book: &AiBook, params: &SummaryParams) -> Statis
         }
     }
     let mut wp_map: FxHashMap<&str, WorkProfitRow> = FxHashMap::default();
-    for &p in &live_products {
+    for &p in live_products.iter().filter(|_| params.works) {
         for step in &p.processes {
             if step.customer_id.is_empty() || step.customer_id == SELF_CUSTOMER {
                 continue;
@@ -1038,7 +1031,7 @@ pub fn build_statistics_summary(book: &AiBook, params: &SummaryParams) -> Statis
     };
     let mut top_products: Vec<RankingRow> = prod_rank.into_values().map(|(r, _)| r).collect();
     top_products.sort_by_key(|a| Reverse(pick_metric(a)));
-    let mut top_customers: Vec<RankingRow> = cust_rank.into_values().map(|(r, _)| r).collect();
+    let mut top_customers: Vec<RankingRow> = cust_rank.into_values().map(|(r, _)| r).filter(|_| params.customers).collect();
     top_customers.sort_by_key(|a| Reverse(pick_metric(a)));
     let mut by_group: Vec<GroupRankRow> = group_sums
         .into_iter()
@@ -1075,7 +1068,7 @@ pub fn build_statistics_summary(book: &AiBook, params: &SummaryParams) -> Statis
     let mut low_racks: Vec<LowRackRow> = book
         .racks
         .iter()
-        .filter(|r| !r.is_settle && !r.is_box && r.rack_qty != "piece")
+        .filter(|r| params.racks && !r.is_settle && !r.is_box && r.rack_qty != "piece")
         .filter_map(|r| {
             let limit = if r.min_stock_mg != 0 { r.min_stock_mg } else { book.company.rack_low_mg };
             (limit > 0 && r.weight_mg <= limit).then(|| LowRackRow {

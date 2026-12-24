@@ -38,7 +38,8 @@ services:
       # Caddy's address on the network below, so sign-in rate limits see each browser's own address.
       TRUSTED_PROXIES: 172.30.0.0/24
       # The root account of this server (backups of the whole database); the scripts write it into .env.
-      ROOT_EMAIL: ${ROOT_EMAIL:-yashkorat17@gmail.com}
+      ROOT_RESET: ${ROOT_RESET:-}
+      ROOT_EMAIL: ${ROOT_EMAIL:?Set ROOT_EMAIL in .env}
       CARE_EMAIL: ${CARE_EMAIL:-}
       # The daily database backup goes to this S3 bucket (made when missing; a blank name makes one of the account's own),
       # the newest five kept. Without the keys it stays in the app_data volume.
@@ -47,6 +48,7 @@ services:
       AWS_REGION: ${AWS_REGION:-ap-south-1}
       S3_BUCKET: ${S3_BUCKET:-}
       S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_BUCKET_OWNER: ${S3_BUCKET_OWNER:-}
       # The server key M-Pins are hashed under; blank makes one in the app_data volume instead.
       MPIN_KEY: ${MPIN_KEY:-}
     volumes: [app_data:/data]

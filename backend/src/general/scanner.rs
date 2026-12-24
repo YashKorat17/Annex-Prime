@@ -1,13 +1,9 @@
-use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode};
-use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::Json;
-use futures::stream::StreamExt;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -75,30 +71,7 @@ pub async fn scan_events(
         Ok(k) => k,
         Err(r) => return r,
     };
-    let mut pubsub = match state.redis.pubsub().await {
-        Ok(ps) => ps,
-        Err(_) => return fail_resp(503, "Scanning is unavailable; check that Redis is running"),
-    };
-    if pubsub.subscribe(&key).await.is_err() {
-        return fail_resp(503, "Scanning is unavailable; check that Redis is running");
-    }
-
-    let stream = futures::stream::once(async {
-        Ok::<Event, Infallible>(Event::default().comment("connected"))
-    })
-    .chain(pubsub.into_on_message().filter_map(|msg| async move {
-        let payload = msg.get_payload::<String>().ok()?;
-        Some(Ok::<Event, Infallible>(Event::default().data(payload)))
-    }));
-
-    let mut resp = Sse::new(stream)
-        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("ping"))
-        .into_response();
-    resp.headers_mut().insert(
-        axum::http::header::HeaderName::from_static("x-accel-buffering"),
-        axum::http::HeaderValue::from_static("no"),
-    );
-    resp
+    crate::general::live::old_stream(&actor.user_id, &headers, &key, "", "Scanning is unavailable; check that Redis is running").await
 }
 
 /// POST /api/scan/{channel} — publishes one scanned product or rack payload to the paired browser tab. {end: true} from
@@ -128,6 +101,10 @@ pub async fn send_scan(
     };
     let ended = format!("{key}:ended");
     if body.end {
+        // Each end leaves a mark in Redis for a day, and a page closes far less often than it scans.
+        if let Err(r) = enforce_rate_limit_named(&actor, "scan-end", 60, 3600, &state.redis).await {
+            return r;
+        }
         return match state.redis.set_str_ex(&ended, "1", ENDED_SECS).await {
             Ok(()) => ok_val(StatusCode::OK, "The link ended", serde_json::Value::Null),
             Err(_) => fail_resp(503, "Scanning is unavailable; check that Redis is running"),

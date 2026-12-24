@@ -17,7 +17,7 @@ use super::ledger::{ch, invoice_sign, type_of};
 use crate::commodities::metals::{settings_for, settings_of};
 use super::process::{rate_basis, step_billed, step_works};
 use super::records::valid_images;
-use super::store::{col, find_records, get_record, read_company, save_record, with_names};
+use super::store::{col, find_records, get_record, read_company, rev_of, save_record, with_names};
 use super::util::{ist, now};
 use super::web::{biz, done, fail, list_limit, ok, reply, Ctx, Res, E};
 use super::A;
@@ -196,6 +196,16 @@ pub fn shared_company(c: &Company) -> Company {
     if let Some(p) = &c.print {
         let mut p = p.clone();
         p.sign_image.clear();
+        // The looks of one kind of page, and the PDF's own, may name a signature too.
+        for page in p.pages.values_mut().flatten() {
+            page.sign_image.clear();
+        }
+        if let Some(pdf) = &mut p.pdf {
+            pdf.sign_image.clear();
+            for page in pdf.pages.values_mut().flatten() {
+                page.sign_image.clear();
+            }
+        }
         out.print = Some(p);
     }
     out
@@ -252,6 +262,7 @@ pub async fn list_aes(a: A, c: Ctx) -> Res {
             shared.aes_at = b.aes_at;
         }
         shared.aes_added = b.aes_added;
+        shared.rev = b.rev.clone();
         shared.aes_accept = b.aes_accept.clone();
         let mut v = crate::m::json(&shared);
         if let Value::Object(m) = &mut v {
@@ -488,7 +499,8 @@ pub async fn find_aes(a: A, c: Ctx) -> Res {
         let owner = a.db.collection("users").find_one(doc! {"tid": &company.id, "role": "owner", "active": true}, FindOpts::new()).await.ok().flatten();
         match owner.as_ref().and_then(|u| u.get_str("uname").ok()).filter(|u| !u.is_empty()) {
             Some(u) => found.username = u.to_string(),
-            None if named => found.username = q.to_lowercase(),
+            // The company was found by its mobile number: that stays what finds it, and aes_ok above says it is the one.
+            None if !named && company.gstin != q.to_uppercase() => found.username = q.to_lowercase(),
             None => {}
         }
     }
@@ -636,10 +648,13 @@ async fn accept_notice(a: &A, r: &Record, from: &str, text: String) {
 #[serde(default)]
 struct AcceptIn {
     sign: String,
+    /// The revision its page showed.
+    rev: String,
 }
 
-/// accept_aes: POST /aes/accept/:id {sign}: the receiving business accepts. A business that accepts with a signature
-/// sends the signature image (one of its own: the person's saved one, or one just drawn and uploaded).
+/// accept_aes: POST /aes/accept/:id {sign, rev}: the receiving business accepts. A business that accepts with a
+/// signature sends the signature image (one of its own: the person's saved one, or one just drawn and uploaded). rev is
+/// the revision its page showed: what the sender changed meanwhile was never looked at, so it is not accepted.
 pub async fn accept_aes(a: A, c: Ctx) -> Res {
     require_write(&c, "invoices")?;
     let input: AcceptIn = c.bind("Invalid acceptance")?;
@@ -651,6 +666,9 @@ pub async fn accept_aes(a: A, c: Ctx) -> Res {
     if let Some(acc) = &r.aes_accept {
         return Err(fail(409, format!("Already accepted by {}", acc.by_name)));
     }
+    if !input.rev.is_empty() && input.rev != rev_of(&r) {
+        return Err(fail(409, format!("{} was changed by the business that sent it; look at it again, then accept", r.code)));
+    }
     let set = settings_for(&a, &tid).await.map_err(E::from)?;
     if set.aes_accept == "sign" && input.sign.is_empty() {
         return Err(fail(400, "Sign to accept: your business accepts with a signature"));
@@ -660,7 +678,7 @@ pub async fn accept_aes(a: A, c: Ctx) -> Res {
     }
     let acc = AesAcceptance { at: now(), by: u.id.clone(), by_name: u.name.clone(), sign: input.sign.clone(), ..Default::default() };
     let res = col(&a, &r.kind)
-        .update_one(doc! {"_id": &r.id, "aes_to": &tid, "aes_accept": {"$exists": false}}, doc! {"$set": {"aes_accept": crate::m::to_bson(&acc)}})
+        .update_one(doc! {"_id": &r.id, "aes_to": &tid, "aes_accept": {"$exists": false}, "u_at": r.updated_at}, doc! {"$set": {"aes_accept": crate::m::to_bson(&acc)}})
         .await
         .map_err(E::from)?;
     if res.modified != 1 {
@@ -682,17 +700,33 @@ pub async fn unaccept_aes(a: A, c: Ctx) -> Res {
     if acc.undo_by == tid {
         return Err(fail(409, "You asked already: the other business approves it"));
     }
+    // Only the acceptance read above is asked back or taken away, never one made or ended meanwhile.
+    let this = doc! {"_id": &r.id, "aes_accept.at": acc.at, "aes_accept.by": &acc.by};
+    let meanwhile = || fail(409, "It changed meanwhile; reload and try again");
     if acc.undo_by.is_empty() {
-        col(&a, &r.kind)
-            .update_one(doc! {"_id": &r.id, "aes_accept.undo_by": {"$exists": false}}, doc! {"$set": {"aes_accept.undo_by": &tid, "aes_accept.undo_n": &u.name, "aes_accept.undo_at": now().bson()}})
+        let mut open = this.clone();
+        open.insert("aes_accept.undo_by", doc! {"$exists": false});
+        let res = col(&a, &r.kind)
+            .update_one(open, doc! {"$set": {"aes_accept.undo_by": &tid, "aes_accept.undo_n": &u.name, "aes_accept.undo_at": now().bson()}})
             .await
             .map_err(E::from)?;
-        accept_notice(&a, &r, &tid, format!("{} asks to take back the acceptance of {}: approve it on AES", u.name, r.code)).await;
+        if res.modified != 1 {
+            return Err(meanwhile());
+        }
+        // Told once a day about one bill, however often the asking is called off and made again.
+        let told = format!("annexprime:unaccept:{}:{tid}", r.id);
+        if a.kv.one(crate::kv::Op::SetNx(told, b"1".to_vec(), Some(std::time::Duration::from_secs(24 * 3600)))).await.is_ok_and(|v| v.int() > 0) {
+            accept_notice(&a, &r, &tid, format!("{} asks to take back the acceptance of {}: approve it on AES", u.name, r.code)).await;
+        }
         let _ = audit::change(&a, &c, "asked to take back an AES acceptance", &r.kind, &r.id, &r.code, None, None).await;
         return done(200, "Asked: the other business approves it to take the acceptance back");
     }
     // The other side asked; this one approves.
-    col(&a, &r.kind).update_one(doc! {"_id": &r.id, "aes_accept.undo_by": &acc.undo_by}, doc! {"$unset": {"aes_accept": ""}}).await.map_err(E::from)?;
+    let mut asked = this;
+    asked.insert("aes_accept.undo_by", &acc.undo_by);
+    if col(&a, &r.kind).update_one(asked, doc! {"$unset": {"aes_accept": ""}}).await.map_err(E::from)?.modified != 1 {
+        return Err(meanwhile());
+    }
     accept_notice(&a, &r, &tid, format!("{} approved: {} is no longer accepted", u.name, r.code)).await;
     let _ = audit::change(&a, &c, "took back an AES acceptance", &r.kind, &r.id, &r.code, Some(&audit::snap(&acc)), None).await;
     done(200, &format!("{} is no longer accepted", r.code))
@@ -707,7 +741,7 @@ pub async fn keep_accepted(a: A, c: Ctx) -> Res {
     if asked.is_empty() {
         return Err(fail(409, "Nobody asked to take it back"));
     }
-    col(&a, &r.kind).update_one(doc! {"_id": &r.id}, doc! {"$unset": {"aes_accept.undo_by": "", "aes_accept.undo_n": "", "aes_accept.undo_at": ""}}).await.map_err(E::from)?;
+    col(&a, &r.kind).update_one(doc! {"_id": &r.id, "aes_accept.undo_by": &asked}, doc! {"$unset": {"aes_accept.undo_by": "", "aes_accept.undo_n": "", "aes_accept.undo_at": ""}}).await.map_err(E::from)?;
     if asked != tid {
         accept_notice(&a, &r, &tid, format!("{} kept {} accepted", u.name, r.code)).await;
     }

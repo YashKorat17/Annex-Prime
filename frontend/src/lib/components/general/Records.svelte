@@ -1,7 +1,10 @@
 <script module lang="ts">
  // The server pages last read, by list and request: a list opened again (Back, or its link) shows at once from here, and
  // is asked for again only when a record has changed since or it is over 30 seconds old.
- export const pageCache=new Map<string,{at:number;records:unknown;reply:unknown}>();
+ // They are one person's in one company (who): the next one to sign in on this tab starts with none of them.
+ const pageCache=new Map<string,{at:number;records:unknown;reply:unknown}>();
+ let cachedFor='';
+ export const cacheFor=(who:string)=>{if(who!==cachedFor){cachedFor=who;pageCache.clear()}return pageCache};
 </script>
 <script lang="ts">
  import { fit } from '$lib/fit';
@@ -84,7 +87,7 @@
   if(kind==='invoices')p.set('stage',invoiceStage);if(kind==='orders'){p.set('side',orderSide);p.set('progress',orderProgress)}if(kind==='products')p.set('category',catTab);if(kind==='customers')p.set('sort',custSort);
   if(hasPeriod){if(dateRange.from)p.set('from',dateRange.from);if(dateRange.to)p.set('to',dateRange.to)}return p};
  // Asked again when the request changes or any record changes here or elsewhere (records moves with every save and live update).
- $effect(()=>{if(!server)return;const p=srvQuery().toString();void records;const key=`${kind}?${p}`,hit=pageCache.get(key);
+ $effect(()=>{if(!server)return;const p=srvQuery().toString();void records;const key=`${kind}?${p}`,pageCache=cacheFor(`${company.id}/${store.user?.id??''}`),hit=pageCache.get(key);
   if(hit){const reply=hit.reply as PageReply;untrack(()=>{srv=reply;srvError=''});if(hit.records===records&&Date.now()-hit.at<30_000)return}
   const n=++srvAsk;const t=setTimeout(()=>api<PageReply>(`/page/${kind}?${p}`).then(r=>{if(n===srvAsk){const data=r.data.map(normalize);srv={...r,data};pageCache.set(key,{at:Date.now(),records:untrack(()=>records),reply:srv});if(pageCache.size>40)pageCache.delete(pageCache.keys().next().value!);srvError='';for(const x of data)seenRows[x.id]=x}}).catch(e=>{if(n===srvAsk)srvError=(e as Error).message}),query.trim()?250:0);return()=>clearTimeout(t)});
  // Every listed row (all its pages), for an export, the printed list, labels or a bulk edit of all listed.

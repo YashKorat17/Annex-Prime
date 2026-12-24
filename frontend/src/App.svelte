@@ -241,7 +241,7 @@
   const reply=await store.action(r,name,payload).catch(e=>{toast.error((e as Error).message);throw e});toast.success(reply.message);
   if(name==='issue'||name==='convert')celebrate(name==='issue'?'Issued':'Converted');
   if(name==='archive'&&!target)go(`/${kindPath(r.kind)}`);if(name==='convert'){const inv=reply.data as ERPRecord|undefined;go(inv?.id?`/invoices/${inv.id}`:'/invoices')}}
- async function logout(){try{await store.logout();toast.success('Logged out')}catch(e){toast.error((e as Error).message)}go('/login')}
+ async function logout(){try{await store.logout();toast.success('Logged out')}catch(e){toast.error(`You are still signed in on this device. ${(e as Error).message}`);return}go('/login')}
  let username=$state('');let usernameError=$state('');
  async function saveUsername(e:SubmitEvent){e.preventDefault();usernameError='';busy=true;try{toast.success((await store.updateAccount(username.trim().toLowerCase())).message)}catch(err){usernameError=(err as Error).message}finally{busy=false}}
  $effect(()=>{if(!canLiveRate(user))ratesOpen=false});
@@ -252,6 +252,13 @@
   ['Metal stock',[['Alt+Shift+R','Add or remove'],['Alt+S','Save']]],
  ]);
  let decisionBusy=$state(false);
+ // The sign-in request on screen stays the one it is until it is answered or gone: another arriving first in the list must not
+ // take its place under a click meant for this one.
+ let askedId=$state('');
+ let asked=$derived(store.privacyRequests.find(x=>x.id===askedId)??store.privacyRequests[0]);
+ $effect(()=>{const id=asked?.id??'';if(id!==askedId)untrack(()=>askedId=id)});
+ // The bills a purchase changed belong to the person who saved it: they go when that person signs out.
+ $effect(()=>{if(!store.user)untrack(()=>affectedPopup=null)});
  async function decideLogin(id:string,decision:'accept'|'block'){decisionBusy=true;try{const r=await store.decidePrivacyRequest(id,decision);toast.success(r.message)}catch(e){toast.error((e as Error).message)}finally{decisionBusy=false}}
  let newKind=$derived(view.page==='list'&&user&&canWrite(user.role,view.kind)?view.kind:view.page==='overview'&&user&&canWrite(user.role,'invoices')?'invoices' as Kind:undefined);
 </script>
@@ -310,7 +317,7 @@
   <!-- Plans, downloads and the legal pages open here too, inside the workspace, for someone signed in. -->
   {:else if view.page==='site'}<div class="mx-auto max-w-6xl">{#if view.site==='plans'}{#if SitePlansView.current}{@const C=SitePlansView.current}<C access={store.access} signedIn/>{/if}{:else if view.site==='downloads'}{#if SiteDownloadsView.current}{@const C=SiteDownloadsView.current}<C root={!!user.root}/>{/if}{:else}<div class="mx-auto max-w-3xl">{#if SiteLegalView.current}{@const C=SiteLegalView.current}<C page={view.site}/>{/if}</div>{/if}</div>
   {:else if !pageReady}<p class="label py-12 text-center">Loading…</p>
-  {:else if view.page==='overview'}{#if DashboardView.current}{@const C=DashboardView.current}<C records={store.view} company={store.company} metal={store.metal} stamp={store.changes.records??0} ready={async()=>{await store.need(kinds);return store.records}} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)} liveRate={canLiveRate(user)}/>{/if}
+  {:else if view.page==='overview'}{#if DashboardView.current}{@const C=DashboardView.current}<C records={store.view} company={store.company} who={user.id} metal={store.metal} stamp={store.changes.records??0} ready={async()=>{await store.need(kinds);return store.records}} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)} liveRate={canLiveRate(user)}/>{/if}
   {:else if view.page==='list'&&view.kind==='retail'}{#if RetailPageView.current}{@const C=RetailPageView.current}<C {store}/>{/if}
   {:else if view.page==='list'}{#if RecordsView.current}{@const C=RecordsView.current}{#key view.kind}<C kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}{/if}
   {:else if view.page==='form'}
@@ -384,7 +391,7 @@
 {#if ratesEver&&canLiveRate(user)&&McxRatesView.current}{@const C=McxRatesView.current}<C bind:open={ratesOpen}/>{/if}
 {#if store.unlocking&&FirmUnlockView.current}{@const C=FirmUnlockView.current}<C {store}/>{/if}
 <!-- Private company login request when "Selected devices" is active and an unselected device enters valid credentials. -->
-{#if user.role==='owner'&&store.privacyRequests.length>0}{@const req=store.privacyRequests[0]}
+{#if user.role==='owner'&&asked}{@const req=asked}
 <Dialog.Root open={true} onOpenChange={()=>{/* stays open until Block or Accept is chosen */}}>
  <Dialog.Content class="sm:max-w-md" showCloseButton={false} interactOutsideBehavior="ignore" escapeKeydownBehavior="ignore">
   <Dialog.Header>
@@ -396,6 +403,8 @@
    <div class="min-w-0">
     <p class="truncate text-sm font-semibold">{req.deviceName}</p>
     <p class="label text-xs">This device requests to login to {req.companyName}.</p>
+    <p class="label text-xs">Asked {new Date(req.at).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'medium'})} · device <span translate="no">{req.deviceRef.slice(0,6).toUpperCase()}</span></p>
+    <p class="mt-1 text-xs text-amber-800 dark:text-amber-300">Accept only if you, or someone you know, are signing in on it now.</p>
    </div>
   </div>
   <div class="flex justify-end gap-2">

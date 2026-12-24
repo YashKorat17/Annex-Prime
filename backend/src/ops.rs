@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthedActor;
 use crate::config::Config;
+use crate::db::DbError;
 use crate::docdb::DocDb;
 
 pub const MAX_MONEY: i64 = 1_000_000_000_000;
@@ -82,9 +83,17 @@ impl From<anyhow::Error> for AppErr {
         let msg = e.to_string();
         if msg.contains("duplicate key") {
             AppErr::Conflict("A record with this value already exists".into())
+        } else if matches!(e.downcast_ref(), Some(DbError::TxConflict)) {
+            AppErr::Conflict("Someone else changed this at the same moment; try again".into())
         } else {
             AppErr::Internal(e)
         }
+    }
+}
+
+impl From<DbError> for AppErr {
+    fn from(e: DbError) -> Self {
+        AppErr::from(anyhow::Error::new(e))
     }
 }
 
@@ -144,14 +153,9 @@ pub fn title_words(s: &str) -> String {
 }
 
 pub fn clean_list(items: Vec<String>) -> Vec<String> {
-    let mut out = Vec::new();
-    for it in items {
-        let t = it.trim();
-        if !t.is_empty() && !out.iter().any(|x: &String| x == t) {
-            out.push(t.to_string());
-        }
-    }
-    out
+    // Looked up in a set, not in the list: the caller counts them only afterwards, and somebody may send many.
+    let mut seen = std::collections::HashSet::new();
+    items.into_iter().map(|it| it.trim().to_string()).filter(|t| !t.is_empty() && seen.insert(t.clone())).collect()
 }
 
 pub fn half_away(num: i64, den: i64) -> i64 {
@@ -256,7 +260,8 @@ pub fn clean_file_name(name: &str) -> String {
     let base = norm.rsplit('/').next().unwrap_or(&norm);
     let mut clean: String = base
         .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        // Text-direction marks too: they can show a file's name with another ending than it has.
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         .collect();
     if clean.len() > 200 {
         let ext = file_ext(&clean);
@@ -378,7 +383,23 @@ fn to_sanitized_map<T: Serialize>(val: Option<&T>) -> serde_json::Map<String, se
     }
 }
 
-/// Persists an audit log entry asynchronously so mutations return with lowest possible latency.
+/// tx runs an older module's change in one transaction: every DocDb call f makes joins it, so all of its writes land
+/// together or none does, and its activity-log entries wait until they have. f runs again from the start when another
+/// writer got there first, so it reads and works out everything it saves itself, and what is said about the change
+/// (open pages, reminders, the search index) is left for after it.
+pub async fn tx<T, F, Fut>(f: F) -> Result<T, AppErr>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, AppErr>>,
+{
+    let Some(a) = crate::general::live::app() else {
+        return Err(AppErr::Internal(anyhow::anyhow!("the server is stopping")));
+    };
+    crate::docdb::joined(crate::general::audit::tx(&a, f)).await
+}
+
+/// Persists an audit log entry asynchronously so mutations return with lowest possible latency; one made inside a
+/// transaction is written when that commits.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_audit<B: Serialize, A: Serialize>(
     db: &DocDb,
@@ -437,10 +458,15 @@ pub fn spawn_audit<B: Serialize, A: Serialize>(
     if let Some(ms) = crate::general::reqlog::elapsed_ms().filter(|v| *v > 0) {
         ev.insert("ms", ms);
     }
+    let Some(ev) = crate::general::audit::hold(ev) else { return };
     let db = db.clone_arc_fields();
     tokio::spawn(async move {
         if let Err(e) = db.insert_doc(&db.main_db, "audit", &id, &ev).await {
             tracing::warn!("audit write failed: {e:#}");
+        }
+        // The day's file keeps it too, as it keeps every other change.
+        if let Some(a) = crate::general::live::app() {
+            crate::general::audit::keep_doc(&a, ev);
         }
     });
 }
