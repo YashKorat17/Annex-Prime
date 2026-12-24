@@ -1,4 +1,4 @@
-//! General: everything a business of any trade uses (records, bills, payments, works, files, chat, settings, the root
+//! General: everything a business of any trade uses (records, bills, payments, works, files, settings, the root
 //! console), and the server itself; the metals are in crate::commodities.
 //!
 //! The API server: one App holds the databases, Redis (or the in-process store), the caches and the queues every
@@ -15,13 +15,12 @@ pub mod block;
 pub mod board;
 pub mod book;
 pub mod care;
-pub mod chat;
+pub mod contacts;
 pub mod deepdive;
 pub mod desktop;
 pub mod desktopdata;
 pub mod events;
 pub mod files;
-pub mod follows;
 pub mod forecast;
 pub mod guard;
 pub mod handlers;
@@ -42,7 +41,6 @@ pub mod patterns;
 pub mod pins;
 pub mod planner;
 pub mod plans;
-pub mod posts;
 pub mod process;
 pub mod productclear;
 pub mod record_more;
@@ -114,8 +112,7 @@ pub struct App {
     pub cfg: Config,
     pub dbc: Arc<Client>,
     pub db: Database,
-    /// mart holds AnnexMart's collections and files the uploads' (MART_COLLECTIONS, FILE_COLLECTIONS in store.rs).
-    pub mart: Database,
+    /// files holds the uploads' collections (FILE_COLLECTIONS in store.rs).
     pub files: Database,
     /// The statistics have a database a layer (general/layers): pop holds what is gathered (prices, news, holidays,
     /// each company's own figures), rel how it hangs together, and pred what comes next and how wrong that was.
@@ -189,7 +186,6 @@ impl App {
         let n = cpus();
         let a = Arc::new(App {
             db: dbc.database(&cfg.database),
-            mart: dbc.database(&cfg.mart_database),
             files: dbc.database(&cfg.files_database),
             pop: dbc.database(&cfg.stats_db("data")),
             rel: dbc.database(&cfg.stats_db("relations")),
@@ -334,9 +330,6 @@ pub async fn start(a: &A) -> anyhow::Result<()> {
     ram::sweep();
     crate::commodities::market::auto_mcx(a);
     backup::auto_backups(a);
-    if a.cfg.annexmart {
-        posts::auto_expire_stories(a);
-    }
     Ok(())
 }
 

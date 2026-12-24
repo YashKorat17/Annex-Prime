@@ -1,6 +1,6 @@
 <script lang="ts">
  import { onDestroy, onMount, untrack } from 'svelte';
- import { Archive, ArchiveRestore, BadgeCheck, Bell, BellRing, Bug, Check, Clock, CreditCard, FileText, Hammer, Heart, IndianRupee, Inbox, LifeBuoy, MessageSquare, MessagesSquare, ShieldAlert, ShoppingBag, UserCog, Wallet, Workflow } from '@lucide/svelte';
+ import { Archive, ArchiveRestore, BadgeCheck, Bell, BellRing, Bug, Check, Clock, CreditCard, FileText, Hammer, IndianRupee, Inbox, LifeBuoy, MessageSquare, ShieldAlert, ShoppingBag, UserCog, Wallet, Workflow } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import * as Dialog from '$lib/components/ui/dialog';
@@ -31,8 +31,6 @@
   due:{label:'Customer dues',icon:Clock,tone:'bg-amber-50 text-amber-800'},
   'work-due':{label:'Works due',icon:Hammer,tone:'bg-yellow-50 text-yellow-800'},
   reminder:{label:'Reminder',icon:Bell,tone:'bg-amber-50 text-amber-800'},
-  message:{label:'Message',icon:MessagesSquare,tone:'bg-cyan-50 text-cyan-700'},
-  social:{label:'AnnexMart',icon:Heart,tone:'bg-pink-50 text-pink-700'},
   security:{label:'Security',icon:ShieldAlert,tone:'bg-red-50 text-red-700'},
   plan:{label:'Plan',icon:CreditCard,tone:'bg-purple-50 text-purple-700'},
   account:{label:'Account',icon:UserCog,tone:'bg-slate-100 text-slate-700'},

@@ -21,7 +21,7 @@
  let {store}:{store:WorkspaceStore}=$props();
  type Tot={count:number;amountPaise:number;fineMg:number;weightMg:number};
  type Acc={key:string;name:string;extra:string;bills:number;lines:number;weightMg:number;saleFineMg:number;costFineMg:number;profitFineMg:number;retailProfitPaise:number;retailProfitFineMg:number;retailMetalPaise:number;retailRatePaise:number;labourPaise:number;amountPaise:number;totalFineMg:number;minTouchBps?:number;maxTouchBps?:number;id?:string;ranges?:Acc[]};
- type Day={day:string;salesFineMg:number;salesAmountPaise:number;retailAmountPaise:number;purchaseFineMg:number;purchaseAmountPaise:number;profitFineMg:number;retailProfitPaise:number;retailProfitFineMg:number;labourPaise:number;weightMg:number};
+ type Day={day:string;salesFineMg:number;salesAmountPaise:number;returnsFineMg:number;returnsAmountPaise:number;retailAmountPaise:number;retailSoldFineMg:number;purchaseFineMg:number;purchaseAmountPaise:number;profitFineMg:number;retailProfitPaise:number;retailProfitFineMg:number;labourPaise:number;weightMg:number};
  type Errors={mae:number;rmse:number;wapePct:number;accuracyPct:number;bias:number;days:number};
  type Forecast={ready:boolean;method?:string;daysOfHistory:number;needDays?:number;history?:{day:string;actual:number}[];backtest?:{day:string;actual:number;predicted:number;error:number}[];weeks?:{from:string;to:string;actual:number;predicted:number;error:number}[];future?:{day:string;value:number;low:number;high:number}[];next7?:number;next30?:number;errors?:Errors};
  type Move={last:number;change1Pct:number|null;change7Pct:number|null;change30Pct:number|null;trend:string}|null;
@@ -51,7 +51,9 @@
 
  // The period: this financial year (from 1 April) by default, a preset, or any two dates.
  const fyStart=(d:string)=>{const [y,m]=d.split('-').map(Number);return `${m>=4?y:y-1}-04-01`};
- const back=(days:number)=>{const d=new Date(`${today()}T00:00:00`);d.setDate(d.getDate()-days+1);return d.toISOString().slice(0,10)};
+ // Days are counted at noon UTC: local midnight written as UTC is the day before in India, so 30 days came out as 31.
+ const shift=(d:string,by:number)=>new Date(Date.parse(`${d}T12:00:00Z`)+by*86_400_000).toISOString().slice(0,10);
+ const back=(days:number)=>shift(today(),1-days);
  let preset=$state('fy');let from=$state(fyStart(today()));let to=$state(today());
  function pick(p:string){preset=p;to=today();if(p==='fy')from=fyStart(to);else if(p==='month')from=`${to.slice(0,8)}01`;else if(p!=='custom')from=back(Number(p));if(p!=='custom')void load()}
 
@@ -74,11 +76,17 @@
  // A range group's touch span, as Settings → Range groups writes it.
  const span=(a:Acc)=>a.minTouchBps||a.maxTouchBps?`${percent(a.minTouchBps??0)} – ${percent(a.maxTouchBps??0)}`:'';
 
- // Overview: sales against purchases, day by day, in the main measure.
+ // Overview: sales against purchases, day by day, in the main measure. Sales are before returns; what came back has a line
+ // of its own on the day it came, so a day's sales are never shown short. The charts hold every day from the first bill to
+ // the last (the server sends only the days with bills), so a closed day shows as nothing and a gap keeps its width.
  let days=$derived(board?.daily??[]);
- let salesSeries=$derived(days.map(d=>imit?d.salesAmountPaise+d.retailAmountPaise:d.salesFineMg));
- let buySeries=$derived(days.map(d=>imit?d.purchaseAmountPaise:d.purchaseFineMg));
- let profitSeries=$derived(days.map(d=>imit?d.labourPaise+d.retailProfitPaise:d.profitFineMg+d.retailProfitFineMg));
+ let chartDays=$derived.by(()=>{const out:{day:string;d?:Day}[]=[];if(!days.length)return out;const by=new Map(days.map(d=>[d.day,d]));const last=days[days.length-1].day;
+  for(let day=days[0].day;day<=last;day=shift(day,1))out.push({day,d:by.get(day)});return out});
+ const daily=(of:(d:Day)=>number)=>chartDays.map(x=>x.d?of(x.d):0);
+ let salesSeries=$derived(daily(d=>imit?d.salesAmountPaise+d.retailAmountPaise:d.salesFineMg+d.retailSoldFineMg));
+ let returnSeries=$derived(daily(d=>imit?d.returnsAmountPaise:d.returnsFineMg));
+ let buySeries=$derived(daily(d=>imit?d.purchaseAmountPaise:d.purchaseFineMg));
+ let profitSeries=$derived(daily(d=>imit?d.labourPaise+d.retailProfitPaise:d.profitFineMg+d.retailProfitFineMg));
  const fmtMain=(v:number)=>imit?money(Math.round(v)):grams(Math.round(v));
 
  // Profit and Customers tabs: invoices or retail bills, never the two mixed.
@@ -179,12 +187,12 @@
     {@render tile('Retail bills',money(board.totals.retail.amountPaise),`${board.totals.retail.count} bills · ${grams(board.totals.retail.weightMg)}`)}
    </div>
    <div class="grid gap-3 rounded-lg border p-4">
-    {@render head(ChartIcon,'Sales and purchases, day by day',imit?'In money.':'In fine: what each day sold and bought.')}
-    <SeriesChart label="Sales and purchases by day" xs={days.map(d=>d.day)} series={[{name:'Sales',values:salesSeries,slot:1},{name:'Purchases',values:buySeries,slot:2}]} format={fmtMain} dateOf={short}/>
+    {@render head(ChartIcon,'Sales and purchases, day by day',imit?'In money. Sales are before returns; sales returns have a line of their own.':'In fine: what each day sold and bought. Sales are before returns; sales returns have a line of their own.')}
+    <SeriesChart label="Sales, sales returns and purchases by day" xs={chartDays.map(d=>d.day)} series={[{name:'Sales',values:salesSeries,slot:1},{name:'Purchases',values:buySeries,slot:2},{name:'Sales returns',values:returnSeries,slot:3}]} format={fmtMain} dateOf={short}/>
    </div>
    <div class="grid gap-3 rounded-lg border p-4">
-    {@render head(Coins,'Profit, day by day',imit?'Invoice and retail profit in money.':'Invoice fine profit and retail profit in fine.')}
-    <SeriesChart label="Profit by day" xs={days.map(d=>d.day)} series={[{name:'Profit',values:profitSeries,slot:3,bars:true}]} format={fmtMain} dateOf={short}/>
+    {@render head(Coins,'Profit, day by day',imit?'Invoice and retail profit in money, after returns.':'Invoice fine profit and retail profit in fine, after returns.')}
+    <SeriesChart label="Profit by day" xs={chartDays.map(d=>d.day)} series={[{name:'Profit',values:profitSeries,slot:3,bars:true}]} format={fmtMain} dateOf={short}/>
    </div>
    {#if pred}<div class="grid gap-3 sm:grid-cols-3">
     {#if pred.sales.ready}{@render tile('Sales, next 30 days',fmtMain(pred.sales.next30??0),`${Math.round(pred.sales.errors?.accuracyPct??0)}% accurate on the last ${pred.sales.errors?.days??0} days`)}{/if}
@@ -203,8 +211,8 @@
    {@render sidePick()}
    <ToggleGroup.Root type="single" value={by} onValueChange={v=>{if(v)by=v as typeof by}} variant="outline" class="justify-start"><ToggleGroup.Item value="ranges">By range group</ToggleGroup.Item><ToggleGroup.Item value="products">By product</ToggleGroup.Item><ToggleGroup.Item value="days">By day</ToggleGroup.Item></ToggleGroup.Root>
    {#if by==='days'}
-    <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Day</th>{#if kind==='retail'}<th class="num">Retail sales</th><th class="num">Retail profit</th>{:else}<th class="num">Sales</th><th class="num">Purchases</th><th class="num">Invoice profit</th>{/if}</tr></thead><tbody>
-     {#each days.slice().reverse() as d (d.day)}<tr><td class="whitespace-nowrap">{dateLabel(d.day)}</td>{#if kind==='retail'}<td class="num tabular-nums">{money(d.retailAmountPaise)}</td><td class={['num tabular-nums',d.retailProfitPaise<0&&'text-red-700']}>{money(d.retailProfitPaise)}</td>{:else}<td class="num tabular-nums">{imit?money(d.salesAmountPaise):grams(d.salesFineMg)}</td><td class="num tabular-nums">{imit?money(d.purchaseAmountPaise):grams(d.purchaseFineMg)}</td><td class="num tabular-nums">{imit?money(d.labourPaise):grams(d.profitFineMg)}</td>{/if}</tr>{:else}<tr><td colspan="4" class="label">No bills in this period.</td></tr>{/each}
+    <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Day</th>{#if kind==='retail'}<th class="num">Retail sales</th><th class="num">Retail profit</th>{:else}<th class="num">Sales</th><th class="num">Sales returns</th><th class="num">Net sales</th><th class="num">Purchases</th><th class="num">Invoice profit</th>{/if}</tr></thead><tbody>
+     {#each days.slice().reverse() as d (d.day)}<tr><td class="whitespace-nowrap">{dateLabel(d.day)}</td>{#if kind==='retail'}<td class="num tabular-nums">{money(d.retailAmountPaise)}</td><td class={['num tabular-nums',d.retailProfitPaise<0&&'text-red-700']}>{money(d.retailProfitPaise)}</td>{:else}<td class="num tabular-nums">{fmtMain(imit?d.salesAmountPaise:d.salesFineMg)}</td><td class="num tabular-nums">{fmtMain(imit?d.returnsAmountPaise:d.returnsFineMg)}</td><td class="num tabular-nums">{fmtMain(imit?d.salesAmountPaise-d.returnsAmountPaise:d.salesFineMg-d.returnsFineMg)}</td><td class="num tabular-nums">{imit?money(d.purchaseAmountPaise):grams(d.purchaseFineMg)}</td><td class={['num tabular-nums',(imit?d.labourPaise:d.profitFineMg)<0&&'text-red-700']}>{imit?money(d.labourPaise):grams(d.profitFineMg)}</td>{/if}</tr>{:else}<tr><td colspan="6" class="label">No bills in this period.</td></tr>{/each}
     </tbody></Table.Root></div>
    {:else}
     {@const rows=(by==='ranges'?side?.ranges:side?.products)??[]}
@@ -221,7 +229,7 @@
   {#if full}<Tabs.Content value="predictions" class="grid gap-4">
    {#if !pred}<p class="label rounded-lg border px-4 py-10 text-center">Predictions are worked out for root and the people root lets use every model.</p>
    {:else}
-   <div class="flex flex-wrap items-end justify-between gap-2">{@render head(CalendarClock,'Sales and profit forecast',`One model for every tab: ${fc?.method??'Holt-Winters'}. Tested day by day on your last days before it predicts the next 30.`)}
+   <div class="flex flex-wrap items-end justify-between gap-2">{@render head(CalendarClock,'Sales and profit forecast',`One model for every tab: ${fc?.method??'Holt-Winters'}. Tested day by day on your last days before it predicts the next 30. Sales returns are not counted: goods come back days after they were sold.`)}
     <ToggleGroup.Root type="single" value={series} onValueChange={v=>{if(v)series=v as typeof series}} variant="outline"><ToggleGroup.Item value="sales">Sales</ToggleGroup.Item><ToggleGroup.Item value="profit">Profit</ToggleGroup.Item></ToggleGroup.Root></div>
    {#if fc&&!fc.ready}<p class="label rounded-lg border px-4 py-8 text-center">{fc.daysOfHistory} days of bills so far; the forecast needs {fc.needDays??21}.</p>
    {:else if fc&&fcPoints}
@@ -237,8 +245,11 @@
     </div>
     <div class="grid gap-4 lg:grid-cols-2">
      <div class="grid content-start gap-3 rounded-lg border p-4">
-      {@render head(Gauge,'Daily errors','Actual less predicted for each tested day: above zero it sold more than predicted.')}
+      {@render head(Gauge,'Daily errors',series==='profit'?'Actual less predicted for each tested day: above zero it earned more than predicted.':'Actual less predicted for each tested day: above zero it sold more than predicted.')}
       <SeriesChart label="Daily forecast errors" xs={bt.map(b=>b.day)} series={[{name:'Error',values:bt.map(b=>b.error),slot:2,bars:true}]} format={v=>signed(v,fmtMain)} dateOf={short} height={180}/>
+      <details><summary class="cursor-pointer text-sm font-medium">Every tested day</summary><div class="mt-2 max-h-80 overflow-auto"><Table.Root class="data-table w-full"><thead><tr><th>Day</th><th class="num">Actual</th><th class="num">Predicted</th><th class="num">Error</th></tr></thead><tbody>
+       {#each bt.slice().reverse() as b (b.day)}<tr><td class="whitespace-nowrap">{dateLabel(b.day)}</td><td class="num tabular-nums">{fmtMain(b.actual)}</td><td class="num tabular-nums">{fmtMain(b.predicted)}</td><td class="num tabular-nums">{signed(b.error,fmtMain)}</td></tr>{/each}
+      </tbody></Table.Root></div></details>
       <dl class="facts"><div><dt>Average error (MAE)</dt><dd>{fmtMain(fc.errors?.mae??0)}</dd></div><div><dt>Root mean square</dt><dd>{fmtMain(fc.errors?.rmse??0)}</dd></div><div><dt>Weighted error</dt><dd>{(fc.errors?.wapePct??0).toFixed(1)}%</dd></div></dl>
      </div>
      <div class="grid content-start gap-3 rounded-lg border p-4">

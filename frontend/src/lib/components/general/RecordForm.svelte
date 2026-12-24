@@ -179,7 +179,6 @@
  let flowCats=$derived([...(flow==='income'?incomeCategories:expenseCategories),...(start.category&&!(flow==='income'?incomeCategories:expenseCategories).includes(start.category)&&(start.direction==='income')===(flow==='income')?[start.category]:[])]);
  // Products: the retail price a retail bill starts a line with (RetailPriceEditor).
  let retailForm=$state(retailRows(start.retail));
- let onProfile=$state(!!start.onProfile);
  let rangeType=$state<RangeType>(rangeTypeOf(start));
  let weightRanges=$state<{id:string;name:string;min:number|undefined;max:number|undefined;size:string;sizesText:string}[]>((start.weightRanges??[]).map(w=>({id:w.id||crypto.randomUUID(),name:w.name??'',min:w.minMg?toUnit(w.minMg,unitOf(settingsOf(company),start.metal||metal)):0,max:w.maxMg?toUnit(w.maxMg,unitOf(settingsOf(company),start.metal||metal)):undefined,size:w.size??'',sizesText:(w.sizes??[]).join(', ')})));
  // The product's category, picked in a searchable list (Combobox) and sent with the form.
@@ -951,7 +950,7 @@
    if(editing){r.stockMoves=stockMoves;r.stockReason=stockReason.trim()}else r.stocks=stockLines;
    // Catalog: public (on every shopping link's site, which prices it by its own rules) or not. What it held for links before sites stays as stored.
    r.sell={...(start.sell??{}),noLinks:!sellLinks};
-   r.onProfile=onProfile;r.retail=retailPriceOf(retailForm);if(r.retail.variants.some(v=>!v.name)){formError='Retail price: name every variant.';return}
+   r.retail=retailPriceOf(retailForm);if(r.retail.variants.some(v=>!v.name)){formError='Retail price: name every variant.';return}
    const wr=weightRanges.filter(x=>x.name.trim()||x.min!==undefined||x.max!==undefined||x.size.trim()||x.sizesText.trim()).map(x=>({id:x.id,name:x.name.trim(),minMg:fromUnit(x.min,wUnit),maxMg:fromUnit(x.max,wUnit),size:x.size.trim(),sizes:x.sizesText.split(',').map(s=>s.trim()).filter(Boolean)}));
    if(wr.some(x=>x.minMg<0||x.maxMg<0||(x.maxMg>0&&x.maxMg<x.minMg))){formError='Weight range: maximum must be at least the minimum.';return}
    r.rangeType=rangeType;

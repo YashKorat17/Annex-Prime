@@ -1,9 +1,6 @@
-//! Events: what happens in the app that other parts react to once the request has answered. A post or story
-//! published or deleted reaches the pages of every business in the publisher's network (posts); a story seen is
-//! counted for its owner; a reel watched or sent on ranks it and teaches the viewer's taste (reels); a follow tells
-//! the business followed (follows); a message, read, reaction or unsend reaches both businesses' pages (chat); an
-//! invoice, payment or purchase order sent through the Annex Ecosystem tells the company it reached (aes); every
-//! device signed out at once emails the person (devices).
+//! Events: what happens in the app that other parts react to once the request has answered. An invoice, payment or
+//! purchase order sent through the Annex Ecosystem tells the company it reached (aes); every device signed out at once
+//! emails the person (devices).
 //!
 //! Events run on a bounded pool of in-process workers, so requests answer right away.
 
@@ -23,9 +20,6 @@ pub const WORKERS: usize = 16;
 fn no(b: &bool) -> bool {
     !*b
 }
-fn zero(n: &f64) -> bool {
-    *n == 0.0
-}
 fn zero_i(n: &i64) -> bool {
     *n == 0
 }
@@ -36,42 +30,21 @@ fn zero_i(n: &i64) -> bool {
 pub struct Event {
     #[serde(rename = "type")]
     pub kind: String,
-    /// Events counted once each (reel.watched, reel.shared) carry their own ID.
-    #[serde(rename = "eid", skip_serializing_if = "String::is_empty")]
-    pub event_id: String,
     pub at: Time,
-    /// The company it happened in (a post's owner, a follower, a sender).
+    /// The company it happened in (a sender).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub tid: String,
     /// The person who did it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub uid: String,
-    /// The post, the business followed, the message or the record.
+    /// The record.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub id: String,
     #[serde(rename = "kind", skip_serializing_if = "String::is_empty")]
     pub what: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<String>,
-    /// story.seen, reel.watched and reel.shared: who saw it; how long a reel was watched, of how long, and whether
-    /// whole.
-    #[serde(rename = "vtid", skip_serializing_if = "String::is_empty")]
-    pub viewer_tid: String,
-    #[serde(rename = "vuid", skip_serializing_if = "String::is_empty")]
-    pub viewer_uid: String,
-    #[serde(rename = "s", skip_serializing_if = "zero")]
-    pub seconds: f64,
-    #[serde(rename = "len", skip_serializing_if = "zero")]
-    pub length: f64,
-    #[serde(skip_serializing_if = "no")]
-    pub whole: bool,
-    /// chat.*: the other business and the conversation; first: the conversation's first message. Text never travels.
+    /// aes.*: the company the record reached.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub to: String,
-    #[serde(rename = "cid", skip_serializing_if = "String::is_empty")]
-    pub chat: String,
-    #[serde(skip_serializing_if = "no")]
-    pub first: bool,
     /// aes.shared: the record's number, the company it reached before (was), and whether it was deleted.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub code: String,
@@ -136,11 +109,6 @@ async fn dispatch(a: &A, e: Event) -> anyhow::Result<()> {
             Ok(())
         }
         "aes.withdrawn" => super::aes::taken_notice(a, &e.tid, &e.to, e.count).await,
-        "post.published" | "post.deleted" => super::posts::post_changed(a, &e).await,
-        "story.seen" => super::posts::story_seen(a, &e).await,
-        "reel.watched" | "reel.shared" => super::posts::reel_watched(a, &e).await,
-        "follow.created" | "follow.removed" => super::follows::follow_changed(a, &e).await,
-        "chat.message" | "chat.read" | "chat.reacted" | "chat.unsent" => super::chat::chat_event(a, &e).await,
         other => {
             tracing::warn!("events: no handler for {other:?}");
             Ok(())
@@ -176,7 +144,6 @@ pub fn notice_title(n: &Notice) -> &'static str {
         "comment" => "Product comment · AnnexOne",
         "care" => "Customer care · AnnexOne",
         "problem" => "Problem report · AnnexOne",
-        "message" => "New message · AnnexOne",
         _ => "Notification · AnnexOne",
     }
 }

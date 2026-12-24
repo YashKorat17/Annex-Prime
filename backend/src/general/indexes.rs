@@ -28,10 +28,12 @@ const RETIRED_INDEXES: [(&str, &[&str]); 3] = [
 /// RETIRED_COLLECTIONS belonged to features that are gone; each is dropped at start-up, so one that an old backup brings
 /// back goes again. Calls (removed 2026-11-08); AnnexOne Cloud's sites, shops' links with their comments, buyers and
 /// orders, payment links and online plan orders (removed by v1.35, dropped in v1.82 after a last backup); the count of a
-/// product's labels, and the files of Storage before v1.39, which nothing reads.
-const RETIRED_COLLECTIONS: [&str; 14] = [
+/// product's labels, and the files of Storage before v1.39, which nothing reads. AnnexMart's (profiles, posts, reels,
+/// follows and messages, removed in v1.93): an old backup of the main database alone brings them back into it.
+const RETIRED_COLLECTIONS: [&str; 26] = [
     "calls", "cloud_sites", "sites", "links", "link_comments", "shoppers", "web_orders", "pay_links", "pay_gateways", "pay_settlements", "pay_splits",
-    "plan_orders", "product_label_counts", "files",
+    "plan_orders", "product_label_counts", "files", "biz_blocks", "chat_messages", "chats", "follows", "post_likes", "post_tags", "post_uploads", "post_views",
+    "post_watches", "posts", "profiles", "reel_taste",
 ];
 
 /// RISK_LOG_TTL is how long a sign-in risk decision is kept (signins' TTL index): 30 days.
@@ -133,34 +135,10 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
     // The company's own label APIs, by the slug layouts name them with.
     put("apis", vec![m(key(&[("slug", 1)])).unique()]);
     put("images", vec![m(key(&[("use", 1), ("c_at", -1)]))]);
-    // Posts: a profile's grid by kind, newest first; a hashtag's; live stories by their end; and the clean-up of ended
-    // stories across companies. Views are one a person a post (_id post/person): the owner lists a post's, and the story
-    // row reads which of its stories a person opened.
-    put(
-        "posts",
-        vec![
-            m(key(&[("kind", 1), ("at", -1)])),
-            m(key(&[("tags", 1), ("at", -1)])),
-            m(key(&[("kind", 1), ("exp", 1)])),
-            m(plain(&[("kind", 1), ("exp", 1)])),
-            m(plain(&[("kind", 1), ("hot", -1), ("at", -1)])),
-            m(key(&[("media.path", 1)])),
-            m(plain(&[("tags", 1), ("at", -1)])),
-        ],
-    );
-    put("post_views", vec![m(key(&[("pid", 1), ("at", -1)])), m(plain(&[("vu", 1), ("pid", 1)]))]);
-    put("post_likes", vec![m(one("pid"))]);
-    put("post_tags", vec![m(key(&[("n", -1), ("tag", 1)]))]);
-    // Follows: who a business follows (a) and who follows it (b), newest first.
-    put("follows", vec![m(plain(&[("a", 1), ("at", -1)])), m(plain(&[("b", 1), ("at", -1)]))]);
-    put("biz_blocks", vec![m(one("a")), m(one("b"))]);
-    put("profiles", vec![m(one("private")).partial(doc! {"private": true})]);
+    // The contacts a company added, by name as its page lists them.
+    put("contacts", vec![m(key(&[("name", 1)]))]);
     // Uploads in parts: a company's open ones, and the clean-up of old ones.
-    put("post_uploads", vec![m(one("tid")), m(one("at"))]);
     put("storage_uploads", vec![m(one("tid")), m(one("at"))]);
-    // Messages: a company's conversations, latest first; a conversation's messages, newest first.
-    put("chats", vec![m(plain(&[("m", 1), ("at", -1)]))]);
-    put("chat_messages", vec![m(plain(&[("cid", 1), ("at", -1)]))]);
     // MCX prices (market.rs): the hourly and daily prices are read by symbol and time, newest first; the kept quotes
     // by symbol, contract and time, newest first.
     put("mcx_ticks", vec![m(plain(&[("sym", 1), ("at", -1)]))]);

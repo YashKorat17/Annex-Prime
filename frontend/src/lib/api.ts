@@ -99,7 +99,7 @@ export function sendFile<T = Reply>(path: string, form: FormData, progress: (per
   request.send(form);
  }).finally(ended);
 }
-// sendPart PUTs one part of an upload (posts' uploads in parts) with its progress. A 409 answers where the server is
+// sendPart PUTs one part of an upload (Storage's uploads in parts) with its progress. A 409 answers where the server is
 // (received), so the caller goes on from there; anything else not 2xx fails.
 export function sendPart(path: string, part: Blob, progress: (loaded: number) => void): Promise<{ status: number; received: number }> {
  return new Promise((done, failed) => {

@@ -5,6 +5,17 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.93', date: '2026-12-24',
+  changes: [
+   'New: Contacts, in the menu under Sales. It lists everyone you have a number for, customers, employees and retail buyers, and there you add contacts who are none of these, such as a courier or a hallmarking centre. Search by name, phone, business or city, then call, WhatsApp or email.',
+   'Statistics, day by day: sales returns are now counted and have a line and a column of their own, on the day the goods came back. They used to be taken silently off that day’s sales, so the day looked short.',
+   'Statistics, By day: the invoices table shows invoices alone. The fine of retail bills was mixed into its sales.',
+   'Statistics: a day without bills now shows as an empty day on the charts, and Last 30 days is 30 days, not 31.',
+   'Statistics, Predictions: sales returns no longer disturb the forecast and its daily errors, and every tested day can be opened with what was sold, what was predicted and the difference.',
+   'AnnexMart is removed: profiles, posts, reels, stories, follows, messages between businesses and the verified badge.',
+  ],
+ },
+ {
   version: '1.92', date: '2026-12-24',
   changes: [
    'A private company held to selected devices now asks the owner about a computer signing in with AnnexOne Desktop too, as it does for a browser: accept it on a signed-in device, then sign in on the computer again. One held to only one device does not open in AnnexOne Desktop.',

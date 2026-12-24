@@ -4,7 +4,7 @@ import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
 import { setCodeLook } from './codes';
 import type { LogoFit } from './logofit';
-import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, setFineSteps, type AesInvoice, type GSTSetup, type Marginer, type EmployeeCost, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
+import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, setFineSteps, type AesInvoice, type Contact, type ContactInput, type GSTSetup, type Marginer, type EmployeeCost, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
 const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
@@ -70,6 +70,8 @@ export class WorkspaceStore {
  reminders = $state<Reminder[]>([]);
  // Planner: the company's planners, the latest changed first; loaded when the page opens. Milestones keep reminders above.
  planners = $state<Planner[]>([]);
+ // The contacts added on the Contacts page, by name; loaded when it opens.
+ contacts = $state<Contact[]>([]);
  user = $state<User | null>(null);
  // The root account of the whole server (ROOT_EMAIL): it alone sees backups, which hold the entire database, and the root console.
  root = $state(false);
@@ -238,6 +240,7 @@ export class WorkspaceStore {
   // An order's or a milestone's reminder changes with it; a reminder marked done ticks its milestone.
   if (is('reminders', 'records', 'planner')) opened('reminders', () => this.loadReminders());
   if (is('planner', 'reminders')) opened('planners', () => this.loadPlanners());
+  if (is('contacts')) opened('contacts', () => this.loadContacts());
   if (is('problems', 'notices')) opened('problems', () => this.loadProblems());
   if (is('printing')) { quiet(this.loadPrintingDevices()); quiet(this.loadLabels()); }
  }
@@ -315,7 +318,7 @@ export class WorkspaceStore {
   if (any && !this.onlineCheck) this.onlineCheck = setInterval(() => { if (this.user && document.visibilityState === 'visible') void this.loadPrintingDevices(); }, 120000);
   else if (!any && this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; }
  }
- signedOut() { this.turn++; this.loading = null; this.again = false; this.privacyRequests = []; this.categories = []; printing.labels = []; this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { this.turn++; this.loading = null; this.again = false; this.privacyRequests = []; this.categories = []; printing.labels = []; this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.contacts = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
  // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
  // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls
@@ -494,6 +497,10 @@ export class WorkspaceStore {
  savePlanner(input: PlannerInput, id = '') { return this.withPlanners(api<Reply<Planner>>(`/planner${id ? `/${id}` : ''}`, id ? 'PATCH' : 'POST', input)); }
  deletePlanner(p: Planner) { return this.withPlanners(api<Reply>(`/planner/${p.id}`, 'DELETE')); }
  tickMilestone(p: Planner, milestoneId: string, done: boolean) { return this.withPlanners(api<Reply<Planner>>(`/planner/${p.id}/milestones/${milestoneId}`, 'POST', { done })); }
+ // Contacts: people the company added who are none of its records.
+ async loadContacts() { this.opened.add('contacts'); this.contacts = (await api<Reply<Contact[]>>('/contacts')).data ?? []; }
+ async saveContact(input: ContactInput, id = '') { const reply = await api<Reply<Contact>>(`/contacts${id ? `/${id}` : ''}`, id ? 'PATCH' : 'POST', input); await this.loadContacts(); return reply; }
+ async deleteContact(c: Contact) { const reply = await api<Reply>(`/contacts/${c.id}`, 'DELETE'); await this.loadContacts(); return reply; }
  // Problem reports to AnnexOne (care.rs): the Report a problem button on Customer care, and their answers.
  async loadProblems() { this.opened.add('problems'); this.problems = (await api<Reply<Problem[]>>('/problems?limit=200')).data; }
  async reportProblem(input: { topic: string; text: string; page?: string; version?: string }) { const reply = await api<Reply<Problem>>('/problems', 'POST', input); quiet(this.loadProblems()); return reply; }

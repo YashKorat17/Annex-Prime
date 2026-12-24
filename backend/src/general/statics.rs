@@ -139,12 +139,6 @@ async fn page(a: &A, method: &Method, p: &str, headers: &HeaderMap) -> Response 
         base.insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
     }
     let clean = clean_path(p);
-    // AnnexMart has no public pages since v1.20 (it lives inside the app): its old /m addresses go to the home page.
-    if !master && (clean == "/m" || clean.starts_with("/m/")) {
-        let mut r = (StatusCode::MOVED_PERMANENTLY, base).into_response();
-        r.headers_mut().insert(header::LOCATION, HeaderValue::from_static("/"));
-        return r;
-    }
     // Only plain names inside the folder are files.
     let mut plain = !p.contains(['\\', ':', '\0']) && !clean.contains("/.");
     // The master console's address serves its own page, and the app's address never serves that page.
@@ -230,7 +224,7 @@ pub async fn robots(a: A, c: Ctx) -> Res {
     }
     Ok(text(
         "text/plain; charset=utf-8",
-        format!("User-agent: *\nAllow: /$\nAllow: /plans\nAllow: /downloads\nAllow: /privacy\nAllow: /terms\nDisallow: /api/\nDisallow: /login\nDisallow: /register\nDisallow: /s/\nDisallow: /c/\nDisallow: /t/\nDisallow: /pay/\nDisallow: /m\nSitemap: {}/sitemap.xml\n", site_base(&a, &c)),
+        format!("User-agent: *\nAllow: /$\nAllow: /plans\nAllow: /downloads\nAllow: /privacy\nAllow: /terms\nDisallow: /api/\nDisallow: /login\nDisallow: /register\nDisallow: /s/\nDisallow: /c/\nDisallow: /t/\nDisallow: /pay/\nSitemap: {}/sitemap.xml\n", site_base(&a, &c)),
     ))
 }
 

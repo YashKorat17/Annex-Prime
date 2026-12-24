@@ -131,9 +131,6 @@ struct RootCompany {
     state: String,
     main: bool,
     created_at: Time,
-    /// The AnnexMart badge; a root account's companies carry it always.
-    #[serde(skip_serializing_if = "is_false")]
-    verified: bool,
 }
 
 #[derive(Serialize)]
@@ -214,7 +211,7 @@ fn account_text(x: &RootAccount) -> String {
 /// read_accounts reads every account with its companies, team, subscription and access, newest first.
 async fn read_accounts(a: &A) -> Result<Vec<RootAccount>, DbError> {
     let users: Vec<User> = a.db.collection("users").find_as(doc! {}, FindOpts::new().projection(doc! {"pwd_h": 0}).limit(20000)).await?;
-    let fields = doc! {"name": 1, "slug": 1, "gstin": 1, "city": 1, "state": 1, "own": 1, "c_at": 1, "verified": 1};
+    let fields = doc! {"name": 1, "slug": 1, "gstin": 1, "city": 1, "state": 1, "own": 1, "c_at": 1};
     let companies: Vec<Company> = a.db.collection("companies").find_as(doc! {}, FindOpts::new().projection(fields).limit(20000)).await?;
     let subs: Vec<Subscription> = a.db.collection("subscriptions").find_as(doc! {}, FindOpts::new()).await?;
     let plans = read_plans(a).await?;
@@ -259,7 +256,6 @@ async fn read_accounts(a: &A) -> Result<Vec<RootAccount>, DbError> {
                 state: co.state.clone(),
                 main: tid == o.tenant_id,
                 created_at: co.created_at,
-                verified: co.verified || o.root,
             });
             for m in team.get(tid.as_str()).into_iter().flatten() {
                 x.team.push(RootMember {
@@ -1017,26 +1013,6 @@ pub async fn release_gstin(a: A, c: Ctx) -> Res {
     let _ = audit::change(&a, &c, "took the GSTIN off", "companies", tid, &format!("{} · {}", co.name, co.gstin), None, None).await;
     live::changed(&a, tid, "company", "");
     done(200, &format!("{} is free: its holder can enter it now", co.gstin))
-}
-
-/// set_verified: PUT /root/companies/:tid/verified {verified} gives a company the AnnexMart badge or takes it off.
-pub async fn set_verified(a: A, c: Ctx) -> Res {
-    #[derive(Deserialize, Default)]
-    #[serde(default)]
-    struct BadgeIn {
-        verified: bool,
-    }
-    let i: BadgeIn = c.bind("Invalid badge")?;
-    let tid = c.param("tid");
-    let change = if i.verified { doc! {"$set": {"verified": true, "verified_at": now().bson()}} } else { doc! {"$unset": {"verified": "", "verified_at": ""}} };
-    let res = a.db.collection("companies").update_one(doc! {"_id": tid}, change).await?;
-    if res.matched == 0 {
-        return Err(fail(404, "Company not found"));
-    }
-    let action = if i.verified { "gave the verified badge" } else { "took the verified badge" };
-    let _ = audit::change(&a, &c, action, "companies", tid, "", None, None).await;
-    live::changed(&a, tid, "posts", "");
-    ok(200, if i.verified { "Verified badge given" } else { "Verified badge taken off" }, &json!({"verified": i.verified}))
 }
 
 // ----- usage -----

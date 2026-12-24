@@ -8,7 +8,6 @@ import { desktopFrame } from './lib/desktop'
 import { askEarly, homeMetalKey, metalKey, sessionHintKey } from './lib/early'
 
 // A customer opening a link loads only its pages: /c a customer link, /t an order, /help customer care, /share a file or folder from Storage.
-// AnnexMart is inside the app, for businesses signed in.
 // /s and /w are old shopping links' pages, which say where shops went (AnnexOne Cloud).
 const isPublic = !!shopSlug || /^\/(s|w|c|t|help|share)(\/|$)/.test(location.pathname)
 // Someone signed in on this device: who they are, and Overview's figures when it is the page, are asked for now, while the app's

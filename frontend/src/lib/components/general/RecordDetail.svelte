@@ -800,7 +800,7 @@
    <Button onclick={()=>instantNow()} disabled={instantBusy||!instantReady} title={instantReason||'Print the label at once on the computer running AnnexOne Desktop'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>
    <Button variant="outline" onclick={rackPDF} disabled={pdfBusy}><FileStack data-icon="inline-start"/>{pdfBusy?'Preparing…':'Label PDF'}</Button>
   {:else}
-   {#if store&&printsPDF(r)}<Button variant="outline" onclick={()=>sending=true}><Mail data-icon="inline-start"/>Email or message</Button>{/if}
+   {#if store&&printsPDF(r)}<Button variant="outline" onclick={()=>sending=true}><Mail data-icon="inline-start"/>Email</Button>{/if}
    {#if r.kind==='invoices'||r.kind==='retail'||r.kind==='payments'}
     <PrintMenuButton
      onPrint={printNow}

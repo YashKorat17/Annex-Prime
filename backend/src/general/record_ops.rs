@@ -265,7 +265,7 @@ pub async fn create_record(a: A, c: Ctx) -> Res {
             r.sell = clean_sell(a, tid, r.sell.take()).await?;
             r.retail = clean_retail_price(r.retail.take())?;
         } else {
-            (r.sell, r.retail, r.on_profile) = (None, None, false);
+            (r.sell, r.retail) = (None, None);
         }
         if kind == "wages" {
             price_wage(&mut r)?;
@@ -829,7 +829,6 @@ pub async fn update_record(a: A, c: Ctx) -> Res {
                 r.retail = clean_retail_price(input.retail.clone())?;
                 r.range_type = clean_range_type(&input.range_type);
                 r.weight_ranges = clean_weight_ranges(&input.weight_ranges)?;
-                r.on_profile = input.on_profile;
                 // Stock groups and the product's own group stay as stored: range groups replaced them both.
                 if r.qr_code.is_empty() {
                     r.qr_code = r.code.clone();
@@ -975,9 +974,8 @@ struct BulkEdit {
     profit_purchase_rate_paise: Option<i64>,
     profit_sale_wastage_bps: Option<i64>,
     profit_purchase_wastage_bps: Option<i64>,
-    // Change catalog: whether the products are public (on every shopping link's site) and on the AnnexMart profile.
+    // Change catalog: whether the products are public (on every shopping link's site).
     public: Option<bool>,
-    on_profile: Option<bool>,
 }
 
 impl BulkEdit {
@@ -1010,9 +1008,6 @@ impl BulkEdit {
         }
         if let Some(p) = self.public {
             r.sell.get_or_insert_with(Default::default).no_links = !p;
-        }
-        if let Some(p) = self.on_profile {
-            r.on_profile = p;
         }
     }
 }

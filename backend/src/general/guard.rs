@@ -62,7 +62,6 @@ pub enum G {
     Permit(&'static str),
     Seated,
     SearchSeated,
-    MartOn,
     RootOnly,
     RootUnlocked,
 }
@@ -115,11 +114,9 @@ pub fn known_kind(kind: &str) -> bool {
 /// stays small and quick.
 const SMALL_BODY: usize = 1 << 20;
 const MAX_INSTALLER: usize = 1 << 30;
-const MAX_POST_UPLOAD: usize = 72 << 20;
 const UPLOAD_CHUNK: usize = 8 << 20;
 const MAX_IMAGE: usize = 5 << 20;
 const MAX_THUMB: usize = 512 << 10;
-const MAX_PHOTO: usize = 20 << 20;
 const MAX_STORAGE_SINGLE: usize = 250 << 20;
 const PRINT_BODY: usize = 16 << 20;
 
@@ -193,9 +190,9 @@ pub fn desktop_token(h: &HeaderMap) -> &str {
 /// desktop_reads is what AnnexOne Desktop's token may do besides its own routes (v1.71): read (GET) any of the company's
 /// API as the person who signed the computer in, with that person's role, so a layout, a label or the Studio can show any
 /// list or record and what it relates to. Changes, and the account's own security (sign-in, devices, firms, backups,
-/// root, private messages, live streams), stay with the app.
+/// root, live streams), stay with the app.
 fn desktop_reads(method: &Method, p: &str) -> bool {
-    const CLOSED: [&str; 11] = ["/api/root", "/api/backups", "/api/devices", "/api/account", "/api/firms", "/api/privacy", "/api/live", "/api/scan", "/api/chat", "/api/pins", "/api/mpin"];
+    const CLOSED: [&str; 10] = ["/api/root", "/api/backups", "/api/devices", "/api/account", "/api/firms", "/api/privacy", "/api/live", "/api/scan", "/api/pins", "/api/mpin"];
     (method == Method::GET || method == Method::HEAD)
         && !(p.starts_with("/api/auth/") && p != "/api/auth/me")
         && !CLOSED.iter().any(|x| p == *x || p.strip_prefix(x).is_some_and(|r| r.starts_with('/')))
@@ -217,19 +214,10 @@ fn limits(method: &Method, p: &str) -> (usize, Duration) {
         (if p == "/api/backups" && m(&Method::POST) { 1 << 30 } else { SMALL_BODY }, mins(10))
     } else if p.starts_with("/api/root/downloads") || p.starts_with("/api/public/downloads") {
         (if p == "/api/root/downloads" && m(&Method::POST) { MAX_INSTALLER } else { SMALL_BODY }, mins(10))
-    } else if p == "/api/posts" && m(&Method::POST) {
-        (MAX_POST_UPLOAD, mins(10))
-    } else if p.starts_with("/api/posts/uploads/") && m(&Method::PUT) {
-        (UPLOAD_CHUNK + (1 << 20), mins(10))
-    } else if p.starts_with("/api/chat/with/") && p.ends_with("/photo") {
-        (MAX_PHOTO + MAX_THUMB + (1 << 20), mins(5))
-    } else if (p.starts_with("/api/chat/with/") && p.ends_with("/file")) || (p.starts_with("/api/records/") && p.ends_with("/email")) {
-        // A PDF sent in Messages or by email may be up to MAX_SEND_PDF (record_more.rs); the small body cap would
+    } else if p.starts_with("/api/records/") && p.ends_with("/email") {
+        // A PDF sent by email may be up to MAX_SEND_PDF (record_more.rs); the small body cap would
         // turn a bill with photos away before its handler could read it.
         (super::record_more::MAX_SEND_PDF + (1 << 20), mins(5))
-    } else if p.starts_with("/api/posts/") && p.contains("/media/") {
-        // A video streams for as long as it plays.
-        (SMALL_BODY, mins(30))
     } else if p == "/api/storage/files" && m(&Method::POST) {
         (MAX_STORAGE_SINGLE + (1 << 20), mins(10))
     } else if p.starts_with("/api/storage/uploads/") && m(&Method::PUT) {
@@ -402,8 +390,6 @@ fn long(route: &str) -> bool {
     let r = as_desktop(route);
     r.starts_with("/api/backups")
         || r.starts_with("/api/images")
-        || r == "/api/posts"
-        || r.starts_with("/api/posts/") && r.contains("/media/")
         || r.starts_with("/api/scan/")
         || r == "/api/live"
         || r == "/api/desktop/events"
@@ -667,11 +653,6 @@ pub async fn run(a: A, spec: Arc<Spec>, mut c: Ctx, body: Body) -> Res {
             G::Permit(area) => permit(&a, &c, area)?,
             G::Seated => holds.push(Hold::Permit(seat(&a.seats).await?)),
             G::SearchSeated => holds.push(Hold::Permit(seat(&a.searches).await?)),
-            G::MartOn => {
-                if !a.cfg.annexmart {
-                    return Err(fail(404, "AnnexMart is currently disabled"));
-                }
-            }
             G::RootOnly => root_only(&a, &c)?,
             G::RootUnlocked => root_unlocked(&a, &c).await?,
         }

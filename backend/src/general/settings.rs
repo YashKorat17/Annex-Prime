@@ -608,7 +608,6 @@ pub fn company_doc_to_json(d: &Document) -> Value {
     if let Some(tc) = trending_categories_json(d) {
         m.insert("trendingCategories".into(), tc);
     }
-    if gbool(d, "verified") { m.insert("verified".into(), json!(true)); }
     Value::Object(m)
 }
 
@@ -1163,16 +1162,12 @@ async fn update_company_details(state: &AppState, actor: &AuthedActor, in_v: &Va
         }
     }
     let mut email_err: Option<&'static str> = None;
-    let mut badge_off = false;
     let res = state.db.update_doc_with(&state.db.main_db, "companies", tid, |old| {
         if email != gstr(old, "email") && actor.role != "owner" {
             email_err = Some("Only the company owner can change the business email");
             return Ok(None);
         }
         let mut d = old.clone();
-        // AnnexOne gave the verified badge to this name and GSTIN; another one is looked at again before it carries it.
-        badge_off = gbool(old, "verified") && (!gstr(old, "name").eq_ignore_ascii_case(&name) || gstr(old, "gstin") != gstin);
-        if badge_off { d.remove("verified"); d.remove("verified_at"); }
         d.insert("name", &name);
         set_s(&mut d, "b_type", &b_type);
         set_s(&mut d, "email", &email);
@@ -1195,8 +1190,7 @@ async fn update_company_details(state: &AppState, actor: &AuthedActor, in_v: &Va
     state.auth.hot_companies.remove(tid);
     state.redis.publish_changed(tid, "company", "", false);
     spawn_audit(&state.db, actor, "updated company", "companies", tid, &name, "PATCH", "/api/company", Some(&company_doc_to_json(&before)), Some(&company_doc_to_json(&after)));
-    let said = if badge_off { "Business details saved. The verified badge is off until AnnexOne has checked the new name or GSTIN" } else { "Business details saved" };
-    ok_val(StatusCode::OK, said, company_doc_to_json(&after))
+    ok_val(StatusCode::OK, "Business details saved", company_doc_to_json(&after))
 }
 
 async fn update_company_logo(state: &AppState, actor: &AuthedActor, body: &Value) -> Response {

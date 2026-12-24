@@ -38,7 +38,7 @@ export interface Stock { touchBps: number; weightMg: number; pieces?: number; ad
 export interface RackItem extends Omit<Stock,'addedAt'> { productId: string; productName: string }
 // One edit for many products: fields left out stay as they are.
 // group is the product or rack group; blank takes them out of their group. Racks take only this.
-export type BulkEdit = { ids: string[]; public?: boolean; onProfile?: boolean; category?: string; group?: string; hsn?: string; taxBps?: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number; minStockMg?: number; profitSaleRatePaise?: number; profitPurchaseRatePaise?: number; profitSaleWastageBps?: number; profitPurchaseWastageBps?: number };
+export type BulkEdit = { ids: string[]; public?: boolean; category?: string; group?: string; hsn?: string; taxBps?: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number; minStockMg?: number; profitSaleRatePaise?: number; profitPurchaseRatePaise?: number; profitSaleWastageBps?: number; profitPurchaseWastageBps?: number };
 // A range group (Products → Range groups): a named touch range of one metal, such as Chain 50–60, holding the products
 // chosen for it. Many may share a range under other names; each counts only its own products' stock lines with a touch
 // in its range, so stock bought or added at a touch lands in the groups of that product whose range holds it. Low at its
@@ -88,8 +88,6 @@ export interface ERPRecord {
  sell?: ProductSell;
  // Products: how they sell on retail bills (Retail price).
  retail?: RetailPrice;
- // Products: shown on the business's AnnexMart profile, Products tab.
- onProfile?: boolean;
  // Products: informational weight ranges for grouping generated barcode pieces by net weight and size.
  rangeType?: RangeType;
  weightRanges?: WeightRange[];
@@ -442,7 +440,7 @@ export interface AesJob { id: string; code: string; name: string; status: Proces
 // One entry in the company's notifications; link is the page it opens.
 // A notification: kind says what it is about (blank on ones from before kinds: noticeKind reads it from the page it opens),
 // from whom it came or whom it is about, ref the code it names. Archived ones leave the inbox.
-export type NoticeKind = 'aes'|'match'|'process'|'order'|'payment'|'comment'|'care'|'problem'|'due'|'work-due'|'reminder'|'message'|'social'|'security'|'plan'|'account'|'payout'|'other';
+export type NoticeKind = 'aes'|'match'|'process'|'order'|'payment'|'comment'|'care'|'problem'|'due'|'work-due'|'reminder'|'security'|'plan'|'account'|'payout'|'other';
 export interface Notice { id: string; kind?: NoticeKind; text: string; link: string; from?: string; ref?: string; read: boolean; archived?: boolean; at: string }
 // Mirrors the links each kind's notices open (the notice* kinds in mdl.rs).
 export function noticeKind(n: Pick<Notice,'kind'|'link'>): NoticeKind {
@@ -455,8 +453,6 @@ export function noticeKind(n: Pick<Notice,'kind'|'link'>): NoticeKind {
  if (path.startsWith('/customers')) return 'due';
  if (path.startsWith('/works')) return 'work-due';
  if (path.startsWith('/reminders')) return 'reminder';
- if (path.startsWith('/chat')) return 'message';
- if (path.startsWith('/profile')) return 'social';
  if (path.startsWith('/plans')) return 'plan';
  if (path.startsWith('/settings')) return tab === 'devices' ? 'security' : tab === 'payments' ? 'payout' : 'account';
  return path === '/' ? 'account' : 'other';
@@ -523,7 +519,7 @@ export const accessLabel = (x: Access) => `${x.plan}${x.free ? ' · free' : ''}$
 export interface Feature { key: string; label: string; group: string; about: string }
 export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; storageMb?: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
 export interface Subscription { accountId: string; planId: string; full: boolean; free: boolean; startsAt: string; endsAt?: string; note: string; by: string; updatedAt: string }
-export interface RootCompany { id: string; name: string; slug: string; gstin: string; city: string; state: string; main: boolean; createdAt: string ; verified?: boolean }
+export interface RootCompany { id: string; name: string; slug: string; gstin: string; city: string; state: string; main: boolean; createdAt: string }
 export interface RootMember { id: string; aiFull?: boolean; liveRate?: boolean; name: string; email: string; username: string; role: string; active: boolean; company: string; createdAt: string }
 export interface RootAccount { id: string; name: string; email: string; username: string; root?: boolean; aiFull?: boolean; liveRate?: boolean; storageMb?: number; active: boolean; createdAt: string; deleteAt?: string; companies: RootCompany[] | null; team: RootMember[] | null; subscription?: Subscription; access: Access }
 export interface RootOverview { accounts: number; users: number; activeUsers: number; companies: number; plans: number; subscriptions: number; free: number; ended: number; suspended: number; problems: number; blocks: number; defaultPlan: string }
@@ -1445,3 +1441,6 @@ export function weightRangeText(wr: WeightRange, type: RangeType = 'weight_to_si
  if (type === 'size_to_weights') return wr.size ? `${wr.size} · ${head}` : head;
  return wr.sizes?.length ? `${head} · ${wr.sizes.join(', ')}` : head;
 }
+// A contact the company added on its Contacts page (contacts.rs): someone who is none of its records. about: what they are (Courier).
+export interface Contact { id: string; name: string; businessName?: string; about?: string; phones?: string[]; email?: string; address?: string; city?: string; state?: string; notes?: string; createdAt: string; updatedAt: string }
+export type ContactInput = Pick<Contact,'name'|'businessName'|'about'|'phones'|'email'|'address'|'city'|'state'|'notes'>;

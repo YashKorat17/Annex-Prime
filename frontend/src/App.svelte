@@ -66,6 +66,7 @@
  const AppsPageView = lazy(() => import('$lib/components/general/AppsPage.svelte'));
  const RemindersPageView = lazy(() => import('$lib/components/general/RemindersPage.svelte'));
  const PlannerPageView = lazy(() => import('$lib/components/general/PlannerPage.svelte'));
+ const ContactsPageView = lazy(() => import('$lib/components/general/ContactsPage.svelte'));
  const RetailPageView = lazy(() => import('$lib/components/general/RetailPage.svelte'));
  // The AI page is one live board (AiBoard); the Predictions page is now its Predictions tab, and old links go there.
  const AiBoardView = lazy(() => import('$lib/components/general/AiBoard.svelte'));
@@ -119,6 +120,7 @@
   if(view.page==='detail'&&k)return detailKinds[k]??(bundled.includes(k)?[]:kinds);
   if(view.page==='form'&&k)return formKinds[k]??kinds;
   if(view.page==='pdf-maker')return ['products'];
+  if(view.page==='contacts')return ['customers','employees','retail'];
   return kinds});
  let bundleKey=$derived.by(()=>{const k=kindOf(view);return view.page==='detail'&&k&&bundled.includes(k)&&'id' in view&&view.id?`${k}/${view.id}`:''});
  let bundleDone=$state('');
@@ -157,9 +159,6 @@
   if(!user&&route.path!=='/'&&isWorkspacePath(route.path))go(`/login?next=${encodeURIComponent(here)}`,true);
   else if(user&&authMode)go(nextPath(route.query.get('next')),true)});
  let crumbs=$derived.by(()=>{const c:{label:string;href?:string}[]=[];if(view.page==='overview')return [{label:'Overview'}];if(view.page==='missing')return [{label:'Not found'}];if(view.page==='site')return [{label:siteTitles[view.site]}];
-  if(view.page==='profile')return view.tid?[{label:'Profile',href:'/profile'},{label:'Business profile'}]:[{label:'Profile'}];
-  if(view.page==='tag')return [{label:'Profile',href:'/profile'},{label:`#${view.tag}`}];
-  if(view.page==='chat')return view.with?[{label:'Messages',href:'/chat'},{label:'Conversation'}]:[{label:'Messages'}];
   if(view.page==='process'){const id=view.product;return [{label:'Processes',href:'/processes'},{label:store.records.find(x=>x.kind==='products'&&x.id===id)?.name??'Process'}]}
   if('kind' in view){const k=kindLabels[view.kind];c.push(listHome);if(view.page==='form')c.push({label:view.id?`Edit ${record?.code||k.one.toLowerCase()}`:`New ${k.one.toLowerCase()}`});if(view.page==='detail')c.push({label:record?.name&&!['invoices','retail','estimates','payments','orders'].includes(view.kind)?record.name:record?.code||'Record'});if(view.page==='generate-code')c.push({label:record?.name||record?.code||'Product',href:`/products/${view.id}`},{label:'Generate Barcode'});return c}
   // AI insights is Statistics for those root has not let use every model.
@@ -339,7 +338,7 @@
     <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if ProductLabelsView.current}{@const C=ProductLabelsView.current}{#key record.id}<C product={record} {store} touchAt={Number(route.query.get('touch'))||0}/>{/key}{/if}</section></div>
    {:else if !store.recordsLoaded}<p class="label py-12 text-center">Loading…</p>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This product was not found. It may have been deleted.</p><Button variant="outline" href="/products">Back to products</Button></div>{/if}
-  {:else if view.page==='profile'||view.page==='tag'||view.page==='reels'||view.page==='chat'}<div class="mx-auto grid max-w-md justify-items-center gap-3 rounded-xl border bg-white px-6 py-14 text-center"><p class="text-lg font-semibold">AnnexMart is currently unavailable</p><p class="label text-sm">This feature is temporarily disabled while we upgrade the platform. Your data is safe.</p><Button variant="outline" href="/">Go to overview</Button></div>
+  {:else if view.page==='contacts'}{#if ContactsPageView.current}{@const C=ContactsPageView.current}{#key store.company.id}<C {store} writable={canWrite(user.role,'customers')}/>{/key}{/if}
   {:else if view.page==='aes'}{#if AesView.current}{@const C=AesView.current}<C {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>{/if}
   {:else if view.page==='care'}{#if CareDeskView.current}{@const C=CareDeskView.current}<C {store}/>{/if}
   {:else if view.page==='storage'}{#if StoragePageView.current}{@const C=StoragePageView.current}<C {store}/>{/if}
@@ -385,8 +384,6 @@
 <Dialog.Root bind:open={keysOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Keyboard shortcuts</Dialog.Title><Dialog.Description>Alt shortcuts work anywhere; F keys and Alt S on a form.</Dialog.Description></Dialog.Header>
  {#each shortcuts as [group,rows]}<section class="grid gap-1"><h3 class="label font-medium tracking-wide uppercase">{group}</h3><dl class="grid gap-1">{#each rows as [keys,what]}<div class="flex items-center justify-between gap-3 border-b py-1 last:border-0"><dt>{what}</dt><dd class="flex shrink-0 gap-1">{#each keys.split(' ') as k}<kbd class="rounded border bg-muted px-1.5 py-0.5 text-xs font-medium">{k.replaceAll('_',' ')}</kbd>{/each}</dd></div>{/each}</dl></section>{/each}
 </Dialog.Content></Dialog.Root>
-<!-- Stories play full screen over any page: the overview's row, the customer list's rings and profiles open them. -->
-
 {#if searchEver&&GlobalSearchView.current}{@const C=GlobalSearchView.current}<C {store} {user} bind:open={searchOpen}/>{/if}
 {#if ratesEver&&canLiveRate(user)&&McxRatesView.current}{@const C=McxRatesView.current}<C bind:open={ratesOpen}/>{/if}
 {#if store.unlocking&&FirmUnlockView.current}{@const C=FirmUnlockView.current}<C {store}/>{/if}

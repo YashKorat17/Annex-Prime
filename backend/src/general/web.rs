@@ -571,7 +571,7 @@ pub fn by_part(whole: Option<H>, parts: Vec<Part>) -> H {
     })
 }
 
-/// BIG_BODIES is how many megabytes of large bodies (photos, PDFs, posts) are in memory at once.
+/// BIG_BODIES is how many megabytes of large bodies (photos, PDFs) are in memory at once.
 const BIG_BODIES: u32 = 512;
 static BIG: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(BIG_BODIES as usize);
 

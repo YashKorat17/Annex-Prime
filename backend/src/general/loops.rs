@@ -602,8 +602,8 @@ pub async fn delete_company(a: &A, tid: &str) -> anyhow::Result<()> {
     gone_logins(a, &team).await;
     let firm: Company = a.db.collection("companies").find_one_as(doc! {"_id": tid}, FindOpts::new().projection(doc! {"uname": 1})).await?.unwrap_or_default();
     super::aes::released(a, &[firm.username]).await?;
-    // Every database holds some of the company: its books, its AnnexMart side, its uploads and its statistics' layers.
-    for (main, db) in [(true, &a.db), (false, &a.mart), (false, &a.files), (false, &a.pop), (false, &a.rel), (false, &a.pred)] {
+    // Every database holds some of the company: its books, its uploads and its statistics' layers.
+    for (main, db) in [(true, &a.db), (false, &a.files), (false, &a.pop), (false, &a.rel), (false, &a.pred)] {
         for name in db.list_collection_names().await? {
             if main && name == "companies" {
                 continue;

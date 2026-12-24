@@ -67,7 +67,5 @@ export const addMcxExpiry = (commodity: string, date: string) => api<Reply<McxSt
 export const removeMcxExpiry = (commodity: string, date: string) => api<Reply<McxState>>(`/root/mcx/expiries/${commodity}/${date}`, 'DELETE');
 // A blank date follows the nearest contract.
 export const setMcxDefault = (commodity: string, date: string) => api<Reply<McxState>>('/root/mcx/default', 'PUT', { commodity, date });
-// The AnnexMart verified badge of a company (backend follows.rs).
 // Frees a GSTIN another business typed as its own, for its real holder to enter.
 export const releaseGstin = (tid: string) => api<Reply>(`/root/companies/${tid}/gstin`, 'DELETE');
-export const setVerified = (tid: string, verified: boolean) => api<Reply<{ verified: boolean }>>(`/root/companies/${tid}/verified`, 'PUT', { verified });

@@ -1,6 +1,6 @@
 //! Backups are of every company's data, and only the root account sees them. A backup is a zip holding manifest.json
 //! and one of two parts: the database, one <collection>.jsonl per collection of every database (MongoDB canonical
-//! extended JSON, so dates survive): the main one, AnnexMart's, the uploads' and the statistics' three; or the files,
+//! extended JSON, so dates survive): the main one, the uploads' and the statistics' three; or the files,
 //! uploads/<path> for every file in UPLOAD_DIR. The automatic daily backup is of the database alone and goes to S3
 //! (s3.rs) when .env holds its keys, the newest five kept; without them it stays on this server. Root downloads either
 //! part on its own.
@@ -78,7 +78,7 @@ struct Manifest {
     database: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     collections: Vec<String>,
-    /// Each collection's database by its part: main, mart, files or a layer of the statistics (version 5).
+    /// Each collection's database by its part: main, files or a layer of the statistics (version 5).
     #[serde(skip_serializing_if = "Option::is_none")]
     databases: Option<BTreeMap<String, Vec<String>>>,
     /// The files in uploads/.
@@ -113,8 +113,8 @@ fn backup_path(a: &A, b: &Backup) -> PathBuf {
 
 /// parts are the databases a backup holds, by the part of the app each is (its name in the manifest). The statistics are
 /// three, one a layer (v1.85).
-fn parts(a: &A) -> [(&'static str, &Database); 6] {
-    [("main", &a.db), ("mart", &a.mart), ("files", &a.files), ("statistics_data", &a.pop), ("statistics_relations", &a.rel), ("statistics_predictions", &a.pred)]
+fn parts(a: &A) -> [(&'static str, &Database); 5] {
+    [("main", &a.db), ("files", &a.files), ("statistics_data", &a.pop), ("statistics_relations", &a.rel), ("statistics_predictions", &a.pred)]
 }
 
 /// ONE_STATISTICS is the part of a backup from before v1.85, whose statistics were one database: restoring it puts each

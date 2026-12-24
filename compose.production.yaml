@@ -1,7 +1,6 @@
 # AnnexOne on a real server (a Linux machine with Docker): the app (one Rust server: the API and the built app), MongoDB
 # 9.0, Redis 8.12 (with built-in RediSearch/VectorSets/JSON replacing Qdrant) and Caddy (HTTPS for DOMAIN).
 # 1. Point DOMAIN's DNS at the server, and master.DOMAIN too (the root account's master console), and open ports 80 and 443.
-#    DOMAIN_MART is AnnexMart's old address (annexmart.anxme.in), which Caddy only sends on to DOMAIN.
 # 2. Copy the project and its .env to the server (README, Configuration, names every setting),
 #    and set DOMAIN in .env to the server's domain.
 # 3. docker compose -f compose.production.yaml up -d --build
@@ -18,18 +17,15 @@ services:
       DOMAIN: ${DOMAIN}
       MONGODB_URI: mongodb://annexprime:${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}@mongo:27017/?replicaSet=rs0&authSource=admin
       MONGODB_DATABASE: annexprime
-      # AnnexMart (posts, reels, follows, chat), the uploads' records and the statistics have databases of their own (v1.39).
+      # The uploads' records and the statistics have databases of their own (v1.39).
       # The statistics have three, named after this one (v1.85): statistics_data (what is gathered), statistics_relations
       # (what goes with what) and statistics_predictions (what comes next, and how wrong it was).
-      MART_DATABASE: annexmart
       FILES_DATABASE: annexfiles
       STATS_DATABASE: statistics
       # This deployment runs Redis 8.12 (sessions, limits, pub/sub, and RediSearch replacing Qdrant).
       USE_REDIS: "yes"
       REDIS_ADDR: redis:6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
-      # AnnexMart (posts, reels, follows, chat) is disabled until explicitly re-enabled.
-      ANNEXMART_ENABLED: ${ANNEXMART_ENABLED:-no}
       SMTP_HOST: ${SMTP_HOST:?Production emails verification codes; set SMTP_* in .env}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
@@ -131,8 +127,6 @@ services:
     security_opt: [no-new-privileges:true]
     environment:
       DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
-      # AnnexMart's old address: Caddy redirects it to DOMAIN (Caddyfile), so links shared before v1.20 still land.
-      DOMAIN_MART: ${DOMAIN_MART:-annexmart.localhost}
     volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddy_data:/data, caddy_config:/config]
     depends_on: [app]
     networks: [internal]

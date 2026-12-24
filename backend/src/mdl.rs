@@ -110,8 +110,6 @@ model! {
         trending_categories: BTreeMap<String, BTreeMap<String, f64>> => "cat_trend" o, "trendingCategories" o;
         categories_set: bool => "cats_set" o, "-";
         categories_at: Option<Time> => "cats_at" o, "-";
-        verified: bool => "verified" o, "verified" o;
-        verified_at: Option<Time> => "verified_at" o, "-";
     }
 }
 
@@ -578,7 +576,6 @@ model! {
         rack_items: Vec<RackItem> => "r_items" o, "rackItems" o;
         sell: Option<ProductSell> => "sell" o, "sell" o;
         retail: Option<RetailPrice> => "rtl" o, "retail" o;
-        on_profile: bool => "on_prof" o, "onProfile" o;
         rack_qty: String => "r_qty" o, "rackQty" o;
         is_box: bool => "box" o, "box" o;
         /// racks (v1.66): a temporary rack holds overflow stock that refills the others; fills are a normal rack's
@@ -904,8 +901,6 @@ pub const NOTICE_PROCESS: &str = "process";
 pub const NOTICE_PROBLEM: &str = "problem";
 pub const NOTICE_DUE: &str = "due";
 pub const NOTICE_WORK_DUE: &str = "work-due";
-pub const NOTICE_MESSAGE: &str = "message";
-pub const NOTICE_SOCIAL: &str = "social";
 pub const NOTICE_ACCOUNT: &str = "account";
 
 model! {

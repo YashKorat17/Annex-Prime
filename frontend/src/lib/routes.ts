@@ -9,9 +9,7 @@ import { pathKind, type Kind } from './types';
 //   /payments/new/<invoice id>              a payment against one invoice
 //   /aes  /aes/<invoice id>                 Annex Ecosystem
 //   /processes  /processes/<product>/<customer, self or stock>
-//   /profile  /profile/<company>  /tags/<tag>   business profiles: posts, reels, stories and hashtags (lib/posts.svelte.ts)
-//   /reels                                  reels ranked for the business: who it follows, its network, its state, what it watches
-//   /chat  /chat/<company>                  messages between businesses on AnnexOne (lib/chat.svelte.ts)
+//   /contacts                               everyone the company has a number for, and the contacts it adds
 //   /storage                                files and folders
 //   /cad                                    the CAD Designer: the designs kept in Storage, with their stones and categories (/wax leads here)
 //   /pdf-maker                              brochures of products and CAD designs as PDF (?from=cad opens its designs; /brochure leads here)
@@ -36,9 +34,9 @@ const aliases: Record<string, string> = {
 };
 
 // Pages of the workspace that are not a module's records.
-export const appPages = ['reels', 'scanner', 'backups', 'team', 'activity', 'settings', 'storage', 'cad', 'pdf-maker', 'care', 'marginer', 'processes', 'melting', 'apps', 'reminders', 'planner', 'ai', 'predictions', 'liverates', 'root', 'changelog', 'apis'] as const;
+export const appPages = ['contacts', 'scanner', 'backups', 'team', 'activity', 'settings', 'storage', 'cad', 'pdf-maker', 'care', 'marginer', 'processes', 'melting', 'apps', 'reminders', 'planner', 'ai', 'predictions', 'liverates', 'root', 'changelog', 'apis'] as const;
 export type AppPage = (typeof appPages)[number];
-export const pageTitles: Record<AppPage | 'aes' | 'chat' | 'profile' | 'tag', string> = { reels: 'Reels', profile: 'Profile', tag: 'Hashtag', chat: 'Messages', scanner: 'Scanner', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', storage: 'Storage', cad: 'CAD Designer', 'pdf-maker': 'PDF Maker', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', melting: 'Melting Process', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'AI insights', predictions: 'Predictions', liverates: 'Live rates', root: 'Root console', changelog: 'Changelog', apis: 'Label APIs' };
+export const pageTitles: Record<AppPage | 'aes', string> = { contacts: 'Contacts', scanner: 'Scanner', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', storage: 'Storage', cad: 'CAD Designer', 'pdf-maker': 'PDF Maker', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', melting: 'Melting Process', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'AI insights', predictions: 'Predictions', liverates: 'Live rates', root: 'Root console', changelog: 'Changelog', apis: 'Label APIs' };
 
 export type View =
  | { page: 'overview' | 'missing' | AppPage }
@@ -48,10 +46,7 @@ export type View =
  | { page: 'detail'; kind: Kind; id: string }
  | { page: 'generate-code'; kind: 'products'; id: string }
  | { page: 'aes'; bill?: string }
- | { page: 'process'; product: string; customer: string }
- | { page: 'chat'; with?: string }
- | { page: 'profile'; tid?: string }
- | { page: 'tag'; tag: string };
+ | { page: 'process'; product: string; customer: string };
 
 // The one address of a path: no trailing or doubled slashes, aliases put right. Returns '' when it already is.
 export function canonical(path: string) {
@@ -69,10 +64,7 @@ export function view(path: string): View {
  const site = sitePages['/' + a];
  if (site && site !== 'home') return b ? { page: 'missing' } : { page: 'site', site };
  if (a === 'aes') return c ? { page: 'missing' } : { page: 'aes', bill: b };
- if (a === 'profile') return c ? { page: 'missing' } : { page: 'profile', tid: b };
- if (a === 'tags') return !b || c ? { page: 'missing' } : { page: 'tag', tag: decodeURIComponent(b).toLowerCase() };
  if (a === 'processes' && b) return d ? { page: 'missing' } : { page: 'process', product: b, customer: c || 'stock' };
- if (a === 'chat') return c ? { page: 'missing' } : { page: 'chat', with: b };
  const kind = pathKind(a);
  if (kind) {
   if (!b) return { page: 'list', kind };

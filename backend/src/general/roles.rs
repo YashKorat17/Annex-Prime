@@ -25,9 +25,9 @@ use crate::mdl::User;
 
 /// AREAS are what a custom role can open, in the order the app lists them (frontend lib/roles.ts names them).
 /// designs is the CAD Designer's folder in Storage alone, for who opens no other files (shelf.rs).
-pub const AREAS: [&str; 21] = [
+pub const AREAS: [&str; 20] = [
     "overview", "customers", "products", "racks", "invoices", "retail", "estimates", "orders", "payments", "commodities", "expenses",
-    "employees", "works", "wages", "planner", "statistics", "storage", "designs", "downloads", "posts", "printing",
+    "employees", "works", "wages", "planner", "statistics", "storage", "designs", "downloads", "printing",
 ];
 
 /// BUILT_IN are the roles every company can give; owner is nobody's to give.
@@ -100,10 +100,9 @@ fn need(method: &Method, path: &str) -> Need {
         "melting" => "commodities",
         "labels" => "products",
         "aes" => "invoices",
-        "care" => "customers",
+        "care" | "contacts" => "customers",
         "reminders" => "expenses",
         "planner" => "planner",
-        "posts" | "chat" => "posts",
         // Printing what one may see is open; computers, ports and label APIs are not.
         "printing" if reads || second == "jobs" || second == "input" => return Need::Open,
         "printing" | "apis" => "printing",
@@ -138,7 +137,6 @@ pub fn notice_opens(role: &str, link: &str) -> bool {
         "reminders" => "expenses",
         "processes" => "products",
         "metal-stock" => "commodities",
-        "chat" | "profile" => "posts",
         kind => kind,
     };
     level(role, area).is_none_or(|n| n > 0)

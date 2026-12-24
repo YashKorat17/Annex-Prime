@@ -10,8 +10,6 @@ pub struct Config {
     /// stats_database is the name the statistics' three databases begin with (stats_db below). It was itself the one
     /// database of them all before v1.85; store.rs moves what it still holds at start.
     pub stats_database: String,
-    /// mart_database holds AnnexMart (posts, reels, follows, chat).
-    pub mart_database: String,
     pub upload_dir: String,
     /// download_dir holds the installers the Downloads page offers.
     pub download_dir: String,
@@ -54,8 +52,6 @@ pub struct Config {
     pub version: String,
     pub secure_cookies: bool,
     pub production: bool,
-    /// annexmart: AnnexMart (posts, reels, follows, chat) is hidden and its routes answer 404 unless enabled.
-    pub annexmart: bool,
 }
 
 impl Config {
@@ -69,12 +65,11 @@ impl Config {
     /// load reads the settings, or says what is wrong with them.
     pub fn load() -> anyhow::Result<Self> {
         let prod = env_str("APP_ENV", "") == "production";
-        let (database, files_database, stats_database, mart_database, backup_dir, log_dir) = if prod {
+        let (database, files_database, stats_database, backup_dir, log_dir) = if prod {
             (
                 env_str("MONGODB_DATABASE", "annexprime"),
                 env_str("FILES_DATABASE", "annexfiles"),
                 env_str("STATS_DATABASE", "statistics"),
-                env_str("MART_DATABASE", "annexmart"),
                 env_str("BACKUP_DIR", "data/backups"),
                 env_str("LOG_DIR", "data/logs"),
             )
@@ -83,7 +78,6 @@ impl Config {
                 env_str("DEV_MONGODB_DATABASE", "annexprime_dev"),
                 env_str("DEV_FILES_DATABASE", "annexfiles_dev"),
                 env_str("DEV_STATS_DATABASE", "statistics_dev"),
-                env_str("DEV_MART_DATABASE", "annexmart_dev"),
                 env_str("DEV_BACKUP_DIR", "data/backups-dev"),
                 env_str("DEV_LOG_DIR", "data/logs-dev"),
             )
@@ -108,7 +102,6 @@ impl Config {
             database,
             files_database,
             stats_database,
-            mart_database,
             upload_dir: env_str("UPLOAD_DIR", "../uploads"),
             download_dir: env_str("DOWNLOAD_DIR", "../downloads"),
             // Development reaches a one-node replica set on this machine directly.
@@ -141,7 +134,6 @@ impl Config {
             version: read_version(),
             secure_cookies: env_str("COOKIE_SECURE", "") == "true",
             production: prod,
-            annexmart: env_yes("ANNEXMART_ENABLED"),
         };
         // HTTPS ends at Caddy in front of the server; a certificate of its own is refused rather than half used.
         if !env_str("TLS_CERT", "").is_empty() || !env_str("TLS_KEY", "").is_empty() {

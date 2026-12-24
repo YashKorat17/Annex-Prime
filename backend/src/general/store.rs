@@ -17,9 +17,6 @@ use crate::db::{Collection, Database, DbError, FindOpts, UpdateOpts};
 use crate::m::Time;
 use crate::mdl::{Company, Record};
 
-/// MART_COLLECTIONS are AnnexMart's; they live in a database of their own (MART_DATABASE).
-pub const MART_COLLECTIONS: [&str; 11] = ["biz_blocks", "chat_messages", "chats", "follows", "post_likes", "post_tags", "post_views", "post_watches", "posts", "profiles", "reel_taste"];
-
 /// FILE_COLLECTIONS describe the uploads; they live in a database of their own (FILES_DATABASE), apart from the
 /// records that point at them; the bytes themselves stay in UPLOAD_DIR.
 pub const FILE_COLLECTIONS: [&str; 6] = ["files", "images", "post_uploads", "printing_files", "storage_items", "storage_uploads"];
@@ -40,11 +37,9 @@ pub fn stats_home<'a>(a: &'a A, name: &str) -> &'a Database {
     }
 }
 
-/// db_of is the database a collection lives in: AnnexMart's and the uploads' in their own, the rest in the main one.
+/// db_of is the database a collection lives in: the uploads' in their own, the rest in the main one.
 pub fn db_of<'a>(a: &'a A, name: &str) -> &'a Database {
-    if MART_COLLECTIONS.contains(&name) {
-        &a.mart
-    } else if FILE_COLLECTIONS.contains(&name) {
+    if FILE_COLLECTIONS.contains(&name) {
         &a.files
     } else {
         &a.db
@@ -529,7 +524,7 @@ pub fn check_low_soon(a: &A, tid: &str) {
     });
 }
 
-/// split_databases moves AnnexMart's and the uploads' collections out of the main database into their own, and
+/// split_databases moves the uploads' collections out of the main database into their own, and
 /// loses nothing on the way: a collection is copied a thousand documents at a time, checked, and only then dropped.
 pub async fn split_databases(a: &A) {
     let names = match a.db.list_collection_names().await {
@@ -540,7 +535,7 @@ pub async fn split_databases(a: &A) {
         }
     };
     for name in names {
-        if !MART_COLLECTIONS.contains(&name.as_str()) && !FILE_COLLECTIONS.contains(&name.as_str()) {
+        if !FILE_COLLECTIONS.contains(&name.as_str()) {
             continue;
         }
         move_collection(&a.db.collection(&name), &col(a, &name), &name).await;

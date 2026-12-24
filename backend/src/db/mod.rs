@@ -3,7 +3,7 @@
 //! updates and pipelines the app writes, and its errors (no document, a duplicate key, MongoDB's code 11000, and a
 //! transaction that met another writer).
 //!
-//! Each of the app's databases (the books, AnnexMart, the uploads' records, and the statistics' three: data, relations
+//! Each of the app's databases (the books, the uploads' records, and the statistics' three: data, relations
 //! and predictions) is a MongoDB database, and each kind of document one of its collections; documents are stored as the
 //! app writes them.
 //!

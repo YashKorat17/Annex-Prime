@@ -225,7 +225,7 @@
  // By id, not bind:group, which keeps only the boxes on screen: rows on another page or in a collapsed group stay ticked.
  const tick=(ids:string[],on:boolean)=>chosen=on?[...new Set([...chosen,...ids])]:chosen.filter(id=>!ids.includes(id));
  let editOpen=$state(false);
- // Change catalog: the ticked products (or all listed, or the one a row's menu names) public or not, on the AnnexMart profile or not.
+ // Change catalog: the ticked products (or all listed, or the one a row's menu names) public or not.
  let catalogRows=$state<ERPRecord[]|null>(null);
  async function saveBulk(edit:BulkEdit){const reply=await bulkEdit(edit,kind);chosen=[];return reply}
  let ranged=$derived(kind==='products');

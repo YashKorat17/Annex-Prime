@@ -34,7 +34,7 @@ pub fn upload_path(a: &A, rel: &str) -> PathBuf {
     crate::ops::upload_path(&a.cfg, rel)
 }
 
-/// DAY_OF_FILES is how many bytes of pictures, videos and chat files one company may add in a day.
+/// DAY_OF_FILES is how many bytes of pictures and other files one company may add in a day.
 const DAY_OF_FILES: i64 = 10 << 30;
 /// KEEP_FREE is the room the disk keeps for the database and the backups: uploads stop before they take it.
 const KEEP_FREE: u64 = 10 << 30;

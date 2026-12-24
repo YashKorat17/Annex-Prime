@@ -183,8 +183,8 @@ impl Drop for Page {
 
 /// INTEL_QUIET are the live areas that change nothing the lists and AI models read, so they announce without bumping
 /// the company's list version.
-pub const INTEL_QUIET: [&str; 19] = [
-    "intel", "devices", "printing", "planner", "reminders", "notices", "problems", "root", "team", "access", "backups", "signed-out", "posts", "follows", "chat", "role", "roles", "storage",
+pub const INTEL_QUIET: [&str; 17] = [
+    "intel", "devices", "printing", "planner", "reminders", "notices", "problems", "root", "team", "access", "backups", "signed-out", "contacts", "role", "roles", "storage",
     "apis",
 ];
 
@@ -408,10 +408,7 @@ pub fn announce(a: &A, route: &str, tid: &str, tab: &str) {
     let mut area = rest.split('/').next().unwrap_or("");
     if route == "/api/backups/:id/restore" {
         area = "all";
-    } else if matches!(area, "scan" | "auth" | "images" | "account" | "" | "chat")
-        || route == "/api/posts/:id/seen"
-        || route == "/api/posts/:id/watch"
-        || route.starts_with("/api/posts/uploads")
+    } else if matches!(area, "scan" | "auth" | "images" | "account" | "")
         || route.starts_with("/api/storage/uploads")
     {
         return;

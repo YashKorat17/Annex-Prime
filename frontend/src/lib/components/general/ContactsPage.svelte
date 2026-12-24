@@ -1,0 +1,153 @@
+<script lang="ts">
+ import { onMount } from 'svelte';
+ import { BookUser, HardHat, Mail, MapPin, MessageCircle, Pencil, Phone, Plus, Search, Store, Trash2, Users } from '@lucide/svelte';
+ import { toast } from 'svelte-sonner';
+ import * as Dialog from '$lib/components/ui/dialog';
+ import * as Table from '$lib/components/ui/table';
+ import * as Tabs from '$lib/components/ui/tabs';
+ import { Button } from '$lib/components/ui/button';
+ import { Input } from '$lib/components/ui/input';
+ import { Textarea } from '$lib/components/ui/textarea';
+ import StatePicker from './StatePicker.svelte';
+ import type { WorkspaceStore } from '$lib/workspace.svelte';
+ import { retailBuyers } from '$lib/retailbuyers';
+ import { validEmail, validPhone, title } from '$lib/validate';
+ import { canRead, isSelfEmployee, type Contact, type ContactInput } from '$lib/types';
+ // /contacts (Sales → Contacts, contacts.rs): everyone the company has a number for, in one list: its customers, its employees, the
+ // buyers on its retail bills, and the contacts added here (a courier, a hallmarking centre), who are none of those. The first three
+ // are read from their own records and changed there; only added contacts are changed here. A role sees the kinds it may read.
+ let { store, writable }: { store: WorkspaceStore; writable: boolean } = $props();
+ let role = $derived(store.user?.role ?? '');
+ let loadError = $state(''); let ready = $state(false);
+ onMount(() => { store.loadContacts().then(() => { loadError = ''; }).catch(e => { loadError = (e as Error).message; }).finally(() => { ready = true; }); });
+
+ type From = 'customers' | 'employees' | 'retail' | 'added';
+ // known: a retail buyer whose number is a customer's is that customer, so All lists the person once.
+ type Row = { key: string; from: From; name: string; business: string; about: string; phones: string[]; email: string; address: string; city: string; state: string; href?: string; contact?: Contact; known?: boolean };
+ const last10 = (p: string) => p.replace(/\D/g, '').slice(-10);
+ let rows = $derived.by(() => {
+  const out: Row[] = [], customerPhones = new Set<string>();
+  for (const r of store.records) {
+   if (r.is_delete) continue;
+   if (r.kind === 'customers') { for (const p of r.phones ?? []) customerPhones.add(last10(p)); out.push({ key: r.id, from: 'customers', name: r.name, business: r.businessName ?? '', about: r.code ?? '', phones: r.phones ?? [], email: r.email ?? '', address: r.address ?? '', city: r.city ?? '', state: r.state ?? '', href: `/customers/${r.id}` }); }
+   else if (r.kind === 'employees' && !isSelfEmployee(r)) out.push({ key: r.id, from: 'employees', name: r.name, business: r.businessName ?? '', about: r.code ?? '', phones: r.phones ?? [], email: r.email ?? '', address: r.address ?? '', city: r.city ?? '', state: r.state ?? '', href: `/employees/${r.id}` });
+  }
+  for (const b of retailBuyers(store.records)) out.push({ key: `retail:${b.key}`, from: 'retail', name: b.name, business: b.businessName, about: `${b.bills} bill${b.bills === 1 ? '' : 's'}`, phones: b.phones, email: '', address: '', city: b.city, state: b.state, known: b.phones.some(p => customerPhones.has(last10(p))) });
+  for (const c of store.contacts) out.push({ key: c.id, from: 'added', name: c.name, business: c.businessName ?? '', about: c.about ?? '', phones: c.phones ?? [], email: c.email ?? '', address: c.address ?? '', city: c.city ?? '', state: c.state ?? '', contact: c });
+  return out.sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
+ });
+
+ type Tab = 'all' | From;
+ let tabs = $derived(([['all', 'All'], ['customers', 'Customers'], ['employees', 'Employees'], ['retail', 'Retail buyers'], ['added', 'Added here']] as [Tab, string][]).filter(([t]) => (t !== 'employees' && t !== 'retail') || canRead(role, t)));
+ const kindOf: Record<From, { label: string; icon: typeof Users; tone: string }> = {
+  customers: { label: 'Customer', icon: Users, tone: 'bg-blue-500/10 text-blue-700' }, employees: { label: 'Employee', icon: HardHat, tone: 'bg-amber-500/15 text-amber-800' },
+  retail: { label: 'Retail buyer', icon: Store, tone: 'bg-emerald-500/15 text-emerald-700' }, added: { label: 'Contact', icon: BookUser, tone: 'bg-muted text-foreground' },
+ };
+ let tab = $state<Tab>('all'); let q = $state(''); let limit = $state(100);
+ const inTab = (r: Row, t: Tab) => t === 'all' ? !r.known : r.from === t;
+ // Words match anywhere in what is shown; a number typed with spaces or +91 finds the phone however it was written.
+ let found = $derived.by(() => {
+  const typed = q.trim().toLowerCase(), words = typed.split(/\s+/).filter(Boolean), number = /^[\d\s()+-]+$/.test(typed) ? typed.replace(/\D/g, '') : '';
+  if (!words.length) return rows;
+  return rows.filter(r => (number.length >= 3 && r.phones.some(p => { const d = p.replace(/\D/g, ''); return d.includes(number) || (number.length > 10 && d.slice(-10) === number.slice(-10)); }))
+   || (t => words.every(w => t.includes(w)))(`${r.name} ${r.business} ${r.about} ${r.phones.join(' ')} ${r.email} ${r.address} ${r.city} ${r.state} ${r.contact?.notes ?? ''}`.toLowerCase()));
+ });
+ let shown = $derived(found.filter(r => inTab(r, tab)));
+ const count = (t: Tab) => found.filter(r => inTab(r, t)).length;
+ const tel = (p: string) => `tel:${p.replace(/[^\d+]/g, '')}`;
+ const wa = (p: string) => { const d = p.replace(/\D/g, ''); return `https://wa.me/${d.length === 10 ? '91' + d : d}`; };
+ const place = (r: Row) => [r.city, r.state].filter(Boolean).join(', ');
+
+ let formOpen = $state(false); let editing = $state<Contact | null>(null); let busy = $state(false); let error = $state('');
+ const blank = () => ({ name: '', businessName: '', about: '', phones: '', email: '', address: '', city: '', state: '', notes: '' });
+ let form = $state(blank());
+ function openForm(c?: Contact) {
+  editing = c ?? null; error = '';
+  form = c ? { name: c.name, businessName: c.businessName ?? '', about: c.about ?? '', phones: (c.phones ?? []).join(', '), email: c.email ?? '', address: c.address ?? '', city: c.city ?? '', state: c.state ?? '', notes: c.notes ?? '' } : blank();
+  // A number or name just searched for and not found is most likely the one to add.
+  if (!c && q.trim() && !shown.length) { if (/^[\d\s()+-]+$/.test(q.trim())) form.phones = q.trim(); else form.name = q.trim(); }
+  formOpen = true;
+ }
+ async function save(e: SubmitEvent) {
+  e.preventDefault(); error = '';
+  const phones = form.phones.split(',').map(p => p.trim()).filter(Boolean), wrong = phones.find(p => !validPhone(p)), email = form.email.trim();
+  if (form.name.trim().length < 2) { error = 'Enter the contact’s name.'; return; }
+  if (wrong) { error = `${wrong} is not a phone number.`; return; }
+  if (!phones.length && !email) { error = 'Enter a phone number or an email.'; return; }
+  // An address kept from before is saved as it is; only one typed now is checked against the providers AnnexOne takes.
+  if (email && email !== (editing?.email ?? '') && !validEmail(email)) { error = 'Enter a valid email address.'; return; }
+  const input: ContactInput = { ...form, phones, email };
+  busy = true;
+  try { toast.success((await store.saveContact(input, editing?.id)).message); formOpen = false; }
+  catch (err) { error = (err as Error).message; } finally { busy = false; }
+ }
+ let removing = $state<Contact | null>(null);
+ async function remove() { if (!removing) return; busy = true; try { toast.success((await store.deleteContact(removing)).message); removing = null; } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
+</script>
+
+{#snippet badge(r: Row)}{@const k = kindOf[r.from]}<span class={['inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium', k.tone]}><k.icon class="size-3"/>{k.label}</span>{/snippet}
+{#snippet reach(r: Row)}
+ {#if r.phones.length}<Button size="icon-sm" variant="ghost" href={tel(r.phones[0])} aria-label={`Call ${r.name}`} title={`Call ${r.phones[0]}`}><Phone/></Button><Button size="icon-sm" variant="ghost" href={wa(r.phones[0])} target="_blank" rel="noreferrer" aria-label={`WhatsApp ${r.name}`} title={`WhatsApp ${r.phones[0]}`}><MessageCircle/></Button>{/if}
+ {#if r.email}<Button size="icon-sm" variant="ghost" href={`mailto:${r.email}`} aria-label={`Email ${r.name}`} title={r.email}><Mail/></Button>{/if}
+ {#if writable && r.contact}{@const c = r.contact}<Button size="icon-sm" variant="ghost" aria-label={`Edit ${r.name}`} title="Edit" disabled={busy} onclick={() => openForm(c)}><Pencil/></Button><Button size="icon-sm" variant="ghost" class="text-destructive" aria-label={`Delete ${r.name}`} title="Delete" disabled={busy} onclick={() => removing = c}><Trash2/></Button>{/if}
+{/snippet}
+{#snippet named(r: Row)}{#if r.href}<a class="font-medium hover:underline" translate="no" href={r.href}>{r.name}</a>{:else}<span class="font-medium" translate="no">{r.name}</span>{/if}{/snippet}
+
+<div class="grid gap-4">
+ <div class="flex flex-wrap items-start justify-between gap-3">
+  <div><h2 class="flex items-center gap-2 text-xl font-semibold"><BookUser class="size-5"/>Contacts</h2><p class="label">Everyone you have a number for: customers, employees, retail buyers and the contacts you add here, such as a courier or a hallmarking centre.</p></div>
+  {#if writable}<Button onclick={() => openForm()}><Plus data-icon="inline-start"/>Add contact</Button>{/if}
+ </div>
+ {#if loadError}<p class="text-destructive rounded-lg border px-3 py-2 text-sm" role="alert">The contacts added here did not load: {loadError}</p>{/if}
+
+ <Tabs.Root bind:value={tab} onValueChange={() => limit = 100}><Tabs.List variant="line" class="no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Contacts">
+  {#each tabs as [value, label] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{label} ({count(value)})</Tabs.Trigger>{/each}
+ </Tabs.List></Tabs.Root>
+ <div class="relative"><Search class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" type="search" aria-label="Search contacts" placeholder="Search name, business, phone, email or city" bind:value={q} oninput={() => limit = 100}/></div>
+
+ {#if !ready}<p class="label rounded-lg border bg-white py-12 text-center">Loading contacts…</p>
+ {:else if !shown.length}
+  <div class="grid justify-items-center gap-2 rounded-lg border bg-white px-4 py-10 text-center"><BookUser class="text-muted-foreground size-6"/><p class="label">{q.trim() ? 'Nobody matches your search.' : tab === 'added' ? 'No contacts added yet.' : 'Nobody here yet.'}</p>{#if writable}<Button size="sm" variant="outline" onclick={() => openForm()}><Plus data-icon="inline-start"/>Add contact</Button>{/if}</div>
+ {:else}
+  <div class="hidden overflow-x-auto rounded-lg border bg-white md:block"><Table.Root class="data-table w-full"><thead><tr><th>Name</th><th>Kind</th><th>Phone</th><th>Email</th><th>City</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>
+   {#each shown.slice(0, limit) as r (r.key)}<tr>
+    <td>{@render named(r)}{#if r.business || r.about}<div class="label" translate="no">{[r.business, r.about].filter(Boolean).join(' · ')}</div>{/if}</td>
+    <td>{@render badge(r)}</td>
+    <td class="tabular-nums" translate="no">{#each r.phones as p, i (i)}<a class="block whitespace-nowrap hover:underline" href={tel(p)}>{p}</a>{:else}<span class="label">None</span>{/each}</td>
+    <td class="break-all" translate="no">{r.email}</td>
+    <td translate="no" title={r.address || undefined}>{place(r)}</td>
+    <td class="text-right whitespace-nowrap">{@render reach(r)}</td>
+   </tr>{/each}
+  </tbody></Table.Root></div>
+  <ul class="grid gap-2 md:hidden">{#each shown.slice(0, limit) as r (r.key)}<li class="grid gap-1.5 rounded-lg border bg-white p-3">
+   <div class="flex items-start justify-between gap-2"><div class="min-w-0">{@render named(r)}{#if r.business || r.about}<div class="label truncate" translate="no">{[r.business, r.about].filter(Boolean).join(' · ')}</div>{/if}</div>{@render badge(r)}</div>
+   {#if r.phones.length}<div class="flex flex-wrap gap-x-3 text-sm tabular-nums" translate="no">{#each r.phones as p, i (i)}<a class="hover:underline" href={tel(p)}>{p}</a>{/each}</div>{/if}
+   <div class="flex items-center justify-between gap-2"><span class="label flex min-w-0 items-center gap-1 truncate" translate="no">{#if place(r)}<MapPin class="size-3 shrink-0"/>{place(r)}{/if}</span><span class="flex shrink-0 gap-1">{@render reach(r)}</span></div>
+  </li>{/each}</ul>
+  {#if shown.length > limit}<Button variant="outline" class="justify-self-center" onclick={() => limit += 200}>Show more ({shown.length - limit} left)</Button>{/if}
+ {/if}
+</div>
+
+<Dialog.Root bind:open={formOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-xl">
+ <Dialog.Header><Dialog.Title>{editing ? `Edit ${editing.name}` : 'Add contact'}</Dialog.Title><Dialog.Description>A person or business to keep a number for.{#if !editing} Someone you bill or buy from is a <a class="underline" href="/customers/new">customer</a> instead.{/if}</Dialog.Description></Dialog.Header>
+ <form class="grid gap-3" onsubmit={save}>
+  <div class="grid gap-3 sm:grid-cols-2">
+   <label class="field"><span class="label">Name</span><Input required minlength={2} maxlength={120} autocomplete="off" bind:value={form.name} oninput={title} placeholder="Ramesh Patel"/></label>
+   <label class="field"><span class="label">What they are (optional)</span><Input maxlength={60} bind:value={form.about} placeholder="Courier, hallmarking centre…"/></label>
+   <label class="field"><span class="label">Phone (more than one: a comma between)</span><Input type="tel" inputmode="tel" maxlength={120} autocomplete="off" bind:value={form.phones} placeholder="+91 98765 43210"/></label>
+   <label class="field"><span class="label">Email (optional)</span><Input type="email" maxlength={254} autocomplete="off" bind:value={form.email}/></label>
+   <label class="field sm:col-span-2"><span class="label">Business (optional)</span><Input maxlength={160} bind:value={form.businessName} oninput={title}/></label>
+   <label class="field sm:col-span-2"><span class="label">Address (optional)</span><Input maxlength={300} bind:value={form.address}/></label>
+   <label class="field"><span class="label">City (optional)</span><Input maxlength={80} bind:value={form.city} oninput={title}/></label>
+   <div class="field"><span class="label">State (optional)</span><StatePicker bind:value={form.state}/></div>
+   <label class="field sm:col-span-2"><span class="label">Notes (optional)</span><Textarea rows={2} maxlength={1000} bind:value={form.notes}/></label>
+  </div>
+  {#if error && formOpen}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}
+  <Dialog.Footer class="gap-2"><Button type="button" variant="ghost" onclick={() => formOpen = false}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button></Dialog.Footer>
+ </form>
+</Dialog.Content></Dialog.Root>
+
+<Dialog.Root open={!!removing} onOpenChange={o => { if (!o) removing = null; }}><Dialog.Content class="sm:max-w-md">
+ <Dialog.Header><Dialog.Title>Delete {removing?.name}?</Dialog.Title><Dialog.Description>The contact leaves the list. The activity log keeps a copy.</Dialog.Description></Dialog.Header>
+ <div class="flex justify-end gap-2"><Button variant="ghost" onclick={() => removing = null}>Keep</Button><Button variant="destructive" disabled={busy} onclick={remove}>{busy ? 'Deleting…' : 'Delete'}</Button></div>
+</Dialog.Content></Dialog.Root>

@@ -8,8 +8,8 @@ description: Design or change AnnexOne data on MongoDB — collections, document
 ## Store
 
 - `backend/src/db` wraps the official MongoDB driver (find, count, distinct, aggregate, insert, update, replace,
-  delete, find-one-and-update, bulk writes, indexes, transactions). The databases are `annexprime`, `annexfiles`,
-  `annexmart` (`_dev` ones in development) and the statistics' three layers: `statistics_data` (`a.pop`: what is
+  delete, find-one-and-update, bulk writes, indexes, transactions). The databases are `annexprime`, `annexfiles`
+  (`_dev` ones in development) and the statistics' three layers: `statistics_data` (`a.pop`: what is
   gathered, the minute prices, market holidays and news too), `statistics_relations` (`a.rel`) and
   `statistics_predictions` (`a.pred`). A new statistics method is one entry in `backend/src/general/layers`
   (`data.rs`, `relate.rs`, `predict.rs`; read the header of `layers/mod.rs`): its collection, index and page follow.
@@ -25,7 +25,7 @@ description: Design or change AnnexOne data on MongoDB — collections, document
 
 - One collection a record kind, named after it (`customers`, `products`, `racks`, `invoices`, `retail`, `estimates`,
   `orders`, `payments`, `expenses`, `commodities`, `employees`, `works`, `wages`, `settlements`), plus `companies`,
-  `users`, `images`, `audit`, `posts`, `chats`… The model is `Record` in `backend/src/mdl.rs`.
+  `users`, `images`, `audit`, `contacts`… The model is `Record` in `backend/src/mdl.rs`.
 - Every document holds its company: `tid`. IDs are UUID strings in `_id`.
 - Short bson names, readable json names: in `model!`, `customer_id: String => "cus_id" o, "customerId";`.
   Check `mdl.rs` before naming a new field; reuse the established short names. A new or renamed `Record` field also

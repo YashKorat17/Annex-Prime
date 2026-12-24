@@ -399,10 +399,16 @@ impl Side {
     }
 }
 
+/// Day is one day's trade. Sales are invoices before returns, a return is counted apart on the day it came back, and
+/// retail bills are a figure of their own, so no day's sales look smaller for goods sold on another. Profit is after
+/// returns, as the period's total is.
 #[derive(Default, Clone, Copy)]
 struct Day {
     sales_fine: i64,
     sales_amount: i64,
+    return_fine: i64,
+    return_amount: i64,
+    retail_sold_fine: i64,
     purchase_fine: i64,
     purchase_amount: i64,
     retail_amount: i64,
@@ -615,7 +621,8 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
     // Invoices (0) and retail bills (1) apart: their buyers and what they sold are counted each on its own side.
     let mut sides: [Side; 2] = Default::default();
     let mut daily: BTreeMap<i32, Day> = BTreeMap::new();
-    // The whole history's daily sales and profit, for the forecast (not only the period).
+    // The whole history's daily sales and profit, for the forecast (not only the period). Returns are left out: one
+    // comes back days after its sale, so counted on its own day it reads as a day that sold less than expected.
     let mut hist: FxHashMap<i32, (f64, f64)> = FxHashMap::default();
     let groups = &company.range_groups;
 
@@ -684,24 +691,27 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
                 seen_p.push(pk);
             }
         }
-        let h = hist.entry(d).or_default();
-        h.0 += if imitation { (s * r.amount_paise) as f64 } else { bill_fine as f64 };
-        h.1 += bill_profit;
+        if s > 0 {
+            let h = hist.entry(d).or_default();
+            h.0 += if imitation { r.amount_paise as f64 } else { bill_fine as f64 };
+            h.1 += bill_profit;
+        }
         if !in_period {
             continue;
         }
-        if is_retail {
-            retail.add(r);
-            day.retail_amount += s * r.amount_paise;
-        } else if s > 0 {
-            sales.add(r);
-        } else {
+        if s < 0 {
             returns.add(r);
+            day.return_amount = r.amount_paise;
+            day.return_fine = -bill_fine;
+        } else if is_retail {
+            retail.add(r);
+            day.retail_amount = r.amount_paise;
+            day.retail_sold_fine = bill_fine;
+        } else {
+            sales.add(r);
+            day.sales_amount = r.amount_paise;
+            day.sales_fine = bill_fine;
         }
-        if !is_retail {
-            day.sales_amount += s * r.amount_paise;
-        }
-        day.sales_fine += bill_fine;
         let ca = &mut sides[usize::from(is_retail)].customers.entry(pkey).or_default().0;
         ca.bills += 1;
         if ca.name.is_empty() {
@@ -711,7 +721,10 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
         let dd = daily.entry(d).or_default();
         dd.sales_fine += day.sales_fine;
         dd.sales_amount += day.sales_amount;
+        dd.return_fine += day.return_fine;
+        dd.return_amount += day.return_amount;
         dd.retail_amount += day.retail_amount;
+        dd.retail_sold_fine += day.retail_sold_fine;
         dd.profit_fine += day.profit_fine;
         dd.retail_profit += day.retail_profit;
         dd.retail_fine += day.retail_fine;
@@ -732,7 +745,9 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
     let daily_rows: Vec<Value> = daily
         .iter()
         .map(|(d, x)| json!({
-            "day": day_string(*d), "salesFineMg": x.sales_fine, "salesAmountPaise": x.sales_amount, "retailAmountPaise": x.retail_amount,
+            "day": day_string(*d), "salesFineMg": x.sales_fine, "salesAmountPaise": x.sales_amount,
+            "returnsFineMg": x.return_fine, "returnsAmountPaise": x.return_amount,
+            "retailAmountPaise": x.retail_amount, "retailSoldFineMg": x.retail_sold_fine,
             "purchaseFineMg": x.purchase_fine, "purchaseAmountPaise": x.purchase_amount, "profitFineMg": x.profit_fine,
             "retailProfitPaise": x.retail_profit, "retailProfitFineMg": x.retail_fine, "labourPaise": x.labour, "weightMg": x.weight,
         }))

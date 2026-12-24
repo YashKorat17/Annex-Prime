@@ -7,7 +7,7 @@ use axum::http::Method;
 use super::guard::{G, OWN_RECORD, OWN_SETTLE};
 use crate::commodities::market;
 use super::web::{by_part, h, part, Routes};
-use super::{aes_pages, ai, apis, auth, backup, block, chat, deepdive, follows, layers, posts, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
+use super::{aes_pages, ai, apis, auth, backup, block, contacts, deepdive, layers, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
 
 /// auth_limit is the sign-in page's limit: every call that tries a password, code or M-Pin counts on it.
 fn auth_limit() -> G {
@@ -100,6 +100,12 @@ pub fn router(a: &A) -> axum::Router {
     r.api(get.clone(), "/api/settlements", vec![], h(record_more::list_settlements));
     r.api(get.clone(), "/api/settlements/:id", vec![G::Own(OWN_SETTLE)], h(record_more::get_settlement));
     r.api(delete.clone(), "/api/settlements/:id", vec![G::Own(OWN_SETTLE)], h(record_more::undo_settlement));
+
+    // Contacts (contacts.rs): people the company added who are none of its records; the customers' right opens them.
+    r.api(get.clone(), "/api/contacts", vec![G::Permit("customers")], h(contacts::list_contacts));
+    r.api(post.clone(), "/api/contacts", vec![G::Permit("customers")], h(contacts::save_contact));
+    r.api(patch.clone(), "/api/contacts/:id", vec![G::Permit("customers")], h(contacts::save_contact));
+    r.api(delete.clone(), "/api/contacts/:id", vec![G::Permit("customers")], h(contacts::delete_contact));
 
     // The request log: every request of the company, with who sent it and its latency (reqlog.rs); owners and
     // administrators read it, as the activity log.
@@ -203,66 +209,12 @@ pub fn router(a: &A) -> axum::Router {
     r.api(get.clone(), "/api/root/logs", root_open(), h(root::root_logs));
     r.api(get.clone(), "/api/root/logs/:day", root_open(), h(root::root_log_file));
     r.api(get.clone(), "/api/root/activity", root_open(), h(root::root_activity_all));
-    // Every company's own data, read only, and the AnnexMart badge.
+    // Every company's own data, read only.
     r.api(get.clone(), "/api/root/companies/:tid/data", root_open(), h(root::root_company_data));
     r.api(get.clone(), "/api/root/companies/:tid/data/:kind", root_open(), h(root::root_company_records));
     // Files any company keeps in Storage: root lists them by name and size, and deletes those that must go.
     r.api(get.clone(), "/api/root/companies/:tid/files", root_open(), h(root::root_files));
     r.api(post.clone(), "/api/root/companies/:tid/files/delete", root_open(), h(root::root_delete_files));
-    r.api(put.clone(), "/api/root/companies/:tid/verified", root_open(), h(root::set_verified));
     r.api(delete.clone(), "/api/root/companies/:tid/gstin", root_open(), h(root::release_gstin));
-
-    // Business profiles (posts.rs): photo posts, reels and stories with captions and hashtags. A post is read by its
-    // company and the businesses of its network, which the handlers check themselves (can_see), as AES does; only the
-    // company's own are changed. Every AnnexMart route answers Not found while AnnexMart is off (MartOn).
-    let mart = |mut more: Vec<G>| {
-        more.insert(0, G::MartOn);
-        more
-    };
-    r.api(get.clone(), "/api/posts/stories", mart(vec![]), h(posts::story_rings));
-    r.api(get.clone(), "/api/posts/profile/:tid", mart(vec![]), h(posts::post_profile));
-    r.api(get.clone(), "/api/posts/tags/:tag", mart(vec![]), h(posts::tag_posts));
-    r.api(get.clone(), "/api/posts/reels", mart(vec![]), h(posts::reel_feed));
-    r.api(post.clone(), "/api/posts", mart(vec![G::Rate("post-new", 60, 3600)]), h(posts::create_post));
-    // Uploads in parts (posts.rs): a 2 GB video is 256 parts, so the parts have a limit of their own, and each part
-    // streams to its file as it arrives.
-    r.api(post.clone(), "/api/posts/uploads", mart(vec![G::Rate("upload-new", 120, 3600)]), h(posts::start_upload));
-    r.api_stream(put.clone(), "/api/posts/uploads/:id", mart(vec![G::Rate("upload-part", 1000, 60)]), h(posts::put_chunk));
-    r.api(delete.clone(), "/api/posts/uploads/:id", mart(vec![]), h(posts::cancel_upload));
-    // Following (follows.rs) and the profile's own settings.
-    r.api(put.clone(), "/api/posts/profile", mart(vec![]), h(follows::save_profile_settings));
-    r.api(get.clone(), "/api/posts/profile/:tid/follows", mart(vec![]), h(follows::follow_list));
-    r.api(get.clone(), "/api/posts/discover", mart(vec![G::Rate("discover", 120, 60)]), h(follows::discover));
-    r.api(post.clone(), "/api/posts/follow/:tid", mart(vec![G::Rate("follow", 200, 3600)]), h(follows::follow));
-    r.api(delete.clone(), "/api/posts/follow/:tid", mart(vec![]), h(follows::unfollow));
-    r.api(delete.clone(), "/api/posts/followers/:tid", mart(vec![]), h(follows::remove_follower));
-    // AnnexMart (follows.rs): blocks, products and contact on a profile, trending hashtags.
-    r.api(get.clone(), "/api/posts/blocked", mart(vec![]), h(follows::blocked_list));
-    r.api(post.clone(), "/api/posts/block/:tid", mart(vec![G::Rate("block", 60, 3600)]), h(follows::block_business));
-    r.api(delete.clone(), "/api/posts/block/:tid", mart(vec![G::Rate("block", 60, 3600)]), h(follows::unblock_business));
-    r.api(get.clone(), "/api/posts/profile/:tid/products", mart(vec![]), h(follows::profile_products));
-    r.api(get.clone(), "/api/posts/profile/:tid/contact", mart(vec![G::Rate("aes-find", 60, 3600)]), h(follows::profile_contact));
-    r.api(get.clone(), "/api/posts/trending", mart(vec![G::Rate("trending", 60, 60)]), h(follows::trending_tags));
-    r.api(patch.clone(), "/api/posts/:id", mart(vec![G::Rate("post-edit", 60, 3600)]), h(posts::edit_post));
-    r.api(delete.clone(), "/api/posts/:id", mart(vec![]), h(posts::delete_post));
-    r.api(get.clone(), "/api/posts/:id/media/:n", mart(vec![]), h(posts::post_media));
-    r.api(post.clone(), "/api/posts/:id/seen", mart(vec![G::Rate("post-seen", 600, 60)]), h(posts::see_post));
-    r.api(post.clone(), "/api/posts/:id/watch", mart(vec![G::Rate("post-watch", 600, 60)]), h(posts::watch_reel));
-    r.api(get.clone(), "/api/posts/:id/views", mart(vec![]), h(posts::post_views));
-    r.api(post.clone(), "/api/posts/:id/like", mart(vec![G::Rate("post-like", 300, 60)]), h(follows::like_post));
-    r.api(delete.clone(), "/api/posts/:id/like", mart(vec![]), h(follows::like_post));
-
-    // Messages between businesses (chat.rs). A conversation is the signed-in company's with the business in the path;
-    // the handlers check a message belongs to one of the company's conversations.
-    r.api(get.clone(), "/api/chat", mart(vec![]), h(chat::list_chats));
-    r.api(get.clone(), "/api/chat/unread", mart(vec![]), h(chat::unread_chats));
-    r.api(get.clone(), "/api/chat/with/:tid", mart(vec![]), h(chat::chat_messages));
-    r.api(post.clone(), "/api/chat/with/:tid", mart(vec![G::Rate("chat-send", 120, 60)]), h(chat::send_message));
-    r.api(post.clone(), "/api/chat/with/:tid/photo", mart(vec![G::Rate("chat-photo", 60, 60)]), h(chat::send_photo));
-    r.api(post.clone(), "/api/chat/with/:tid/file", mart(vec![G::Rate("chat-photo", 60, 60)]), h(chat::send_chat_file));
-    r.api(post.clone(), "/api/chat/with/:tid/read", mart(vec![G::Rate("chat-read", 300, 60)]), h(chat::read_chat));
-    r.api(post.clone(), "/api/chat/messages/:id/react", mart(vec![G::Rate("chat-react", 120, 60)]), h(chat::react_message));
-    r.api(delete.clone(), "/api/chat/messages/:id", mart(vec![]), h(chat::unsend_message));
-    r.api(get.clone(), "/api/chat/messages/:id/media", mart(vec![]), h(chat::chat_media));
     r.r
 }

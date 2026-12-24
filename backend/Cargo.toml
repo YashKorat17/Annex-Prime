@@ -2,7 +2,7 @@
 name = "annexprime"
 version = "1.68.0"
 edition = "2024"
-description = "AnnexOne's API: the whole server (records, bills, payments, stock, AES, AnnexMart, statistics and predictions, files) on Axum and MongoDB"
+description = "AnnexOne's API: the whole server (records, bills, payments, stock, AES, statistics and predictions, files) on Axum and MongoDB"
 
 [lints.rust]
 warnings = "deny"
@@ -17,7 +17,6 @@ needless_range_loop = "allow"
 collapsible_if = "allow"
 
 [dependencies]
-aes-gcm = "0.11"
 anyhow = "1"
 argon2 = "0.6"
 axum = { version = "0.8", features = ["multipart"] }

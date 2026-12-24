@@ -13,7 +13,7 @@ description: Add or change AnnexOne API endpoints (backend/, Rust, Axum) — rou
   Read it first; add a route beside its module's others so it takes the same guards.
 - One file a module in `backend/src/general` (what every business uses) and `backend/src/commodities` (Gold and Silver
   alone: `metals.rs`, `market.rs`, `mcx.rs`, `metalrates.rs`, `melting.rs`, `models.rs`) (`records.rs`, `record_ops.rs`, `ledger.rs`, `payments.rs`, `aes.rs`,
-  `posts.rs`, `chat.rs`…). Models in `backend/src/mdl.rs` (`model!`: field, short BSON name, JSON name, `o` for
+  `contacts.rs`…). Models in `backend/src/mdl.rs` (`model!`: field, short BSON name, JSON name, `o` for
   omitempty), store helpers in `store.rs`, guards in `guard.rs` / `block.rs` / `risk.rs`, the request
   context and replies in `web.rs`, config in `config.rs`.
 - The older modules (`settings.rs`, `records_ext.rs`, `workforce.rs`, `melting.rs`, `storage.rs`, `labels.rs`,
@@ -27,8 +27,8 @@ description: Add or change AnnexOne API endpoints (backend/, Rust, Axum) — rou
 `r.api(method, "/api/…", guards, h(handler))` puts a route behind the signed-in app's guards (`api_group()`:
 `G::Auth`, `G::LocalRate("api", 600, 60)`, `G::Entitled`, `G::OwnBody`, `G::Post`) and then the route's own:
 `G::Permit(kind)` (the role may use the kind; `""` reads `:kind`), `G::Own(OWN_RECORD…)` (the ID in the path is the
-company's), `G::Rate(scope, n, secs)` (Redis, across servers), `G::Risk(action)` (sign-in scoring), `G::MartOn`
-(AnnexMart is on), `G::RootOnly` / `G::RootUnlocked` (master console). `r.add` puts up a public route with only the
+company's), `G::Rate(scope, n, secs)` (Redis, across servers), `G::Risk(action)` (sign-in scoring),
+`G::RootOnly` / `G::RootUnlocked` (master console). `r.add` puts up a public route with only the
 guards given; `r.api_stream` one whose body the handler streams. Every request first passes `guard::global` (host
 gate, lanes, body limits in `limits()`, origin check, blocked devices). Do not re-check what a guard checks; check
 write access a guard does not cover with `require_write(&c, "products")?`.
