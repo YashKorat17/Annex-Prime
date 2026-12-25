@@ -44,7 +44,7 @@
      <ul class="grid gap-2">
       {#each m.expiries as x (x.expiryDate)}
        <!-- Gold reads a 10 grams first, as MCX quotes it; Silver a kilogram. Kept quotes are a kilogram (mcx.rs). -->
-       {@const q=m.quotes[x.expiryDate]}{@const chg=Number(q?.change)}{@const g=m.commodity==='GOLD'?10:1000}{@const u=m.commodity==='GOLD'?'10 g':'kg'}
+       {const q=$derived(m.quotes[x.expiryDate])}{const chg=$derived(Number(q?.change))}{const g=$derived(m.commodity==='GOLD'?10:1000)}{const u=$derived(m.commodity==='GOLD'?'10 g':'kg')}
        <li class={['flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border px-3 py-2',x.default&&'border-black']}>
         <div class="min-w-0 flex-1">
          <div class="flex flex-wrap items-center gap-1.5"><span class="font-medium tabular-nums">{dateLabel(x.expiryDate)}</span><span class="label text-xs">{mcxDaysTo(x.expiryDate)}</span>{#if x.default}<Badge>Default</Badge>{/if}<Badge variant="outline">{x.source==='root'?'Added by you':'Fetched'}</Badge></div>

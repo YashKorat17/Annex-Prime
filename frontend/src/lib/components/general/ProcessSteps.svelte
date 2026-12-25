@@ -27,15 +27,15 @@
 </script>
 <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>#</th><th>Process</th><th>Template</th>{#if customer}<th>Customer</th>{/if}<th>Employees</th><th class="num">Rates</th><th class="num">Customer pays</th><th class="num">Works cost</th><th class="num">Profit</th><th>Status</th>{#if writable}<th class="no-print text-right">Actions</th>{/if}</tr></thead><tbody>
  {#each steps as p (p.id)}
-  {@const f=stepFigures(store.company,p,byStep.get(p.id))}{@const by=f.works.find(w=>w.id===p.workId)}{@const tpl=processTemplate(store.company,p)}{@const party=customerOf(p.customerId)}
-  {@const team=[...new Set([...stepEmployees(p),...f.works.map(w=>w.customerId)])]}{@const own=p.customerId===selfCustomer}
+  {const f=$derived(stepFigures(store.company,p,byStep.get(p.id)))}{const by=$derived(f.works.find(w=>w.id===p.workId))}{const tpl=$derived(processTemplate(store.company,p))}{const party=$derived(customerOf(p.customerId))}
+  {const team=$derived([...new Set([...stepEmployees(p),...f.works.map(w=>w.customerId)])])}{const own=$derived(p.customerId===selfCustomer)}
   <ContextMenu.Root>
    <ContextMenu.Trigger disabled={!writable}>{#snippet child({ props })}<tr {...props} class="hover:bg-muted/30">
     <td class="text-muted-foreground tabular-nums">{place(p)}</td>
     <td class="font-semibold">{#if p.code}<span class="block font-mono text-[10px] font-normal text-muted-foreground">{p.code}</span>{/if}{p.name}</td>
     <td>{#if tpl}<Badge variant="secondary">{tpl.name}</Badge>{:else}<span class="text-muted-foreground">—</span>{/if}</td>
     {#if customer}<td>{#if own}<span class="font-medium">{selfLabel}</span>{:else if party}<a class="hover:underline" href={`/customers/${party.id}`}>{party.name}</a>{:else if p.customerId}<span class="text-muted-foreground">A removed customer</span>{:else}<span class="text-muted-foreground">For stock</span>{/if}</td>{/if}
-    <td class="min-w-32">{#each team as id (id)}{@const n=f.works.filter(w=>w.customerId===id).length}<a class="block hover:underline" href={`/employees/${id}`}>{employee(id) || 'A removed employee'}{#if n}<span class="label"> · {n} work{n === 1 ? '' : 's'}</span>{/if}</a>{:else}<span class="text-muted-foreground">Not given</span>{/each}</td>
+    <td class="min-w-32">{#each team as id (id)}{const n=$derived(f.works.filter(w=>w.customerId===id).length)}<a class="block hover:underline" href={`/employees/${id}`}>{employee(id) || 'A removed employee'}{#if n}<span class="label"> · {n} work{n === 1 ? '' : 's'}</span>{/if}</a>{:else}<span class="text-muted-foreground">Not given</span>{/each}</td>
     <td class="num whitespace-nowrap">{#if p.ratePaise || p.pieceRatePaise}<span class="block" title={own ? 'What the work is worth' : "Customer's rate"}>{own ? 'Worth' : 'Customer'} {rateText(f.basis, p.ratePaise, p.pieceRatePaise)}</span>{:else}<span class="text-muted-foreground">—</span>{/if}</td>
     <td class="num">{own ? '—' : money(f.billedPaise)}</td>
     <td class="num">{money(f.costPaise)}<span class="label block">{f.works.length ? `${f.works.length} work${f.works.length === 1 ? '' : 's'}` : f.costPaise ? 'Planned' : 'No works yet'}</span></td>

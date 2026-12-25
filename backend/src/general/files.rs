@@ -18,6 +18,7 @@ use super::store::col;
 use super::util::{new_id, now};
 use super::web::{fail, ok, Ctx, Res, E};
 use super::A;
+use crate::auth::can_read;
 use crate::db::FindOpts;
 use crate::kv::Op;
 use crate::m::Time;
@@ -195,12 +196,13 @@ pub async fn serve_content(c: &Ctx, path: &Path, kind: &str, modified: Option<Ti
 
 /// image_use is what an image is for, and the module whose write access uploading one needs (signatures and logos
 /// belong to print settings, which administrators change). A picture on a file's details in
-/// Storage (cad) is for whoever adds files there.
+/// Storage (cad) is for whoever adds files there, and a die's own photo for whoever changes dies.
 fn image_use(u: &str) -> Option<&'static str> {
     match u {
         "products" => Some("products"),
         "signatures" | "logos" => Some("team"),
         "cad" => Some("storage"),
+        "dies" => Some("dies"),
         _ => None,
     }
 }
@@ -209,7 +211,7 @@ fn image_use(u: &str) -> Option<&'static str> {
 pub async fn upload_image(a: A, c: Ctx) -> Res {
     let form = c.form().await;
     let used_for = if form.fields.iter().any(|(k, _)| k == "use") { form.value("use").to_string() } else { "products".to_string() };
-    let Some(module) = image_use(&used_for) else { return Err(fail(400, "Images are for products, files in Storage, signatures or logos")) };
+    let Some(module) = image_use(&used_for) else { return Err(fail(400, "Images are for products, dies, files in Storage, signatures or logos")) };
     let who = Who::new(&c.actor().id, &c.actor().role, c.actor().root);
     if module != "storage" || !shelf::adds(&a.old, c.tenant(), &who).await {
         require_write(&c, module)?;
@@ -279,6 +281,10 @@ pub async fn upload_image(a: A, c: Ctx) -> Res {
 /// signature an AES acceptance was signed with, which shows to both businesses of that record.
 pub async fn get_image(a: A, c: Ctx) -> Res {
     let (id, tid) = (c.param("id"), c.tenant());
+    // file- and a design's ID: a CAD design whose own file is the picture, as a die names it.
+    if let Some(design) = id.strip_prefix("file-") {
+        return super::dies::design_photo(&a, &c, design).await;
+    }
     let images = a.files.collection("images");
     let mut img: Option<Image> = images.find_one_as(doc! {"_id": id, "tid": tid}, FindOpts::new()).await.map_err(E::from)?;
     if img.is_none() && a.db.collection("companies").count_limit(doc! {"logo_img": id}, 1).await.is_ok_and(|n| n > 0) {
@@ -297,12 +303,12 @@ pub async fn get_image(a: A, c: Ctx) -> Res {
         }
     }
     let Some(img) = img else { return Err(super::web::db_error(&crate::db::DbError::NoDocuments)) };
-    // A design's picture is as private as the design: it shows to who may see a file of Storage that carries it, and to
-    // who sent it up, whose file is not saved yet.
+    // A design's picture is as private as the design: it shows to who may see a file of Storage that carries it, to who
+    // sent it up, whose file is not saved yet, and to who opens the dies once somebody put it on one of them (dies.rs).
     if img.used_for == "cad" && img.created_by != c.actor().id {
         let who = Who::new(&c.actor().id, &c.actor().role, c.actor().root);
         let shelf = super::shelf::shelf_of(&a.old, tid).await.map_err(|_| fail(503, "The image could not be opened; try again in a moment"))?;
-        if !shelf.all().any(|x| x.specs.as_ref().is_some_and(|s| s.images.iter().any(|i| i == id)) && shelf.can(x, &who).see) {
+        if !shelf.all().any(|x| x.specs.as_ref().is_some_and(|s| s.images.iter().any(|i| i == id)) && shelf.can(x, &who).see) && !(can_read(&c.actor().role, "dies") && super::dies::carries(&a, tid, id).await.map_err(E::from)?) {
             return Err(super::web::db_error(&crate::db::DbError::NoDocuments));
         }
     }

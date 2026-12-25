@@ -49,7 +49,7 @@
  const ended = () => show((at + 1) % clips.length, inView || byHand);
 </script>
 
-<figure class="grid gap-3" use:seen={live}>
+<figure class="grid gap-3" {@attach seen(live)}>
  <div class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap" role="group" aria-label="Recordings">
   {#each clips as c, i (c.name)}
    <button type="button" aria-pressed={at === i} onclick={() => { if (at !== i) void show(i, true); }}

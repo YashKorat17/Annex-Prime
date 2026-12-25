@@ -152,7 +152,7 @@
 </script>
 
 <!-- Hero: the headline over a moving background, and the overview rising flat as the page scrolls. -->
-<section class="hero relative isolate overflow-hidden" use:scrolled use:pointer>
+<section class="hero relative isolate overflow-hidden" {@attach scrolled()} {@attach pointer}>
  <div class="pointer-events-none absolute inset-0 -z-10" aria-hidden="true">
   <div class="dots absolute -inset-x-10 -top-20 -bottom-40"></div>
   <div class="orb gold absolute"></div>
@@ -201,7 +201,7 @@
 </section>
 
 <!-- What the books keep, running past in two rows. -->
-<section class="marquee border-y bg-[#fafafa] py-5" aria-label="What AnnexOne keeps" use:scrolled>
+<section class="marquee border-y bg-[#fafafa] py-5" aria-label="What AnnexOne keeps" {@attach scrolled()}>
  {#each [rowA, rowB] as row, r (r)}<div class={['overflow-hidden', r && 'mt-3']}>
   <div class={['track flex w-max gap-3', r ? 'reverse' : '']}>
    {#each [0, 1] as copy (copy)}{#each row as [Icon, label] (label)}<span class="flex items-center gap-2 rounded-full border bg-white px-4 py-2 text-sm whitespace-nowrap" aria-hidden={copy ? 'true' : undefined}><Icon class="size-4 text-[#b8902f]"/>{label}</span>{/each}{/each}
@@ -221,7 +221,7 @@
 </section>
 
 <!-- The film: a bill from the counter to the printer, played like a video. -->
-<section id="film" class="scroll-mt-16 bg-black text-white" use:seen={filmInView}>
+<section id="film" class="scroll-mt-16 bg-black text-white" {@attach seen(filmInView)}>
  <div class="mx-auto grid max-w-6xl gap-10 px-4 py-20 sm:px-6 lg:py-28">
   <div class="grid gap-4 lg:grid-cols-[1fr_1fr] lg:items-end">
    <h2 class="text-3xl font-semibold tracking-tight text-balance sm:text-5xl">A bill, from the counter to the printer.</h2>
@@ -235,7 +235,7 @@
      <span class="w-6 sm:w-12"></span>
     </div>
     <div class="relative aspect-[1440/900] overflow-hidden bg-white">
-     {#each frames as fr, n (fr.name)}{@const img = shot(fr.name)}<div class={['frame absolute inset-0', n === at && 'on']} style:--k={n < at ? 1 : n === at ? k : 0} style:--fx={fr.focus[0]} style:--fy={fr.focus[1]} aria-hidden={n !== at}>
+     {#each frames as fr, n (fr.name)}{const img = $derived(shot(fr.name))}<div class={['frame absolute inset-0', n === at && 'on']} style:--k={n < at ? 1 : n === at ? k : 0} style:--fx={fr.focus[0]} style:--fy={fr.focus[1]} aria-hidden={n !== at}>
       {#if fr.name === 'invoice-pdf'}<div class="grid size-full justify-items-center overflow-hidden bg-neutral-200 pt-[4%]"><img src={img.src} srcset={img.srcset} sizes="(min-width: 1200px) 520px, 45vw" width="1240" height="1753" loading="lazy" decoding="async" alt={n === at ? 'The saved bill as a PDF: the logo, business details, three lines with weight, touch, wastage and fine, totals and the party balance.' : ''} class="paper w-[46%] shadow-2xl"/></div>
       {:else}<img src={img.src} srcset={img.srcset} sizes="(min-width: 1200px) 1100px, 92vw" width="1440" height="900" loading="lazy" decoding="async" alt={n === at ? fr.note : ''} class="kb block size-full object-cover object-top"/>{/if}
      </div>{/each}
@@ -260,7 +260,7 @@
 </section>
 
 <!-- The story: the screen stays while the counter, the stock room and the workshop pass beside it. -->
-<section id="features" class="story relative scroll-mt-16" style:--n={areas.length} use:scrolled={storyAt}>
+<section id="features" class="story relative scroll-mt-16" style:--n={areas.length} {@attach scrolled(storyAt)}>
  <div class="sticky top-16 mx-auto grid h-[calc(100svh-4rem)] max-w-6xl content-center gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[0.8fr_1.2fr] lg:items-center lg:gap-12">
   <div class="grid gap-5">
    <h2 class="text-2xl font-semibold tracking-tight text-balance sm:text-4xl">One set of books for the counter, the stock room and the workshop.</h2>
@@ -276,7 +276,7 @@
    </ol>
   </div>
   <div class="deck relative">
-   {#each storyShots as [name, path, alt], i (name)}{@const d = Math.max(-1.2, Math.min(1.2, f - i))}<div class="card absolute inset-x-0 top-0 origin-bottom" style:--d={d} style:z-index={10 - Math.round(Math.abs(d) * 4)} aria-hidden={i !== active}>
+   {#each storyShots as [name, path, alt], i (name)}{const d = $derived(Math.max(-1.2, Math.min(1.2, f - i)))}<div class="card absolute inset-x-0 top-0 origin-bottom" style:--d={d} style:z-index={10 - Math.round(Math.abs(d) * 4)} aria-hidden={i !== active}>
     <Shot {name} {path} alt={i === active ? alt : ''} sizes="(min-width: 1024px) 640px, 92vw"/>
    </div>{/each}
    <Shot name={storyShots[0][0]} alt="" class="invisible" sizes="(min-width: 1024px) 640px, 92vw"/>
@@ -285,7 +285,7 @@
 </section>
 
 <!-- Who it is for: any trade, and gold and silver first. -->
-<section id="trades" class="scroll-mt-16 border-t" use:seen>
+<section id="trades" class="scroll-mt-16 border-t" {@attach seen()}>
  <div class="mx-auto max-w-6xl px-4 py-20 sm:px-6">
   <h2 class="max-w-2xl text-3xl font-semibold tracking-tight text-balance sm:text-4xl">Choose what you trade in. The books follow.</h2>
   <p class="mt-4 max-w-2xl text-muted-foreground">Pick General, Gold or Silver when you register. Gold and silver open with touch, fine and metal rates ready; add more metals later in Settings.</p>
@@ -325,7 +325,7 @@
 </section>
 
 <!-- Where it runs: the PC, the phone and AnnexOne Desktop, each at its own depth. -->
-<section class="devices relative overflow-hidden bg-black text-white" use:scrolled>
+<section class="devices relative overflow-hidden bg-black text-white" {@attach scrolled()}>
  <div class="mx-auto grid max-w-6xl gap-14 px-4 py-20 sm:px-6 lg:py-28">
   <div class="grid gap-4 lg:grid-cols-[1fr_1fr] lg:items-end">
    <h2 class="text-3xl font-semibold tracking-tight text-balance sm:text-5xl">From the counter to the printer at the back.</h2>
@@ -346,7 +346,7 @@
 </section>
 
 <!-- The rest of the workspace. -->
-<section class="rest border-b" use:seen>
+<section class="rest border-b" {@attach seen()}>
  <div class="mx-auto max-w-6xl px-4 py-20 sm:px-6">
   <h2 class="max-w-2xl text-3xl font-semibold tracking-tight sm:text-4xl">And the rest of the business around it.</h2>
   <dl class="mt-12 grid gap-x-12 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
@@ -356,7 +356,7 @@
 </section>
 
 <!-- Safety, said plainly; each icon draws itself as it comes into view. -->
-<section class="safety" use:seen>
+<section class="safety" {@attach seen()}>
  <div class="mx-auto grid max-w-6xl gap-10 px-4 py-20 sm:px-6 lg:grid-cols-[1fr_1.2fr]">
   <h2 class="max-w-md text-3xl font-semibold tracking-tight sm:text-4xl">Your books stay yours, on devices you allow.</h2>
   <ul class="grid gap-6 text-[15px] leading-relaxed">

@@ -580,7 +580,7 @@
  </div>
 {:else if draft}
  <!-- Batch Detail / its two tabs -->
- {@const sugCalc = liveCalc.suggestion}
+ {const sugCalc = $derived(liveCalc.suggestion)}
  <div class="grid gap-4">
   <div class="flex flex-wrap items-center gap-2">
    <Button variant="ghost" size="sm" onclick={() => { draft = null; void loadAll(); }}><ArrowLeft data-icon="inline-start"/>Batches</Button>
@@ -747,8 +747,8 @@
        </div>
        <div class="divide-y">
         {#each draft.inputs as row, ri (row.id)}
-         {@const rowFine = row.kind === 'alloy' ? 0 : halfAway(row.weightMg * row.touchBps, 10000)}
-         {@const after = running[ri]}
+         {const rowFine = $derived(row.kind === 'alloy' ? 0 : halfAway(row.weightMg * row.touchBps, 10000))}
+         {const after = $derived(running[ri])}
          <div class={['grid grid-cols-2 gap-x-2 gap-y-2.5 p-3', meltCols]}>
           <label class="grid content-start gap-1 text-xs font-medium"><span class="@3xl:sr-only">Type</span>
            <NativeSelect class="w-full" value={row.kind} onchange={e => {
@@ -789,7 +789,7 @@
             {#if after && row.weightMg > 0}<span class="text-muted-foreground tabular-nums">Mix after it: {grams(after.wt)} @ {percent(after.touch)} · {grams(after.fine)} fine</span>{/if}
             {#if lastChangedRowId === row.id && lastChangedNote}<span class="text-amber-800">{lastChangedNote}</span>{/if}
             {#if writable && row.weightMg === 0 && ((row.kind === 'fine' && (sugCalc.fineNeededMg || sugCalc.minFineForTouchMg) > 0) || (row.kind === 'alloy' && (sugCalc.alloyNeededMg || sugCalc.alloyForTouchMg) > 0))}
-             {@const fillMg = row.kind === 'fine' ? (sugCalc.fineNeededMg || sugCalc.minFineForTouchMg) : (sugCalc.alloyNeededMg || sugCalc.alloyForTouchMg)}
+             {const fillMg = $derived(row.kind === 'fine' ? (sugCalc.fineNeededMg || sugCalc.minFineForTouchMg) : (sugCalc.alloyNeededMg || sugCalc.alloyForTouchMg))}
              <Button size="sm" variant="outline" onclick={() => { row.weightMg = fillMg; dirty = true; updateRowHint(row); }}>Use suggested {grams(fillMg)}</Button>
             {/if}
            </div>
@@ -855,7 +855,7 @@
      <!-- Groups with their totals, then the items in no group; one snippet draws a line of either (planRow, below). -->
      <div class="@container grid gap-3">
       {#each draft.groups as g (g.id)}
-       {@const tot = groupTotals.get(g.id) ?? { wt: 0, pcs: 0, count: 0 }}
+       {const tot = $derived(groupTotals.get(g.id) ?? { wt: 0, pcs: 0, count: 0 })}
        <div class="rounded-lg border">
         <div class="flex flex-wrap items-center gap-2 border-b bg-zinc-50 px-3 py-2">
          <Input class="max-w-72 min-w-40 flex-1 font-medium" aria-label="Group name" bind:value={g.name} oninput={() => dirty = true} disabled={!writable}/>
@@ -1000,8 +1000,8 @@
 
 <!-- One planned item: product (with its picker), die, weight and pieces. loose: it is in no group, so it can be moved to one. -->
 {#snippet planRow(it: MeltPlanItem, loose: boolean)}
- {@const td = topDiesFor(it.productName)}
- {@const pHits = writable && openPickerId === it.id ? matchingProducts(it.productName) : []}
+ {const td = $derived(topDiesFor(it.productName))}
+ {const pHits = $derived(writable && openPickerId === it.id ? matchingProducts(it.productName) : [])}
  <div class="grid grid-cols-2 gap-x-2 gap-y-2.5 p-3 @2xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_8.5rem_6rem_2.25rem]">
   <div class="relative col-span-2 grid content-start gap-1 @2xl:col-span-1">
    <Input placeholder="Search or type product…" aria-label="Product" value={it.productName} onfocus={() => { if (writable) openPickerId = it.id; }} onblur={() => { setTimeout(() => { if (openPickerId === it.id) openPickerId = ''; }, 150); }} oninput={e => { onProductChange(it, e.currentTarget.value); openPickerId = it.id; }} disabled={!writable}/>

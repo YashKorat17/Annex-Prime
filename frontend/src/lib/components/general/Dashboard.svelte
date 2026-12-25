@@ -75,7 +75,7 @@
      figure wider than its tile still breaks onto a second line rather than running over the next tile. -->
 {#if ovError&&!ov}<p class="mb-4 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive" role="alert">{ovError}</p>{/if}
 <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-busy={loading}>
- {#each stats as s}<a href={s.href} class="min-w-0 rounded-lg border p-4 hover:bg-muted"><div class="label">{s.label}</div>{#if loading}<Skeleton class="mt-2 h-7 w-3/5"/><Skeleton class="mt-2.5 h-4 w-4/5"/>{:else}<div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{s.value}</div><div class="label mt-1">{s.sub}</div>{/if}</a>{/each}
+ {#each stats as s}<a href={s.href} class="min-w-0 rounded-lg border p-4 hover:bg-muted"><div class="label">{s.label}</div>{#if loading}<Skeleton class="mt-2 h-7 w-3/5"/><Skeleton class="mt-2.5 h-4 w-4/5"/>{:else}<div {@attach fit} class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{s.value}</div><div class="label mt-1">{s.sub}</div>{/if}</a>{/each}
 </div>
 {#if liveRate&&!general}
 <!-- The expiry dates are the same for every company: AnnexOne fetches them by itself and root manages them on the master

@@ -142,7 +142,7 @@
  {:else}<td class="num tabular-nums">{grams(a.saleFineMg)}</td><td class="num tabular-nums">{grams(a.costFineMg)}</td><td class={['num tabular-nums',!sub&&'font-semibold',a.profitFineMg<0&&'text-red-700']}>{grams(a.profitFineMg)}</td><td class="num tabular-nums">{money(a.labourPaise)}</td>{/if}
 {/snippet}
 {#snippet accTable(rows:Acc[],first:string,people:boolean)}
- {@const cols=kind==='retail'?(imit?7:8):imit?5:7}
+ {const cols=$derived(kind==='retail'?(imit?7:8):imit?5:7)}
  <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>{first}</th><th class="num">Bills</th><th class="num">Weight</th>
   {#if kind==='retail'}<th class="num">Sales</th><th class="num" title="(Retail touch + wastage) − (stock touch + purchase wastage), at the bill's fine rate">Metal profit</th><th class="num" title="What the line charged besides its metal, less the purchase rate">Rate profit</th><th class="num">Retail profit</th>{#if !imit}<th class="num">≈ Fine</th>{/if}
   {:else if imit}<th class="num">Sales</th><th class="num">Profit</th>
@@ -197,7 +197,7 @@
    {#if pred}<div class="grid gap-3 sm:grid-cols-3">
     {#if pred.sales.ready}{@render tile('Sales, next 30 days',fmtMain(pred.sales.next30??0),`${Math.round(pred.sales.errors?.accuracyPct??0)}% accurate on the last ${pred.sales.errors?.days??0} days`)}{/if}
     {#if pred.profit.ready}{@render tile('Profit, next 30 days',fmtMain(pred.profit.next30??0),`${Math.round(pred.profit.errors?.accuracyPct??0)}% accurate on the last ${pred.profit.errors?.days??0} days`)}{/if}
-    {#if pred.price.move}{@const m=pred.price.move}{@render tile(`${pred.price.metal} price`,rupees(m.last),[m.change7Pct!==null&&m.change7Pct!==undefined?`${pct(m.change7Pct)} in 7 days`:'',m.trend,pred.price.source].filter(Boolean).join(' · '))}{/if}
+    {#if pred.price.move}{const m=$derived(pred.price.move)}{@render tile(`${pred.price.metal} price`,rupees(m.last),[m.change7Pct!==null&&m.change7Pct!==undefined?`${pct(m.change7Pct)} in 7 days`:'',m.trend,pred.price.source].filter(Boolean).join(' · '))}{/if}
    </div>{/if}
   </Tabs.Content>
 
@@ -215,7 +215,7 @@
      {#each days.slice().reverse() as d (d.day)}<tr><td class="whitespace-nowrap">{dateLabel(d.day)}</td>{#if kind==='retail'}<td class="num tabular-nums">{money(d.retailAmountPaise)}</td><td class={['num tabular-nums',d.retailProfitPaise<0&&'text-red-700']}>{money(d.retailProfitPaise)}</td>{:else}<td class="num tabular-nums">{fmtMain(imit?d.salesAmountPaise:d.salesFineMg)}</td><td class="num tabular-nums">{fmtMain(imit?d.returnsAmountPaise:d.returnsFineMg)}</td><td class="num tabular-nums">{fmtMain(imit?d.salesAmountPaise-d.returnsAmountPaise:d.salesFineMg-d.returnsFineMg)}</td><td class="num tabular-nums">{imit?money(d.purchaseAmountPaise):grams(d.purchaseFineMg)}</td><td class={['num tabular-nums',(imit?d.labourPaise:d.profitFineMg)<0&&'text-red-700']}>{imit?money(d.labourPaise):grams(d.profitFineMg)}</td>{/if}</tr>{:else}<tr><td colspan="6" class="label">No bills in this period.</td></tr>{/each}
     </tbody></Table.Root></div>
    {:else}
-    {@const rows=(by==='ranges'?side?.ranges:side?.products)??[]}
+    {const rows=$derived((by==='ranges'?side?.ranges:side?.products)??[])}
     {@render accTable(rows,by==='ranges'?'Range group':'Product',false)}
    {/if}
   </Tabs.Content>
@@ -284,7 +284,7 @@
    {:else}
     <!-- How the markets stand now, and when MCX next opens or closes. -->
     <div class="flex flex-wrap items-center gap-2 text-sm">{@render stand('MCX',rates.market.mcx)}{@render stand('COMEX',rates.market.world)}{#if rates.market.turns}<span class="label">{rates.market.mcx?'MCX closes':'MCX opens'} {when(rates.market.turns)}</span>{/if}{#if rates.market.holiday}<span class="label">· <span>{rates.market.holiday}</span></span>{/if}</div>
-    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">{#each Object.keys(rates.names) as k (k)}{@const l=latestOf(k)}<button type="button" class={['min-w-0 rounded-lg border p-3 text-left hover:bg-muted',rateKey===k&&'border-foreground']} onclick={()=>rateKey=k}><div class="label truncate text-xs">{rates.names[k]}</div><div class="mt-1 text-lg font-semibold tabular-nums">{l?l.v.toLocaleString('en-IN',{maximumFractionDigits:2}):'—'}</div>{#if l}<div class="label text-[11px]">{l.src} · {when(l.at)}</div>{/if}</button>{/each}</div>
+    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">{#each Object.keys(rates.names) as k (k)}{const l=$derived(latestOf(k))}<button type="button" class={['min-w-0 rounded-lg border p-3 text-left hover:bg-muted',rateKey===k&&'border-foreground']} onclick={()=>rateKey=k}><div class="label truncate text-xs">{rates.names[k]}</div><div class="mt-1 text-lg font-semibold tabular-nums">{l?l.v.toLocaleString('en-IN',{maximumFractionDigits:2}):'—'}</div>{#if l}<div class="label text-[11px]">{l.src} · {when(l.at)}</div>{/if}</button>{/each}</div>
     <div class="grid gap-3 rounded-lg border p-4">
      <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-semibold">{rates.names[rateKey]??rateKey}</h3><ToggleGroup.Root type="single" value={rateDays} onValueChange={v=>{if(v)rateDays=v}} variant="outline"><ToggleGroup.Item value="1">Today</ToggleGroup.Item><ToggleGroup.Item value="7">7 days</ToggleGroup.Item><ToggleGroup.Item value="30">30 days</ToggleGroup.Item></ToggleGroup.Root></div>
      {#if ratePts}<SeriesChart label={`${rates.names[rateKey]??rateKey} price`} xs={ratePts.map(p=>String(p[0]))} series={[{name:'Trading',values:ratesOpen,slot:1},{name:'Not trading',values:ratesShut,slot:0,dashed:true}]} format={v=>v.toLocaleString('en-IN',{maximumFractionDigits:2})} dateOf={x=>when(Number(x))} zero={false}/>

@@ -13,6 +13,7 @@ export const areas: Area[] = [
  { key: 'payments', label: 'Payments', about: 'Money and fine received and paid', group: 'Sales' },
  { key: 'products', label: 'Products', about: 'Products, stock, processes, labels and scanner', group: 'Inventory' },
  { key: 'racks', label: 'Racks', about: 'What sits on each rack', group: 'Inventory' },
+ { key: 'dies', label: 'Dies', about: 'Dies with their photos, codes, CAD files and products', group: 'Inventory' },
  { key: 'commodities', label: 'Metal stock', about: 'Fine metal in and out, melting', group: 'Inventory' },
  { key: 'expenses', label: 'Expenses', about: 'Expenses, incomes and Annex Reminder', group: 'Finance' },
  { key: 'employees', label: 'Employees', about: 'Workers and their balances', group: 'Work' },

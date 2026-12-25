@@ -34,7 +34,7 @@
  {:else if !plans.length}<div class="grid max-w-2xl gap-2 rounded-xl border p-6"><p class="font-medium">No plans are listed yet</p><p class="text-sm text-muted-foreground">{data.open ? 'Until they are, a new account opens every part of AnnexOne.' : 'Ask AnnexOne which plan suits your business.'}</p>{#if !signedIn}<div class="mt-2"><Button href="/register">Create account</Button></div>{/if}</div>
  {:else}
   <div class={['grid border-t border-l', columns]}>
-   {#each plans as p (p.id)}{@const mine = signedIn && access?.planId === p.id}<section class={['grid content-start gap-5 border-r border-b p-6 sm:p-8', mine ? 'bg-[#fffbeb]' : 'bg-white']} aria-labelledby={`plan-${p.id}`}>
+   {#each plans as p (p.id)}{const mine = $derived(signedIn && access?.planId === p.id)}<section class={['grid content-start gap-5 border-r border-b p-6 sm:p-8', mine ? 'bg-[#fffbeb]' : 'bg-white']} aria-labelledby={`plan-${p.id}`}>
     <div class="grid gap-2">
      <div class="flex flex-wrap items-center gap-2"><h2 id={`plan-${p.id}`} class="text-xl font-semibold">{p.name}</h2>{#if mine}<span class="rounded-full bg-black px-2.5 py-0.5 text-xs font-medium text-white">Your plan</span>{:else if p.default}<span class="rounded-full border px-2.5 py-0.5 text-xs font-medium">New accounts start here</span>{/if}</div>
      {#if p.about}<p class="text-sm text-muted-foreground">{p.about}</p>{/if}

@@ -74,10 +74,10 @@
   <DatePresets bind:from bind:to/>
   {#if result.error || exportError}<Alert.Root variant="destructive"><Alert.Description>{result.error || exportError}</Alert.Description></Alert.Root>{/if}
   {#if result.statement}
-    {@const statement = result.statement}
+    {const statement = $derived(result.statement)}
     <div class="statement-summary"><div><span>Opening balance</span><strong>{statementMoney(statement.openingPaise)}</strong></div><div><span>Invoices</span><strong>{statementMoney(statement.debitPaise)}</strong></div><div><span>Payments</span><strong>{statementMoney(statement.creditPaise)}</strong></div><div><span>Closing balance</span><strong>{statementMoney(statement.closingPaise)}</strong></div>{#if fineShown}<div><span>Opening fine {metal.toLowerCase()}</span><strong class={owedTone(statement.openingFine)}>{fine(statement.openingFine)}</strong></div><div><span>Closing fine {metal.toLowerCase()}</span><strong class={owedTone(statement.closingFine)}>{fine(statement.closingFine)}</strong></div>{/if}</div>
     <!-- Two parts: invoices, then payments, each with its own totals. -->
-    {@const parts = statementParts(statement)}
+    {const parts = $derived(statementParts(statement))}
     {#each [['Part 1 · Invoices', parts.invoices, 'No issued invoices in this period.'], ['Part 2 · Payments', parts.payments, 'No payments in this period.']] as const as [heading, part, empty]}
      <section class="grid gap-2"><h4 class="font-medium">{heading}</h4>
      <div class="statement-table"><Table.Root><Table.Header><Table.Row><Table.Head>Date / reference</Table.Head>{#if fineShown}<Table.Head>Fine {metal.toLowerCase()}</Table.Head>{/if}<Table.Head>Debit</Table.Head><Table.Head>Credit</Table.Head><Table.Head>Balance</Table.Head></Table.Row></Table.Header><Table.Body>

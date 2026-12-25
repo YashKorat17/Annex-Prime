@@ -100,7 +100,7 @@
  {:else}
   <div class="grid gap-3">
    {#each devices as d (d.id)}
-    {@const s = status(d)}
+    {const s = $derived(status(d))}
     <div class="grid gap-3 rounded-md border p-3 {d.isDefault ? 'border-foreground/40' : ''}">
      <div class="flex flex-wrap items-start justify-between gap-2">
       <div class="flex min-w-0 items-start gap-2.5">
@@ -119,7 +119,7 @@
      {#if d.printers?.length}
       <div class="grid gap-1.5 sm:grid-cols-2">
        {#each d.printers as p (p.name)}
-        {@const chosen = d.defaultPrinter ? d.defaultPrinter === p.name : p.isDefault}
+        {const chosen = $derived(d.defaultPrinter ? d.defaultPrinter === p.name : p.isDefault)}
         <div class="flex min-w-0 items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-sm {chosen ? 'bg-muted' : ''}">
          <span class="flex min-w-0 items-center gap-2"><Printer class="size-3.5 shrink-0 text-muted-foreground" /><span class="truncate" title={p.name}>{p.name}</span><span class="label shrink-0 capitalize">{p.kind ?? ''}</span></span>
          {#if chosen}<Badge variant="secondary">Prints here</Badge>{:else if canEdit}<Button variant="ghost" size="xs" disabled={!!busy} onclick={() => makeDefault(d, p.name)}>Use this</Button>{/if}

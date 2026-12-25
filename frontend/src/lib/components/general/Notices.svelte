@@ -115,13 +115,13 @@
   <Sheet.Description class="sr-only">What came in for this company: reminders due, invoices from other businesses, orders and payments on your links, reports, dues and works past their dates.</Sheet.Description>
   <Tabs.Root value={box} onValueChange={v=>box=v as Box}><Tabs.List class="grid w-full grid-cols-3" aria-label="Notifications">{#each boxes as [v,text] (v)}<Tabs.Trigger value={v}>{text}{#if v==='unread'&&unread} <span class="tabular-nums">({unread})</span>{/if}</Tabs.Trigger>{/each}</Tabs.List></Tabs.Root>
   {#if kinds.length>1}<div class="no-scrollbar -mx-4 flex gap-1.5 overflow-x-auto px-4" role="group" aria-label="Kind">
-   {#each [{k:'' as const,n:source.length},...kinds] as {k,n} (k)}{@const K=k?noticeKinds[k]:null}<button type="button" aria-pressed={kind===k} onclick={()=>kind=kind===k?'':k} class={['flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors',kind===k?'bg-foreground text-background border-foreground':'hover:bg-muted']}>{#if K}<K.icon class="size-3"/>{/if}{K?.label??'All'}<span class="tabular-nums opacity-60">{n}</span></button>{/each}
+   {#each [{k:'' as const,n:source.length},...kinds] as {k,n} (k)}{const K=$derived(k?noticeKinds[k]:null)}<button type="button" aria-pressed={kind===k} onclick={()=>kind=kind===k?'':k} class={['flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors',kind===k?'bg-foreground text-background border-foreground':'hover:bg-muted']}>{#if K}<K.icon class="size-3"/>{/if}{K?.label??'All'}<span class="tabular-nums opacity-60">{n}</span></button>{/each}
   </div>{/if}
  </Sheet.Header>
  {#if notifSupported&&!desktop?.notify&&notifPerm==='default'}<div class="bg-muted/50 flex items-center gap-3 border-b px-4 py-2.5 text-xs"><BellRing class="size-4 shrink-0"/><span class="min-w-0 flex-1">See new ones on this device even when AnnexOne is behind another window.</span><Button type="button" size="sm" variant="outline" class="h-7 shrink-0 text-xs" onclick={requestDesktopPermission}>Turn on</Button></div>{/if}
  <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-6">
   {#each days as d (d.key)}<div class="bg-popover/95 text-muted-foreground sticky top-0 z-10 flex justify-between px-4 pt-3 pb-1.5 text-xs font-medium backdrop-blur"><span>{dayName(d.key)}</span><span class="tabular-nums">{d.list.length}</span></div>
-   <ul class="divide-y">{#each d.list as n (n.id)}{@const K=kindOf(n)}<li class={['group hover:bg-muted/50 relative flex items-start gap-3 px-4 py-3 transition-colors',!n.read&&'bg-blue-50/60']}>
+   <ul class="divide-y">{#each d.list as n (n.id)}{const K=$derived(kindOf(n))}<li class={['group hover:bg-muted/50 relative flex items-start gap-3 px-4 py-3 transition-colors',!n.read&&'bg-blue-50/60']}>
     {#if !n.read}<span class="absolute inset-y-0 left-0 w-0.5 bg-blue-600" aria-hidden="true"></span>{/if}
     <span class={['flex size-9 shrink-0 items-center justify-center rounded-lg',K.tone]}><K.icon class="size-4.5"/></span>
     <button type="button" class="min-w-0 flex-1 cursor-pointer text-left" onclick={()=>follow(n)}>

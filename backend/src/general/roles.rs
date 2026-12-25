@@ -25,8 +25,8 @@ use crate::mdl::User;
 
 /// AREAS are what a custom role can open, in the order the app lists them (frontend lib/roles.ts names them).
 /// designs is the CAD Designer's folder in Storage alone, for who opens no other files (shelf.rs).
-pub const AREAS: [&str; 20] = [
-    "overview", "customers", "products", "racks", "invoices", "retail", "estimates", "orders", "payments", "commodities", "expenses",
+pub const AREAS: [&str; 21] = [
+    "overview", "customers", "products", "racks", "dies", "invoices", "retail", "estimates", "orders", "payments", "commodities", "expenses",
     "employees", "works", "wages", "planner", "statistics", "storage", "designs", "downloads", "printing",
 ];
 
@@ -102,6 +102,7 @@ fn need(method: &Method, path: &str) -> Need {
         "labels" | "brochures" => "products",
         "aes" => "invoices",
         "care" | "contacts" => "customers",
+        "dies" => "dies",
         "reminders" => "expenses",
         "planner" => "planner",
         // Printing what one may see is open; computers, ports and label APIs are not.

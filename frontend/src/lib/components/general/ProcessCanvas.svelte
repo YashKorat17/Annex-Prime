@@ -50,7 +50,7 @@
      <p class="text-xs text-white/80">Works {money(totals.cost)} · <span class="font-semibold text-white">profit {money(totals.profit)}</span></p>
     </div>
     <ul class="kids">
-     {#each jobs as j (j.key)}{@const open=shown(j)}
+     {#each jobs as j (j.key)}{const open=$derived(shown(j))}
       <li><div class="branch">
        <!-- A process: one product made for this customer -->
        <div class={[node, 'w-60 bg-white', tone[j.status], j.key === current && 'ring-2 ring-black/80']}>
@@ -63,7 +63,7 @@
         {#if j.key !== current}<button type="button" class="mt-1 flex items-center gap-0.5 text-[11px] text-muted-foreground hover:text-black" aria-expanded={open} onclick={() => fold(j)}>{#if open}<ChevronDown class="size-3"/>Fold its steps{:else}<ChevronRight class="size-3"/>Show its {j.steps.length} step{j.steps.length === 1 ? '' : 's'}{/if}</button>{/if}
        </div>
        {#if open}<ul class="kids">
-        {#each j.steps as p, i (p.id)}{@const f=j.figures.get(p.id)!}{@const tpl=processTemplate(store.company,p)}{@const team=hands(p,f)}
+        {#each j.steps as p, i (p.id)}{const f=$derived(j.figures.get(p.id)!)}{const tpl=$derived(processTemplate(store.company,p))}{const team=$derived(hands(p,f))}
          <li><div class="branch">
           <!-- A step, in order -->
           <div class={[node, 'w-60 bg-white', tone[p.status]]}>

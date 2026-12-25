@@ -35,7 +35,7 @@
  {:else}<th>Product</th>{#if !noWeight}<th class="num">Weight</th>{/if}{#if !noTouch}{#if !noBags}<th class="num">Bags</th>{/if}<th class="num">Net</th>{/if}{#if noTouch}<th class="num">Pieces</th>{:else}<th class="num">Touch + wstg</th><th class="num">Fine</th>{/if}<th class="num">Rate</th><th class="num">Amount</th>{/if}
  {#if actions}<th></th>{/if}
 </tr></thead><tbody>
- {#each lines as l,i}{@const tax=taxOf(l,i)}<tr class={i===marked||selected?.includes(i)?'bg-muted':''}>
+ {#each lines as l,i}{const tax=$derived(taxOf(l,i))}<tr class={i===marked||selected?.includes(i)?'bg-muted':''}>
   {#if selected}<td><Checkbox aria-label={`Select line ${i+1}, ${l.description}`} checked={selected.includes(i)} onCheckedChange={v=>tick(i,v)}/></td>{/if}
   <td>{#if saved?.(l)}<span class="mr-1.5 inline-block align-text-bottom" role="img" aria-label="Saved in your products" title="Saved in your products"><BadgeCheck class="size-4 fill-emerald-600 stroke-white"/></span>{/if}{l.label||l.description}{#if l.label}<div class="label">{l.description}</div>{/if}{#if l.note}<div class="label italic">{l.note}</div>{/if}{#if where(l)||style==='full'}<div class="label">{[style==='full'&&(l.hsn?`HSN ${l.hsn}`:l.metal),where(l)].filter(Boolean).join(' · ')}</div>{/if}{#if l.rangeRemoveCount}<div class="label">Removes {l.rangeRemoveCount} barcode{l.rangeRemoveCount===1?'':'s'} from range</div>{/if}</td>
   {#if style==='tax'}<td class="tabular-nums">{l.hsn||'—'}</td><td class="num">{noWeight?l.pieces:g(l.netWeightMg)}</td><td class={['num',red(!l.ratePaise)]}>{noWeight?`${money(l.ratePaise)}/pc`:perGram(l.ratePaise)}</td><td class="num">{percent(l.taxBps)}</td><td class="num">{money(l.amountPaise)}{#if tax}<div class="label">+ GST {money(tax)}</div>{/if}</td>

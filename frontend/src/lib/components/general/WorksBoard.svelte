@@ -121,13 +121,13 @@
 </script>
 <!-- How many of an employee's works are unfinished, on their tab. -->
 {#snippet badge(n: number)}{#if n}<span class="ml-1 grid min-w-5 place-items-center rounded-full bg-amber-500 px-1.5 text-[11px] leading-5 font-semibold text-white tabular-nums" title={`${n} unfinished`} aria-label={`${n} unfinished`}>{n}</span>{/if}{/snippet}
-{#snippet job(r: ERPRecord)}{@const product=productOf(r)}{@const step=stepOf(r)}
+{#snippet job(r: ERPRecord)}{const product=$derived(productOf(r))}{const step=$derived(stepOf(r))}
  {#if product && step}<a class="font-medium hover:underline" href={`/products/${product.id}`}>{product.name}</a><div class="label">{step.code ? `${step.code} · ` : ''}{step.name}{customerName(step.customerId) ? ` · for ${customerName(step.customerId)}` : ''}</div>
  {:else}<span class="label">—</span>{/if}
 {/snippet}
 {#snippet profit(billed: number | undefined, amount: number)}{#if billed === undefined}<span class="label">—</span>{:else}<span class={['font-medium', billed - amount < 0 ? 'text-red-700' : 'text-emerald-700']} title={`The customer pays ${money(billed)}`}>{money(billed - amount)}</span>{/if}{/snippet}
-{#snippet status(r: ERPRecord)}{@const step=stepOf(r)}
- {#if r.open}{@const s=dueState(r)}<span class={['mr-1 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap', s.tone]} title={dueBasis(r)}>{s.text}</span>{/if}
+{#snippet status(r: ERPRecord)}{const step=$derived(stepOf(r))}
+ {#if r.open}{const s=$derived(dueState(r))}<span class={['mr-1 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap', s.tone]} title={dueBasis(r)}>{s.text}</span>{/if}
  {#if step}<span class={['rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap', tone(step.status)]}>{processStatuses[step.status]}{step.workId === r.id ? ' here' : ''}</span>{:else}<span class="label">Not linked</span>{/if}
 {/snippet}
 {#snippet box(r: ERPRecord)}<Checkbox class="relative z-10" aria-label={`Select ${r.code}`} title={deletable(r) ? 'Select to delete with others' : writable ? deleteLock(r) : 'Your role cannot delete'} disabled={!deletable(r)} checked={chosen.includes(r.id)} onCheckedChange={v => tick([r.id], v)}/>{/snippet}
@@ -140,7 +140,7 @@
 <TableMenu {rows} {menu} class="mt-4 grid gap-3">
  {#if unfinished.length}<section class="grid gap-2 rounded-lg border border-amber-500/40 bg-amber-50/60 p-3" aria-label="Unfinished works">
   <div class="flex flex-wrap items-baseline justify-between gap-2"><h2 class="flex items-center gap-2 font-semibold"><Hourglass class="size-4"/>Unfinished works <span class="label tabular-nums">{unfinished.length}{lateCount ? ` · ${lateCount} late` : ''}</span></h2><span class="label">Given out and not back: fill in the net weight or pieces when they come back.</span></div>
-  <ul class="grid max-h-96 gap-1 overflow-y-auto">{#each unfinished as r (r.id)}{@const d=due[r.id]}{@const s=dueState(r)}
+  <ul class="grid max-h-96 gap-1 overflow-y-auto">{#each unfinished as r (r.id)}{const d=$derived(due[r.id])}{const s=$derived(dueState(r))}
    <li data-menu={at.get(r.id)} class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-md bg-white px-3 py-2 text-sm md:grid-cols-[7rem_minmax(0,1fr)_minmax(0,12rem)_6rem_minmax(0,14rem)_auto_auto]">
     <a class="font-medium hover:underline" href={`/works/${r.id}`}>{r.code}</a>
     <span class="col-start-1 min-w-0 truncate md:col-start-auto"><span class="font-medium">{templateName(r)}</span>{r.customerName ? ` · ${r.customerName}` : ''}</span>
@@ -178,7 +178,7 @@
 
  {#if view === 'records'}
   <!-- Phones: a card a work; wider screens and printing: the table. -->
-  {#if pageRows.length}<div class="grid gap-2 md:hidden print:hidden">{#each pageRows as r (r.id)}{@const step=stepOf(r)}
+  {#if pageRows.length}<div class="grid gap-2 md:hidden print:hidden">{#each pageRows as r (r.id)}{const step=$derived(stepOf(r))}
    <article data-menu={at.get(r.id)} class={['record-card', chosen.includes(r.id) && 'ring-2 ring-red-500/60']}>
     <div class="flex items-start justify-between gap-3">{#if writable}<span class="pt-1">{@render box(r)}</span>{/if}<div class="min-w-0 flex-1"><a class="block truncate font-semibold after:absolute after:inset-0 after:rounded-lg" href={`/works/${r.id}`}>{r.code}</a><div class="label truncate">{r.customerName || '—'} · {dateLabel(r.date)}</div></div><div class="shrink-0 text-right font-semibold tabular-nums">{money(r.amountPaise)}</div></div>
     <div class="label truncate">{r.name}{workDetail(r) ? ` · ${workDetail(r)}` : ''}</div>

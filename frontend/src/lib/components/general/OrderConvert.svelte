@@ -159,7 +159,7 @@
   {:else if step===2}
    <div class="grid gap-3">
     <p class="label">Pick your product for each line and fill in what is delivered. Its stock moves when the invoice is saved. Not in my products keeps the line by its name and moves no stock.</p>
-    {#each rows as row,i (i)}{@const l=order.lines[i]}{@const p=priced[i]}{@const u=unitFor(row.rateType)}{@const stock=productOf(row)?.stocks??[]}
+    {#each rows as row,i (i)}{const l=$derived(order.lines[i])}{const p=$derived(priced[i])}{const u=$derived(unitFor(row.rateType))}{const stock=$derived(productOf(row)?.stocks??[])}
      <div class={['grid gap-3 rounded-md border p-3',!row.keep&&'bg-muted/50',marked===i&&'ring-2 ring-black']}>
       <div class="flex flex-wrap items-start justify-between gap-2">
        <div class="min-w-0"><div class="font-medium break-words">{i+1}. {l.label||l.description||'Line'}</div>

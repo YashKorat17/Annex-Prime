@@ -5,6 +5,18 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.98', date: '2026-12-25',
+  changes: [
+   'Dies: a new page, under More apps, for all your dies. Each has a name, photos, a category from the CAD Designer and a code of its own that no other die has: type one, or leave it blank and AnnexOne gives the next (DIE-0001).',
+   'Dies: link the CAD designs a die was made from and the products made with it. Scan a die, or open it, and its CAD files show with it, to look at or download. A product’s page lists its dies.',
+   'Dies: take the photos from the linked CAD design. The photo is not stored a second time, the die shows the same one.',
+   'QR codes are now printed for dies, on an A4 sheet or a label roll, and no longer for CAD designs: the QR code option left the CAD Designer and the design’s PDF. Stickers of a design printed before still work: they open the die made from that design.',
+   'CAD Designer: only the CAD categories show there, in one box you can search, instead of a row of buttons.',
+   'More apps is tidier: small buttons with an icon and a name, grouped under Sales, Stock, Design and making, Work, Planning, Insights, Files and printing, Business and AnnexOne.',
+   'Roles your company made itself do not see Dies until you tick it: Settings, Team, Roles.',
+  ],
+ },
+ {
   version: '1.97', date: '2026-12-25', changes: [],
   desktop: { version: '1.17.1', changes: [
    'The AnnexMart window is gone, and so is Open AnnexMart in the menu beside the clock. AnnexMart itself left AnnexOne in version 1.93, so they opened nothing.',

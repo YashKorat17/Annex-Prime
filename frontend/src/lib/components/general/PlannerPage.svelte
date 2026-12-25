@@ -82,7 +82,7 @@
  </div>
 
  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-  {#each tiles as [label, big, small] (label)}<div class="rounded-lg border bg-white p-3 sm:p-4"><div class="label">{label}</div><div use:fit class="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{big}</div><div class="label">{small}</div></div>{/each}
+  {#each tiles as [label, big, small] (label)}<div class="rounded-lg border bg-white p-3 sm:p-4"><div class="label">{label}</div><div {@attach fit} class="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{big}</div><div class="label">{small}</div></div>{/each}
  </div>
 
  <div class="flex flex-wrap items-center gap-2">
@@ -92,7 +92,7 @@
 
  <ul class="grid gap-3">
   {#each shown as p (p.id)}
-   {@const done=p.milestones.filter(m => m.done).length}{@const total=p.milestones.length}{@const open=opened.includes(p.id)}{@const next=nextOf(p)}
+   {const done=$derived(p.milestones.filter(m => m.done).length)}{const total=$derived(p.milestones.length)}{const open=$derived(opened.includes(p.id))}{const next=$derived(nextOf(p))}
    <li id={`planner-${p.id}`} class="scroll-mt-20 rounded-lg border bg-white">
     <div class="flex flex-wrap items-start gap-3 p-3 sm:p-4">
      <button type="button" class="grid size-10 shrink-0 place-items-center rounded-lg bg-muted hover:bg-muted/70" aria-expanded={open} aria-label={open ? `Hide the milestones of ${p.name}` : `Show the milestones of ${p.name}`} onclick={() => toggle(p.id)}>{#if open}<ChevronDown class="size-5"/>{:else}<ChevronRight class="size-5"/>{/if}</button>
@@ -107,7 +107,7 @@
     {#if open}
      <ul class="divide-y border-t">
       {#each p.milestones as m (m.id)}
-       {@const w=when(m)}
+       {const w=$derived(when(m))}
        <li class="flex flex-wrap items-start gap-3 px-3 py-2.5 sm:px-4">
         <Checkbox class="mt-1" checked={m.done} disabled={!writable || busy} aria-label={`${m.title} done`} onCheckedChange={v => tickIt(p, m, v)}/>
         <div class="min-w-0 flex-1">

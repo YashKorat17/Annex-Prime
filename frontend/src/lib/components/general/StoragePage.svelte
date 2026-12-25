@@ -163,7 +163,7 @@
  {:else}
   <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
    {#each data.items as item (item.id)}
-    {@const s = item.specs}
+    {const s = $derived(item.specs)}
     <article class="flex min-w-0 flex-col gap-3 rounded-lg border p-3">
      {#if s?.images?.length}<button type="button" class="relative block overflow-hidden rounded-md border" aria-label={`Pictures of ${item.name}`} onclick={() => viewImages(s.images!, 0, item.name)}><img src={imageSrc(s.images[0], true)} alt="" loading="lazy" decoding="async" class="aspect-[4/3] w-full object-cover"/>{#if s.images.length > 1}<Badge variant="secondary" class="absolute right-2 bottom-2">{s.images.length} pictures</Badge>{/if}</button>{/if}
      <div class="flex items-start gap-2.5">
@@ -210,7 +210,7 @@
  {/if}
 </div>
 
-{#if detailing}<StorageDetails {store} item={detailing === 'new' ? null : detailing} parentId={anywhere ? '' : parentId} categories={data.categories.map(c => c.name)} onclose={() => detailing = null} onsaved={() => void load()}/>{/if}
+{#if detailing}<StorageDetails {store} item={detailing === 'new' ? null : detailing} parentId={anywhere ? '' : parentId} categories={data.categories} onclose={() => detailing = null} onsaved={() => void load()}/>{/if}
 {#if sharing}<StorageShare item={sharing} onclose={() => sharing = null} onsaved={() => void load()}/>{/if}
 {#if preview}<StoragePreview item={preview} business={store.company.name} ontake={take} onfresh={it => data = { ...data, items: data.items.map(x => x.id === it.id ? it : x) }} onclose={() => preview = null}/>{/if}
 {#if allowing}<StorageAccess item={allowing} onclose={() => allowing = null} onsaved={() => void load()}/>{/if}

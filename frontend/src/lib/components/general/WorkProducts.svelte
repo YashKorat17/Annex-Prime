@@ -75,7 +75,7 @@
 <div class="grid gap-2" bind:this={el}>
  <div class="flex flex-wrap items-center gap-2"><ScanPanel target="doc" label={label} {records} {metal} {onscan}/></div>
  {#each rows as row, i (i)}
-  {@const k = row.productId ? key(row.productId, touchOf(row)) : ''}{@const have = row.productId ? held(row) : 0}{@const noTouch = removeStock && !imit && !!k && !touchOf(row)}{@const short = removeStock && !!k && !noTouch && (wanted[k] ?? 0) > have}
+  {const k = $derived(row.productId ? key(row.productId, touchOf(row)) : '')}{const have = $derived(row.productId ? held(row) : 0)}{const noTouch = $derived(removeStock && !imit && !!k && !touchOf(row))}{const short = $derived(removeStock && !!k && !noTouch && (wanted[k] ?? 0) > have)}
   <div class={['grid grid-cols-2 items-end gap-2', removeStock ? 'sm:grid-cols-[minmax(0,1fr)_6.5rem_6.5rem_5.5rem_auto]' : 'sm:grid-cols-[minmax(0,1fr)_7rem_6rem_auto]']}>
    <div class="col-span-2 sm:col-span-1"><Combobox label={`Work product ${i + 1}`} placeholder={imit ? 'Name, code or QR code' : 'Name, code, QR code or touch'} {options} {search} value={picked(row)} typed={row.productId ? undefined : row.name} onchange={v => pick(row, i, v)} free={(t, fromBlur) => typeName(row, i, t, fromBlur)}/></div>
    <Input aria-label={`Weight of work product ${i + 1}`} type="number" min="0.001" step="0.001" inputmode="decimal" placeholder="Weight g" bind:value={row.weight} onfocus={() => onfocusrow?.(i)} onkeydown={e => next(e, i, false)}/>

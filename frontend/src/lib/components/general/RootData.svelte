@@ -91,7 +91,7 @@
     <Table.Root class="w-full text-sm">
      <thead class="bg-muted/60 text-left"><tr>{#each columns as [h,,num] (h)}<th class={['px-3 py-2 font-medium whitespace-nowrap',num&&'text-right']}>{h}</th>{/each}<th class="w-8"></th></tr></thead>
      <tbody>
-      {#each rows as r (r.id)}{@const shown=open.includes(r.id)}
+      {#each rows as r (r.id)}{const shown=$derived(open.includes(r.id))}
        <tr class="cursor-pointer border-t hover:bg-muted/40" onclick={()=>toggle(r.id)}>{#each columns as [h,get,num] (h)}<td class={['px-3 py-2',num?'text-right whitespace-nowrap tabular-nums':'max-w-64 truncate']}>{get(r)}</td>{/each}<td class="px-2 text-muted-foreground">{#if shown}<ChevronUp class="size-4"/>{:else}<ChevronDown class="size-4"/>{/if}</td></tr>
        {#if shown}<tr class="border-t bg-muted/20"><td colspan={columns.length+1} class="p-3"><pre class="max-h-96 overflow-auto rounded-lg bg-white p-3 text-xs leading-relaxed dark:bg-card">{JSON.stringify(r,null,2)}</pre></td></tr>{/if}
       {/each}

@@ -137,6 +137,9 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
     put("images", vec![m(key(&[("use", 1), ("c_at", -1)]))]);
     // The contacts a company added, by name as its page lists them.
     put("contacts", vec![m(key(&[("name", 1)]))]);
+    // Dies by code, which is one die's alone in a company; those that make a product, those made from a design (an old
+    // sticker names it), and the one that shows a photo, which the image API asks before it opens a design's picture.
+    put("dies", vec![m(key(&[("code", 1)])).unique(), m(key(&[("pro_ids", 1), ("code", 1)])), m(key(&[("dsgn_ids", 1), ("code", 1)])), m(key(&[("imgs", 1)]))]);
     // The PDF Maker's links: a company's, and the one a visitor's address names.
     put("brochures", vec![m(key(&[("c_at", -1)])), once("tok")]);
     // Uploads in parts: a company's open ones, and the clean-up of old ones.

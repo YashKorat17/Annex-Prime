@@ -7,7 +7,7 @@ use axum::http::Method;
 use super::guard::{G, OWN_RECORD, OWN_SETTLE};
 use crate::commodities::market;
 use super::web::{by_part, h, part, Routes};
-use super::{aes_pages, ai, apis, auth, backup, block, brochures, contacts, deepdive, layers, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
+use super::{aes_pages, ai, apis, auth, backup, block, brochures, contacts, deepdive, dies, layers, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
 
 /// auth_limit is the sign-in page's limit: every call that tries a password, code or M-Pin counts on it.
 fn auth_limit() -> G {
@@ -107,6 +107,13 @@ pub fn router(a: &A) -> axum::Router {
     r.api(post.clone(), "/api/contacts", vec![G::Permit("customers")], h(contacts::save_contact));
     r.api(patch.clone(), "/api/contacts/:id", vec![G::Permit("customers")], h(contacts::save_contact));
     r.api(delete.clone(), "/api/contacts/:id", vec![G::Permit("customers")], h(contacts::delete_contact));
+
+    // Dies (dies.rs): a right of its own opens them. A die is read by its code, as its sticker has it, and changed by its ID.
+    r.api(get.clone(), "/api/dies", vec![G::Permit("dies")], h(dies::list_dies));
+    r.api(post.clone(), "/api/dies", vec![G::Permit("dies")], h(dies::save_die));
+    r.api(get.clone(), "/api/dies/:id", vec![G::Permit("dies")], h(dies::open_die));
+    r.api(patch.clone(), "/api/dies/:id", vec![G::Permit("dies")], h(dies::save_die));
+    r.api(delete.clone(), "/api/dies/:id", vec![G::Permit("dies")], h(dies::delete_die));
 
     // The PDF Maker's links (brochures.rs): a page anyone with the address opens, showing a brochure as its products are now.
     r.api(get.clone(), "/api/brochures", vec![G::Permit("products")], h(brochures::list_brochures));

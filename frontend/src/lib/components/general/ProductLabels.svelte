@@ -1064,7 +1064,7 @@
        </div>
        <div class="grid gap-1.5 max-h-40 overflow-y-auto">
         {#each productRanges as wr (wr.id)}
-         {@const cnt = labelSummary.ranges?.[wr.id]}
+         {const cnt = $derived(labelSummary.ranges?.[wr.id])}
          <div class="flex flex-wrap items-center justify-between gap-2 rounded border bg-white px-2.5 py-1.5 text-xs">
           <div class="min-w-0">
            <span class="font-medium">{weightRangeText(wr, productRangeType)}</span>

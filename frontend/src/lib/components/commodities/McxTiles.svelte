@@ -16,10 +16,10 @@
 
 <div class="grid gap-4 sm:grid-cols-2">
  {#each metals as {name,q,dot,g,unit,also} (name)}
-  {@const chg=Number(q.change)}
+  {const chg=$derived(Number(q.change))}
   <div class="min-w-0 rounded-lg border p-3.5">
    <div class="flex items-center justify-between gap-2"><span class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide"><span class={['metal-dot',dot]}></span>{name} (MCX)</span><span class="label text-xs">Expiry: <strong class="text-black">{dateLabel(q.expiry)}</strong></span></div>
-   <div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{mcxPer(q.lastPrice,g)}<span class="label ml-1 text-sm font-normal">/ {unit}</span></div>
+   <div {@attach fit} class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{mcxPer(q.lastPrice,g)}<span class="label ml-1 text-sm font-normal">/ {unit}</span></div>
    <div class="label tabular-nums text-sm">{also.map(([n,u])=>`${mcxPer(q.lastPrice,n)} / ${u}`).join(' · ')}</div>
    <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
     <span class={['tabular-nums',chg>0?'text-green-700':chg<0?'text-red-700':'label']}>{chg>0?'+':chg<0?'−':''}{mcxPer(String(Math.abs(chg)),g)} / {unit} ({q.perChange}%)</span>

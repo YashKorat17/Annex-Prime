@@ -22,7 +22,7 @@
   </div>
   <div class="overflow-x-auto pb-2">
    <ol class="flex min-w-min items-stretch">
-    {#each processes as p, i (p.id)}{@const team=stepEmployees(p).map(employee).filter(Boolean)}
+    {#each processes as p, i (p.id)}{const team=$derived(stepEmployees(p).map(employee).filter(Boolean))}
      <li class="flex items-stretch">
       <div class={['flex w-44 shrink-0 flex-col rounded-lg border-2 bg-card p-3 shadow-sm', look(p.status).ring]}>
        <div class="flex items-center gap-1.5"><span class={['size-2 shrink-0 rounded-full', look(p.status).dot]}></span><span class="truncate font-mono text-[11px] text-muted-foreground">{p.code || `P${i + 1}`}</span></div>

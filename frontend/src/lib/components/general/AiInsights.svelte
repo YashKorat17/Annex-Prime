@@ -278,7 +278,7 @@
 
 {#snippet head(Icon:typeof Users,title:string,note:string)}<div class="flex items-start gap-2.5"><Icon class="mt-0.5 size-4 shrink-0"/><div><h2 class="font-semibold">{title}</h2><p class="label">{note}</p></div></div>{/snippet}
 {#snippet more(key:string,total:number)}{#if total>few}<Button variant="ghost" class="label h-auto w-full rounded-none border-t px-4 py-2 font-normal hover:text-black" onclick={()=>all[key]=!all[key]}>{all[key]?'Show fewer':`Show all ${total}`}</Button>{/if}{/snippet}
-{#snippet tile(label:string,value:string,sub:string)}<div class="min-w-0 rounded-lg border p-4"><div class="label">{label}</div><div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{value}</div><div class="label mt-1">{sub}</div></div>{/snippet}
+{#snippet tile(label:string,value:string,sub:string)}<div class="min-w-0 rounded-lg border p-4"><div class="label">{label}</div><div {@attach fit} class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{value}</div><div class="label mt-1">{sub}</div></div>{/snippet}
 {#snippet trend(t:Trend,p:number)}{#if t}<span class={['inline-flex items-center gap-1 text-xs',t==='falling'?'text-muted-foreground':'font-medium']} title={t==='rising'||t==='falling'?`Mann-Kendall ${pValue(p)}`:undefined}>{#if t==='falling'}<TrendingDown class="size-3.5"/>{:else}<TrendingUp class="size-3.5"/>{/if}{trendWords[t]}</span>{/if}{/snippet}
 {#snippet meaning(t:Tab)}<Collapsible.Root class="rounded-lg border px-4 py-3"><Collapsible.Trigger class="w-full cursor-pointer text-left font-medium">What the numbers mean</Collapsible.Trigger><Collapsible.Content><dl class="mt-3 grid gap-x-4 gap-y-2 text-sm sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">{#each t==='statistics'&&!full?meanings[t].slice(0,2):meanings[t] as [term,text] (term)}<dt class="font-medium">{term}</dt><dd class="label">{text}</dd>{/each}</dl></Collapsible.Content></Collapsible.Root>{/snippet}
 {#snippet empty(text:string)}<p class="label px-4 py-3">{text}</p>{/snippet}
@@ -326,7 +326,7 @@
    </section>
   {/if}
   {#if ai.statistics}
-   {@const st=ai.statistics}
+   {const st=$derived(ai.statistics)}
    <section class="rounded-lg border">
     <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
      {@render head(CircleCheck,`Statistics database (${st.database})`,st.note||(st.evaluated?`${st.achievements} achieved · ${st.errors} errors across ${st.evaluated} evaluated predictions (${st.pending} awaiting maturity)`:`${st.totalPredictions} predictions saved; evaluating as target dates complete`))}
@@ -382,7 +382,7 @@
         {#if forecastPath}<polyline points={forecastPath} fill="none" class="stroke-black" stroke-width="2" stroke-dasharray="6 4" vector-effect="non-scaling-stroke"/>{/if}
         {#if hover>=0&&weeks[hover]}<line x1={x(hover)} x2={x(hover)} y1="0" y2={H} class="stroke-neutral-500" vector-effect="non-scaling-stroke"/>{/if}
        </svg>
-       {#if hover>=0&&weeks[hover]}{@const w=weeks[hover]}
+       {#if hover>=0&&weeks[hover]}{const w=$derived(weeks[hover])}
         <span class="pointer-events-none absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-black" style:left={`${x(hover)/W*100}%`} style:top={`${y(w.actual??w.forecast??0)/H*100}%`}></span>
         <div class="pointer-events-none absolute top-0 z-10 grid min-w-44 gap-0.5 rounded-md border bg-white px-3 py-2 text-xs shadow-md" style:left={`${x(hover)/W*100}%`} style:transform={`translateX(${hover<4?'0':hover>weeks.length-5?'-100%':'-50%'})`}>
          <div class="font-medium">Week of {dateLabel(w.label)}</div>
@@ -482,7 +482,7 @@
    <section class="min-w-0 rounded-lg border">
     <div class="border-b px-4 py-3">{@render head(Truck,'What to buy, from whom, and when','Tick the lines to send. Stock less open customer orders plus open purchase orders, against forecast demand while new stock is on its way.')}</div>
     <div class="overflow-x-auto"><Table.Root class="data-table w-full"><thead><tr>{#if writable}<th class="pl-4"><span class="sr-only">Send</span></th>{/if}<th class={writable?'':'pl-4'}>Product</th><th>1 · Demand</th><th>2 · Lead time</th><th>3 · Supplier</th><th>4 · Purity</th><th>5 · Stock-out</th><th class="num pr-4">Order</th></tr></thead><tbody>
-     {#each cap('plan',plan.items.filter(r=>r.urgency!=='ok'&&r.urgency!=='over')) as r (r.id)}{@const v=vendorOf(r)}<tr>
+     {#each cap('plan',plan.items.filter(r=>r.urgency!=='ok'&&r.urgency!=='over')) as r (r.id)}{const v=$derived(vendorOf(r))}<tr>
       {#if writable}<td class="pl-4"><Checkbox aria-label={`Send ${r.name}`} disabled={!v||!orderQty(r)||(!plan.imitation&&!r.purity.length)} title={!v?'No supplier yet':!plan.imitation&&!r.purity.length?'No purity known yet: make this order by hand':undefined} checked={picked.includes(r.id)} onCheckedChange={checked=>picked=checked?[...picked,r.id]:picked.filter(x=>x!==r.id)}/></td>{/if}
       <td class={writable?'':'pl-4'}><a href={`/products/${r.id}`} class="font-medium hover:underline">{r.name}</a><div class="label">{[r.code,r.group].filter(Boolean).join(' · ')}</div><span class={['text-xs font-semibold',r.urgency==='now'&&'text-destructive']}>{urgencyWords[r.urgency]}</span></td>
       <td>{grams(Math.round(r.daily))} a day<div class="label">{demandClasses[r.class]}{r.trend?` · `:''}{@render trend(r.trend,r.trendP)}</div><div class="label">Sold {grams(Math.round(r.sold30))} in 30 days{r.committed?` · ${grams(r.committed)} ordered`:''}{r.waiting?` · ${grams(r.waiting)} web`:''}</div></td>

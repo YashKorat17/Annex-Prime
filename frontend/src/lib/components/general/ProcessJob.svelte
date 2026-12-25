@@ -291,7 +291,7 @@
        </thead>
        <tbody>
         {#each rows as r, i (i)}
-         {@const b = basisOf(r)}
+         {const b = $derived(basisOf(r))}
          <tr class="hover:bg-muted/20">
           <td class="text-center font-mono text-xs text-muted-foreground">{i + 1}</td>
           <td>

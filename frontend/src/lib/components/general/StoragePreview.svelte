@@ -1,6 +1,6 @@
 <script lang="ts">
  import { onDestroy, onMount } from 'svelte';
- import { Download, FileText, QrCode } from '@lucide/svelte';
+ import { Download, FileText } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import * as Dialog from '$lib/components/ui/dialog';
@@ -9,8 +9,8 @@
  import { viewImages } from '$lib/imageview.svelte';
  import { bytes, dateLabel, grams, imageSrc } from '$lib/types';
  // One file of Storage or of the CAD Designer opened: a photo, video, sound or PDF shows here (a video in the quality the line carries), and a
- // design with its pictures, weight, size and stones. ontake downloads it; onfresh hands on what the server says of it now; onqr, in the CAD Designer, prints the design's QR code.
- let {item,business,ontake,onfresh=()=>{},onqr,onclose}:{item:StorageItem;business:string;ontake:(item:StorageItem)=>void;onfresh?:(item:StorageItem)=>void;onqr?:(item:StorageItem)=>void;onclose:()=>void}=$props();
+ // design with its pictures, weight, size and stones. ontake downloads it; onfresh hands on what the server says of it now.
+ let {item,business,ontake,onfresh=()=>{},onclose}:{item:StorageItem;business:string;ontake:(item:StorageItem)=>void;onfresh?:(item:StorageItem)=>void;onclose:()=>void}=$props();
  type VideoQuality = 'original'|'medium'|'low';
  // svelte-ignore state_referenced_locally
  let p = $state(item);
@@ -163,7 +163,7 @@
      {#if p.downloadedAt}<p class="label">Downloaded by {p.downloadedBy} · {dateLabel(p.downloadedAt)}</p>{/if}
     </div>
    {/if}
-   {#if s || p.canDownload}<div class="flex flex-wrap justify-end gap-2">{#if onqr}<Button variant="outline" title="Its QR code, to stick on the die" onclick={() => onqr(p)}><QrCode data-icon="inline-start"/>QR code</Button>{/if}{#if s}<Button variant="outline" title="A PDF sheet of its pictures and details" onclick={() => void sheet()}><FileText data-icon="inline-start"/>PDF</Button>{/if}{#if p.canDownload}<Button variant="outline" onclick={() => { ontake(p); if (p.oneTime) onclose(); }}><Download data-icon="inline-start"/>{p.oneTime ? 'Download once' : 'Download'}</Button>{/if}</div>{/if}
+   {#if s || p.canDownload}<div class="flex flex-wrap justify-end gap-2">{#if s}<Button variant="outline" title="A PDF sheet of its pictures and details" onclick={() => void sheet()}><FileText data-icon="inline-start"/>PDF</Button>{/if}{#if p.canDownload}<Button variant="outline" onclick={() => { ontake(p); if (p.oneTime) onclose(); }}><Download data-icon="inline-start"/>{p.oneTime ? 'Download once' : 'Download'}</Button>{/if}</div>{/if}
   </div>
  </Dialog.Content>
 </Dialog.Root>

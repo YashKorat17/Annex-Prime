@@ -146,7 +146,7 @@
 </script>
 
 {#snippet figure(label: string, value: string, tone: string, hint: string)}
- <div class="rounded-lg border bg-white px-3 py-2.5"><div class="label">{label}</div><div use:fit class={['text-lg font-semibold tabular-nums', tone]}>{value}</div><div class="label truncate">{hint}</div></div>
+ <div class="rounded-lg border bg-white px-3 py-2.5"><div class="label">{label}</div><div {@attach fit} class={['text-lg font-semibold tabular-nums', tone]}>{value}</div><div class="label truncate">{hint}</div></div>
 {/snippet}
 
 {#snippet priceCard(p: Price)}
@@ -163,7 +163,7 @@
 
 <div class="grid min-w-0 gap-4">
  <div class="flex flex-wrap items-center gap-2" role="tablist" aria-label="Versions">
-  {#each versions as x (x.id)}{@const t = marginTotals(toApi(x))}<Button type="button" role="tab" aria-selected={x.id === active} variant={x.id === active && !comparing ? 'default' : 'outline'} size="sm" class="h-auto py-1.5" title="Cash price with GST" onclick={() => { active = x.id; comparing = false; }}>{#if x.primary}<Star class="size-3.5" aria-label="Primary"/>{/if}{x.name || 'Unnamed'}<span class="font-normal opacity-75">{money(t.cashPrice)}</span></Button>{/each}
+  {#each versions as x (x.id)}{const t = $derived(marginTotals(toApi(x)))}<Button type="button" role="tab" aria-selected={x.id === active} variant={x.id === active && !comparing ? 'default' : 'outline'} size="sm" class="h-auto py-1.5" title="Cash price with GST" onclick={() => { active = x.id; comparing = false; }}>{#if x.primary}<Star class="size-3.5" aria-label="Primary"/>{/if}{x.name || 'Unnamed'}<span class="font-normal opacity-75">{money(t.cashPrice)}</span></Button>{/each}
   {#if versions.length > 1}<Button type="button" size="sm" variant={comparing ? 'default' : 'ghost'} onclick={() => comparing = !comparing}><Columns3 data-icon="inline-start"/>Compare</Button>{/if}
   {#if writable}<Button type="button" size="sm" variant="ghost" onclick={() => add(blankMarginer(nextName()))}><Plus data-icon="inline-start"/>New version</Button>{/if}
   {#if versions.length}<Button type="button" size="sm" variant="outline" class="ml-auto" disabled={!!exporting} onclick={() => pdf('all')}><FileDown data-icon="inline-start"/>{exporting === 'all' ? 'Making PDF…' : versions.length > 1 ? `PDF of all ${versions.length} versions` : 'PDF of the marginer'}</Button>{/if}
@@ -203,7 +203,7 @@
    {#if v.groups.length}<Button type="button" size="sm" variant="ghost" onclick={() => foldAll(!allFolded)}>{#if allFolded}<ChevronsUpDown data-icon="inline-start"/>Show all lines{:else}<ChevronsDownUp data-icon="inline-start"/>Fold all groups{/if}</Button>{/if}
   </div>
   <datalist id="cost-book">{#each [...book.values()] as b (b.line.id)}<option value={b.line.name}>{money(b.line.ratePaise)} / {marginUnits[b.line.unit]}</option>{/each}</datalist>
-  {#each v.groups as g, gi (g.id)}{@const gt = totals.groups[gi]}
+  {#each v.groups as g, gi (g.id)}{const gt = $derived(totals.groups[gi])}
    <section class={['grid min-w-0 gap-2 rounded-lg border bg-white p-3 transition-colors', over === `g${gi}` && 'border-black bg-muted', drag?.line === undefined && drag?.group === gi && 'opacity-50']} aria-label={`Group ${g.name}`}
     ondragover={e => enter(e, `g${gi}`, !!drag && (drag.line !== undefined || drag.group !== gi))} ondragleave={() => { if (over === `g${gi}`) over = ''; }} ondrop={e => dropOnGroup(e, gi)}>
     <div class="flex flex-wrap items-center gap-2">
@@ -264,7 +264,7 @@
     <div class="flex items-center justify-between gap-2 border-b px-3 py-2"><h4 class="font-semibold">Cost by group</h4>
      {#if current.groups.length}<Button type="button" size="sm" variant="ghost" onclick={() => openAll(!allOpened)}>{#if allOpened}<ChevronsDownUp data-icon="inline-start"/>Close all{:else}<ChevronsUpDown data-icon="inline-start"/>Open all{/if}</Button>{/if}
     </div>
-    {#each current.groups as g, gi (g.id)}{@const gt = totals.groups[gi]}
+    {#each current.groups as g, gi (g.id)}{const gt = $derived(totals.groups[gi])}
      <Collapsible.Root class="border-b" bind:open={opened[g.id]}>
       <Collapsible.Trigger class="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left hover:bg-muted">
        <ChevronRight class={['size-4 shrink-0 text-muted-foreground transition-transform', opened[g.id] && 'rotate-90']}/>
@@ -274,7 +274,7 @@
       </Collapsible.Trigger>
       <Collapsible.Content>
        {#if g.lines.length}<Table.Root class="w-full text-sm"><tbody>
-        {#each g.lines as l (l.id)}{@const cost = marginLineCost(l)}{@const credit = marginLineCost(l, true)}
+        {#each g.lines as l (l.id)}{const cost = $derived(marginLineCost(l))}{const credit = $derived(marginLineCost(l, true))}
          <tr class="border-t border-dashed"><td class="py-1.5 pr-2 pl-9">{l.name || 'Unnamed cost'}<div class="label">{marginQtyText(l)} × {money(l.ratePaise)} / {marginRateUnit(l)}{l.creditPaise ? ` · credit ${money(l.creditPaise)}` : ''}{l.days ? ` · ${l.days} days` : ''}</div></td>
           <td class="num py-1.5 pr-3 align-top">{money(cost)}{#if credit !== cost}<div class="label">{money(credit)} credit</div>{/if}</td></tr>
         {/each}

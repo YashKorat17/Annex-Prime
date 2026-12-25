@@ -102,7 +102,7 @@
  </form></Dialog.Content></Dialog.Root>
 
 <Dialog.Root bind:open={()=>!!editing,v=>{if(!v)editing=null}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-2xl"><Dialog.Header><Dialog.Title>{editing?.id?'Edit role':'New role'}</Dialog.Title><Dialog.Description>Look: see it. Change: add, edit and delete too. Everything else stays closed, in the app and in the API.</Dialog.Description></Dialog.Header>
- {#if editing}{@const role=editing}<form class="grid gap-4" onsubmit={saveRole}>
+ {#if editing}{const role=$derived(editing)}<form class="grid gap-4" onsubmit={saveRole}>
   <div class="grid gap-4 sm:grid-cols-2"><label class="grid gap-1.5"><span class="label">Name</span><Input bind:value={role.name} required minlength={2} maxlength={40} placeholder="Wax Department" oninput={title}/></label>
    <label class="grid gap-1.5"><span class="label">What it is for (optional)</span><Input bind:value={role.about} maxlength={200}/></label></div>
   {#each groups as g (g)}{#if offered(g).length}<section class="grid gap-1"><h3 class="label font-medium tracking-wide uppercase">{g}</h3>

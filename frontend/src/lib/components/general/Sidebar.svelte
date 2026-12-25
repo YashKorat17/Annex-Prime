@@ -40,7 +40,7 @@
   <!-- An owner switches company here; Settings → Companies registers another. It closes on a press outside, not on focusout: iOS
        Safari does not focus a tapped button, so closing on focusout hid the list before the tap on a company landed. In the phone
        drawer the list opens in place, below the card; on wide screens it floats over the menu. -->
-  <details bind:this={picker} class={cn('relative mx-3 mt-3',collapsed&&'lg:mx-2')} use:outside={shut} onfocusout={closeOnTabOut}>
+  <details bind:this={picker} class={cn('relative mx-3 mt-3',collapsed&&'lg:mx-2')} {@attach outside(shut)} onfocusout={closeOnTabOut}>
    <summary class={cn('flex cursor-pointer list-none items-center gap-2.5 rounded-md border px-2.5 py-2 hover:bg-muted [&::-webkit-details-marker]:hidden',collapsed&&'lg:justify-center lg:px-0')} title={`${company.name} · switch company`} aria-label={`Company: ${company.name}. Switch company`}>{@render card()}<ChevronsUpDown class={cn('text-muted-foreground size-4 shrink-0',collapsed&&'lg:hidden')}/></summary>
    <div class="mt-1 rounded-md border bg-white p-1 shadow-sm lg:absolute lg:left-0 lg:z-50 lg:w-60 lg:shadow-lg" role="group" aria-label="Companies">
     <div class="label px-2.5 py-1">Companies · {firms.length} of {maxFirms}</div>

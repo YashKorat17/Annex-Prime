@@ -1,6 +1,6 @@
 <script lang="ts">
  import { untrack } from 'svelte';
- import { BookImage, CheckCheck, ChevronRight, Download, DraftingCompass, Ellipsis, FileBox, FileText, Folder, FolderPlus, Gem, Link as LinkIcon, ListChecks, Lock, Pencil, QrCode, RefreshCw, RotateCcw, ScanLine, Search, Tags, Trash2, Upload, UserRoundCheck, Users, X } from '@lucide/svelte';
+ import { BookImage, CheckCheck, ChevronRight, Download, DraftingCompass, Ellipsis, FileBox, FileText, Folder, FolderPlus, Gem, Link as LinkIcon, ListChecks, Lock, Pencil, RefreshCw, RotateCcw, Search, Stamp, Tags, Trash2, Upload, UserRoundCheck, Users, X } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Badge } from '$lib/components/ui/badge';
  import { Button } from '$lib/components/ui/button';
@@ -8,14 +8,12 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
  import { Input } from '$lib/components/ui/input';
- import { NativeSelect } from '$lib/components/ui/native-select';
  import { Skeleton } from '$lib/components/ui/skeleton';
  import * as Tabs from '$lib/components/ui/tabs';
  import CadCategories from './CadCategories.svelte';
+ import CadCategoryPicker from './CadCategoryPicker.svelte';
  import CadGive from './CadGive.svelte';
- import CadLabels from './CadLabels.svelte';
  import CadPeople from './CadPeople.svelte';
- import QrScanner from './QrScanner.svelte';
  import StorageAccess from './StorageAccess.svelte';
  import StorageDetails from './StorageDetails.svelte';
  import StoragePreview from './StoragePreview.svelte';
@@ -25,14 +23,15 @@
  import { brochurePicks } from '$lib/brochurepicks';
  import { go, route } from '$lib/router.svelte';
  import { designCode, designCost, download, fileUrl, openLinks, readDesignCode, sizeText, stonesTotal, type CadHome, type StorageItem, type StorageList } from '$lib/storage';
- import { bytes, dateLabel, grams, imageSrc, money } from '$lib/types';
+ import { bytes, canWrite, dateLabel, grams, imageSrc, money } from '$lib/types';
  import { Uploads } from '$lib/uploads.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // The CAD Designer: the company's jewellery designs, seen as designs. They are files of Storage, in a folder of its own (/storage shows
  // the same ones), so they count to its space and follow its rules: a folder, a design or a link is for whom it is given to. The stones,
  // weight, size, category and pictures of a design are the file's details. What a person may do comes with each item from the API, which
- // checks it again. Every design has an ID of its own (CAD-…), printed as a QR code for its die (CadLabels.svelte) and scanned here to
- // find it again. Several can be ticked at once, to give people access to them, sort them, print their codes or delete them.
+ // checks it again. Every design has an ID of its own (CAD-…), to find it by. The dies made from the designs are the Dies page's, with their
+ // own codes and QR stickers (DiesPage.svelte): a new die starts from a design here. Several designs can be ticked at once, to give
+ // people access to them, sort them or delete them.
  let {store}:{store:WorkspaceStore}=$props();
  let home=$state<CadHome>({folderId:'',designs:0,categories:[],canEdit:false,canManage:false,canTeam:false});
  // The folder being looked at ('' the CAD Designer's own), and what is searched for in all of them.
@@ -89,7 +88,8 @@
  // ----- several at once -----
  const most=500;
  let picking=$state(false);let picked=$state.raw<Map<string,StorageItem>>(new Map());
- let giving=$state.raw<StorageItem[]|null>(null);let labelling=$state.raw<StorageItem[]|null>(null);let clearing=$state(false);
+ let giving=$state.raw<StorageItem[]|null>(null);let clearing=$state(false);let into=$state('');
+ let mayDies=$derived(canWrite(store.user?.role??'','dies'));
  let chosen=$derived([...picked.values()]);let chosenDesigns=$derived(chosen.filter(i=>i.type==='file'));
  let mayChange=$derived(!!chosen.length&&chosen.every(i=>i.canChange));let takeable=$derived(chosenDesigns.filter(i=>i.canDownload));
  let allShown=$derived(data.items.length>0&&data.items.every(i=>picked.has(i.id)));
@@ -114,12 +114,10 @@
  let shownCost=$derived(costOf(designs));let priced=$derived(designs.filter(i=>designCost(i,home.categories)).length);
 
  // ----- finding a design by its ID -----
- let scanning=$state(false);
- async function openCode(code:string){scanning=false;
+ async function openCode(code:string){
   try{const p=new URLSearchParams({parent:'cad',within:'cad',q:code}),hit=(await api<Reply<StorageList>>(`/storage?${p}`)).data.items.find(i=>i.type==='file'&&designCode(i)===code);
    if(hit)preview=hit;else toast.error(`No design with the ID ${code} is open to you`)}catch(e){toast.error((e as Error).message)}}
- function scanned(text:string){const code=readDesignCode(text);if(code)void openCode(code);else toast.error('That is not the QR code of a design')}
- // A code scanned with a phone's own camera, or on the Scanner page, comes as /cad?design=CAD-…
+ // Stickers printed for dies before v1.98 hold the design's ID: one that no die is linked to comes here as /cad?design=CAD-…
  $effect(()=>{const code=readDesignCode(route.query.get('design')??'');if(code)untrack(()=>{go('/cad',true);void openCode(code)})});
 
  const kind=(name:string)=>{const at=name.lastIndexOf('.');return at>0&&name.length-at<=6?name.slice(at+1).toUpperCase():'FILE'};
@@ -133,7 +131,7 @@
  <DropdownMenu.Trigger class={`grid size-8 shrink-0 place-items-center rounded-md pointer-coarse:size-10 ${style}`} aria-label={`More for ${item.name}`}><Ellipsis class="size-4"/></DropdownMenu.Trigger>
  <DropdownMenu.Content align="end" class="min-w-52">
   {#if item.canChange&&item.type==='file'}<DropdownMenu.Item class="justify-start" onSelect={()=>detailing=item}><Gem/>Stones and details</DropdownMenu.Item>{/if}
-  {#if item.type==='file'}<DropdownMenu.Item class="justify-start" onSelect={()=>labelling=[item]}><QrCode/>QR code for the die</DropdownMenu.Item>{/if}
+  {#if item.type==='file'&&mayDies}<DropdownMenu.Item class="justify-start" onSelect={()=>go(`/dies?from=${item.id}`)}><Stamp/>New die from it</DropdownMenu.Item>{/if}
   {#if item.specs}<DropdownMenu.Item class="justify-start" onSelect={()=>void sheet(item)}><FileText/>PDF of the design</DropdownMenu.Item>{/if}
   {#if home.canManage}<DropdownMenu.Item class="justify-start" onSelect={()=>allowing=item}><UserRoundCheck/>Who can see it</DropdownMenu.Item>{/if}
   {#if item.canChange}
@@ -151,7 +149,7 @@
  <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-white p-4">
   <div class="flex min-w-0 items-center gap-3"><span class="grid size-10 shrink-0 place-items-center rounded-lg bg-black text-white"><DraftingCompass class="size-5"/></span><div class="min-w-0"><h2 class="text-lg font-semibold">CAD Designer</h2><p class="label">{[`${home.designs} ${home.designs===1?'design':'designs'}`,data.waiting?`${data.waiting} new`:'',`${bytes(data.usedBytes)} of ${data.unlimited?'unlimited':bytes(data.limitBytes)} Storage used`].filter(Boolean).join(' · ')}</p></div></div>
   <div class="flex flex-wrap gap-2">
-   {#if home.designs}<Button variant="outline" size="sm" onclick={()=>scanning=true}><ScanLine data-icon="inline-start"/>Scan a die</Button><Button variant="outline" size="sm" href="/pdf-maker?from=cad"><BookImage data-icon="inline-start"/>PDF brochure</Button>{/if}
+   {#if home.designs}<Button variant="outline" size="sm" href="/pdf-maker?from=cad"><BookImage data-icon="inline-start"/>PDF brochure</Button>{/if}
    {#if home.canTeam}<Button variant="outline" size="sm" disabled={busy} onclick={openPeople}><Users data-icon="inline-start"/>People</Button>{/if}
    {#if home.canEdit}<Button variant="outline" size="sm" onclick={()=>sorting=true}><Tags data-icon="inline-start"/>Categories</Button>{/if}
    {#if mayAdd}<Button variant="outline" size="sm" disabled={busy} onclick={()=>{folderName='';folderOpen=true}}><FolderPlus data-icon="inline-start"/>New folder</Button>
@@ -167,12 +165,10 @@
  <div class="grid gap-2">
   <div class="flex flex-wrap items-center gap-2">
    <label class="relative min-w-0 flex-1 basis-56"><Search class="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" type="search" placeholder="Search by name, ID, category or stone" aria-label="Search the designs" bind:value={q} onkeydown={e=>{const code=e.key==='Enter'?readDesignCode(q):'';if(code){q='';void openCode(code)}}}/></label>
+   {#if home.categories.length}<div class="min-w-0 flex-1 basis-48 sm:max-w-64"><CadCategoryPicker categories={home.categories} bind:value={category} placeholder="All categories"/></div>{/if}
    <Tabs.Root bind:value={taken}><Tabs.List><Tabs.Trigger value="">All</Tabs.Trigger><Tabs.Trigger value="new">New{#if data.waiting}<Badge class="ml-1.5">{data.waiting}</Badge>{/if}</Tabs.Trigger><Tabs.Trigger value="done">Downloaded</Tabs.Trigger></Tabs.List></Tabs.Root>
    {#if data.items.length||picking}<Button variant={picking?'default':'outline'} aria-pressed={picking} onclick={()=>picking?stopPicking():picking=true}><ListChecks data-icon="inline-start"/>{picking?'Done':'Select'}</Button>{/if}
   </div>
-  {#if home.categories.length}<div class="no-scrollbar -mx-1 flex gap-1.5 overflow-x-auto px-1 py-0.5" role="group" aria-label="Categories">
-   {#each home.categories as c (c.name)}<Button size="sm" class="shrink-0 rounded-full" variant={category===c.name?'default':'outline'} aria-pressed={category===c.name} onclick={()=>category=category===c.name?'':c.name}><span translate="no">{c.name}</span><span class="tabular-nums opacity-60">{c.count}</span></Button>{/each}
-  </div>{/if}
  </div>
 
  {#if anywhere||trail.length||(current&&home.canManage)}<div class="flex min-w-0 flex-wrap items-center gap-1 text-sm">
@@ -191,8 +187,7 @@
    <Button size="sm" variant="ghost" class="ml-auto" disabled={!data.items.length} onclick={pickAll}><CheckCheck data-icon="inline-start"/>{allShown?'Untick all':'Tick all'}</Button><Button size="icon-sm" variant="ghost" aria-label="Stop selecting" onclick={stopPicking}><X/></Button></div>
   <div class="no-scrollbar -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5 *:shrink-0">
    {#if home.canManage}<Button size="sm" disabled={busy||!chosen.length} onclick={()=>giving=chosen}><UserRoundCheck data-icon="inline-start"/>Give access</Button>{/if}
-   <Button size="sm" variant="outline" disabled={busy||!chosenDesigns.length} onclick={()=>labelling=chosenDesigns}><QrCode data-icon="inline-start"/>QR codes</Button>
-   {#if home.canEdit&&home.categories.length}<NativeSelect size="sm" class="w-40" aria-label="Put them in a category" disabled={busy||!chosenDesigns.length||!mayChange} value="" onchange={e=>{const el=e.currentTarget as HTMLSelectElement,name=el.value;el.value='';if(name)void sortInto(name)}}><option value="">Put in a category…</option>{#each home.categories as c (c.name)}<option value={c.name}>{c.name}</option>{/each}</NativeSelect>{/if}
+   {#if home.canEdit&&home.categories.length&&chosenDesigns.length&&mayChange}<div class="w-52"><CadCategoryPicker categories={home.categories} bind:value={into} label="Put them in a category" placeholder="Put in a category…" onchange={name=>{queueMicrotask(()=>into='');if(name)void sortInto(name)}}/></div>{/if}
    <Button size="sm" variant="outline" disabled={busy||!chosenDesigns.length} onclick={toBrochure}><BookImage data-icon="inline-start"/>PDF brochure</Button>
    <Button size="sm" variant="outline" disabled={busy||!takeable.length} title={takeable.length>20?'The first 20 of them':undefined} onclick={()=>void takeAll()}><Download data-icon="inline-start"/>Download{takeable.length>20?' 20':''}</Button>
    <Button size="sm" variant="outline" disabled={busy||!mayChange} onclick={()=>clearing=true}><Trash2 data-icon="inline-start"/>Delete</Button>
@@ -211,7 +206,7 @@
    {#if picking}<label class="grid min-h-14 shrink-0 cursor-pointer place-items-center pl-3"><Checkbox checked={picked.has(f.id)} onCheckedChange={()=>pick(f)} aria-label={`Select ${f.name}`}/></label>{/if}
    <button type="button" class="hover:bg-muted flex min-h-14 min-w-0 flex-1 items-center gap-2.5 rounded-l-lg px-3 py-2 text-left" onclick={()=>openFolder(f.id)}><Folder class="size-5 shrink-0"/><span class="min-w-0"><span class="block truncate font-medium" translate="no">{f.name}</span><span class="mt-0.5 flex flex-wrap gap-1 empty:hidden">{@render marks(f)}</span></span></button>{#if !picking}{@render more(f,'hover:bg-muted')}{/if}</div>{/each}</div>{/if}
   {#if designs.length}<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-   {#each designs.slice(0,limit) as item (item.id)}{@const s=item.specs}{@const pic=picture(item)}{@const cost=designCost(item,home.categories)}{@const on=picked.has(item.id)}
+   {#each designs.slice(0,limit) as item (item.id)}{const s=$derived(item.specs)}{const pic=$derived(picture(item))}{const cost=$derived(designCost(item,home.categories))}{const on=$derived(picked.has(item.id))}
     <article class={['flex min-w-0 flex-col overflow-hidden rounded-lg border bg-white',on&&'border-foreground ring-1 ring-foreground']}>
      <div class="relative">
       <button type="button" class="block w-full cursor-pointer" aria-label={picking?`${on?'Untick':'Tick'} ${item.name}`:`Open ${item.name}`} aria-pressed={picking?on:undefined} onclick={()=>picking?pick(item):preview=item}>{#if pic}<img src={pic} alt="" loading="lazy" decoding="async" class="aspect-square w-full bg-muted object-cover"/>{:else}<span class="grid aspect-square w-full place-content-center justify-items-center gap-1.5 bg-muted text-muted-foreground"><FileBox class="size-9"/><span class="text-xs font-medium" translate="no">{kind(item.name)}</span></span>{/if}</button>
@@ -233,12 +228,11 @@
  {/if}
 </div>
 
-{#if detailing}<StorageDetails {store} cad item={detailing==='new'?null:detailing} parentId={here} {category} categories={home.categories.map(c=>c.name)} onclose={()=>detailing=null} onsaved={()=>void load()}/>{/if}
+{#if detailing}<StorageDetails {store} cad item={detailing==='new'?null:detailing} parentId={here} {category} categories={home.categories} onclose={()=>detailing=null} onsaved={()=>void load()}/>{/if}
 {#if allowing}<StorageAccess item={allowing} onclose={()=>allowing=null} onsaved={()=>void load()}/>{/if}
 {#if sharing}<StorageShare item={sharing} onclose={()=>sharing=null} onsaved={()=>void load()}/>{/if}
-{#if preview}<StoragePreview item={preview} business={store.company.name} ontake={take} onqr={it=>{preview=null;labelling=[it]}} onclose={()=>preview=null}/>{/if}
+{#if preview}<StoragePreview item={preview} business={store.company.name} ontake={take} onclose={()=>preview=null}/>{/if}
 {#if giving}<CadGive items={giving} onclose={()=>giving=null} onsaved={()=>void load()}/>{/if}
-{#if labelling}<CadLabels items={labelling} onclose={()=>labelling=null}/>{/if}
 {#if sorting}<CadCategories categories={home.categories} onclose={()=>sorting=false} onsaved={list=>{home.categories=list;if(category&&!list.some(c=>c.name===category))category='';void load()}}/>{/if}
 {#if people}<CadPeople {store} folders={people} canManage={home.canManage} onclose={()=>people=null} onsaved={()=>void openPeople()}/>{/if}
 
@@ -254,4 +248,3 @@
 <Dialog.Root bind:open={clearing}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Delete {many(chosen.length,'item')}?</Dialog.Title><Dialog.Description>{chosen.some(i=>i.type==='folder')?'The designs and folders you ticked, with every design in those folders,':'The designs you ticked and their files'} are removed from the server for good.</Dialog.Description></Dialog.Header>
  <div class="flex justify-end gap-2"><Button variant="outline" onclick={()=>clearing=false}>Cancel</Button><Button variant="destructive" disabled={busy} onclick={()=>void removeAll()}>Delete</Button></div></Dialog.Content></Dialog.Root>
 
-{#if scanning}<Dialog.Root bind:open={()=>true,v=>{if(!v)scanning=false}}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Scan a die</Dialog.Title><Dialog.Description>Point the camera at the QR code on the die. Its design opens.</Dialog.Description></Dialog.Header><QrScanner continuous onscan={scanned}/></Dialog.Content></Dialog.Root>{/if}

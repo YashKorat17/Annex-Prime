@@ -41,7 +41,7 @@
  let helpPage=$derived(`${location.origin}/help`);
 </script>
 
-{#snippet tile(label:string,value:number,note:string,warn=false)}<div class={['grid gap-0.5 rounded-lg border p-3',warn&&value>0&&'border-black']}><div class="label">{label}</div><div use:fit class="text-2xl font-semibold tabular-nums">{value}</div><div class="label">{note}</div></div>{/snippet}
+{#snippet tile(label:string,value:number,note:string,warn=false)}<div class={['grid gap-0.5 rounded-lg border p-3',warn&&value>0&&'border-black']}><div class="label">{label}</div><div {@attach fit} class="text-2xl font-semibold tabular-nums">{value}</div><div class="label">{note}</div></div>{/snippet}
 <div class="grid gap-3">
  <div class="flex flex-wrap items-center justify-between gap-2">{#if team}<p class="label">Customers reach you from the Customer care link on your shared pages, or at <a class="underline underline-offset-2" href={`/help`} target="_blank" rel="noopener">{helpPage}</a> with your company ID, {store.company.slug}.</p>{:else}<p class="label">Something not working in AnnexOne? Report it here; AnnexOne answers under Problems.</p>{/if}
   <div class="flex flex-wrap gap-2">{#if team}<Button variant="outline" size="sm" onclick={()=>copy(helpPage)}><Copy data-icon="inline-start"/>Copy page address</Button>{/if}<Button size="sm" onclick={()=>reporting=true}><MessageSquareWarning data-icon="inline-start"/>Report a problem</Button></div></div>
@@ -68,14 +68,14 @@
 </div>
 
 <ReportProblem {store} bind:open={reporting} sent={()=>go('/care?tab=problems',true)}/>
-<Dialog.Root open={!!problem} onOpenChange={o=>{if(!o)problemId=''}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-xl">{#if problem}{@const p=problem}
+<Dialog.Root open={!!problem} onOpenChange={o=>{if(!o)problemId=''}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-xl">{#if problem}{const p=$derived(problem)}
  <Dialog.Header><Dialog.Title>{p.code}</Dialog.Title><Dialog.Description>{problemTopics[p.topic]||p.topic} · {p.by} · <Status value={p.status}/></Dialog.Description></Dialog.Header>
  <ul class="grid gap-2">{#each p.messages??[] as m (m.id)}<li class={['grid max-w-[85%] gap-0.5 rounded-lg px-3 py-2',m.from==='root'?'justify-self-start bg-muted':'justify-self-end bg-black text-white']}><p class="whitespace-pre-wrap break-words">{m.text}</p><span class={['text-xs',m.from==='root'?'text-muted-foreground':'text-white/70']}>{m.by} · {whenLabel(m.at)}</span></li>{/each}</ul>
  <form class="grid gap-2" onsubmit={sendMore}><label class="field"><span class="label">{p.status==='resolved'?'Still happening? Writing opens it again':'Anything to add for AnnexOne'}</span><Textarea bind:value={more} rows={3} required minlength={2} maxlength={3000}/></label>
   <div class="flex justify-end"><Button type="submit" disabled={busy||more.trim().length<2}><Send data-icon="inline-start"/>{busy?'Sending…':'Send'}</Button></div></form>
 {/if}</Dialog.Content></Dialog.Root>
 
-<Dialog.Root open={!!ticket} onOpenChange={o=>{if(!o)openId=''}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-xl">{#if ticket}{@const t=ticket}
+<Dialog.Root open={!!ticket} onOpenChange={o=>{if(!o)openId=''}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-xl">{#if ticket}{const t=$derived(ticket)}
  <Dialog.Header><Dialog.Title>{t.code}</Dialog.Title><Dialog.Description>{careTopics[t.topic]||t.topic} · {t.name}{t.phone?` · ${t.phone}`:''}{t.email?` · ${t.email}`:''}</Dialog.Description></Dialog.Header>
  <ul class="grid gap-2">{#each t.messages as m (m.id)}<li class={['grid max-w-[85%] gap-0.5 rounded-lg px-3 py-2',m.from==='team'?'justify-self-end bg-black text-white':'justify-self-start bg-muted']}><p class="whitespace-pre-wrap break-words">{m.text}</p><span class={['text-xs',m.from==='team'?'text-white/70':'text-muted-foreground']}>{m.by} · {whenLabel(m.at)}</span></li>{/each}</ul>
  <form class="grid gap-2" onsubmit={send}><label class="field"><span class="label">Your reply{t.email?', also emailed to them':', shown on their report page'}</span><Textarea bind:value={reply} rows={3} required minlength={2} maxlength={2000}/></label>

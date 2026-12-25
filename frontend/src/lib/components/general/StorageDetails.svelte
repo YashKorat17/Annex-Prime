@@ -6,15 +6,16 @@
  import { Input } from '$lib/components/ui/input';
  import { Progress } from '$lib/components/ui/progress';
  import { Textarea } from '$lib/components/ui/textarea';
+ import CadCategoryPicker from './CadCategoryPicker.svelte';
  import { api, type Reply } from '$lib/api';
- import { uploadFile, type StorageItem } from '$lib/storage';
+ import { uploadFile, type Counted, type StorageItem } from '$lib/storage';
  import { bytes, imageSrc } from '$lib/types';
  import { title } from '$lib/validate';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // A file's details: its category, finished weight, size (X, Y and Z in mm, each optional), stones, description and pictures, as a
  // CAD design needs them. With no item it first uploads one (into parentId), then keeps the details on it. The CAD Designer opens it as a
- // design (cad), in the category being looked at.
- let {store,item=null,parentId='',categories=[],category='',cad=false,onclose,onsaved}:{store:WorkspaceStore;item?:StorageItem|null;parentId?:string;categories?:string[];category?:string;cad?:boolean;onclose:()=>void;onsaved:()=>void}=$props();
+ // design (cad), in the category being looked at: there the category is one of the CAD Designer's own, picked from their list.
+ let {store,item=null,parentId='',categories=[],category='',cad=false,onclose,onsaved}:{store:WorkspaceStore;item?:StorageItem|null;parentId?:string;categories?:Counted[];category?:string;cad?:boolean;onclose:()=>void;onsaved:()=>void}=$props();
  const shapes=['Round','Princess','Oval','Cushion','Pear','Marquise','Emerald','Radiant','Asscher','Heart','Baguette','Taper Baguette','Trillion'];
  type Row={shape:string;size:string;pieces?:number;carat?:number};
  const blank=():Row=>({shape:'Round',size:''});
@@ -27,7 +28,7 @@
  // The file once it is up: a detail the server refuses does not send it again.
  let sent=$state<StorageItem|null>(null);
  // Categories used so far, then AnnexOne's own, offered as it is typed.
- let offered=$derived([...new Set([...categories,...store.categories])].filter(Boolean));
+ let offered=$derived([...new Set([...categories.map(c=>c.name),...store.categories])].filter(Boolean));
  async function addPictures(e:Event&{currentTarget:HTMLInputElement}){const input=e.currentTarget,files=[...(input.files??[])];input.value='';busy=true;
   try{form.images.push(...await Promise.all(files.slice(0,12-form.images.length).map(p=>store.addImage(p,'cad'))))}catch(err){toast.error((err as Error).message)}finally{busy=false}}
  async function save(e:SubmitEvent){e.preventDefault();
@@ -48,7 +49,8 @@
  <form class="grid gap-4" onsubmit={save}>
   {#if !item}<label class="hover:bg-muted/50 grid cursor-pointer justify-items-center gap-1 rounded-lg border border-dashed px-4 py-6 text-center"><FileBox class="text-muted-foreground size-7"/><span class="font-medium break-all" translate="no">{file?.name??'Choose the file'}</span><span class="label">{file?bytes(file.size):'3DM, STL, OBJ, STEP, a ZIP of several, a photo…'}</span><input type="file" class="sr-only" disabled={!!sent} onchange={e=>{const p=e.currentTarget.files?.[0];if(p){file=p;form.name=p.name}}}/></label>{/if}
   <div class="grid gap-4 sm:grid-cols-2"><label class="grid gap-1.5 sm:col-span-2"><span class="label">File name</span><Input bind:value={form.name} required maxlength={200}/></label>
-   <label class="grid gap-1.5"><span class="label">Category</span><Input bind:value={form.category} maxlength={60} list="file-categories" placeholder="Ring, Pendant, Earrings…" oninput={title}/><datalist id="file-categories">{#each offered as c (c)}<option value={c}></option>{/each}</datalist></label>
+   {#if cad}<div class="grid gap-1.5"><span class="label">Category</span><CadCategoryPicker {categories} bind:value={form.category}/></div>
+   {:else}<label class="grid gap-1.5"><span class="label">Category</span><Input bind:value={form.category} maxlength={60} list="file-categories" placeholder="Ring, Pendant, Earrings…" oninput={title}/><datalist id="file-categories">{#each offered as c (c)}<option value={c}></option>{/each}</datalist></label>{/if}
    <label class="grid gap-1.5"><span class="label">Finished weight (g, optional)</span><Input type="number" min="0" step="0.001" bind:value={form.weight}/></label>
    <fieldset class="grid gap-1.5 sm:col-span-2"><legend class="label mb-1.5">Size in mm: X, Y and Z (optional, any of them)</legend><div class="grid grid-cols-3 gap-2">{#each axes as k (k)}<Input type="number" min="0" max="1000" step="0.001" aria-label={`${k.toUpperCase()} in mm`} placeholder={k.toUpperCase()} bind:value={form[k]}/>{/each}</div></fieldset></div>
   <fieldset class="grid gap-2"><legend class="label mb-1">Diamonds and stones</legend>

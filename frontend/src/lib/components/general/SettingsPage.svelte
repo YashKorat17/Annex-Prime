@@ -391,7 +391,7 @@
  {:else}<p class="label flex items-center gap-1.5" aria-live="polite">{#if busy}<Spinner class="size-4"/>Saving…{:else if saved}<Check class="size-4 text-green-700"/>Saved{:else}Changes save by themselves.{/if}</p>{/if}
 {/snippet}
 {#snippet settingsSave(what:string,on:string)}{@render saveState(setBusy,tab===on?setError:'',setSaved,what)}{/snippet}
-{#snippet labelFields(use:LabelUse,heading:string,note:string)}{@const s=labelSizes[use]}<SettingsCard class="sm:grid-cols-4">
+{#snippet labelFields(use:LabelUse,heading:string,note:string)}{const s=$derived(labelSizes[use])}<SettingsCard class="sm:grid-cols-4">
  <div class="sm:col-span-4">{@render head(heading,note)}</div>
  <label class="grid gap-1.5 sm:col-span-4"><span class="label">Paper size</span><NativeSelect class="w-full" value={labelPresets.find(p=>p.w===s.w&&p.h===s.h)?.name??'custom'} onchange={e=>{const p=labelPresets.find(x=>x.name===e.currentTarget.value);if(p)setSize(use,{w:p.w,h:p.h,m:marginFor(p.w,p.h)})}}>{#each labelPresets as p}<option value={p.name}>{p.name}</option>{/each}<option value="custom">Custom size</option></NativeSelect></label>
  <label class="grid gap-1.5"><span class="label">Width (mm)</span><Input type="number" min="10" max="300" step="0.1" value={s.w} onchange={e=>{const w=Number(e.currentTarget.value);if(w>=10&&w<=300)setSize(use,{...s,w})}}/></label>
@@ -522,7 +522,7 @@
   <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queueSettings}>
    <SettingsCard>
     {@render head('Metals','Add precious metals, or imitation ones such as Brass. Each metal is kept apart: its own products, racks, bills, payments, customer balances and metal stock, and nothing of one metal shows in another; a new metal starts empty. An imitation metal has no touch: no fine, no stock per touch and no range groups; its stock and racks hold weight and pieces. Any metal, Gold and Silver too, can be removed while nothing holds it; one in use cannot be renamed, removed or change type. At least one metal stays.')}
-    <div class="grid gap-2 xl:hidden">{#each metalRows as m,i (i)}{@const used=inUse(m.name)}
+    <div class="grid gap-2 xl:hidden">{#each metalRows as m,i (i)}{const used=$derived(inUse(m.name))}
      <div class="grid gap-3 rounded-md border p-3">
       <div class="flex items-center gap-2"><span class={['metal-dot',m.name.toLowerCase()]}></span>{#if builtIn(m)||used}<span class="font-medium">{m.name}</span>{:else}<Input class="min-w-0 flex-1" aria-label="Metal name" maxlength={30} bind:value={m.name} placeholder="Brass"/>{/if}<span class="label ml-auto shrink-0 tabular-nums">{m.type==='imitation'?'No fine':`Stock ${grams(metalStock(c,m.name))}`}</span></div>
       <div class="grid grid-cols-2 gap-2">
@@ -534,7 +534,7 @@
      </div>
     {/each}</div>
     <div class="hidden overflow-x-auto rounded-md border px-2 xl:block"><Table.Root class="data-table w-full"><thead><tr><th>Name</th><th>Type</th><th>Decimals (precision)</th><th>Count by</th><th>Metal stock</th><th></th></tr></thead><tbody>
-     {#each metalRows as m,i (i)}{@const used=inUse(m.name)}<tr>
+     {#each metalRows as m,i (i)}{const used=$derived(inUse(m.name))}<tr>
       <td><span class="flex items-center gap-1.5"><span class={['metal-dot',m.name.toLowerCase()]}></span>{#if builtIn(m)||used}<span class="font-medium">{m.name}</span>{:else}<Input class="min-w-32" aria-label="Metal name" maxlength={30} bind:value={m.name} placeholder="Brass"/>{/if}</span></td>
       <td>{#if builtIn(m)}Precious{:else if used}<span class="capitalize">{m.type}</span>{:else}<NativeSelect class="w-full min-w-28" aria-label="Type" bind:value={m.type}><option value="precious">Precious</option><option value="imitation">Imitation</option></NativeSelect>{/if}</td>
       <td><NativeSelect class="w-full" aria-label="Decimals" bind:value={m.decimals}>{#each [0,1,2,3] as n}<option value={n}>{n} · {sample(n)}</option>{/each}</NativeSelect></td>
@@ -546,7 +546,7 @@
     <div class="flex flex-wrap gap-2"><Button type="button" variant="outline" onclick={()=>addMetal()}>Add metal</Button>{#each ['Gold','Silver'].filter(n=>!metalNames.includes(n)) as n (n)}<Button type="button" variant="outline" onclick={()=>{addMetal(n);queueSettings()}}>Add {n}</Button>{/each}{#if !metalNames.some(x=>x.toLowerCase()==='general')}<Button type="button" variant="outline" title="Any goods, with no touch or fine: bills take a weight or pieces" onclick={()=>{addMetal('General','imitation');queueSettings()}}>Add General</Button>{/if}<Button type="button" variant="outline" onclick={()=>{addImitation();queueSettings()}} disabled={imitationMetals.every(n=>metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))}>Add imitation metals ({imitationMetals.join(', ')})</Button></div>
     <span class="label">Decimals and unit set how weights show on screen. Weights as weighed and stock keep every milligram.</span>
     <span class="label">Fine is kept to these decimals: each bill line and payment row rounds its fine, so bills, statements and balances add up to what they show. Changing them works out the fine of open bills and payments again from their weights, and balances follow; settled ones stay as they were.</span>
-    {#if canEdit}{@const fine=store.settings.metals.filter(m=>m.type!=='imitation')}{#if fine.length}<div class="flex flex-wrap items-center gap-2"><span class="label">Bills and payments made before this kept fine to the milligram:</span>{#each fine as m (m.name)}<Button type="button" size="sm" variant="outline" disabled={rounding!==''} onclick={()=>roundFine(m.name)}>{rounding===m.name?'Rounding…':`Round open ${m.name} entries to ${m.decimals} decimal${m.decimals===1?'':'s'}`}</Button>{/each}</div>{/if}{/if}
+    {#if canEdit}{const fine=$derived(store.settings.metals.filter(m=>m.type!=='imitation'))}{#if fine.length}<div class="flex flex-wrap items-center gap-2"><span class="label">Bills and payments made before this kept fine to the milligram:</span>{#each fine as m (m.name)}<Button type="button" size="sm" variant="outline" disabled={rounding!==''} onclick={()=>roundFine(m.name)}>{rounding===m.name?'Rounding…':`Round open ${m.name} entries to ${m.decimals} decimal${m.decimals===1?'':'s'}`}</Button>{/each}</div>{/if}{/if}
    </SettingsCard>
    <SettingsCard>
     {@render head('Default profit rate and wastage','Statistics counts these as the profit of a bill line whose product is not among your products: net weight × profit wastage (fine; in money at a retail bill’s fine rate) plus net weight × profit rate. A product in your products counts its own touch, wastage and rates.')}
@@ -633,7 +633,7 @@
   </SettingsCard>
   <SettingsCard>
    {@render head('How others find you')}
-   {@const activeUsername=c.username||store.user?.username}
+   {const activeUsername=$derived(c.username||store.user?.username)}
    <p class="rounded-md bg-muted px-3 py-2">Others find you by {activeUsername?`the username ${activeUsername}`:'a username'}{c.gstin?` or the GSTIN ${c.gstin}`:''}.{activeUsername?'':' Set yours under Your account.'}</p>
   </SettingsCard>
   {@render settingsSave('these settings','aes')}
@@ -650,7 +650,7 @@
    <SettingsCard>
     {@render head('Nearest touch range (refills)','When a rack is low, AnnexOne suggests refilling it from a temporary rack holding the same product at the same touch, or at one within this range. When none is, it offers the same product at any touch.')}
     <label class="grid max-w-56 gap-1.5"><span class="label">Nearest touch range (± %)</span><Input type="number" min="0.01" max="50" step="0.1" bind:value={refillRange} placeholder="3"/></label>
-    {@const rfVal=refillRange&&refillRange>0&&refillRange<=50?refillRange:3}
+    {const rfVal=$derived(refillRange&&refillRange>0&&refillRange<=50?refillRange:3)}
     <p class="rounded-md bg-muted px-3 py-2">Example: for 55% touch with range {rfVal}, looks for temporary rack stock between {(Math.max(0,55-rfVal)).toFixed(2).replace(/\.?0+$/,'')}% and {(Math.min(100,55+rfVal)).toFixed(2).replace(/\.?0+$/,'')}% ({(Math.max(0,55-rfVal)).toFixed(2).replace(/\.?0+$/,'')} &le; 55 &le; {(Math.min(100,55+rfVal)).toFixed(2).replace(/\.?0+$/,'')}). Default is 3%.</p>
    </SettingsCard>
    <SettingsCard>
@@ -690,7 +690,7 @@
   {#if way==='print'||ps.pdf.own}
   <div class="grid min-w-0 items-start gap-4 lg:grid-cols-[13rem_minmax(0,1fr)]">
    <nav class="no-scrollbar flex min-w-0 gap-1 overflow-x-auto rounded-lg border bg-white p-1 lg:sticky lg:top-4 lg:flex-col lg:overflow-visible" aria-label="Print pages">
-    {#each pagesShown as [key,label,note] (key)}{@const own=key!=='general'&&!!(pset.pages[key as PrintPage]?.own||pset.pages[key as PrintPage]?.layoutId)}<button type="button" class={['flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium whitespace-nowrap',printPage===key?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} aria-current={printPage===key?'page':undefined} title={note} onclick={()=>openPage(key)}>{#if key==='general'}<Printer class="size-4"/>{/if}{label}{#if own}<span class={['ml-auto size-1.5 shrink-0 rounded-full',printPage===key?'bg-white':'bg-black']} title="Has its own settings"></span>{/if}</button>{/each}
+    {#each pagesShown as [key,label,note] (key)}{const own=$derived(key!=='general'&&!!(pset.pages[key as PrintPage]?.own||pset.pages[key as PrintPage]?.layoutId))}<button type="button" class={['flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium whitespace-nowrap',printPage===key?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} aria-current={printPage===key?'page':undefined} title={note} onclick={()=>openPage(key)}>{#if key==='general'}<Printer class="size-4"/>{/if}{label}{#if own}<span class={['ml-auto size-1.5 shrink-0 rounded-full',printPage===key?'bg-white':'bg-black']} title="Has its own settings"></span>{/if}</button>{/each}
    </nav>
    <div class="grid min-w-0 gap-4">
     {#if printPage==='general'}
@@ -712,7 +712,7 @@
      <SettingsCard>
       {@render head('Print shortcuts (this computer)','Two keys on every page that prints: Print opens the print window for the document itself, and Direct print sends it straight to its printer through AnnexOne Desktop, with no window. Click one, then press the keys you want.')}
       <div class="grid gap-3 sm:grid-cols-2" onkeydowncapture={takeKey}>
-       {#each [['print','Print (with the print window)'],['direct','Direct print (straight to the printer)']] as [k,label] (k)}{@const which=k as 'print'|'direct'}
+       {#each [['print','Print (with the print window)'],['direct','Direct print (straight to the printer)']] as [k,label] (k)}{const which=$derived(k as 'print'|'direct')}
         <div class="grid gap-1.5"><span class="label">{label}</span><Button type="button" variant={keyFor===which?'default':'outline'} class="justify-start font-mono" onclick={()=>keyFor=keyFor===which?'':which} onblur={()=>{if(keyFor===which)keyFor=''}}>{keyFor===which?'Press the keys… (Esc to stop)':printKeys[which]}</Button></div>
        {/each}
       </div>
@@ -720,7 +720,7 @@
      </SettingsCard>
      {/if}
      <div class="flex flex-wrap gap-2"><Button variant="outline" class="max-sm:w-full" onclick={()=>preview('general')} disabled={previewing}><Eye data-icon="inline-start"/>{previewing?'Making the preview…':'Preview a sample invoice'}</Button></div>
-    {:else}{@const meta=printPages.find(x=>x.key===printPage)!}{@const pg=pset.pages[meta.key]}{@const kind=way==='pdf'?'':printerKind(meta.key)}{@const paper=meta.onLabel||kind==='label'?'label':kind==='receipt'?'roll':''}{@const api=apiOf(pg,meta.key)}{@const choices=[...layouts].filter(l=>!l.hidden&&(!paper||l.paper===paper)&&(api?l.type===api:!l.type.startsWith('api:')||l.id===pg.layoutId)).sort((a,b)=>Number(a.type!==meta.layout)-Number(b.type!==meta.layout)||Number(!!a.preset)-Number(!!b.preset))}
+    {:else}{const meta=$derived(printPages.find(x=>x.key===printPage)!)}{const pg=$derived(pset.pages[meta.key])}{const kind=$derived(way==='pdf'?'':printerKind(meta.key))}{const paper=$derived(meta.onLabel||kind==='label'?'label':kind==='receipt'?'roll':'')}{const api=$derived(apiOf(pg,meta.key))}{const choices=$derived([...layouts].filter(l=>!l.hidden&&(!paper||l.paper===paper)&&(api?l.type===api:!l.type.startsWith('api:')||l.id===pg.layoutId)).sort((a,b)=>Number(a.type!==meta.layout)-Number(b.type!==meta.layout)||Number(!!a.preset)-Number(!!b.preset)))}
      <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queuePrint}>
       {#if meta.onLabel}
        <!-- A label page prints labels, never a sheet: no paper, orientation or text size, only the label's size. -->
@@ -803,7 +803,7 @@
     <ThemeSwitch variant="buttons"/>
    </SettingsCard>
    <!-- The account's plan, given by AnnexOne (root console); every company of the account and its whole team share it. -->
-   {#if store.access}{@const x=store.access}<SettingsCard>
+   {#if store.access}{const x=$derived(store.access)}<SettingsCard>
     {@render head('Your plan',x.source==='root'?'The root account has every feature.':'Every company of your account and its whole team share it.')}
     <dl class="facts"><div><dt>Plan</dt><dd>{x.plan}</dd></div><div><dt>Runs</dt><dd>{x.endsAt?accessLabel(x).split(' · ').at(-1):'With no end'}</dd></div><div><dt>Charge</dt><dd>{x.free?'Free of charge':x.source==='subscription'?'Paid':x.source==='default'?'Default plan':'—'}</dd></div><div><dt>Limits</dt><dd>{x.full?'None':`${x.maxUsers?`${x.maxUsers} team members`:'Any team'} · ${x.maxCompanies?`${x.maxCompanies} compan${x.maxCompanies===1?'y':'ies'}`:'up to 5 companies'}`}</dd></div></dl>
     <p class="label">{x.full?'Every feature of AnnexOne.':`It opens ${(x.features??[]).map(f=>featureLabels[f]??f).join(', ')||'the basics'}. Customers, products, metal stock, settings and devices are in every plan.`}</p>

@@ -55,7 +55,7 @@
 
 <!-- One side of a day: green for stock added, red for stock deducted. -->
 {#snippet side(tone:'in'|'out',list:ERPRecord[],sum:number)}
- {@const green=tone==='in'}
+ {const green=$derived(tone==='in')}
  <div class="min-w-0">
   <div class={['flex items-center justify-between gap-2 px-3 py-1.5 text-sm font-semibold',green?'bg-emerald-50 text-emerald-800':'bg-red-50 text-red-800']}><span class="flex items-center gap-1.5">{#if green}<ArrowDownToLine class="size-4"/>Added{:else}<ArrowUpFromLine class="size-4"/>Deducted{/if}</span><span class="tabular-nums">{list.length?`${green?'+':'−'}${grams(sum)}`:'—'}</span></div>
   {#if list.length}<Table.Root class="data-table w-full"><tbody>
@@ -79,9 +79,9 @@
    </div>
    <div class="grid gap-3">
     <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
-     <div class="rounded-lg border border-emerald-200 bg-emerald-50 p-3"><div class="text-xs font-medium text-emerald-800">Added</div><div use:fit class="text-lg font-semibold text-emerald-700 tabular-nums">+{grams(inMg)}</div><div class="label">{added.length} entr{added.length===1?'y':'ies'}</div></div>
-     <div class="rounded-lg border border-red-200 bg-red-50 p-3"><div class="text-xs font-medium text-red-800">Deducted</div><div use:fit class="text-lg font-semibold text-red-700 tabular-nums">−{grams(outMg)}</div><div class="label">{deducted.length} entr{deducted.length===1?'y':'ies'}</div></div>
-     <div class="col-span-2 rounded-lg border p-3 sm:col-span-1"><div class="text-xs font-medium">Net {from||to?'in these dates':'of all entries'}</div><div use:fit class={['text-lg font-semibold tabular-nums',inMg-outMg>0?'text-emerald-700':inMg-outMg<0?'text-red-700':'']}>{signedGrams(inMg-outMg)}</div><div class="label">{book?`Opening ${grams(book.openingMg)} → closing ${grams(book.closingMg)}`:'Added − deducted'}</div></div>
+     <div class="rounded-lg border border-emerald-200 bg-emerald-50 p-3"><div class="text-xs font-medium text-emerald-800">Added</div><div {@attach fit} class="text-lg font-semibold text-emerald-700 tabular-nums">+{grams(inMg)}</div><div class="label">{added.length} entr{added.length===1?'y':'ies'}</div></div>
+     <div class="rounded-lg border border-red-200 bg-red-50 p-3"><div class="text-xs font-medium text-red-800">Deducted</div><div {@attach fit} class="text-lg font-semibold text-red-700 tabular-nums">−{grams(outMg)}</div><div class="label">{deducted.length} entr{deducted.length===1?'y':'ies'}</div></div>
+     <div class="col-span-2 rounded-lg border p-3 sm:col-span-1"><div class="text-xs font-medium">Net {from||to?'in these dates':'of all entries'}</div><div {@attach fit} class={['text-lg font-semibold tabular-nums',inMg-outMg>0?'text-emerald-700':inMg-outMg<0?'text-red-700':'']}>{signedGrams(inMg-outMg)}</div><div class="label">{book?`Opening ${grams(book.openingMg)} → closing ${grams(book.closingMg)}`:'Added − deducted'}</div></div>
     </div>
     <!-- Added against deducted, as one bar. -->
     <div class="flex h-2.5 overflow-hidden rounded-full bg-muted" role="img" aria-label={`Added ${grams(inMg)}, deducted ${grams(outMg)}`}>{#if inMg+outMg}<div class="h-full bg-emerald-500" style:width={`${inShare}%`}></div><div class="h-full bg-red-500" style:width={`${100-inShare}%`}></div>{/if}</div>
@@ -123,7 +123,7 @@
   <section class="overflow-hidden rounded-xl border bg-white" aria-label="Stock checks">
    <header class="flex items-center justify-between gap-2 border-b bg-muted/60 px-4 py-2.5"><h3 class="flex items-center gap-2 font-semibold"><ClipboardCheck class="size-4"/>Stock checks</h3><span class="label">Weighed by hand; they move nothing</span></header>
    <div class="overflow-x-auto"><Table.Root class="data-table w-full"><thead><tr><th class="w-28">Date</th><th>Entry</th><th class="num">Physical</th><th class="num">Computer</th><th class="num">Difference</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
-    {#each checks as r (r.id)}{@const diff=r.weightMg-r.bookMg}<tr data-menu={at.get(r.id)}>
+    {#each checks as r (r.id)}{const diff=$derived(r.weightMg-r.bookMg)}<tr data-menu={at.get(r.id)}>
      <td class="whitespace-nowrap">{dateLabel(dayOf(r))}</td>
      <td><a class="font-medium hover:underline" href={view(r)}>{r.name||r.code}</a><div class="label">{r.code}</div></td>
      <td class="num">{grams(r.weightMg)}</td><td class="num">{grams(r.bookMg)}</td>

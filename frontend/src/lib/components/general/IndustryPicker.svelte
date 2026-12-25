@@ -9,7 +9,7 @@
 </script>
 <div class="grid gap-1.5" role="radiogroup" aria-label={label}>
  <span class="label">{label}</span>
- <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-3">{#each industries as ind (ind.key)}{@const Icon=industryIcons[ind.key]}
+ <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-3">{#each industries as ind (ind.key)}{const Icon=$derived(industryIcons[ind.key])}
   <button type="button" role="radio" aria-checked={industry===ind.key} title={ind.hint} class={['flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-sm transition hover:bg-muted',industry===ind.key&&'border-black ring-1 ring-black']} onclick={()=>pick(ind.key)}><Icon class="size-4 shrink-0"/><span class="min-w-0 text-[13px] leading-tight font-medium break-words">{ind.name}</span></button>
  {/each}</div>
  {#if chosen}<span class="label text-xs">{chosen.hint}.</span>{/if}

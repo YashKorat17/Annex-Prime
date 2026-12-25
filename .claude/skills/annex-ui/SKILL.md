@@ -45,7 +45,7 @@ Card, Badge, Tooltip, DropdownMenu, ContextMenu, ScrollArea, Skeleton, Empty, Co
 
 - Phones first: tables become cards below `md` (`hidden md:block` table + `md:hidden` list).
 - Grids use `grid-cols-2 lg:grid-cols-4` (Tailwind's `minmax(0,1fr)`), flex children get `min-w-0`, long text `truncate`.
-- Big figures in tiles: add `use:fit` (`$lib/fit`) so ₹ crores and millions of rows shrink to fit, never spill.
+- Big figures in tiles: add `{@attach fit}` (`$lib/fit`) so ₹ crores and millions of rows shrink to fit, never spill.
 - Forms size by their own column: `@container` + `@md:grid-cols-2`, not screen breakpoints.
 - Row menus: wrap tables in `TableMenu` with `data-menu={i}` rows (right-click / long-press).
 - In `Dialog` (translated on `sm` and up), keep `sticky` to `max-sm:`.

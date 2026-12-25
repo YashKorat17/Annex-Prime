@@ -68,7 +68,7 @@
      <td class={['num font-medium', signed(h.profit)]}>{h.works.length ? money(h.profit) : '—'}</td>
      {#if worksWritable}<td class="no-print text-right">{#if step.status !== 'done'}<Button variant="outline" size="sm" href={addHref(h.id)} title={`A new work by ${h.name} on ${step.name}, its rate from the step`}><Plus data-icon="inline-start"/>Add work</Button>{/if}</td>{/if}
     </tr>
-    {#if open[h.id]}{#each h.works as w (w.id)}{@const billed=workBilled(store.company,step,w,works)}<tr class="bg-muted/40 text-sm">
+    {#if open[h.id]}{#each h.works as w (w.id)}{const billed=$derived(workBilled(store.company,step,w,works))}<tr class="bg-muted/40 text-sm">
      <td></td><td><a class="font-medium hover:underline" href={`/works/${w.id}`}>{w.code}</a><span class="label block">{dateLabel(w.date)}{workDetail(w) ? ` · ${workDetail(w)}` : ''}</span></td>
      <td></td><td class="num">{workUnits(w).mg ? grams(workUnits(w).mg) : '—'}</td><td class="num">{workUnits(w).pcs || '—'}</td>
      <td class="num">{money(w.amountPaise)}</td><td class="num">{own ? '—' : money(billed)}</td><td class={['num', signed(billed - w.amountPaise)]}>{money(billed - w.amountPaise)}</td>{#if worksWritable}<td></td>{/if}

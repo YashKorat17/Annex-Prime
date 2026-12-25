@@ -339,7 +339,7 @@
  {#if writable}<Button variant="ghost" size="sm" class="ml-auto shrink-0" onclick={()=>catOpen=true}><Plus data-icon="inline-start"/>Add category</Button>{/if}
 </Tabs.List></Tabs.Root>{/if}
 {#if catOpen}<Dialog.Root bind:open={catOpen}><Dialog.Content class="max-h-[85vh] overflow-y-auto sm:max-w-2xl"><Dialog.Header><Dialog.Title>Product categories</Dialog.Title><Dialog.Description>Add, rename, color and order them; each shows as a tab on this page. Pick one on a product’s form.</Dialog.Description></Dialog.Header><Categories {store} canEdit={writable}/></Dialog.Content></Dialog.Root>{/if}
-{#if kind==='expenses'&&srv}{@const only=filter==='income'?'Incomes':filter==='expense'?'Expenses':filter==='all'?'':filter}
+{#if kind==='expenses'&&srv}{const only=$derived(filter==='income'?'Incomes':filter==='expense'?'Expenses':filter==='all'?'':filter)}
  <ExpenseMonths months={srv.months??[]} bind:year={flowYear} bind:month={flowMonth} picked={()=>page=1} listed={flowTotals} narrowed={query.trim()?`Found in every month${only?` · ${only}`:''}`:only?`${only} · ${flowMonth?monthName(flowMonth):yearName(flowYear)}`:''}/>
 {/if}
 <!-- What the products listed cost: at each one's purchase rate, or its category's default price. -->

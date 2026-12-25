@@ -294,6 +294,11 @@ fn items(state: &AppState) -> crate::db::Collection {
     crate::db::Client::new(state.db.mongo.clone(), &state.cfg.database).database(&state.cfg.files_database).collection("storage_items")
 }
 
+/// dies is the collection of the company's dies (dies.rs), which are in the CAD Designer's categories too.
+fn dies(state: &AppState) -> crate::db::Collection {
+    crate::db::Client::new(state.db.mongo.clone(), &state.cfg.database).database(&state.cfg.database).collection("dies")
+}
+
 fn not_here() -> AppErr {
     AppErr::NotFound(NOT_HERE.into())
 }
@@ -600,6 +605,24 @@ fn cad_categories(shelf: &Shelf, who: &Who) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// cad_design is a design of the CAD Designer: a file in its folder, however deep.
+pub fn cad_design<'a>(shelf: &'a Shelf, id: &str) -> Option<&'a Arc<StorageItem>> {
+    shelf.get(id).filter(|x| x.kind == "file" && shelf.trail(x).any(|f| f.cad))
+}
+
+/// design_by_code is the design that has a code (CAD-…, in capitals).
+pub fn design_by_code<'a>(shelf: &'a Shelf, code: &str) -> Option<&'a Arc<StorageItem>> {
+    in_cad(shelf).find(|x| x.kind == "file" && x.specs.as_ref().map(|s| s.code.as_str()).filter(|c| !c.is_empty()).map_or_else(|| design_code(&x.id) == code, |c| c == code))
+}
+
+/// cad_category_named is a CAD category as the company writes it, whatever the case it is asked for in.
+pub fn cad_category_named(shelf: &Shelf, name: &str) -> Option<String> {
+    let want = name.trim().to_lowercase();
+    let saved = shelf.cad().map(|f| f.cats.as_slice()).unwrap_or_default().iter();
+    let used = in_cad(shelf).filter_map(|x| x.specs.as_ref().map(|s| &s.category));
+    saved.chain(used).find(|c| !c.is_empty() && c.to_lowercase() == want).cloned()
+}
+
 /// GET /api/storage/cad — the CAD Designer page: its folder (made when somebody who may add to it first opens the page), its
 /// categories, and what the person may do there.
 pub async fn cad_home(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -662,6 +685,11 @@ async fn cad_category_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
     if body.remove && !held.is_empty() {
         return Err(AppErr::Biz(format!("{} in {name}. Rename the category, or give them another one first.", if held.len() == 1 { "1 design is".into() } else { format!("{} designs are", held.len()) })));
     }
+    // The dies in the category follow it: they keep it from being removed, and take its new name.
+    let of_dies = dies(state).distinct("cat", doc! {"tid": tid}).await.map_err(|e| AppErr::Internal(e.into()))?;
+    if body.remove && of_dies.iter().filter_map(Bson::as_str).any(|c| same(c, &name)) {
+        return Err(AppErr::Biz(format!("Dies are in {name}. Rename the category, or give them another one first.")));
+    }
     if body.price.is_some_and(|p| !(0..=MAX_GRAM_PAISE).contains(&p)) {
         return Err(AppErr::Bad("Enter the price of a gram, up to ₹10,00,000".into()));
     }
@@ -697,6 +725,13 @@ async fn cad_category_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
     if let Some(to) = to.as_ref().filter(|_| !held.is_empty()) {
         items(state).update_many(doc! {"_id": {"$in": &held}, "tid": tid}, doc! {"$set": {"spec.cat": to, "u_at": now}}).await.map_err(|e| AppErr::Internal(e.into()))?;
         shelf::moved(state, tid).await;
+    }
+    if let Some(to) = &to {
+        let moving: Vec<&str> = of_dies.iter().filter_map(Bson::as_str).filter(|c| c != to && (same(c, &name) || same(c, to))).collect();
+        if !moving.is_empty() {
+            dies(state).update_many(doc! {"tid": tid, "cat": {"$in": &moving}}, doc! {"$set": {"cat": to, "u_at": now}}).await.map_err(|e| AppErr::Internal(e.into()))?;
+            state.redis.publish_changed(tid, "dies", tab, false);
+        }
     }
     state.redis.publish_changed(tid, "storage", tab, false);
     let did = match &to {

@@ -1,13 +1,16 @@
 // Motion for the public home page (Landing.svelte): one animation frame loop for the whole page that writes CSS custom
 // properties, so every moving part is a transform in CSS and nothing lays the page out again while it scrolls.
 //
-//  use:scrolled   --p: 0 while the element's top is at the bottom of the window, 1 when its bottom reaches the top (and
+//  scrolled()     --p: 0 while the element's top is at the bottom of the window, 1 when its bottom reaches the top (and
 //                 --q, its progress while it is pinned: 0 when its top reaches the top of the window, 1 when its bottom does).
-//  use:pointer    --mx, --my: where the pointer is over the element, -1 to 1 from its middle, eased.
-//  use:seen       data-seen once the element is a fifth in view (entrances); data-live while it is in view at all (loops
+//  pointer        --mx, --my: where the pointer is over the element, -1 to 1 from its middle, eased.
+//  seen()         data-seen once the element is a fifth in view (entrances); data-live while it is in view at all (loops
 //                 run only then).
 //  (scrolled)     --e: how far the element has scrolled out past the top of the window, 0 to 1 of its height.
+// They are attachments: {@attach scrolled()}, {@attach pointer}, {@attach seen()}.
 // With reduced motion none of them move anything: --p, --q are 1, --e, --mx, --my 0, and data-seen is set at once.
+
+import { untrack } from 'svelte';
 
 export const reducedMotion = () => typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -38,8 +41,9 @@ function addScroll(job: Job) {
  return () => { onScroll.delete(job); if (!onScroll.size) { removeEventListener('scroll', scrollTick); removeEventListener('resize', scrollTick); } };
 }
 
-// progress, when given, hears p and q as they change; with reduced motion too, as it only follows the scrolling.
-export function scrolled(node: HTMLElement, progress?: (p: number, q: number) => void) {
+// progress, when given, hears p and q as they change; with reduced motion too, as it only follows the scrolling. It is
+// called without being tracked: what it reads of the page's state must not attach all of this again when that changes.
+export const scrolled = (progress?: (p: number, q: number) => void) => (node: HTMLElement) => {
  const still = reducedMotion();
  if (still) { node.style.setProperty('--p', '1'); node.style.setProperty('--q', '1'); node.style.setProperty('--e', '0'); if (!progress) return; }
  let last = '';
@@ -52,10 +56,10 @@ export function scrolled(node: HTMLElement, progress?: (p: number, q: number) =>
   if (key === last) return;
   last = key;
   if (!still) { node.style.setProperty('--p', p.toFixed(4)); node.style.setProperty('--q', q.toFixed(4)); node.style.setProperty('--e', e.toFixed(4)); }
-  progress?.(p, q);
+  untrack(() => progress?.(p, q));
  });
- return { destroy: stop };
-}
+ return stop;
+};
 
 export function pointer(node: HTMLElement) {
  if (reducedMotion() || matchMedia('(pointer: coarse)').matches) return;
@@ -73,19 +77,18 @@ export function pointer(node: HTMLElement) {
  const leave = () => { tx = 0; ty = 0; stop ??= add(run); };
  node.addEventListener('pointermove', move);
  node.addEventListener('pointerleave', leave);
- return { destroy() { stop?.(); node.removeEventListener('pointermove', move); node.removeEventListener('pointerleave', leave); } };
+ return () => { stop?.(); node.removeEventListener('pointermove', move); node.removeEventListener('pointerleave', leave); };
 }
 
-export function seen(node: HTMLElement, live?: (inView: boolean) => void) {
+export const seen = (live?: (inView: boolean) => void) => (node: HTMLElement) => {
  if (reducedMotion() || typeof IntersectionObserver === 'undefined') { node.dataset.seen = ''; return; }
- let callback = live;
  const io = new IntersectionObserver(entries => {
   for (const e of entries) {
    if (e.intersectionRatio >= 0.2 || (e.isIntersecting && e.boundingClientRect.height > innerHeight)) node.dataset.seen = '';
    if (e.isIntersecting) node.dataset.live = ''; else delete node.dataset.live;
-   callback?.(e.isIntersecting);
+   live?.(e.isIntersecting);
   }
  }, { threshold: [0, 0.2] });
  io.observe(node);
- return { update(next?: (inView: boolean) => void) { callback = next; }, destroy() { io.disconnect(); } };
-}
+ return () => io.disconnect();
+};

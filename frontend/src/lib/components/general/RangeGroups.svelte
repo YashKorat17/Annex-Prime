@@ -32,7 +32,7 @@
  function openForm(g:RangeGroup|null,inside=''){editing=g;parent=inside;formOpen=true}
  let products=$derived(records.filter(r=>r.kind==='products'&&r.metal===metal));
 </script>
-{#snippet group(v:RangeView)}{@const open=!!query||!shut.includes(v.group.id)}<section class={['min-w-0 rounded-lg border',v.depth&&'border-l-4']}>
+{#snippet group(v:RangeView)}{const open=$derived(!!query||!shut.includes(v.group.id))}<section class={['min-w-0 rounded-lg border',v.depth&&'border-l-4']}>
  <div class="flex flex-wrap items-center justify-between gap-2 bg-muted px-4 py-2.5">
   <h3 class="min-w-0"><button type="button" class="flex min-w-0 items-center gap-2 text-left" aria-expanded={open} disabled={!!query} onclick={()=>toggle(v.group.id)}><ChevronRight class={`no-print size-4 shrink-0 transition-transform${open?' rotate-90':''}`}/><span class="min-w-0"><span class="block font-semibold">{v.group.name}</span><span class="label block tabular-nums">{v.depth?`${v.path} · `:''}{imitation?'Whole stock':groupRangeLabel(groups,v.group)} · {v.members.length} product{v.members.length===1?'':'s'}{v.kids.length?` · ${v.kids.length} group${v.kids.length===1?'':'s'} inside`:''}</span></span></button></h3>
   <div class="flex flex-wrap items-center gap-2">

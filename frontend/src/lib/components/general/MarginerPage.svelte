@@ -52,7 +52,7 @@
     {#if product}<Button variant="outline" href={`/products/${product.id}`}><ExternalLink data-icon="inline-start"/>Open product</Button>{/if}
    </div>
    {#if !product}<p class="label">Cost estimates in versions: cost lines by weight or pieces in groups you arrange by dragging, material and other costs, and the cash and debit price with their margins, without and with GST. Changes save by themselves.</p>
-    {#if estimated.length}<div class="flex flex-wrap gap-2">{#each estimated as p (p.id)}{@const t = marginTotals(primary(p)!)}<Button variant="outline" size="sm" class="h-auto py-1.5" title="Cash price with GST" onclick={() => open(p.id)}><Calculator data-icon="inline-start"/>{p.name}<span class="font-normal opacity-75">{money(t.cashPrice)}</span></Button>{/each}</div>{/if}
+    {#if estimated.length}<div class="flex flex-wrap gap-2">{#each estimated as p (p.id)}{const t = $derived(marginTotals(primary(p)!))}<Button variant="outline" size="sm" class="h-auto py-1.5" title="Cash price with GST" onclick={() => open(p.id)}><Calculator data-icon="inline-start"/>{p.name}<span class="font-normal opacity-75">{money(t.cashPrice)}</span></Button>{/each}</div>{/if}
    {/if}
   </section>
   <!-- The product's marginer sits on the page itself: its parts are cards of their own. -->
@@ -65,7 +65,7 @@
     {#if person}<Button variant="outline" href={`/employees/${person.id}`}><ExternalLink data-icon="inline-start"/>Open employee</Button>{/if}
    </div>
    {#if !person}<p class="label">What one employee costs the business in a month (salary, food, room, a yearly bonus, a daily allowance…) and the work they give in a day, so every gram, piece or hour of their work has a cost and, at the rate you charge for it, a profit. Their work entries show beside it how much work they really give. Versions, and changes save by themselves.</p>
-    {#if costed.length}<div class="flex flex-wrap gap-2">{#each costed as e (e.id)}{@const m = mainCost(e)!}{@const t = employeeCostTotals(m)}<Button variant="outline" size="sm" class="h-auto py-1.5" title="Costs a month" onclick={() => openPerson(e.id)}><UserRound data-icon="inline-start"/>{e.name}<span class="font-normal opacity-75">{money(t.monthPaise)}{m.outputs[0] && t.outputs[0].unitCost ? ` · ${money(t.outputs[0].unitCost)} / ${outputUnits[m.outputs[0].unit]}` : ''}</span></Button>{/each}</div>
+    {#if costed.length}<div class="flex flex-wrap gap-2">{#each costed as e (e.id)}{const m = $derived(mainCost(e)!)}{const t = $derived(employeeCostTotals(m))}<Button variant="outline" size="sm" class="h-auto py-1.5" title="Costs a month" onclick={() => openPerson(e.id)}><UserRound data-icon="inline-start"/>{e.name}<span class="font-normal opacity-75">{money(t.monthPaise)}{m.outputs[0] && t.outputs[0].unitCost ? ` · ${money(t.outputs[0].unitCost)} / ${outputUnits[m.outputs[0].unit]}` : ''}</span></Button>{/each}</div>
     {:else if !employees.length}<p class="label">No employees yet. Add them under Employees first.</p>{/if}
    {/if}
   </section>

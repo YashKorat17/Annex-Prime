@@ -401,8 +401,8 @@
  {#if total > few}<Button variant="ghost" class="label h-auto w-full rounded-none border-t px-4 py-2 font-normal hover:text-black" onclick={() => (all[key] = !all[key])}>{all[key] ? 'Show fewer' : `Show all ${total}`}</Button>{/if}
 {/snippet}
 {#snippet ranking(key: string, list: Row[], empty: string)}
- {@const rows = cap(key, list)}
- {@const max = Math.max(1, ...rows.map(r => r[activeMeasure]))}
+ {const rows = $derived(cap(key, list))}
+ {const max = $derived(Math.max(1, ...rows.map(r => r[activeMeasure])))}
  <ol>
   {#each rows as r, i (r.id)}
    <li class="grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-3 border-b px-4 py-2.5 last:border-0">
@@ -448,7 +448,7 @@
   {#each tiles as t (t.label)}
    <div class="min-w-0 rounded-lg border p-4">
     <div class="label">{t.label}</div>
-    <div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{t.value}</div>
+    <div {@attach fit} class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{t.value}</div>
     <div class="label mt-1">{t.sub}</div>
    </div>
   {/each}
@@ -528,7 +528,7 @@
        </thead>
        <tbody>
         {#each cap('missing', missingProducts) as item (item.id)}
-         {@const d = draftFor(item)}
+         {const d = $derived(draftFor(item))}
          <tr>
           {#if canEditProducts}
            <td class="pl-4"><Checkbox aria-label={`Select ${item.name}`} checked={selectedIds.includes(item.id)} onCheckedChange={v => (selectedIds = v ? [...selectedIds, item.id] : selectedIds.filter(id => id !== item.id))} /></td>
@@ -630,7 +630,7 @@
     {@render head(Coins, allModels ? 'Monthly profit and AI forecast' : 'Monthly profit', `Actual ${activeProfitKind === 'fine' ? `fine ${metal.toLowerCase()}` : 'rupee'} profit for the last 12 months${allModels ? ' plus AI-calibrated 3-month profit forecast' : ''}.`)}
     <div class="flex items-center gap-3">
      {#if !imit}{@render toggle('Profit measure', [['amount', 'Amount'], ['fine', 'Fine']], activeProfitKind, v => (profitKind = v as ProfitKind))}{/if}
-     {#if nextProfitMonth.forecast !== undefined}<div class="text-right"><div class="label">Expected in {monthName(nextProfitMonth.month, true)}</div><div use:fit class="text-xl font-semibold tabular-nums text-emerald-700">{showProfit(nextProfitMonth.forecast)}</div></div>{/if}
+     {#if nextProfitMonth.forecast !== undefined}<div class="text-right"><div class="label">Expected in {monthName(nextProfitMonth.month, true)}</div><div {@attach fit} class="text-xl font-semibold tabular-nums text-emerald-700">{showProfit(nextProfitMonth.forecast)}</div></div>{/if}
     </div>
    </div>
    <div class="p-4">
@@ -651,7 +651,7 @@
       {/each}
      </div>
      {#if hoverProfit >= 0}
-      {@const m = monthlyProfit[hoverProfit]}
+      {const m = $derived(monthlyProfit[hoverProfit])}
       <div class="pointer-events-none absolute top-0 z-10 grid min-w-44 gap-0.5 rounded-md border bg-white px-3 py-2 text-xs shadow-md" style:left={`calc(3.5rem + (100% - 3.5rem) * ${(hoverProfit + 0.5) / monthlyProfit.length})`} style:transform={`translateX(${hoverProfit < 3 ? '0' : hoverProfit > monthlyProfit.length - 4 ? '-100%' : '-50%'})`}>
        <div class="font-medium">{monthName(m.month, true)}{m.month === thisMonth ? ' · so far' : ''}</div>
        {#if m.actual !== undefined}<div class="flex justify-between gap-4"><span class="text-muted-foreground">Profit</span><span class="tabular-nums">{showProfit(m.actual)}</span></div>{/if}
@@ -670,7 +670,7 @@
   <section class="min-w-0 rounded-lg border">
    <div class="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">
     {@render head(TrendingUp, allModels ? 'Monthly sales and forecast' : 'Monthly sales', `The last 12 months${allModels ? ', this month so far, and the next 3 months' : ' and this month so far'} (${activeMeasure === 'fine' ? 'fine' : activeMeasure === 'weight' ? 'net weight' : 'amount'}).`)}
-    {#if next.forecast !== undefined}<div class="text-right"><div class="label">Expected in {monthName(next.month, true)}</div><div use:fit class="text-xl font-semibold tabular-nums">{show(next.forecast)}</div></div>{/if}
+    {#if next.forecast !== undefined}<div class="text-right"><div class="label">Expected in {monthName(next.month, true)}</div><div {@attach fit} class="text-xl font-semibold tabular-nums">{show(next.forecast)}</div></div>{/if}
    </div>
    <div class="p-4">
     <div class="relative h-56 pl-14">
@@ -686,7 +686,7 @@
       {/each}
      </div>
      {#if hoverSales >= 0}
-      {@const m = monthly[hoverSales]}
+      {const m = $derived(monthly[hoverSales])}
       <div class="pointer-events-none absolute top-0 z-10 grid min-w-40 gap-0.5 rounded-md border bg-white px-3 py-2 text-xs shadow-md" style:left={`calc(3.5rem + (100% - 3.5rem) * ${(hoverSales + 0.5) / monthly.length})`} style:transform={`translateX(${hoverSales < 3 ? '0' : hoverSales > monthly.length - 4 ? '-100%' : '-50%'})`}>
        <div class="font-medium">{monthName(m.month, true)}{m.month === thisMonth ? ' · so far' : ''}</div>
        {#if m.actual !== undefined}<div class="flex justify-between gap-4"><span class="text-muted-foreground">Sales</span><span class="tabular-nums">{show(m.actual)}</span></div>{/if}
@@ -705,15 +705,15 @@
 
  <!-- AI Self-Correction Loop, Error Trend Chart & Discovered Patterns -->
  {#if allModels && ai?.statistics}
-  {@const st = ai.statistics}
-  {@const kinds = Object.entries(st.byKind ?? {})}
+  {const st = $derived(ai.statistics)}
+  {const kinds = $derived(Object.entries(st.byKind ?? {}))}
   <section class="min-w-0 rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(BrainCircuit, `AI prediction database & learning loop (${st.database})`, st.note || 'Every forecast (sales, profit, demand, reorder, customers) is saved permanently, compared against actuals once target windows close, and used to calibrate future predictions.')}</div>
    <div class="grid gap-4 p-4 sm:grid-cols-2 xl:grid-cols-4">
-    <div class="min-w-0 rounded-lg border p-4"><div class="label">Stored predictions</div><div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{st.totalPredictions}</div><div class="label mt-1">{st.evaluated} checked · {st.pending} upcoming</div></div>
-    <div class="min-w-0 rounded-lg border p-4"><div class="label">Achievements</div><div use:fit class="mt-1 text-2xl font-semibold tabular-nums text-emerald-700">{st.achievements}</div><div class="label mt-1">{st.evaluated ? `${st.accuracyPct.toFixed(1)}% hit rate` : 'Pending first evaluation'}</div></div>
-    <div class="min-w-0 rounded-lg border p-4"><div class="label">Errors</div><div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{st.errors}</div><div class="label mt-1">{st.evaluated ? `Mean error ${st.meanPctError.toFixed(1)}%` : '—'}</div></div>
-    <div class="min-w-0 rounded-lg border p-4"><div class="label">Win streak</div><div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{st.streak}</div><div class="label mt-1">Consecutive achieved windows</div></div>
+    <div class="min-w-0 rounded-lg border p-4"><div class="label">Stored predictions</div><div {@attach fit} class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{st.totalPredictions}</div><div class="label mt-1">{st.evaluated} checked · {st.pending} upcoming</div></div>
+    <div class="min-w-0 rounded-lg border p-4"><div class="label">Achievements</div><div {@attach fit} class="mt-1 text-2xl font-semibold tabular-nums text-emerald-700">{st.achievements}</div><div class="label mt-1">{st.evaluated ? `${st.accuracyPct.toFixed(1)}% hit rate` : 'Pending first evaluation'}</div></div>
+    <div class="min-w-0 rounded-lg border p-4"><div class="label">Errors</div><div {@attach fit} class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{st.errors}</div><div class="label mt-1">{st.evaluated ? `Mean error ${st.meanPctError.toFixed(1)}%` : '—'}</div></div>
+    <div class="min-w-0 rounded-lg border p-4"><div class="label">Win streak</div><div {@attach fit} class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{st.streak}</div><div class="label mt-1">Consecutive achieved windows</div></div>
    </div>
 
    {#if errPoints.length > 0}
@@ -747,7 +747,7 @@
         {/each}
        </svg>
        {#if hoverErr >= 0 && errPoints[hoverErr]}
-        {@const pt = errPoints[hoverErr]}
+        {const pt = $derived(errPoints[hoverErr])}
         <div class="pointer-events-none absolute top-0 z-10 grid min-w-44 gap-0.5 rounded-md border bg-white px-3 py-2 text-xs shadow-md" style:left={`${(ex(hoverErr) / EW) * 100}%`} style:transform={`translateX(${hoverErr < 3 ? '0' : hoverErr > errPoints.length - 4 ? '-100%' : '-50%'})`}>
          <div class="font-medium">{pt.targetName}</div>
          <div class="label">{dateLabel(pt.day)} · {pt.kind.replace('_', ' ')}</div>
@@ -829,8 +829,8 @@
      <p class="label mb-3">Average daily volume across the past year.</p>
      <ol class="grid gap-3">
       {#each monthPartNames as label, idx (label)}
-       {@const sv = ai.patterns.monthPart[idx] ?? 0}
-       {@const pv = ai.patterns.monthProfit[idx] ?? 0}
+       {const sv = $derived(ai.patterns.monthPart[idx] ?? 0)}
+       {const pv = $derived(ai.patterns.monthProfit[idx] ?? 0)}
        <li class="grid gap-1 text-sm">
         <div class="flex justify-between gap-2"><span class="font-medium">{label}</span><span class="tabular-nums">{money(Math.round(sv))} <span class="label">({money(Math.round(pv))} profit)</span></span></div>
         <span class="block h-2 overflow-hidden rounded-full bg-muted"><span class="block h-full rounded-full bg-black" style:width={`${(Math.max(0, sv) / monthPartMax) * 100}%`}></span></span>
@@ -912,7 +912,7 @@
   <section class="min-w-0 rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(TrendingUp, 'Sales by product group', `In ${periodLabel} by ${activeMeasure}${activeMeasure === 'amount' ? ', before tax' : ''}.`)}</div>
    {#if byGroup.length}
-    {@const max = byGroup[0].value}
+    {const max = $derived(byGroup[0].value)}
     <ul class="grid gap-3 p-4">
      {#each cap('groups', byGroup) as r (r.name)}
       <li class="grid gap-1"><div class="flex justify-between gap-3"><span class="truncate">{r.name}</span><span class="tabular-nums">{show(r.value)}</span></div><span class="block h-1.5 overflow-hidden rounded-full bg-muted"><span class="block h-full rounded-full bg-black" style:width={`${(r.value / max) * 100}%`}></span></span></li>

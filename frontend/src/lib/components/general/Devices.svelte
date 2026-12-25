@@ -61,11 +61,11 @@
    <ul class="grid gap-2">{#each places as p (p.id)}<li class="flex flex-wrap items-center gap-3 rounded-md border px-3 py-2">
     <Building2 class="text-muted-foreground size-5 shrink-0"/>
     <div class="min-w-48 flex-1"><div class="truncate font-medium">{p.name}{p.main?' · registered first':''}{#if p.id===here}<span class="ml-1.5 rounded bg-muted px-1.5 py-0.5 text-xs font-normal">Working in it</span>{/if}</div>
-     <div class="label">{#if p.pin}{@const left=daysLeft(p.pin.expiresAt)}M-Pin saved {when(p.pin.savedAt)} · last used {when(p.pin.usedAt)}{#if left!==null} · <span class={left<=7?'font-medium text-amber-700':''}>{expiryText(p.pin.expiresAt)}{left<=7?`: ${p.id===here?'change it now':'switch to it to change it'}`:''}</span>{/if}{:else}Not on this device: it opens with your account’s password{p.id===here?'':' until you add it from inside it'}{/if}</div></div>
+     <div class="label">{#if p.pin}{const left=$derived(daysLeft(p.pin.expiresAt))}M-Pin saved {when(p.pin.savedAt)} · last used {when(p.pin.usedAt)}{#if left!==null} · <span class={left<=7?'font-medium text-amber-700':''}>{expiryText(p.pin.expiresAt)}{left<=7?`: ${p.id===here?'change it now':'switch to it to change it'}`:''}</span>{/if}{:else}Not on this device: it opens with your account’s password{p.id===here?'':' until you add it from inside it'}{/if}</div></div>
     <div class="flex flex-wrap gap-1.5">
      {#if p.id===here}<Button size="sm" variant={p.pin?'ghost':'outline'} disabled={!!busy} onclick={openForm}>{#if p.pin}<KeyRound data-icon="inline-start"/>Change M-Pin{:else}<Plus data-icon="inline-start"/>Add with M-Pin{/if}</Button>
      {:else}<Button size="sm" variant="ghost" disabled={!!busy} title={`A company is added to this device from inside it: switch to ${p.name}, then ${p.pin?'change':'add'} its M-Pin here`} onclick={()=>switchTo(p.id)}><ArrowRightLeft data-icon="inline-start"/>Switch to {p.pin?'change':'add'} it</Button>{/if}
-     {#if p.pin}{@const id=p.pin.id}<Button size="sm" variant="ghost" disabled={!!busy} title={`${p.name} then opens on this device ${p.main?'with the password only':'only once it is added again'}`} onclick={()=>removePin(id)}><Trash2 data-icon="inline-start"/>{busy===`pin-${id}`?'Removing…':'Remove'}</Button>{/if}
+     {#if p.pin}{const id=$derived(p.pin.id)}<Button size="sm" variant="ghost" disabled={!!busy} title={`${p.name} then opens on this device ${p.main?'with the password only':'only once it is added again'}`} onclick={()=>removePin(id)}><Trash2 data-icon="inline-start"/>{busy===`pin-${id}`?'Removing…':'Remove'}</Button>{/if}
     </div>
    </li>{/each}</ul>
    {#if form.open&&herePlace}
@@ -85,7 +85,7 @@
  </section>
  <h2 class="mb-1 font-semibold">Signed-in devices</h2>
  <p class="label mb-4">Browsers and phones signed in to your account. Sign out one you do not know, then change your password.</p>
- <ul class="grid gap-2">{#each d.devices as x (x.id||x.pins?.[0]?.id)}{@const pins=x.pins??[]}<li class="grid gap-2 rounded-lg border px-3 py-3">
+ <ul class="grid gap-2">{#each d.devices as x (x.id||x.pins?.[0]?.id)}{const pins=$derived(x.pins??[])}<li class="grid gap-2 rounded-lg border px-3 py-3">
   <div class="flex flex-wrap items-center justify-between gap-3">
    <div class="min-w-0 flex-1"><div class="flex flex-wrap items-center gap-2 font-medium">{x.name}{#if x.current}<span class="rounded bg-muted px-1.5 py-0.5 text-xs">This device</span>{/if}{#if x.main}<span class="rounded bg-black px-1.5 py-0.5 text-xs text-white">Main device</span>{/if}</div>
     <div class="label">{x.ip||'Unknown address'} · {x.signedOut?`signed out · M-Pin saved ${when(x.signedInAt)} · last used ${when(x.lastSeen)}`:`signed in ${when(x.signedInAt)} · last active ${when(x.lastSeen)}`}</div></div>

@@ -7,6 +7,7 @@
  import QrScanner from './QrScanner.svelte';
  import RackItems from './RackItems.svelte';
  import { go } from '$lib/router.svelte';
+ import { readDieCode } from '$lib/dies';
  import { readDesignCode } from '$lib/storage';
  import { findLabel, readPair, sendScan, type Scan } from '$lib/scan';
  import { beep } from '$lib/tone';
@@ -16,7 +17,8 @@
  // to that page. Every scan beeps (high: found, low: not found) and what was found opens in a window: a product with its photo
  // and stock and a Send button, a rack with its lines to pick (for a bill), a box to send whole. Sending shows a short tick, so
  // it is plain the page got it, and the window closes by itself.
- let { records }: { records: ERPRecord[] } = $props();
+ // dies: whether the person's role opens the Dies page.
+ let { records, dies = false }: { records: ERPRecord[]; dies?: boolean } = $props();
  // The link lives as long as this page: leaving it, or the page on the computer closing, ends it, and it is kept nowhere.
  let pair = $state<ReturnType<typeof readPair>>(); let log = $state<{ text: string; ok: boolean }[]>([]);
  const note = (text: string, ok = true) => { log = [{ text, ok }, ...log].slice(0, 12); };
@@ -53,8 +55,10 @@
  function scanned(code: string) {
   used(); // scanning is work, though nothing on the screen is touched
   if (sending || sent) return;
-  // The QR code of a CAD design's die opens the design.
-  const design = readDesignCode(code);
+  // The QR code on a die opens the die, with its CAD files and products. A sticker printed before v1.98 holds the ID of its CAD design:
+  // the Dies page finds the die by it too, or opens the design.
+  const design = readDesignCode(code), die = readDieCode(code) || design;
+  if (die && dies) { beep(); go(`/dies?die=${encodeURIComponent(die)}`); return; }
   if (design) { beep(); go(`/cad?design=${design}`); return; }
   const p = readPair(code);
   if (p) { beep(); pair = p; open = false; note(`Paired with ${p.label}`); return; }
@@ -104,7 +108,7 @@
      <Button size="lg" disabled={sending} onclick={()=>void send({ productId: '', rackId: found!.id }, `Box ${found!.name}`)}><Send data-icon="inline-start"/>{sending ? 'Sending…' : 'Send the box'}</Button>
     </div>
    {:else}
-    {@const rack = found}
+    {const rack = $derived(found)}
     <RackItems {rack} {records} close={() => open = false} onpick={(productId, touchBps) => { const name = records.find(x => x.id === productId)?.name || 'product'; void send({ productId, rackId: rack.id, touchBps }, `${name} from ${rack.name}`); }} onrack={() => void send({ rackId: rack.id }, `rack ${rack.name} for the next lines`)}/>
    {/if}
   {/if}

@@ -65,7 +65,7 @@
  {#if !loading && !signedIn.length}<p class="text-destructive text-sm">No computer is signed in to AnnexOne Desktop yet; until one is, Instant Print cannot print.</p>{/if}
  <fieldset class="grid gap-3" disabled={!canEdit} onchange={queue}>
   {#each docs as [doc, name, note] (doc)}
-   {@const dev = deviceFor(doc)}
+   {const dev = $derived(deviceFor(doc))}
    <div class="grid gap-3 rounded-md border p-3 md:grid-cols-[minmax(0,14rem)_repeat(2,minmax(0,1fr))] md:items-end">
     <div class="grid gap-0.5"><span class="font-medium">{name}</span><span class="label">{note}</span></div>
     <label class="grid gap-1.5"><span class="label">Computer</span>

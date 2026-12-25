@@ -52,7 +52,7 @@
  const sourceNote=(x:RootAccount)=>x.root?'The root account':x.access.source==='subscription'?(x.subscription?.full?'Full access':'Subscription'):x.access.source==='default'?'Default plan':'No default plan: every feature';
 </script>
 
-{#snippet tile(label:string,value:string|number,note='')}<div class="grid gap-0.5 rounded-lg border p-3"><div class="label">{label}</div><div use:fit class="truncate text-2xl font-semibold tabular-nums">{value}</div>{#if note}<div class="label">{note}</div>{/if}</div>{/snippet}
+{#snippet tile(label:string,value:string|number,note='')}<div class="grid gap-0.5 rounded-lg border p-3"><div class="label">{label}</div><div {@attach fit} class="truncate text-2xl font-semibold tabular-nums">{value}</div>{#if note}<div class="label">{note}</div>{/if}</div>{/snippet}
 {#snippet plan(x:RootAccount)}<div class="grid gap-1"><span class="font-medium">{x.access.plan}</span><span class="flex flex-wrap gap-1">{#if x.access.free}<Badge variant="outline">Free</Badge>{/if}{#if x.access.endsAt}<Badge variant="outline">Until {dateLabel(lastDayOf(x.access.endsAt))}</Badge>{/if}{#if x.access.ended}<Badge variant="outline">Ended {dateLabel(lastDayOf(x.access.ended))}</Badge>{/if}{#if x.access.suspended}<Badge>Suspended</Badge>{/if}</span><span class="label">{sourceNote(x)}</span></div>{/snippet}
 
 <div class="grid gap-4">
@@ -121,7 +121,7 @@
  </form>
 {/if}</Dialog.Content></Dialog.Root>
 
-<Dialog.Root open={!!ending} onOpenChange={o=>{if(!o)ending=null}}><Dialog.Content class="sm:max-w-md">{#if ending}{@const x=ending}
+<Dialog.Root open={!!ending} onOpenChange={o=>{if(!o)ending=null}}><Dialog.Content class="sm:max-w-md">{#if ending}{const x=$derived(ending)}
  <Dialog.Header><Dialog.Title>End {x.name}'s subscription?</Dialog.Title><Dialog.Description>It ends now. The account goes to {overview?.defaultPlan?`the default plan, ${overview.defaultPlan}`:'every feature, as no plan is the default'}.</Dialog.Description></Dialog.Header>
  <div class="flex justify-end gap-2"><Button variant="outline" onclick={()=>ending=null}>Keep it</Button><Button variant="destructive" disabled={busy} onclick={async()=>{if(await run(()=>endSubscription(x.id)))ending=null}}>End subscription</Button></div>
 {/if}</Dialog.Content></Dialog.Root>

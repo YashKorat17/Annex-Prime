@@ -85,11 +85,11 @@
  async function remove() { if (!removing) return; const gone = removing; busy = true; removing = null; try { toast.success((await store.deleteContact(gone)).message); } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
 </script>
 
-{#snippet badge(r: Row)}{@const k = kindOf[r.from]}<span class={['inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium', k.tone]}><k.icon class="size-3"/>{k.label}</span>{/snippet}
+{#snippet badge(r: Row)}{const k = $derived(kindOf[r.from])}<span class={['inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium', k.tone]}><k.icon class="size-3"/>{k.label}</span>{/snippet}
 {#snippet reach(r: Row)}
  {#if r.phones.length}<Button size="icon-sm" variant="ghost" href={tel(r.phones[0])} aria-label={`Call ${r.name}`} title={`Call ${r.phones[0]}`}><Phone/></Button><Button size="icon-sm" variant="ghost" href={wa(r.phones[0])} target="_blank" rel="noreferrer" aria-label={`WhatsApp ${r.name}`} title={`WhatsApp ${r.phones[0]}`}><MessageCircle/></Button>{/if}
  {#if r.email}<Button size="icon-sm" variant="ghost" href={`mailto:${r.email}`} aria-label={`Email ${r.name}`} title={r.email}><Mail/></Button>{/if}
- {#if writable && r.contact}{@const c = r.contact}<Button size="icon-sm" variant="ghost" aria-label={`Edit ${r.name}`} title="Edit" disabled={busy} onclick={() => openForm(c)}><Pencil/></Button><Button size="icon-sm" variant="ghost" class="text-destructive" aria-label={`Delete ${r.name}`} title="Delete" disabled={busy} onclick={() => removing = c}><Trash2/></Button>{/if}
+ {#if writable && r.contact}{const c = $derived(r.contact)}<Button size="icon-sm" variant="ghost" aria-label={`Edit ${r.name}`} title="Edit" disabled={busy} onclick={() => openForm(c)}><Pencil/></Button><Button size="icon-sm" variant="ghost" class="text-destructive" aria-label={`Delete ${r.name}`} title="Delete" disabled={busy} onclick={() => removing = c}><Trash2/></Button>{/if}
 {/snippet}
 {#snippet named(r: Row)}{#if r.href}<a class="font-medium hover:underline" translate="no" href={r.href}>{r.name}</a>{:else}<span class="font-medium" translate="no">{r.name}</span>{/if}{/snippet}
 

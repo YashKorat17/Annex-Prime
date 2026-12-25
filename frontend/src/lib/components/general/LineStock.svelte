@@ -95,12 +95,12 @@
   <span class="font-medium">In stock <span class="tabular-nums">{qtyLabel(total.mg, total.pcs)}</span></span>
   {#if picks.latest}<span class="label">· Latest</span>{@render chip(picks.latest, undefined, tag(picks.latest).replace(/^Latest( · )?/, ''), undefined, '')}{/if}
   {#if picks.heaviest && picks.heaviest !== picks.latest}<span class="label">· Highest weight</span>{@render chip(picks.heaviest, undefined, '', undefined, '')}{/if}
-  {#if !open && taken}<span class="label">· Taken</span>{#if taken.h}{@const h = taken.h}{@render chip(h.line, h.rack.id, h.rack.name, canRack ? () => dropRackLine(h.rack, h.line) : undefined, `Delete from rack ${h.rack.name} and stock`)}{:else if taken.s}{@render chip(taken.s, undefined, '', undefined, '')}{/if}{/if}
+  {#if !open && taken}<span class="label">· Taken</span>{#if taken.h}{const h = $derived(taken.h)}{@render chip(h.line, h.rack.id, h.rack.name, canRack ? () => dropRackLine(h.rack, h.line) : undefined, `Delete from rack ${h.rack.name} and stock`)}{:else if taken.s}{@render chip(taken.s, undefined, '', undefined, '')}{/if}{/if}
   <Collapsible.Trigger type="button" class="label ml-auto inline-flex cursor-pointer items-center gap-1 hover:text-foreground"><ChevronDown class="size-3.5 transition-transform {open ? 'rotate-180' : ''}"/>{open ? 'Show less' : rackCount ? `Racks and all touches (${rackCount} rack${rackCount === 1 ? '' : 's'})` : 'All touches'}</Collapsible.Trigger>
  </div>
  <Collapsible.Content class="grid gap-2">
  {#each groups as g, gi (g.name)}
-  {@const list = shownRacks(g, gi)}
+  {const list = $derived(shownRacks(g, gi))}
   {#if list.length}
    <div class="grid gap-1">
     <div class="label flex items-center gap-1.5"><Layers class="size-3.5"/><span translate="no">{g.name || (groups.length > 1 ? 'Racks in no group' : 'Racks')}</span><span class="tabular-nums">· {g.racks.length} rack{g.racks.length === 1 ? '' : 's'} · {qtyLabel(g.mg, g.pcs)}</span></div>

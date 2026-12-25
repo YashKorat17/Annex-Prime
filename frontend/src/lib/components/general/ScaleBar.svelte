@@ -145,7 +145,7 @@
     {:else}
      <div class="grid gap-2">
       {#each onlineDevices as d (d.id)}
-       {@const isOpen = !!d.portConfig?.open}
+       {const isOpen = $derived(!!d.portConfig?.open)}
        <div class="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
         <div class="min-w-0">
          <div class="truncate font-medium">{d.name}</div>

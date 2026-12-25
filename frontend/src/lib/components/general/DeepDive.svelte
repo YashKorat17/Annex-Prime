@@ -40,7 +40,7 @@
 </script>
 
 {#snippet head(Icon:typeof Repeat,title:string,note:string)}<div class="flex items-start gap-2.5 border-b px-4 py-3"><Icon class="mt-0.5 size-4 shrink-0"/><div class="min-w-0"><h2 class="font-semibold">{title}</h2><p class="label">{note}</p></div></div>{/snippet}
-{#snippet tile(label:string,value:string,sub:string)}<div class="min-w-0 rounded-lg border p-4"><div class="label">{label}</div><div use:fit class="mt-1 text-2xl font-semibold tabular-nums">{value}</div><div class="label mt-1">{sub}</div></div>{/snippet}
+{#snippet tile(label:string,value:string,sub:string)}<div class="min-w-0 rounded-lg border p-4"><div class="label">{label}</div><div {@attach fit} class="mt-1 text-2xl font-semibold tabular-nums">{value}</div><div class="label mt-1">{sub}</div></div>{/snippet}
 {#snippet more(k:string,total:number)}{#if total>few}<Button variant="ghost" class="label h-auto w-full rounded-none border-t px-4 py-2 font-normal" onclick={()=>all[k]=!all[k]}>{all[k]?'Show fewer':`Show all ${total}`}</Button>{/if}{/snippet}
 
 <div class="grid gap-4">

@@ -55,7 +55,7 @@
 
 {#snippet none(title:string,text:string)}<div class="no-print mt-4 grid justify-items-center gap-1 rounded-lg border px-4 py-12 text-center"><p class="font-medium">{title}</p><p class="label max-w-prose">{text}</p></div>{/snippet}
 
-{#if show}{@const err=show==='refill'?loadErr:looseErr}
+{#if show}{const err=$derived(show==='refill'?loadErr:looseErr)}
 {#if err}<p class="no-print mt-4 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">{err}</p>
 {:else if !asked[show]}<div class="mt-4 grid gap-2" aria-label="Loading…">{#each {length:3} as _,i (i)}<Skeleton class="h-20 rounded-lg"/>{/each}</div>
 {:else if show==='refill'&&!visibleRows.length}{@render none(words.length?'No refill matches':'Nothing to refill','When a rack sells down to its low weight and a temporary rack holds its products, the refill shows here. A rack that is not low yet has its refills on its own page, under Re-fill.')}

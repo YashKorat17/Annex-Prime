@@ -18,6 +18,7 @@ pub mod breaker;
 pub mod brochures;
 pub mod care;
 pub mod contacts;
+pub mod dies;
 pub mod deepdive;
 pub mod desktop;
 pub mod desktopdata;

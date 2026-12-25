@@ -153,7 +153,7 @@
  </div>
 
  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-  {#each tiles as [label, big, small] (label)}<div class="rounded-lg border bg-white p-3 sm:p-4"><div class="label">{label}</div><div use:fit class="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{big}</div><div class="label truncate">{small}</div></div>{/each}
+  {#each tiles as [label, big, small] (label)}<div class="rounded-lg border bg-white p-3 sm:p-4"><div class="label">{label}</div><div {@attach fit} class="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{big}</div><div class="label truncate">{small}</div></div>{/each}
  </div>
 
  {#if periodBills.length}
@@ -196,7 +196,7 @@
    <!-- Wide screens: a table. Phones: one card a bill. -->
    <TableMenu rows={shown.slice(0, limit)} menu={billMenu}>
    <div class="hidden overflow-x-auto rounded-md border bg-white px-2 md:block"><Table.Root class="data-table w-full"><thead><tr><th>Bill</th><th>Buyer</th><th>Items</th><th class="num">Total</th><th class="num">Paid</th><th class="num">Due</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
-    {#each shown.slice(0, limit) as r, i (r.id)}{@const p=paidOf(r)}
+    {#each shown.slice(0, limit) as r, i (r.id)}{const p=$derived(paidOf(r))}
      <tr data-menu={i} class="hover:bg-muted/30">
       <td><a class="font-medium hover:underline" href={`/retail/${r.id}`}>{r.code}</a><span class="label block">{dateLabel(r.date)}</span></td>
       <td>{r.name || '—'}{#if r.phones?.length || r.city || r.state}<span class="label block">{[r.phones.join(', '), [r.city, r.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ')}</span>{/if}</td>
@@ -216,7 +216,7 @@
     {:else}<tr><td colspan="8" class="label py-10 text-center">{bills.length ? (periodBills.length ? 'No retail bills match.' : `No retail bills in ${periodLabel}. Choose another period.`) : 'No retail bills yet.'}</td></tr>{/each}
    </tbody>{#if shown.length > 1}<tfoot><tr class="font-semibold"><td colspan="3">{shown.length} bills</td><td class="num">{money(shown.reduce((s, r) => s + r.amountPaise, 0))}</td><td class="num">{money(shown.reduce((s, r) => s + Math.min(r.paidPaise, r.amountPaise), 0))}</td><td class="num text-red-700">{money(shown.reduce((s, r) => s + due(r), 0))}</td><td colspan="2"></td></tr></tfoot>{/if}</Table.Root></div>
    <ul class="grid gap-2 md:hidden">
-    {#each shown.slice(0, limit) as r, i (r.id)}{@const p=paidOf(r)}
+    {#each shown.slice(0, limit) as r, i (r.id)}{const p=$derived(paidOf(r))}
      <li data-menu={i} class="rounded-lg border bg-white p-3">
       <a href={`/retail/${r.id}`} class="flex items-start justify-between gap-3">
        <span class="min-w-0"><span class="block font-medium">{r.name || '—'}</span><span class="label block truncate">{r.code} · {dateLabel(r.date)}{r.phones?.length ? ` · ${r.phones.join(', ')}` : ''}</span><span class="label block truncate">{items(r)} · {grams(netOf(r))}</span></span>

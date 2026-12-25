@@ -110,12 +110,12 @@
 </script>
 
 {#snippet figure(label: string, value: string, tone: string, hint: string)}
- <div class="rounded-lg border bg-white px-3 py-2.5"><div class="label">{label}</div><div use:fit class={['text-lg font-semibold tabular-nums', tone]}>{value}</div><div class="label truncate">{hint}</div></div>
+ <div class="rounded-lg border bg-white px-3 py-2.5"><div class="label">{label}</div><div {@attach fit} class={['text-lg font-semibold tabular-nums', tone]}>{value}</div><div class="label truncate">{hint}</div></div>
 {/snippet}
 
 <div class="grid min-w-0 gap-4">
  <div class="flex flex-wrap items-center gap-2" role="tablist" aria-label="Versions">
-  {#each versions as x (x.id)}{@const t = employeeCostTotals(toApi(x))}<Button type="button" role="tab" aria-selected={x.id === active} variant={x.id === active && !comparing ? 'default' : 'outline'} size="sm" class="h-auto py-1.5" title="Costs a month" onclick={() => { active = x.id; comparing = false; }}>{#if x.primary}<Star class="size-3.5" aria-label="Primary"/>{/if}{x.name || 'Unnamed'}<span class="font-normal opacity-75">{money(t.monthPaise)}</span></Button>{/each}
+  {#each versions as x (x.id)}{const t = $derived(employeeCostTotals(toApi(x)))}<Button type="button" role="tab" aria-selected={x.id === active} variant={x.id === active && !comparing ? 'default' : 'outline'} size="sm" class="h-auto py-1.5" title="Costs a month" onclick={() => { active = x.id; comparing = false; }}>{#if x.primary}<Star class="size-3.5" aria-label="Primary"/>{/if}{x.name || 'Unnamed'}<span class="font-normal opacity-75">{money(t.monthPaise)}</span></Button>{/each}
   {#if versions.length > 1}<Button type="button" size="sm" variant={comparing ? 'default' : 'ghost'} onclick={() => comparing = !comparing}><Columns3 data-icon="inline-start"/>Compare</Button>{/if}
   {#if writable}<Button type="button" size="sm" variant="ghost" onclick={() => add(blankEmployeeCost(nextName(), settings))}><Plus data-icon="inline-start"/>New version</Button>{/if}
  </div>
@@ -173,7 +173,7 @@
   <fieldset class="form-card min-w-0" disabled={!writable}>
    <div class="form-card-head"><h3>The work {employee.name} gives</h3><p>Each work: how much of it they do in a day spent on it alone, the share of their time it takes (blank everywhere: shared evenly), what they are paid for each unit besides their fixed costs (piece work), and what a customer is charged for each. A work's cost is its share of the fixed costs plus its pay.</p></div>
    {#if v.outputs.length}<div class="overflow-x-auto"><Table.Root class="data-table w-full min-w-[62rem]"><thead><tr><th>Work</th><th>Template</th><th>Unit</th><th class="num">A day, alone</th><th class="num">Share of time (%)</th><th class="num">Pay / unit (₹)</th><th class="num">Charge / unit (₹)</th><th class="num">A month</th><th class="num">Cost / unit</th><th class="num">Profit a month</th>{#if writable}<th></th>{/if}</tr></thead><tbody>
-    {#each v.outputs as o, i (o.id)}{@const t = totals.outputs[i]}{@const real = perDay(o.templateId, o.unit)}<tr>
+    {#each v.outputs as o, i (o.id)}{const t = $derived(totals.outputs[i])}{const real = $derived(perDay(o.templateId, o.unit))}<tr>
      <td><Input aria-label="Work name" maxlength={80} bind:value={o.name} placeholder="e.g. Polish"/></td>
      <td class="w-40"><NativeSelect class="w-full" aria-label="Work template" value={o.templateId} onchange={e => pickTemplate(o, e.currentTarget.value)}><option value="">None</option>{#each store.company.workTemplates ?? [] as tp (tp.id)}<option value={tp.id}>{tp.name}</option>{/each}</NativeSelect></td>
      <td class="w-28"><NativeSelect class="w-full" aria-label="Unit" bind:value={o.unit}>{#each Object.entries(outputUnits) as [u, label] (u)}<option value={u}>{label}</option>{/each}</NativeSelect></td>
@@ -203,7 +203,7 @@
     <div class="sum-row border-t pt-1.5 text-base font-semibold text-rose-700"><dt>= Costs a month</dt><dd>{money(totals.monthPaise)}</dd></div>
     <div class="sum-row"><dt>÷ {totals.days} working days</dt><dd>{money(totals.dayPaise)} a day</dd></div>
     <div class="sum-row"><dt>÷ {totals.hours.toLocaleString('en-IN', { maximumFractionDigits: 2 })} hours</dt><dd>{money(totals.hourPaise)} an hour</dd></div>
-    {#each current.outputs as o, i (o.id)}{@const t = totals.outputs[i]}{#if t.monthQty}<div class="sum-row mt-1 rounded-md bg-muted px-2 py-1.5"><dt>{o.name || 'Work'}: {percent(Math.round(t.share * 10000))} of the fixed costs{t.payPaise ? ' + its pay' : ''} = {money(t.costPaise)} ÷ {qtyText(t.monthQty, o.unit)}</dt><dd class="font-semibold text-amber-800">{money(t.unitCost)} / {outputUnits[o.unit]}</dd></div>{/if}{/each}
+    {#each current.outputs as o, i (o.id)}{const t = $derived(totals.outputs[i])}{#if t.monthQty}<div class="sum-row mt-1 rounded-md bg-muted px-2 py-1.5"><dt>{o.name || 'Work'}: {percent(Math.round(t.share * 10000))} of the fixed costs{t.payPaise ? ' + its pay' : ''} = {money(t.costPaise)} ÷ {qtyText(t.monthQty, o.unit)}</dt><dd class="font-semibold text-amber-800">{money(t.unitCost)} / {outputUnits[o.unit]}</dd></div>{/if}{/each}
     {#if totals.chargePaise}<div class="sum-row border-t pt-1.5 text-blue-700"><dt>Charged to customers a month</dt><dd>{money(totals.chargePaise)}</dd></div>
      <div class={['sum-row text-base font-semibold', totals.profitPaise < 0 ? 'text-destructive' : 'text-emerald-700']}><dt>Profit a month (charged − costs)</dt><dd>{money(totals.profitPaise)}</dd></div>{/if}
    </dl>

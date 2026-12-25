@@ -36,7 +36,7 @@
  <div class="grid gap-3 sm:grid-cols-2">
   <label class="field"><span class="label">Product (optional)</span><NativeSelect class="w-full" value={productId} onchange={e => pickProduct(e.currentTarget.value)}>
    <option value="">None</option>
-   {#each products as p (p.id)}{@const g=processProgress(p)}<option value={p.id}>{p.name} · {p.code} ({g.done}/{g.total} done)</option>{/each}
+   {#each products as p (p.id)}{const g=$derived(processProgress(p))}<option value={p.id}>{p.name} · {p.code} ({g.done}/{g.total} done)</option>{/each}
   </NativeSelect></label>
   {#if product}<label class="field"><span class="label">Process</span><NativeSelect class="w-full" bind:value={processId}>
    <option value="">None</option>

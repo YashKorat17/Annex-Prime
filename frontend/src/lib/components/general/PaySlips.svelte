@@ -79,7 +79,7 @@
    <th class="w-8"><Checkbox aria-label="Tick every employee listed" disabled={!shown.length} checked={shown.length > 0 && shown.every(r => picked.includes(r.employee.id))} onCheckedChange={v => tickAll(v)}/></th>
    <th>Employee</th><th class="num">Works</th><th class="num">Work</th><th class="num">Paid</th><th class="num">To pay</th>
   </tr></thead><tbody>
-   {#each shown as r (r.employee.id)}{@const s = r.statement}<tr class={[picked.includes(r.employee.id) && 'bg-muted/50']}>
+   {#each shown as r (r.employee.id)}{const s = $derived(r.statement)}<tr class={[picked.includes(r.employee.id) && 'bg-muted/50']}>
     <td><Checkbox aria-label={`Tick ${r.employee.name}`} checked={picked.includes(r.employee.id)} onCheckedChange={v => tick(r.employee.id, v)}/></td>
     <td><span class="font-medium">{r.employee.name}</span><div class="label">{r.period}</div></td>
     <td class="num">{s.works}{#if s.open}<div class="label">{s.open} unfinished</div>{/if}</td>

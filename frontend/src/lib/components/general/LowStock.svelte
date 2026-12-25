@@ -58,7 +58,7 @@
  async function lowPDF(){try{const {exportLowStockPDF}=await import('$lib/pdf');await exportLowStockPDF(company,records,metal,planning?undefined:plan)}catch(e){toast.error((e as Error).message)}}
  const filters:[typeof show,string][]=[['all','All'],['todo','Not ordered'],['ordered','Ordered']];
 </script>
-{#snippet row(r:LowRow)}{@const n=need(r)}<tr data-menu={at.get(r.key)}>
+{#snippet row(r:LowRow)}{const n=$derived(need(r))}<tr data-menu={at.get(r.key)}>
  {#if writable}<td class="no-print"><Checkbox aria-label={`Order ${r.product.name}`} checked={chosen.includes(r.key)} onCheckedChange={v=>tick([r.key],v)}/></td>{/if}
  <td><a class="font-medium hover:underline" href={`/products/${r.product.id}`}>{r.product.name}</a><div class="label">{r.product.code}</div></td>
  <td class="min-w-40">{#each r.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{stockChip(s)}</span>{:else}<span class="label">{r.view?'No stock it counts':'No stock'}</span>{/each}</td>
@@ -70,7 +70,7 @@
 </tr>{/snippet}
 {#snippet table(list:LowRow[])}<div class="overflow-x-auto border-t px-2"><Table.Root class="data-table w-full"><thead><tr>{#if writable}<th class="no-print"><Checkbox aria-label="Tick all these" checked={list.length>0&&list.every(r=>chosen.includes(r.key))} onCheckedChange={v=>tick(list.map(r=>r.key),v)}/></th>{/if}<th>Product</th><th>{imitation?'Stock':'Touches it counts'}</th><th class="num">In stock</th><th class="num">Minimum</th><th class="num">Short</th><th>Priority</th><th>Ordered</th></tr></thead>
  <tbody>{#each list as r (r.key)}{@render row(r)}{/each}</tbody></Table.Root></div>{/snippet}
-{#snippet group(s:Shown)}{@const open=!shut.includes(s.g.view.group.id)}{@const every=[...s.rows,...flat(s.kids)]}<section class={['min-w-0 rounded-lg border',s.g.view.depth&&'border-l-4']}>
+{#snippet group(s:Shown)}{const open=$derived(!shut.includes(s.g.view.group.id))}{const every=$derived([...s.rows,...flat(s.kids)])}<section class={['min-w-0 rounded-lg border',s.g.view.depth&&'border-l-4']}>
  <div class="flex flex-wrap items-center justify-between gap-2 bg-muted px-4 py-2.5">
   <h3 class="min-w-0"><button type="button" class="flex min-w-0 items-center gap-2 text-left" aria-expanded={open} onclick={()=>toggle(s.g.view.group.id)}><ChevronRight class={`no-print size-4 shrink-0 transition-transform${open?' rotate-90':''}`}/><span class="min-w-0"><span class="block font-semibold">{s.g.view.group.name}</span><span class="label block tabular-nums">{s.g.view.depth?`${s.g.view.path} · `:''}{imitation?'whole stock':viewRange(s.g.view)} · {s.count} low{s.rows.length&&s.kids.length?` (${s.rows.length} here)`:''}</span></span></button></h3>
   {#if writable}<label class="no-print flex items-center gap-2 text-sm"><Checkbox checked={every.every(r=>chosen.includes(r.key))} onCheckedChange={v=>tick(every.map(r=>r.key),v)}/>Tick all {every.length}</label>{/if}

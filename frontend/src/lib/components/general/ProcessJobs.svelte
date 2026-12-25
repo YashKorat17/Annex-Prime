@@ -45,7 +45,7 @@
 <div class="grid gap-4">
  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
   {#each [['Jobs', String(found.length), `${count('done')} done · ${stepsDone} / ${steps} steps`], ['Customers pay', money(value), `${money(valueDone)} of it on finished steps`], ['Works cost', money(cost), `${works} work entr${works === 1 ? 'y' : 'ies'} by employees`], ['Actual profit', money(profit), 'What customers pay less the works']] as [label, big, small] (label)}
-   <div class="rounded-lg border bg-white p-4"><div class="label">{label}</div><div use:fit class={['mt-1 text-xl font-semibold tabular-nums', label === 'Actual profit' && profit < 0 && 'text-red-700']}>{big}</div><div class="label">{small}</div></div>
+   <div class="rounded-lg border bg-white p-4"><div class="label">{label}</div><div {@attach fit} class={['mt-1 text-xl font-semibold tabular-nums', label === 'Actual profit' && profit < 0 && 'text-red-700']}>{big}</div><div class="label">{small}</div></div>
   {/each}
  </div>
  <div class="flex flex-wrap items-center gap-2">
@@ -56,7 +56,7 @@
  </div>
  <TableMenu rows={shown} {menu} class="overflow-x-auto rounded-md border bg-white px-2"><Table.Root class="data-table w-full"><thead><tr><th class="w-8"></th><th>Process</th><th>Product</th>{#if !customer}<th>Customer</th>{/if}<th>Steps</th><th>Employees</th><th class="num">Customer pays</th><th class="num">Works cost</th><th class="num">Profit</th><th>Status</th>{#if writable}<th class="no-print text-right">Actions</th>{/if}</tr></thead><tbody>
   {#each shown as j, i (j.key)}
-   {@const open=opened.includes(j.key)}{@const pct=Math.round(j.done/j.steps.length*100)}{@const names=team(j)}
+   {const open=$derived(opened.includes(j.key))}{const pct=$derived(Math.round(j.done/j.steps.length*100))}{const names=$derived(team(j))}
    <tr data-menu={i} class="hover:bg-muted/30">
     <td><Button variant="ghost" size="icon-sm" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} the steps of ${j.name}`} onclick={() => toggle(j)}>{#if open}<ChevronDown/>{:else}<ChevronRight/>{/if}</Button></td>
     <td><a class="font-semibold text-foreground hover:underline" href={j.href} title="Open this process">{j.name}</a></td>

@@ -136,7 +136,7 @@
 {#snippet value(kind:string,v:Cell)}
  {#if v===null||v===undefined}<span class="text-muted-foreground">—</span>
  {:else if kind==='status'&&typeof v==='object'}<span class={['inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap',badge[v.tone??'']??'bg-muted']}>{v.t}</span>
- {:else if typeof v==='object'}{@const to=safeLink(v.h)}{#if to&&v.out}<a class="hover:underline" href={to} target="_blank" rel="noopener noreferrer" translate="no">{v.t}<ExternalLink class="ml-1 inline size-3 text-muted-foreground"/></a>{:else if to}<a class="font-medium hover:underline" href={to} translate="no">{v.t}</a>{:else}<span class="font-medium" translate="no">{v.t}</span>{/if}
+ {:else if typeof v==='object'}{const to=$derived(safeLink(v.h))}{#if to&&v.out}<a class="hover:underline" href={to} target="_blank" rel="noopener noreferrer" translate="no">{v.t}<ExternalLink class="ml-1 inline size-3 text-muted-foreground"/></a>{:else if to}<a class="font-medium hover:underline" href={to} translate="no">{v.t}</a>{:else}<span class="font-medium" translate="no">{v.t}</span>{/if}
  {:else if kind==='chance'&&typeof v==='number'}<span class="inline-flex items-center gap-2"><span class="h-1.5 w-12 overflow-hidden rounded-full bg-muted" aria-hidden="true"><span class="block h-full rounded-full bg-primary" style:width={`${v/100}%`}></span></span>{write(kind,v)}</span>
  {:else}<span class={tone(kind,v)} translate={asIs(kind)}>{write(kind,v)}</span>{/if}
 {/snippet}
@@ -167,7 +167,7 @@
    <span class="flex items-center gap-2 text-xs font-semibold sm:text-base"><Workflow class="hidden size-4 shrink-0 sm:block"/><span class="truncate">Process</span></span>
    <span class="label text-xs">How each piece of data is collected, then related, then predicted from.</span>
   </a>
-  {#each LAYERS as [id,name,about,Icon],i (id)}{@const l=layers.find(x=>x.id===id)}
+  {#each LAYERS as [id,name,about,Icon],i (id)}{const l=$derived(layers.find(x=>x.id===id))}
    <a href={layerLink(id)} aria-current={layerId===id?'true':undefined} class={['grid min-w-0 content-start gap-1 rounded-lg border p-2.5 hover:bg-muted sm:p-4',layerId===id&&'border-foreground bg-muted/40']}>
     <span class="flex items-center gap-2 text-xs font-semibold sm:text-base"><Icon class="hidden size-4 shrink-0 sm:block"/><span class="truncate"><span class="tabular-nums">{`${i+1} · `}</span><span>{name}</span></span></span>
     <span class="label hidden text-xs sm:block">{about}</span>
@@ -190,7 +190,7 @@
     {#each layer.methods as m (m.id)}
      <a href={link(m.id)} class="grid min-w-0 content-start gap-2 rounded-lg border p-4 hover:bg-muted">
       <span class="font-medium">{m.name}</span>
-      {#if m.fact}<span class="min-w-0"><span class="block text-xl font-semibold tabular-nums" use:fit translate={asIs(m.fact.kind)}>{big(m.fact)}</span><span class="label block text-xs">{m.fact.label}{#if m.fact.note}{' · '}<span>{noteOf(m.fact)}</span>{/if}</span></span>
+      {#if m.fact}<span class="min-w-0"><span class="block text-xl font-semibold tabular-nums" {@attach fit} translate={asIs(m.fact.kind)}>{big(m.fact)}</span><span class="label block text-xs">{m.fact.label}{#if m.fact.note}{' · '}<span>{noteOf(m.fact)}</span>{/if}</span></span>
       {:else}<span class="label text-sm">Not enough yet. {m.note}</span>{/if}
       <span class="label text-xs">{m.about}</span>
      </a>
@@ -208,7 +208,7 @@
   {:else}
    <!-- Where this one stands in the process: what it is made from, and what is made from it. -->
    {#if chain}{@render way(chain[0],chain[1],chain[2])}{/if}
-   {#if sheet.facts.length}<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">{#each sheet.facts as f (f.label)}<div class="min-w-0 rounded-lg border p-4"><div class="label text-sm">{f.label}</div><div class={['mt-1 text-xl font-semibold tabular-nums sm:text-2xl',tone(f.kind,f.value)]} use:fit translate={asIs(f.kind)}>{#if typeof f.value==='object'&&f.value?.h}<a class="hover:underline" href={f.value.h}>{f.value.t}</a>{:else}{big(f)}{/if}</div>{#if f.note}<p class="label mt-1 text-xs">{noteOf(f)}</p>{/if}</div>{/each}</div>{/if}
+   {#if sheet.facts.length}<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">{#each sheet.facts as f (f.label)}<div class="min-w-0 rounded-lg border p-4"><div class="label text-sm">{f.label}</div><div class={['mt-1 text-xl font-semibold tabular-nums sm:text-2xl',tone(f.kind,f.value)]} {@attach fit} translate={asIs(f.kind)}>{#if typeof f.value==='object'&&f.value?.h}<a class="hover:underline" href={f.value.h}>{f.value.t}</a>{:else}{big(f)}{/if}</div>{#if f.note}<p class="label mt-1 text-xs">{noteOf(f)}</p>{/if}</div>{/each}</div>{/if}
    {#if chart}<div class="grid gap-3 rounded-lg border p-4"><h4 class="font-semibold">{chart.title}</h4><SeriesChart label={chart.title} xs={chart.xs} series={lines} band={chart.band?{low:chart.band.lo,high:chart.band.hi}:undefined} format={v=>write(chart?.kind??'',v)} {tick} dateOf={xLabel} zero={chart.zero} height={240}/></div>{/if}
    {#if sheet.rows.length}
     <div class="flex flex-wrap items-center gap-2">

@@ -122,7 +122,7 @@
  </div>
 
  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-  {#each tiles as [label, big, small] (label)}<div class="rounded-lg border bg-white p-3 sm:p-4"><div class="label">{label}</div><div use:fit class="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{big}</div><div class="label">{small}</div></div>{/each}
+  {#each tiles as [label, big, small] (label)}<div class="rounded-lg border bg-white p-3 sm:p-4"><div class="label">{label}</div><div {@attach fit} class="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{big}</div><div class="label">{small}</div></div>{/each}
  </div>
 
  <div class="flex flex-wrap items-center gap-2">
@@ -137,7 +137,7 @@
 
  <ul class="divide-y rounded-lg border bg-white">
   {#each shown as r (r.id)}
-   {@const st=reminderState(r)}{@const Icon=icons[r.type]??CalendarClock}{@const open=opened.includes(r.id)}{@const todo=isTodo(r)}
+   {const st=$derived(reminderState(r))}{const Icon=$derived(icons[r.type]??CalendarClock)}{const open=$derived(opened.includes(r.id))}{const todo=$derived(isTodo(r))}
    <li class="grid gap-2 p-3 sm:p-4">
     <div class="flex flex-wrap items-start gap-3">
      <span class={['grid size-10 shrink-0 place-items-center rounded-lg', st === 'overdue' ? 'bg-red-500/10 text-red-700' : st === 'done' ? 'bg-emerald-500/10 text-emerald-700' : 'bg-muted']}><Icon class="size-5"/></span>
@@ -175,7 +175,7 @@
  <Dialog.Header><Dialog.Title>{editing ? `Edit ${editing.title}` : 'New reminder'}</Dialog.Title><Dialog.Description>{formTask ? 'What to do, for whom and when.' : 'What to pay, to whom and when. Its payments stay when you change it.'}</Dialog.Description></Dialog.Header>
  <form class="grid gap-3" onsubmit={e => { e.preventDefault(); void save(); }}>
   {#if editing?.sourceKind}<p class="label rounded-md border p-3">{editing.title} follows its {sourceName(editing)}: change its name, date or person there (<a class="underline" href={reminderSourceHref(editing)}>open it</a>). Here: when it starts reminding, notes and emails.</p>
-  {:else}{#each [['To do', taskReminderTypes], ['Payment', ownReminderTypes]] as const as [heading, types] (heading)}<div class="field"><span class="label">{heading}</span><div class="flex flex-wrap gap-1.5" role="group" aria-label={`${heading} reminders`}>{#each types as value (value)}{@const Icon=icons[value]}<Button type="button" size="sm" variant={form.type === value ? 'default' : 'outline'} aria-pressed={form.type === value} onclick={() => setType(value)}><Icon data-icon="inline-start"/>{reminderTypes[value]}</Button>{/each}</div></div>{/each}{/if}
+  {:else}{#each [['To do', taskReminderTypes], ['Payment', ownReminderTypes]] as const as [heading, types] (heading)}<div class="field"><span class="label">{heading}</span><div class="flex flex-wrap gap-1.5" role="group" aria-label={`${heading} reminders`}>{#each types as value (value)}{const Icon=$derived(icons[value])}<Button type="button" size="sm" variant={form.type === value ? 'default' : 'outline'} aria-pressed={form.type === value} onclick={() => setType(value)}><Icon data-icon="inline-start"/>{reminderTypes[value]}</Button>{/each}</div></div>{/each}{/if}
   <div class="grid gap-3 sm:grid-cols-2">
    {#if !editing?.sourceKind}
    <label class="field sm:col-span-2"><span class="label">Name (blank: the type and the person)</span><Input maxlength={100} oninput={titleCase} bind:value={form.title} placeholder={form.type === 'rent' ? 'Shop Rent' : form.type === 'loan' ? 'Car Loan EMI' : form.type === 'tax' ? 'GSTR-3B' : form.type === 'utility' ? 'Electricity Bill' : form.type === 'task' ? 'Clean The Showcase' : form.type === 'renewal' ? 'Hallmark Licence' : form.type === 'event' ? 'Wedding Anniversary' : reminderTypes[form.type]}/></label>

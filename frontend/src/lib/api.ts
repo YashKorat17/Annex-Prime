@@ -41,7 +41,7 @@ const busyTries = 6;
 // kept a while: pressing Save again sends the same change under the same key, and a bill that was saved after all is not
 // saved twice. A change sent twice on purpose (the first was answered) has a key each time. Not for a bill's email, which
 // carries a file: once.rs leaves it out.
-const keyed = /^\/(records|settlements|melting|labels|contacts|planner|reminders|aes|ai|brochures)(?=[/?]|$)(?!.*\/email$)/;
+const keyed = /^\/(records|settlements|melting|labels|contacts|planner|reminders|aes|ai|brochures|dies)(?=[/?]|$)(?!.*\/email$)/;
 const changeTries = 3, keepKey = 10 * 60_000;
 const unanswered = new Map<string, { key: string; until: number }>();
 const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');

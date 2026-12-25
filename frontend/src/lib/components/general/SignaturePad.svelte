@@ -35,7 +35,7 @@
  }
 </script>
 <div class="grid gap-2">
- <canvas bind:this={canvas} use:setup class="h-44 w-full max-w-lg touch-none rounded-md border border-dashed bg-white" aria-label="Signature pad: sign here" onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onpointerleave={up}></canvas>
+ <canvas bind:this={canvas} {@attach setup} class="h-44 w-full max-w-lg touch-none rounded-md border border-dashed bg-white" aria-label="Signature pad: sign here" onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onpointerleave={up}></canvas>
  <div class="flex flex-wrap gap-2">
   <Button type="button" onclick={use} disabled={busy}><Check data-icon="inline-start"/>{busy ? 'Saving…' : 'Use signature'}</Button>
   <Button type="button" variant="outline" onclick={clear} disabled={busy}><Eraser data-icon="inline-start"/>Clear</Button>

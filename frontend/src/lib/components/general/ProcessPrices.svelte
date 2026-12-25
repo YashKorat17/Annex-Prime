@@ -101,7 +101,7 @@
       <Table.Root class="w-full text-sm">
        <thead class="sticky top-0 bg-muted text-left"><tr><th class="px-3 py-2 font-medium">Entry</th><th class="px-3 py-2 text-right font-medium">Pieces</th><th class="px-3 py-2 text-right font-medium max-sm:hidden">Employee</th><th class="px-3 py-2 text-right font-medium">Customer ₹/pc</th><th class="px-3 py-2 text-right font-medium">Amount</th></tr></thead>
        <tbody>
-        {#each rows as r, i}{@const was=lastOf(r.name)}
+        {#each rows as r, i}{const was=$derived(lastOf(r.name))}
          <tr class="border-t">
           <td class="px-3 py-1.5"><span class="font-medium">{r.name || `Row ${i + 1}`}</span>
            {#if was && paise(rowRates[i]) !== was}<button type="button" class="ml-1.5 inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted" title="The last price {customerName} was given for {r.name}" onclick={() => rowRates[i] = was / 100}><History class="size-3"/>Last {money(was)}</button>{/if}</td>

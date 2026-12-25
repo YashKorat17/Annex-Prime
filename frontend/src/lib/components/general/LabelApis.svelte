@@ -65,7 +65,7 @@
 </div>
 
 <Dialog.Root bind:open={()=>!!form,v=>{if(!v)form=null}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-3xl"><Dialog.Header><Dialog.Title>{form?.id?'Edit label API':'New label API'}</Dialog.Title><Dialog.Description>A field takes one value of the record or of what it relates to, or a text with values in it: {'{{party.name}}, {{party.city}}'}</Dialog.Description></Dialog.Header>
- {#if form}{@const f=form}<form class="grid gap-4" onsubmit={save}>
+ {#if form}{const f=$derived(form)}<form class="grid gap-4" onsubmit={save}>
   <div class="grid gap-4 sm:grid-cols-2"><label class="grid gap-1.5"><span class="label">Name</span><Input bind:value={f.name} required minlength={2} maxlength={60} placeholder="Delivery"/></label>
    <label class="grid gap-1.5"><span class="label">Stands on</span><NativeSelect class="w-full" bind:value={f.kind} disabled={!!f.fields.length} title={f.fields.length?'Remove the fields to choose another module':undefined}>{#each modules as m (m.kind)}<option value={m.kind}>{m.label}</option>{/each}</NativeSelect></label>
    <label class="grid gap-1.5 sm:col-span-2"><span class="label">What it is for (optional)</span><Input bind:value={f.about} maxlength={200}/></label></div>

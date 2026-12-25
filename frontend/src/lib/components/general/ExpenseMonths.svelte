@@ -68,7 +68,7 @@
 
 {#snippet tile(label:string,sign:string,paise:number,note:string,up:boolean,loss=false)}<div class="min-w-0 rounded-lg border bg-white p-3">
  <div class="label">{label}</div>
- <div use:fit class={['text-lg font-semibold tabular-nums sm:text-xl',loss&&'text-red-700']}>{sign}{money(paise)}</div>
+ <div {@attach fit} class={['text-lg font-semibold tabular-nums sm:text-xl',loss&&'text-red-700']}>{sign}{money(paise)}</div>
  {#if note}<div class="label flex items-center gap-1 text-xs">{#if up}<TrendingUp class="size-3 shrink-0"/>{:else}<TrendingDown class="size-3 shrink-0"/>{/if}<span class="truncate">{note}</span></div>{/if}
 </div>{/snippet}
 

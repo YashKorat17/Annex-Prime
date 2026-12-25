@@ -38,7 +38,7 @@
 </script>
 <div id="stock-short" class="grid gap-2 rounded-md border border-amber-600/60 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-100" role="alert">
  <p class="flex items-center gap-1.5 font-medium"><TriangleAlert class="size-4 shrink-0"/>{work?'Not enough stock: this work cannot be saved until it is there':'Not enough stock: this bill cannot be issued until it is there'}</p>
- <ul class="grid gap-2">{#each shortages as s (s.key)}{@const a=amount(s)}<li class="grid gap-1.5 border-t border-amber-600/30 pt-2">
+ <ul class="grid gap-2">{#each shortages as s (s.key)}{const a=$derived(amount(s))}<li class="grid gap-1.5 border-t border-amber-600/30 pt-2">
   <p><span class="font-medium">{lineWords(s)}:</span> {#if s.rack}Rack <strong>{s.rack.name}</strong> holds {qty(s.haveMg,s.havePcs)} of {s.product.name}{at(s)}; the bill takes {qty(s.needMg,s.needPcs)} from it.{:else}<strong>{s.product.name}</strong>{at(s)}: the {work?'work':'bill'} takes {qty(s.needMg,s.needPcs)}, stock holds {qty(s.haveMg,s.havePcs)}.{/if} <strong>{qty(s.shortMg,s.shortPcs)} short.</strong>
    {#if s.rack&&(s.freeMg||s.freePcs)}<span class="block text-xs opacity-80">{qty(s.freeMg,s.freePcs)} of it is in stock on no rack.</span>{/if}</p>
   {#if allowed(s)&&store}<div class="flex flex-wrap items-center gap-2">

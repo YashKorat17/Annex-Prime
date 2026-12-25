@@ -1,4 +1,4 @@
-// use:fit — a tile's big figure (₹12,34,56,78,901.00 of sales, 1,20,00,000 records) stays on one line and shrinks to
+// {@attach fit} — a tile's big figure (₹12,34,56,78,901.00 of sales, 1,20,00,000 records) stays on one line and shrinks to
 // fit its tile, instead of spilling out of it or breaking in the middle of the number. It shrinks to 60% of its size
 // at most; a figure longer still wraps (anywhere) at that size. It measures again when the tile's width or the figure
 // changes, once a frame at most.
@@ -21,5 +21,5 @@ export function fit(node: HTMLElement) {
  const changes = new MutationObserver(queue);
  changes.observe(node, { characterData: true, childList: true, subtree: true });
  queue();
- return { destroy() { if (frame) cancelAnimationFrame(frame); sizes.disconnect(); changes.disconnect(); } };
+ return () => { if (frame) cancelAnimationFrame(frame); sizes.disconnect(); changes.disconnect(); };
 }

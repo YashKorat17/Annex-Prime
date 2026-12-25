@@ -75,7 +75,7 @@
    </div>
    <dl class="grid grid-cols-2 border-t bg-muted/30 sm:grid-cols-4 sm:divide-x">
     {#each [[own ? 'Worth' : 'Customer pays', own ? '—' : money(job.totalPaise), own ? 'The company’s own work' : `${money(job.donePaise)} on finished steps`, ''], ['Works cost', money(job.costPaise), `${job.works} work${job.works === 1 ? '' : 's'} · ${job.employees.length} employee${job.employees.length === 1 ? '' : 's'}`, ''], ['Actual profit', money(job.profitPaise), 'Customer pays less the works', signed(job.profitPaise)], ['Margin', margin === null ? '—' : `${margin}%`, 'Of what the customer pays', margin === null ? '' : signed(job.profitPaise)]] as [label, big, small, tone] (label)}
-     <div class="px-4 py-3 max-sm:odd:border-r max-sm:[&:nth-child(-n+2)]:border-b sm:px-5"><dt class="label">{label}</dt><dd use:fit class={['text-lg font-semibold tabular-nums', tone]}>{big}</dd><dd class="label truncate">{small}</dd></div>
+     <div class="px-4 py-3 max-sm:odd:border-r max-sm:[&:nth-child(-n+2)]:border-b sm:px-5"><dt class="label">{label}</dt><dd {@attach fit} class={['text-lg font-semibold tabular-nums', tone]}>{big}</dd><dd class="label truncate">{small}</dd></div>
     {/each}
    </dl>
   </section>
@@ -83,7 +83,7 @@
   <!-- The steps as a pipeline: pick one to see it below. -->
   <nav class="no-print overflow-x-auto rounded-xl border bg-white px-2 py-3" aria-label="Steps of this process">
    <ol class="flex min-w-max items-start">
-    {#each job.steps as s, i (s.id)}{@const f=job.figures.get(s.id)}
+    {#each job.steps as s, i (s.id)}{const f=$derived(job.figures.get(s.id))}
      <li class="flex items-start">
       <button type="button" class={['group grid w-36 justify-items-center gap-1 rounded-lg px-2 py-1.5 text-center hover:bg-muted/60', current?.id === s.id && 'bg-muted']} aria-current={current?.id === s.id ? 'step' : undefined} onclick={() => { picked = s.id; view = 'steps'; }}>
        <span class={['grid size-8 place-items-center rounded-full border-2 text-sm font-semibold', bullet[s.status], current?.id === s.id && 'ring-2 ring-black/70 ring-offset-2']}>{#if s.status === 'done'}<Check class="size-4"/>{:else if s.status === 'in-process'}<CircleDot class="size-4"/>{:else}{i + 1}{/if}</span>
@@ -110,7 +110,7 @@
    <div class="grid items-start gap-4 lg:grid-cols-[17rem_minmax(0,1fr)]">
     <!-- The steps in order; the picked one opens beside. -->
     <ol class="grid gap-1.5 lg:sticky lg:top-[calc(var(--header-h,3.5rem)+1rem)]">
-     {#each job.steps as s, i (s.id)}{@const f=job.figures.get(s.id)}{@const team=stepEmployees(s)}
+     {#each job.steps as s, i (s.id)}{const f=$derived(job.figures.get(s.id))}{const team=$derived(stepEmployees(s))}
       <li><button type="button" class={['flex w-full items-start gap-3 rounded-lg border bg-white p-3 text-left hover:border-black/40', current?.id === s.id && 'border-black ring-1 ring-black']} aria-current={current?.id === s.id ? 'step' : undefined} onclick={() => picked = s.id}>
        <span class={['grid size-6 shrink-0 place-items-center rounded-full border-2 text-xs font-semibold', bullet[s.status]]}>{#if s.status === 'done'}<Check class="size-3.5"/>{:else}{i + 1}{/if}</span>
        <span class="min-w-0 flex-1">

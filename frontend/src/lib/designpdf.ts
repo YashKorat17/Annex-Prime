@@ -2,10 +2,9 @@ import { jsPDF } from 'jspdf';
 import { autoTable, type UserOptions } from 'jspdf-autotable';
 import { preparing } from './waiting.svelte';
 import { grams, imageSrc } from './types';
-import { codeDefaults, drawQr } from './codes';
 import { designCode, sizeText, stonesTotal, type StorageItem } from './storage';
-// A design's PDF sheet (Storage → a file with details → PDF): its name, code and business with the code's QR at the right, then its category, finished weight,
-// size (X × Y × Z, whichever were given), stones and description, then its pictures two to a row, each as large as its cell allows.
+// A design's PDF sheet (Storage → a file with details → PDF): its name, code and business, then its category, finished weight, size
+// (X × Y × Z, whichever were given), stones and description, then its pictures two to a row, each as large as its cell allows.
 
 // jpeg is a picture as the page shows it, drawn on a white canvas so any format the browser opens (WebP, PNG with
 // transparency) goes into the PDF as JPEG, at most 1600 pixels on its long side. A picture that does not load is left out.
@@ -31,13 +30,11 @@ async function drawDesignPDF(item: StorageItem, business: string) {
  const table = (o: UserOptions) => autoTable(doc, { theme: 'grid', margin: { left: M, right: M }, styles: { fontSize: 9.5, cellPadding: 1.8, lineColor: 210, lineWidth: 0.2, textColor: 20 }, headStyles: { fillColor: 20, textColor: 255 }, ...o });
  let y = M + 4;
  doc.setFont('helvetica', 'bold'); doc.setFontSize(17);
- // The QR code holds the design's ID, so the sheet is found again by scanning it in the CAD Designer.
- const side = 22, top = M - 2;
- drawQr(doc, designCode(item), W - M - side, top, side, codeDefaults); doc.setTextColor(20);
- const name = doc.splitTextToSize(item.name, inner - side - 4) as string[];
+ doc.setTextColor(20);
+ const name = doc.splitTextToSize(item.name, inner) as string[];
  doc.text(name, M, y); y += name.length * 7;
  doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(110);
- doc.text(doc.splitTextToSize([designCode(item), business].filter(Boolean).join(' · '), inner - side - 4) as string[], M, y); doc.setTextColor(20); y = Math.max(y + 6, top + side + 3);
+ doc.text(doc.splitTextToSize([designCode(item), business].filter(Boolean).join(' · '), inner) as string[], M, y); doc.setTextColor(20); y += 6;
  const facts = [['Category', s.category ?? ''], ['Finished weight', s.weightMg ? grams(s.weightMg) : ''], ['Size (X × Y × Z)', sizeText(s)], ['Diamonds and stones', stonesTotal(s)]].filter(r => r[1]);
  if (facts.length) { table({ startY: y, body: facts, theme: 'plain', columnStyles: { 0: { fontStyle: 'bold', cellWidth: 48 } } }); y = after(); }
  if (s.stones?.length) {
