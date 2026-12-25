@@ -7,7 +7,7 @@ use axum::http::Method;
 use super::guard::{G, OWN_RECORD, OWN_SETTLE};
 use crate::commodities::market;
 use super::web::{by_part, h, part, Routes};
-use super::{aes_pages, ai, apis, auth, backup, block, brochures, contacts, deepdive, dies, layers, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
+use super::{aes_pages, ai, apis, auth, backup, block, brochures, contact_tags, contacts, deepdive, dies, layers, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
 
 /// auth_limit is the sign-in page's limit: every call that tries a password, code or M-Pin counts on it.
 fn auth_limit() -> G {
@@ -107,6 +107,12 @@ pub fn router(a: &A) -> axum::Router {
     r.api(post.clone(), "/api/contacts", vec![G::Permit("customers")], h(contacts::save_contact));
     r.api(patch.clone(), "/api/contacts/:id", vec![G::Permit("customers")], h(contacts::save_contact));
     r.api(delete.clone(), "/api/contacts/:id", vec![G::Permit("customers")], h(contacts::delete_contact));
+    // The tags on the people the Contacts page lists (contact_tags.rs).
+    r.api(get.clone(), "/api/contacts/tags", vec![G::Permit("customers")], h(contact_tags::list_tags));
+    r.api(post.clone(), "/api/contacts/tags", vec![G::Permit("customers")], h(contact_tags::save_tag));
+    r.api(patch.clone(), "/api/contacts/tags/:id", vec![G::Permit("customers")], h(contact_tags::save_tag));
+    r.api(delete.clone(), "/api/contacts/tags/:id", vec![G::Permit("customers")], h(contact_tags::delete_tag));
+    r.api(put.clone(), "/api/contacts/tagged", vec![G::Permit("customers")], h(contact_tags::save_tagged));
 
     // Dies (dies.rs): a right of its own opens them. A die is read by its code, as its sticker has it, and changed by its ID.
     r.api(get.clone(), "/api/dies", vec![G::Permit("dies")], h(dies::list_dies));

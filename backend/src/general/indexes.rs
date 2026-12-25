@@ -137,6 +137,9 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
     put("images", vec![m(key(&[("use", 1), ("c_at", -1)]))]);
     // The contacts a company added, by name as its page lists them.
     put("contacts", vec![m(key(&[("name", 1)]))]);
+    // Their tags, a name once in a company, and who has each: deleting a tag takes it off them.
+    put("contact_tags", vec![m(key(&[("low", 1)])).unique()]);
+    put("tagged_contacts", vec![m(key(&[("tag_ids", 1)]))]);
     // Dies by code, which is one die's alone in a company; those that make a product, those made from a design (an old
     // sticker names it), and the one that shows a photo, which the image API asks before it opens a design's picture.
     put("dies", vec![m(key(&[("code", 1)])).unique(), m(key(&[("pro_ids", 1), ("code", 1)])), m(key(&[("dsgn_ids", 1), ("code", 1)])), m(key(&[("imgs", 1)]))]);

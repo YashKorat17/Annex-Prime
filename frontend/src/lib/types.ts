@@ -1447,4 +1447,7 @@ export function weightRangeText(wr: WeightRange, type: RangeType = 'weight_to_si
 }
 // A contact the company added on its Contacts page (contacts.rs): someone who is none of its records. about: what they are (Courier).
 export interface Contact { id: string; name: string; businessName?: string; about?: string; phones?: string[]; email?: string; address?: string; city?: string; state?: string; notes?: string; createdAt: string; updatedAt: string }
+// The tags of the Contacts page (contact_tags.rs), and which of them are on a person it lists: who is where they are from and their ID there.
+export interface ContactTag { id: string; name: string; createdAt: string }
+export interface TaggedContact { who: string; tagIds: string[]; updatedAt: string }
 export type ContactInput = Pick<Contact,'name'|'businessName'|'about'|'phones'|'email'|'address'|'city'|'state'|'notes'>;

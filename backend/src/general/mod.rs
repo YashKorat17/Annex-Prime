@@ -17,6 +17,7 @@ pub mod book;
 pub mod breaker;
 pub mod brochures;
 pub mod care;
+pub mod contact_tags;
 pub mod contacts;
 pub mod dies;
 pub mod deepdive;

@@ -5,6 +5,13 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.99', date: '2026-12-25',
+  changes: [
+   'Contacts: tags. Make your own words, such as Silver wholesaler or Gives credit, and put them on anyone in the list: customers, employees, retail buyers and the contacts you added. The Tags button makes, renames and deletes them.',
+   'Contacts: search with a sentence. Write “silver wholesalers in Rajkot who give credit” or “couriers not in Surat”: AnnexOne picks out the tags, places and names in it, shows what it understood, and finds who fits. Spelling a word a little wrong is fine. When nobody fits all of it, the nearest show first.',
+  ],
+ },
+ {
   version: '1.98', date: '2026-12-25',
   changes: [
    'Dies: a new page, under More apps, for all your dies. Each has a name, photos, a category from the CAD Designer and a code of its own that no other die has: type one, or leave it blank and AnnexOne gives the next (DIE-0001).',

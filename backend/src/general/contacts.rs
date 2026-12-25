@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use super::util::{new_id, now, phone_key, short_text, title_words};
 use super::web::{biz, done, fail, ok, Ctx, Res, E};
-use super::{audit, A};
+use super::{audit, contact_tags, A};
 use crate::db::FindOpts;
 use crate::m::{to_doc, Time};
 use crate::model;
@@ -147,6 +147,7 @@ pub async fn delete_contact(a: A, c: Ctx) -> Res {
     let (ar, cr, rr) = (&a, &c, &r);
     audit::tx(&a, || async move {
         ar.db.collection("contacts").delete_one(mine(cr)).await?;
+        contact_tags::forget(ar, cr.tenant(), &rr.id).await?;
         audit::change(ar, cr, "deleted contact", "contacts", &rr.id, &rr.name, Some(&audit::snap(rr)), None).await
     })
     .await?;
