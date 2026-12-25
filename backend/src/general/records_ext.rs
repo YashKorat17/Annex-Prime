@@ -2050,15 +2050,69 @@ pub async fn shift_rack(State(state): State<Arc<AppState>>, headers: HeaderMap, 
 #[derive(Deserialize)]
 pub struct RefillQuery {
     pub metal: Option<String>,
-    #[serde(rename = "rackId")]
-    pub rack_id: Option<String>,
 }
 
-/// GET /api/records/racks/refill?metal=&rackId= — what temporary racks can refill: for each normal rack line that holds
-/// less than its refill mark (sold on a bill or trimmed since it was last full), the temporary rack holding the same
-/// product at the same touch, else at the nearest touch within the company's nearest-touch range (fromTouchBps; default
-/// ±3%), and how much to move (the shortfall, or what the temporary rack has if less). Only the same product refills a
-/// line, and it moves at its own touch, so the rack's stock stays what the product's stock says.
+/// low_limit is the weight a rack counts as low at: its own, else the company's default. None for a rack that never is
+/// low: a box, one that counts pieces alone, or one with no low weight at all.
+fn low_limit(rack: &Document, default_mg: i64) -> Option<i64> {
+    let own = gi64(rack, "min_wt");
+    let limit = if own > 0 { own } else { default_mg };
+    (limit > 0 && !gbool(rack, "box") && gstr(rack, "r_qty") != "piece").then_some(limit)
+}
+
+/// TempLine is what one temporary rack holds of a product at one touch.
+struct TempLine<'a> {
+    rack: &'a Document,
+    touch: i64,
+    wt: i64,
+    pcs: i64,
+}
+
+impl TempLine<'_> {
+    fn json(&self) -> Value {
+        json!({ "rackId": gstr(self.rack, "_id"), "rackName": gstr(self.rack, "name"), "rackCode": gstr(self.rack, "code"), "touchBps": self.touch, "weightMg": self.wt, "pieces": self.pcs })
+    }
+}
+
+/// temp_lines is every line the temporary racks of one metal (as stored) hold of a product, whatever its touch.
+fn temp_lines<'a>(racks: &[&'a Document], metal: &str, pid: &str) -> Vec<TempLine<'a>> {
+    let mut out = Vec::new();
+    for rack in racks.iter().copied().filter(|t| gbool(t, "tmp") && gstr(t, "c") == metal) {
+        for it in rack.get_array("r_items").ok().into_iter().flatten().filter_map(Bson::as_document).filter(|it| gstr(it, "pro_id") == pid) {
+            let (touch, wt, pcs) = (gi64(it, "touch"), gi64(it, "wt"), gi64(it, "pcs"));
+            if wt > 0 || pcs > 0 {
+                out.push(TempLine { rack, touch, wt, pcs });
+            }
+        }
+    }
+    out
+}
+
+/// nearest puts the lines closest to a touch first, the fullest first among equals.
+fn nearest(lines: &mut [TempLine], touch: i64) {
+    lines.sort_by_key(|l| ((l.touch - touch).abs(), std::cmp::Reverse((l.wt, l.pcs))));
+}
+
+/// short_lines are a rack's product lines that hold less than their refill mark (sold on a bill or trimmed since the
+/// rack was last full), as (product, touch, mark, now), each a weight and pieces.
+fn short_lines(rack: &Document) -> Vec<(String, i64, (i64, i64), (i64, i64))> {
+    let mut out = Vec::new();
+    for f in rack.get_array("fill").ok().into_iter().flatten().filter_map(Bson::as_document) {
+        let (pid, touch, mark) = (gstr(f, "pro_id"), gi64(f, "touch"), (gi64(f, "wt"), gi64(f, "pcs")));
+        let now = held_on_rack(rack, &pid, touch);
+        if mark.0 > now.0 || mark.1 > now.1 {
+            out.push((pid, touch, mark, now));
+        }
+    }
+    out
+}
+
+/// GET /api/records/racks/refill?metal= — what temporary racks can refill now: the racks whose whole stock is at or under
+/// their low weight, one row for each product line sold down since the rack was last full. Each names the temporary rack
+/// with the same product at the same touch, else at the nearest touch within the company's nearest-touch range (default
+/// ±3%); with none that near, the product decides and any touch of it will do (near: false). It says how much to move
+/// (the shortfall, or what the temporary rack has if less) and how many more temporary lines hold the product (more). A
+/// rack that is not low is left out: its own page offers its refills (GET /api/records/racks/{id}/refill).
 pub async fn rack_refills(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<RefillQuery>) -> Response {
     let actor = match auth_kind(&state, &Method::GET, &headers, "racks", false).await { Ok(a) => a, Err(r) => return r };
     let tid = &actor.tenant_id;
@@ -2067,54 +2121,27 @@ pub async fn rack_refills(State(state): State<Arc<AppState>>, headers: HeaderMap
         Err(e) => return AppErr::Internal(e).into_response("rack_refills"),
     };
     let want = q.metal.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(metal_to_bson).map(String::from);
-    let only_rack = q.rack_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let racks: Vec<&Document> = racks.iter().map(|r| r.as_ref()).filter(|r| want.as_deref().is_none_or(|m| gstr(r, "c") == m)).collect();
-    let held = |r: &Document, pid: &str, touch: i64| -> (i64, i64) {
-        r.get_array("r_items").ok().and_then(|a| a.iter().filter_map(Bson::as_document).find(|it| gstr(it, "pro_id") == pid && gi64(it, "touch") == touch)).map(|it| (gi64(it, "wt"), gi64(it, "pcs"))).unwrap_or((0, 0))
-    };
-    let temps: Vec<&Document> = racks.iter().copied().filter(|r| gbool(r, "tmp")).collect();
-    let range_bps = load_company(&state.db, &state.auth, tid).await.map(|c| c.rack_refill_range_bps_or_default()).unwrap_or(300);
+    let (range_bps, low_mg) = load_company(&state.db, &state.auth, tid).await.map(|c| (c.rack_refill_range_bps_or_default(), c.rack_low_mg)).unwrap_or((300, 0));
     let mut out: Vec<Value> = Vec::new();
     let mut pids: FxHashSet<String> = FxHashSet::default();
-    for r in racks.iter().filter(|r| !gbool(r, "tmp") && !gbool(r, "box") && only_rack.is_none_or(|id| gstr(r, "_id") == id)) {
-        for f in r.get_array("fill").ok().into_iter().flatten().filter_map(Bson::as_document) {
-            let (pid, touch) = (gstr(f, "pro_id"), gi64(f, "touch"));
-            let (now_w, now_p) = held(r, &pid, touch);
-            let (short_w, short_p) = ((gi64(f, "wt") - now_w).max(0), (gi64(f, "pcs") - now_p).max(0));
-            if short_w == 0 && short_p == 0 {
-                continue;
-            }
-            // The temporary rack of the same metal with the most of this product at this touch; else the touch of this
-            // product nearest to it within the company's nearest-touch range (e.g. 53%–57% for 55% at range 2%; default
-            // 3%), so a rack sold of 54.81% can be refilled with 55%.
-            let mut best: Option<(&Document, i64, i64, i64)> = None;
-            for t in temps.iter().copied().filter(|t| gstr(t, "c") == gstr(r, "c")) {
-                for it in t.get_array("r_items").ok().into_iter().flatten().filter_map(Bson::as_document) {
-                    let (tt, tw, tp) = (gi64(it, "touch"), gi64(it, "wt"), gi64(it, "pcs"));
-                    if gstr(it, "pro_id") != pid || (tw <= 0 && tp <= 0) || (tt != touch && !near_touch(range_bps, touch, tt)) {
-                        continue;
-                    }
-                    let better = match best {
-                        None => true,
-                        Some((_, bt, bw, bp)) => ((tt - touch).abs(), std::cmp::Reverse((tw, tp))) < ((bt - touch).abs(), std::cmp::Reverse((bw, bp))),
-                    };
-                    if better {
-                        best = Some((t, tt, tw, tp));
-                    }
-                }
-            }
-            let Some((t, from_touch, tw, tp)) = best else { continue };
-            pids.insert(pid.clone());
+    for r in racks.iter().filter(|r| !gbool(r, "tmp") && low_limit(r, low_mg).is_some_and(|limit| gi64(r, "wt") <= limit)) {
+        for (pid, touch, mark, now) in short_lines(r) {
+            let (short_w, short_p) = ((mark.0 - now.0).max(0), (mark.1 - now.1).max(0));
+            let mut temps = temp_lines(&racks, &gstr(r, "c"), &pid);
+            nearest(&mut temps, touch);
+            let Some(best) = temps.first() else { continue };
             out.push(json!({
                 "rackId": gstr(r, "_id"), "rackName": gstr(r, "name"), "rackCode": gstr(r, "code"),
                 "productId": pid, "touchBps": touch,
-                "markWeightMg": gi64(f, "wt"), "markPieces": gi64(f, "pcs"), "nowWeightMg": now_w, "nowPieces": now_p,
+                "markWeightMg": mark.0, "markPieces": mark.1, "nowWeightMg": now.0, "nowPieces": now.1,
                 "shortWeightMg": short_w, "shortPieces": short_p,
-                "fromRackId": gstr(t, "_id"), "fromRackName": gstr(t, "name"), "fromRackCode": gstr(t, "code"), "fromWeightMg": tw, "fromPieces": tp,
-                "fromTouchBps": from_touch,
-                "moveWeightMg": short_w.min(tw), "movePieces": short_p.min(tp),
+                "fromRackId": gstr(best.rack, "_id"), "fromRackName": gstr(best.rack, "name"), "fromRackCode": gstr(best.rack, "code"), "fromWeightMg": best.wt, "fromPieces": best.pcs,
+                "fromTouchBps": best.touch, "near": near_touch(range_bps, touch, best.touch), "more": temps.len() - 1,
+                "moveWeightMg": short_w.min(best.wt), "movePieces": short_p.min(best.pcs),
                 "metal": metal_from_bson(&gstr(r, "c")),
             }));
+            pids.insert(pid);
         }
     }
     // With nothing to refill, which is most of the time, the products are left alone.
@@ -2129,8 +2156,52 @@ pub async fn rack_refills(State(state): State<Arc<AppState>>, headers: HeaderMap
     ok_val(StatusCode::OK, "Rack refills", out)
 }
 
-/// POST /api/records/racks/{id}/refill {fromRackId, productId, touchBps, weightMg, pieces} refills a normal rack from a
-/// temporary one (a shift of the same product and touch; product stock stays). {productId, touchBps, dismiss: true}
+/// GET /api/records/racks/{id}/refill — one rack's refills, product by product, low or not: for each product it holds or was
+/// sold out of, the lines it holds (holds), the ones short of their refill mark (short), and every line the temporary racks
+/// hold of the same product at any touch (temps), the fullest first. low says whether the whole rack is at or under its
+/// low weight, limitMg.
+pub async fn rack_refill_options(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    let actor = match auth_kind(&state, &Method::GET, &headers, "racks", false).await { Ok(a) => a, Err(r) => return r };
+    let tid = &actor.tenant_id;
+    let racks = match super::pages::list(&state, tid, "racks").await {
+        Ok(v) => v,
+        Err(e) => return AppErr::Internal(e).into_response("rack_refill_options"),
+    };
+    let racks: Vec<&Document> = racks.iter().map(|r| r.as_ref()).collect();
+    let Some(rack) = racks.iter().copied().find(|r| gstr(r, "_id") == id) else { return fail_resp(404, "Record not found") };
+    let low_mg = load_company(&state.db, &state.auth, tid).await.map(|c| c.rack_low_mg).unwrap_or(0);
+    let limit = low_limit(rack, low_mg);
+    let low = limit.is_some_and(|l| gi64(rack, "wt") <= l);
+    let mut products: Vec<Value> = Vec::new();
+    // A temporary rack fills the others and a box is sold whole: neither is refilled.
+    if !gbool(rack, "tmp") && !gbool(rack, "box") {
+        let lines = |k: &str| rack.get_array(k).ok().into_iter().flatten().filter_map(Bson::as_document);
+        let mut pids: Vec<String> = Vec::new();
+        for pid in lines("r_items").chain(lines("fill")).map(|it| gstr(it, "pro_id")).filter(|p| !p.is_empty()) {
+            if !pids.contains(&pid) {
+                pids.push(pid);
+            }
+        }
+        let short = short_lines(rack);
+        let prods = if pids.is_empty() { None } else { super::pages::tenant(&state, tid, &["products"]).await.ok() };
+        for pid in pids {
+            let holds: Vec<Value> = lines("r_items").filter(|it| gstr(it, "pro_id") == pid).map(|it| json!({ "touchBps": gi64(it, "touch"), "weightMg": gi64(it, "wt"), "pieces": gi64(it, "pcs") })).collect();
+            let short: Vec<Value> = short.iter().filter(|s| s.0 == pid).map(|(_, touch, mark, now)| json!({
+                "touchBps": touch, "markWeightMg": mark.0, "markPieces": mark.1, "nowWeightMg": now.0, "nowPieces": now.1,
+                "shortWeightMg": (mark.0 - now.0).max(0), "shortPieces": (mark.1 - now.1).max(0),
+            })).collect();
+            let mut temps = temp_lines(&racks, &gstr(rack, "c"), &pid);
+            temps.sort_by_key(|l| std::cmp::Reverse((l.wt, l.pcs)));
+            let p = prods.as_ref().and_then(|t| t.doc("products", &pid));
+            products.push(json!({ "productId": pid, "productName": p.map(|p| gstr(p, "name")).unwrap_or_default(), "productCode": p.map(|p| gstr(p, "code")).unwrap_or_default(), "holds": holds, "short": short, "temps": temps.iter().map(TempLine::json).collect::<Vec<_>>() }));
+        }
+    }
+    ok_val(StatusCode::OK, "Refills of the rack", json!({ "low": low, "limitMg": limit.unwrap_or(0), "products": products }))
+}
+
+/// POST /api/records/racks/{id}/refill {fromRackId, productId, touchBps, fromTouchBps, weightMg, pieces} refills a normal
+/// rack from a temporary one: a shift of the same product, at the same touch or, as fromTouchBps, at any other the
+/// temporary rack holds it in; product stock stays. {productId, touchBps, dismiss: true}
 /// instead accepts the rack as it is: its refill mark falls to what it holds, so the suggestion goes.
 pub async fn refill_rack(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
     let actor = match auth_kind(&state, &Method::POST, &headers, "racks", true).await { Ok(a) => a, Err(r) => return r };
@@ -2161,20 +2232,14 @@ pub async fn refill_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
     let from_id = body.get("fromRackId").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let wt = body.get("weightMg").and_then(Value::as_i64).unwrap_or(0);
     let pcs = body.get("pieces").and_then(Value::as_i64).unwrap_or(0);
-    // The touch taken from the temporary rack: the line's own, or the nearest one the suggestion found.
+    // The touch taken from the temporary rack: the line's own, or another of the same product. The app offers the nearest
+    // touch first and any other when none is near, so the product alone is what must match here.
     let from_touch = body.get("fromTouchBps").and_then(Value::as_i64).unwrap_or(touch);
     if from_id.is_empty() || from_id == id || !(0..=MAX_WEIGHT).contains(&wt) || !(0..=1_000_000).contains(&pcs) || wt + pcs == 0 {
         return fail_resp(400, "Choose the temporary rack and a weight above zero");
     }
     match get_live_doc(&state, &tid, "racks", &from_id).await {
-        Ok(Some(t)) if gbool(&t, "tmp") => {
-            if from_touch != touch {
-                let range_bps = load_company(&state.db, &state.auth, &tid).await.map(|c| c.rack_refill_range_bps_or_default()).unwrap_or(300);
-                if !near_touch(range_bps, touch, from_touch) {
-                    return fail_resp(422, &format!("Refill with the same touch, or one within ±{}", touch_label(range_bps)));
-                }
-            }
-        }
+        Ok(Some(t)) if gbool(&t, "tmp") => {}
         Ok(_) => return fail_resp(422, "Refill from a temporary rack"),
         Err(e) => return e.into_response("refill_from"),
     }
@@ -2195,7 +2260,7 @@ pub async fn refill_rack(State(state): State<Arc<AppState>>, headers: HeaderMap,
     ok_val(StatusCode::OK, &format!("Refilled rack {} with {}", gstr(&after_to, "name"), qty_label(wt, pcs)), record_to_json("racks", &after_to, &names))
 }
 
-/// near_touch: two touches are near enough to refill one with the other when they are within the company's
+/// near_touch: two touches are near enough for one to stand in for the other when they are within the company's
 /// nearest-touch range (basis points, e.g. 200 for ±2% so 55% matches 53%–57%; default 300 for ±3%).
 #[inline]
 fn near_touch(range_bps: i64, a: i64, b: i64) -> bool {

@@ -1,6 +1,15 @@
+import type { BrochureLook } from './brochure';
 // The products ticked on the Products page, or the designs ticked in the CAD Designer, for a brochure: the PDF Maker takes them when it
 // opens and empties this again. Kept in the page's memory, since a few hundred of them do not fit in an address.
 export const brochurePicks: { ids: string[]; designs: string[] } = { ids: [], designs: [] };
 /** What the brochure says of one item in place of its own record's words; the record itself never changes. facts goes by a detail's
  * label (blank hides it), more adds lines of the brochure's own, photos are the image IDs that show, the main one first. */
 export interface BrochureEdit { title?: string; notes?: string; facts?: Record<string, string>; more?: [string, string][]; photos?: string[] }
+/** One product or design of a brochure. A product keeps the range groups it came from: then only its touches in those ranges show.
+ * '' came by category or one by one: every touch. */
+export interface BrochurePick { kind: 'product' | 'design'; id: string; groups: string[]; edit?: BrochureEdit }
+/** What a brochure is made of: its items, its look, the details that show and what they stand under. A dynamic link keeps this
+ * (brochures.rs) and works the rest out from the records whenever its page is opened. */
+export interface BrochureBody { picks: BrochurePick[]; look: BrochureLook; show: string[]; by: string }
+export interface BrochureLink extends BrochureBody { id: string; token: string; madeBy: string; createdAt: string; updatedAt: string }
+export const brochureUrl = (token: string) => `${location.origin}/catalog/${token}`;

@@ -2044,6 +2044,28 @@ pub async fn public_storage_file(State(state): State<Arc<AppState>>, method: Met
     serve_storage_file(&state, &headers, &target, &want, back).await
 }
 
+/// brochure_design is a design as the PDF Maker's links may show it: a file of the company that is not private, by itself
+/// or by a folder holding it.
+pub fn brochure_design<'a>(shelf: &'a Shelf, id: &str) -> Option<&'a Arc<StorageItem>> {
+    shelf.get(id).filter(|x| x.kind == "file" && !shelf.closed(x))
+}
+
+/// is_picture says a file is itself a picture a page can show.
+pub fn is_picture(it: &StorageItem) -> bool {
+    it.mime.to_ascii_lowercase().starts_with("image/") && opens_here(&it.mime)
+}
+
+/// may_give says whether a person may show a design outside the company, as a share link of it asks (shareable).
+pub fn may_give(shelf: &Shelf, who: &Who, id: &str) -> bool {
+    shareable(shelf, who, id, false).is_ok()
+}
+
+/// send_picture shows a picture file in the page, its small copy when small is asked for and it has one.
+pub async fn send_picture(state: &AppState, headers: &HeaderMap, it: &StorageItem, small: bool) -> Response {
+    let want = Want { inline: true, quality: if small { "low".into() } else { String::new() }, chunk: None, keep: false };
+    serve_storage_file(state, headers, it, &want, None).await
+}
+
 fn parse_range(hdr: &str, size: u64) -> Option<(u64, u64, bool)> {
     let spec = hdr.strip_prefix("bytes=")?;
     if spec.is_empty() || spec.contains(',') || size == 0 { return None; }

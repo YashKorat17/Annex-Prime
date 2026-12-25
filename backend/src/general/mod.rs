@@ -15,6 +15,7 @@ pub mod block;
 pub mod board;
 pub mod book;
 pub mod breaker;
+pub mod brochures;
 pub mod care;
 pub mod contacts;
 pub mod deepdive;

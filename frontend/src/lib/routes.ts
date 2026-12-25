@@ -15,7 +15,7 @@ import { pathKind, type Kind } from './types';
 //   /pdf-maker                              brochures of products and CAD designs as PDF (?from=cad opens its designs; /brochure leads here)
 //   /apis                                   the company's own data for labels (Label APIs)
 //   /settings  /team  /root …               the pages listed in appPages
-// Customers' pages (/help, /pay) are another app (main.ts → public/Public.svelte).
+// Customers' pages (/help, /pay, /share, /catalog) are another app (main.ts → public/Public.svelte).
 
 export type SitePage = 'home' | 'plans' | 'downloads' | 'privacy' | 'terms';
 export const sitePages: Record<string, SitePage> = { '/': 'home', '/plans': 'plans', '/downloads': 'downloads', '/privacy': 'privacy', '/terms': 'terms' };

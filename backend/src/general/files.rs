@@ -37,11 +37,14 @@ pub fn upload_path(a: &A, rel: &str) -> PathBuf {
 /// DAY_OF_FILES is how many bytes of pictures and other files one company may add in a day.
 const DAY_OF_FILES: i64 = 10 << 30;
 /// KEEP_FREE is the room the disk keeps for the database and the backups: uploads stop before they take it.
+#[cfg_attr(not(unix), allow(dead_code))]
 const KEEP_FREE: u64 = 10 << 30;
 
 pub const NO_ROOM: &str = "The server has no room for more files at the moment; please try again later";
 
-/// disk_full is whether a file of this many bytes would take the room the disk keeps free (KEEP_FREE).
+/// disk_full is whether a file of this many bytes would take the room the disk keeps free (KEEP_FREE). Only a Unix server is
+/// asked; on a Windows computer used to work on AnnexOne the answer is no.
+#[cfg_attr(not(unix), allow(unused_variables))]
 pub fn disk_full(dir: &str, bytes: i64) -> bool {
     #[cfg(unix)]
     if let Ok(d) = nix::sys::statvfs::statvfs(Path::new(dir)) {
@@ -303,9 +306,14 @@ pub async fn get_image(a: A, c: Ctx) -> Res {
             return Err(super::web::db_error(&crate::db::DbError::NoDocuments));
         }
     }
-    // The small copy when asked and it has one, else the image itself.
+    send_image(&a, &c, &img).await
+}
+
+/// send_image answers with an image: its small copy when ?size=thumb asks for it and it has one, else the image itself.
+/// Whoever calls it has checked that the image may be seen.
+pub async fn send_image(a: &A, c: &Ctx, img: &Image) -> Res {
     let mut pick = (img.path.clone(), img.mime.clone());
-    if c.query("size") == "thumb" && !img.thumb.is_empty() && valid_upload(&img.tenant_id, &img.thumb) && tokio::fs::metadata(upload_path(&a, &img.thumb)).await.is_ok() {
+    if c.query("size") == "thumb" && !img.thumb.is_empty() && valid_upload(&img.tenant_id, &img.thumb) && tokio::fs::metadata(upload_path(a, &img.thumb)).await.is_ok() {
         pick = (img.thumb.clone(), img.thumb_type.clone());
     }
     let missing = || fail(404, "The image is missing from storage; restore it from a backup");
@@ -313,5 +321,5 @@ pub async fn get_image(a: A, c: Ctx) -> Res {
         return Err(missing());
     }
     let cache = [(header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string())];
-    serve_content(&c, &upload_path(&a, &pick.0), &pick.1, Some(img.created_at), &cache).await.map_err(|_| missing())
+    serve_content(c, &upload_path(a, &pick.0), &pick.1, Some(img.created_at), &cache).await.map_err(|_| missing())
 }

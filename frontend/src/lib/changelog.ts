@@ -5,6 +5,24 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.96', date: '2026-12-25',
+  changes: [
+   'PDF Maker: dynamic links. Make a link of a brochure and send it instead of, or beside, the PDF: anyone who has it sees everything the PDF shows, in the same look. A new photo, rate or stock shows there by itself, and so does what you change in the brochure later. Copy, open, change or delete your links in the PDF Maker; the PDF carries the address too.',
+   'Racks: the re-fill now shows on top of a rack only when the whole rack is at or under its low weight, and on the Racks page the same. A rack that is not low yet keeps it out of the way in its own Re-fill tab, beside its history.',
+   'Racks, the Re-fill tab: product by product, all the temporary stock of the products this rack holds, to move over at any time.',
+   'Racks: when a rack is low, temporary stock of the same product at the same or the nearest touch comes first. When none is near, all the temporary stock of that product shows.',
+   'Messages in the corner leave by themselves again. On touch screens some stayed until they were closed by hand, and the one for a low rack never left; the button in the header still shows how many racks are low.',
+  ],
+  desktop: { version: '1.17.0', changes: [
+   'After 5 minutes without a touch, a key or the mouse, AnnexOne shows a white screen with the rates of gold and silver in its middle (MCX, from Moneycontrol) and nothing else. Touch it to go back. It can be turned off under Desktop settings, General.',
+   'No notification before you sign in. The computer’s own sign-in for printing stays when you leave AnnexOne, and the reminders came through it. They now show only while someone is signed in to AnnexOne here.',
+   'Desktop settings, General: choose Apple’s font, SF Pro, for AnnexOne on this computer. It must be installed in Windows, as Apple does not let an app bring it; until then the closest one shows. Prints stay as they are.',
+   'Less memory and less work for the computer: the window that prints opens for a job and closes after 10 quiet minutes, a window closed to the tray rests, and printers are looked up every 10 minutes instead of every minute.',
+   'Security: a password goes to a server on the internet over HTTPS only, the computer’s sign-in is sent to your own AnnexOne server and nowhere else, and the key of the local API moved from the settings file to Windows Credential Manager.',
+   'Images & PDFs, the page that made pictures and PDFs, is removed. Print jobs can still be saved as PDF, and brochures are made in the PDF Maker.',
+  ] },
+ },
+ {
   version: '1.95', date: '2026-12-25',
   changes: [
    'A bill, payment or other entry is never saved twice when the internet drops while you save. The app sends it again by itself, and if you press Save again, AnnexOne sees that it is the same one and tells you it was saved the first time.',

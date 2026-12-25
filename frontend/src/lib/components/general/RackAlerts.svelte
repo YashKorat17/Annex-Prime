@@ -27,10 +27,11 @@
  let ordered=$derived([...low].sort((a,b)=>Number(!!temps[b.id]?.length)-Number(!!temps[a.id]?.length)||a.weightMg-b.weightMg));
  let open=$state(false);let removing=$state('');let busy=$state(false);
  const held=(r:ERPRecord)=>`${r.weightMg||piecesOf(r.rackItems)?qtyLabel(r.weightMg,piecesOf(r.rackItems)):'Empty'}, low at ${grams(rackLimit(r,settings))}`;
- // Each rack is announced once each time it goes low, per browser, like the low-stock emails.
+ // Each rack is announced once each time it goes low, per browser, like the low-stock emails. The message leaves by itself; the
+ // button with the count stays in the header while a rack is low.
  let known:string[]=[];
  function announce(fresh:ERPRecord[]){const one=fresh.length===1?fresh[0]:undefined;
-  toast.warning(one?`Rack ${one.name} is low`:`${fresh.length} racks are low`,{id:'low-racks',description:one?`${held(one)}. ${tempNames(one)?`Temporary rack ${tempNames(one)} can refill it.`:'Fill it or remove it.'}`:'Fill them or remove them.',duration:Number.POSITIVE_INFINITY,action:{label:'Fill or remove',onClick:()=>open=true}})}
+  toast.warning(one?`Rack ${one.name} is low`:`${fresh.length} racks are low`,{id:'low-racks',description:one?`${held(one)}. ${tempNames(one)?`Temporary rack ${tempNames(one)} can refill it.`:'Fill it or remove it.'}`:'Fill them or remove them.',duration:12000,action:{label:'Fill or remove',onClick:()=>open=true}})}
  // Until the server answered, nothing is known: not that every rack was filled.
  $effect(()=>{if(!loaded)return;const key=`annexprime-low-racks-${company.id}`;
   try{known=JSON.parse(localStorage.getItem(key)||'[]')}catch{/* no storage: this visit's list */}

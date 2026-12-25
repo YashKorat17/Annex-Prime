@@ -347,7 +347,8 @@ export class WorkspaceStore {
  // Signed out only once the API says so (or says there was no session): a sign-out that did not reach it leaves the session open,
  // and a sign-in page shown over one would tell the person this computer is closed when it is not.
  // Nobody worked here for 15 minutes (idle.ts). The page closes even when the server cannot be told: it ends the session itself.
- private async idleOut() { try { await api('/auth/logout', 'POST'); } catch { /* ended already, or no connection */ } if (this.user) this.signedOut(); void import('svelte-sonner').then(({ toast }) => toast.info('You were signed out after 15 minutes without use.', { duration: Infinity })); }
+ // The message waits for whoever comes back, and leaves soon after their first touch or key.
+ private async idleOut() { try { await api('/auth/logout', 'POST'); } catch { /* ended already, or no connection */ } if (this.user) this.signedOut(); void import('svelte-sonner').then(({ toast }) => { const id = toast.info('You were signed out after 15 minutes without use.', { duration: Infinity }); for (const sign of ['pointerdown', 'keydown'] as const) addEventListener(sign, () => setTimeout(() => toast.dismiss(id), 8000), { once: true, capture: true }); }); }
  async logout() { try { await api('/auth/logout', 'POST'); } catch (e) { if ((e as { status?: number }).status !== 401) throw e; } this.signedOut(); }
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.

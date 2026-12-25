@@ -98,7 +98,8 @@ fn need(method: &Method, path: &str) -> Need {
         // Asking for figures is reading, whatever the method.
         "ai" => return Need::Look("statistics"),
         "melting" => "commodities",
-        "labels" => "products",
+        // The PDF Maker's links show products to anyone who has them.
+        "labels" | "brochures" => "products",
         "aes" => "invoices",
         "care" | "contacts" => "customers",
         "reminders" => "expenses",

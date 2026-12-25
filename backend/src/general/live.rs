@@ -183,9 +183,9 @@ impl Drop for Page {
 
 /// INTEL_QUIET are the live areas that change nothing the lists and AI models read, so they announce without bumping
 /// the company's list version.
-pub const INTEL_QUIET: [&str; 17] = [
+pub const INTEL_QUIET: [&str; 18] = [
     "intel", "devices", "printing", "planner", "reminders", "notices", "problems", "root", "team", "access", "backups", "signed-out", "contacts", "role", "roles", "storage",
-    "apis",
+    "apis", "brochures",
 ];
 
 pub struct LiveMsg {

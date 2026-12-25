@@ -183,7 +183,7 @@ async fn serve() -> anyhow::Result<()> {
         .route("/api/records/racks/{id}/history", get(records_ext::rack_history))
         .route("/api/records/racks/refill", get(records_ext::rack_refills))
         .route("/api/records/racks/unracked", get(records_ext::rack_unracked))
-        .route("/api/records/racks/{id}/refill", post(records_ext::refill_rack))
+        .route("/api/records/racks/{id}/refill", get(records_ext::rack_refill_options).post(records_ext::refill_rack))
         .route("/api/labels", get(labels::list_product_labels).post(labels::create_product_label))
         .route("/api/labels/summary", get(labels::get_product_label_summary))
         .route("/api/labels/bulk", post(labels::create_product_labels_bulk))

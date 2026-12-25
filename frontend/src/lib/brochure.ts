@@ -12,8 +12,8 @@ export interface BrochureItem { id: string; title: string; section: string; fact
 /** cards: the photo above its details. list: one under another, the photo beside its details. photos: a gallery with the name and code
  * alone. table: a price list, a line each with a small photo and a column for each detail. */
 export type BrochureStyle = 'cards' | 'list' | 'photos' | 'table';
-/** photos: how many of an item's photos show; 0 leaves it to the room there is (one, or up to five with one or two to a page). */
-export interface BrochureLook { style: BrochureStyle; photos: number; title: string; subtitle: string; paper: 'A4' | 'A5'; wide: boolean; per: number; accent: PrintAccent; cover: boolean; fill: boolean; contact: boolean }
+/** link: the address of the brochure's page (its dynamic link), said on every page of the PDF. photos: how many of an item's photos show; 0 leaves it to the room there is (one, or up to five with one or two to a page). */
+export interface BrochureLook { style: BrochureStyle; photos: number; title: string; subtitle: string; paper: 'A4' | 'A5'; wide: boolean; per: number; accent: PrintAccent; cover: boolean; fill: boolean; contact: boolean; link?: string }
 /** Cards across and down a page, upright and on its side, by how many a page holds. */
 export const brochureGrids: Record<number, { tall: [number, number]; wide: [number, number] }> = {
  1: { tall: [1, 1], wide: [1, 1] }, 2: { tall: [1, 2], wide: [2, 1] }, 4: { tall: [2, 2], wide: [2, 2] }, 6: { tall: [2, 3], wide: [3, 2] }, 9: { tall: [3, 3], wide: [3, 3] }, 12: { tall: [3, 4], wide: [4, 3] },
@@ -88,6 +88,8 @@ async function drawBrochure(items: BrochureItem[], look: BrochureLook, company: 
  const contact = [company.phone, company.email, [company.city, company.state].filter(Boolean).join(', ')].map(v => safeText(v).trim()).filter(Boolean).join('  ·  ');
  const pen = (size: number, bold = false, rgb: readonly [number, number, number] = [23, 23, 23]) => { doc.setFont('Inter', bold ? 'bold' : 'normal'); doc.setFontSize(size); doc.setTextColor(...rgb); };
  const soft = [115, 115, 115] as const;
+ /** The brochure's dynamic link, to click, where the file is read on a screen. */
+ const linked = (x: number, y: number) => { if (look.link) doc.textWithLink(`Always up to date: ${look.link.replace(/^https?:\/\//, '')}`, x, y, { url: look.link }); };
  // Text in the font and size set, on at most so many lines; what is left out ends in dots.
  const wrap = (text: string, w: number, most: number) => {
   const all = doc.splitTextToSize(safeText(text).trim(), w) as string[];
@@ -169,6 +171,7 @@ async function drawBrochure(items: BrochureItem[], look: BrochureLook, company: 
   if (subtitle) { pen(big * 0.43, false, white); doc.text(wrap(subtitle, bw, 3), M, y, { baseline: 'top', lineHeightFactor: 1.35 }); }
   pen(big * 0.33, false, white); const foot = [new Date().toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }), ...(look.contact && contact ? wrap(contact, bw, 3) : [])];
   doc.text(foot, M, block.y + block.h - M - (foot.length - 1) * big * 0.33 * 0.3528 * 1.4, { lineHeightFactor: 1.4 });
+  pen(big * 0.24, false, white); linked(M, block.y + block.h - M + 5);
  }
 
  // ---------- the cards ----------
@@ -202,6 +205,7 @@ async function drawBrochure(items: BrochureItem[], look: BrochureLook, company: 
   }
   doc.setDrawColor(...accent); doc.setLineWidth(0.4); doc.line(M, y, W - M, y);
   pen(small, false, soft); if (look.contact && contact) doc.text(wrap(contact, inner - 20, 1), M, H - M); doc.text(`${n + 1} / ${total}`, W - M, H - M, { align: 'right' });
+  linked(M, H - M + 3.6);
   return y + 4;
  }
  const filename = `${title.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'Brochure'}.pdf`;

@@ -7,7 +7,7 @@ use axum::http::Method;
 use super::guard::{G, OWN_RECORD, OWN_SETTLE};
 use crate::commodities::market;
 use super::web::{by_part, h, part, Routes};
-use super::{aes_pages, ai, apis, auth, backup, block, contacts, deepdive, layers, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
+use super::{aes_pages, ai, apis, auth, backup, block, brochures, contacts, deepdive, layers, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
 
 /// auth_limit is the sign-in page's limit: every call that tries a password, code or M-Pin counts on it.
 fn auth_limit() -> G {
@@ -107,6 +107,15 @@ pub fn router(a: &A) -> axum::Router {
     r.api(post.clone(), "/api/contacts", vec![G::Permit("customers")], h(contacts::save_contact));
     r.api(patch.clone(), "/api/contacts/:id", vec![G::Permit("customers")], h(contacts::save_contact));
     r.api(delete.clone(), "/api/contacts/:id", vec![G::Permit("customers")], h(contacts::delete_contact));
+
+    // The PDF Maker's links (brochures.rs): a page anyone with the address opens, showing a brochure as its products are now.
+    r.api(get.clone(), "/api/brochures", vec![G::Permit("products")], h(brochures::list_brochures));
+    r.api(post.clone(), "/api/brochures", vec![G::Permit("products")], h(brochures::save_brochure));
+    r.api(patch.clone(), "/api/brochures/:id", vec![G::Permit("products")], h(brochures::save_brochure));
+    r.api(delete.clone(), "/api/brochures/:id", vec![G::Permit("products")], h(brochures::delete_brochure));
+    r.add(get.clone(), "/api/public/brochures/:token", vec![G::LocalRate("public", 600, 60)], h(brochures::open_brochure));
+    // Up to 500 items with their photos, which load as the page is scrolled.
+    r.add(get.clone(), "/api/public/brochures/:token/media/:id", vec![G::LocalRate("brochure-photos", 1200, 60)], h(brochures::brochure_photo));
 
     // The request log: every request of the company, with who sent it and its latency (reqlog.rs); owners and
     // administrators read it, as the activity log.

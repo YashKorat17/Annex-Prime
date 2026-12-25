@@ -8,7 +8,22 @@
 	import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
 
 	let { ...restProps }: SonnerProps = $props();
+
+	// A message waits while the mouse is over it or a finger holds it. The library learns that this ended only from events on the
+	// messages themselves, so it never does when the finger lifts elsewhere, the touch turns into a scroll, or a touch screen sends
+	// "mouse over" and no "mouse out": every message then stayed on the page until it was closed by hand. So the page tells it: a
+	// finger or button let go anywhere ends the hold, and a touch, or a press outside the messages, ends the "mouse over" too.
+	function letGo(e: PointerEvent) {
+		if (!e.isTrusted) return;
+		for (const list of document.querySelectorAll('[data-sonner-toaster]')) {
+			const inside = e.target instanceof Node && list.contains(e.target);
+			if (!inside || e.type === 'pointercancel') list.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+			if (!inside || e.pointerType === 'touch') setTimeout(() => list.dispatchEvent(new Event('dragend')), 400);
+		}
+	}
 </script>
+
+<svelte:window onpointerupcapture={letGo} onpointercancelcapture={letGo} />
 
 <Sonner
 	theme={mode.current}

@@ -648,7 +648,7 @@
     <span class="label">A rack with its own low weight, set on its form, uses that one instead.</span>
    </SettingsCard>
    <SettingsCard>
-    {@render head('Nearest touch range (refills)','When a normal rack is short and no temporary rack has the exact same touch, AnnexOne suggests refilling from a temporary rack holding the same product within this range.')}
+    {@render head('Nearest touch range (refills)','When a rack is low, AnnexOne suggests refilling it from a temporary rack holding the same product at the same touch, or at one within this range. When none is, it offers the same product at any touch.')}
     <label class="grid max-w-56 gap-1.5"><span class="label">Nearest touch range (± %)</span><Input type="number" min="0.01" max="50" step="0.1" bind:value={refillRange} placeholder="3"/></label>
     {@const rfVal=refillRange&&refillRange>0&&refillRange<=50?refillRange:3}
     <p class="rounded-md bg-muted px-3 py-2">Example: for 55% touch with range {rfVal}, looks for temporary rack stock between {(Math.max(0,55-rfVal)).toFixed(2).replace(/\.?0+$/,'')}% and {(Math.min(100,55+rfVal)).toFixed(2).replace(/\.?0+$/,'')}% ({(Math.max(0,55-rfVal)).toFixed(2).replace(/\.?0+$/,'')} &le; 55 &le; {(Math.min(100,55+rfVal)).toFixed(2).replace(/\.?0+$/,'')}). Default is 3%.</p>

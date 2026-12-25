@@ -7,9 +7,9 @@ import './lib/theme.svelte'
 import { desktopFrame } from './lib/desktop'
 import { askEarly, homeMetalKey, metalKey, sessionHintKey } from './lib/early'
 
-// A customer opening a link loads only its pages: /c a customer link, /t an order, /help customer care, /share a file or folder from Storage.
+// A customer opening a link loads only its pages: /c a customer link, /t an order, /help customer care, /share a file or folder from Storage, /catalog a brochure.
 // /s and /w are old shopping links' pages, which say where shops went (AnnexOne Cloud).
-const isPublic = !!shopSlug || /^\/(s|w|c|t|help|share)(\/|$)/.test(location.pathname)
+const isPublic = !!shopSlug || /^\/(s|w|c|t|help|share|catalog)(\/|$)/.test(location.pathname)
 // Someone signed in on this device: who they are, and Overview's figures when it is the page, are asked for now, while the app's
 // code downloads (early.ts). They used to wait for it, each after the other, which made the home page slow to open.
 let signed = false, home = ''

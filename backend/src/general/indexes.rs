@@ -137,6 +137,8 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
     put("images", vec![m(key(&[("use", 1), ("c_at", -1)]))]);
     // The contacts a company added, by name as its page lists them.
     put("contacts", vec![m(key(&[("name", 1)]))]);
+    // The PDF Maker's links: a company's, and the one a visitor's address names.
+    put("brochures", vec![m(key(&[("c_at", -1)])), once("tok")]);
     // Uploads in parts: a company's open ones, and the clean-up of old ones.
     put("storage_uploads", vec![m(one("tid")), m(one("at"))]);
     // MCX prices (market.rs): the hourly and daily prices are read by symbol and time, newest first; the kept quotes

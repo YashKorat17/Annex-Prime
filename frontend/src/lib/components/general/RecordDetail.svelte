@@ -36,7 +36,7 @@
  import OrderConvert from './OrderConvert.svelte';
  import OrderSteps from './OrderSteps.svelte';
  import Owed from './Owed.svelte';
- import RefillDialog, { type RefillTarget } from './RefillDialog.svelte';
+ import RackRefill, { type RackRefillInfo } from './RackRefill.svelte';
 
  import * as Dialog from '$lib/components/ui/dialog';
  import type { Scan } from '$lib/scan';
@@ -50,7 +50,7 @@
  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
  import { go, route } from '$lib/router.svelte';
  import { downloadBarcode, downloadQr, printBarcodeLabels, printLabels, productLabel, printRackSheets, getLabelSize, touchCode } from '$lib/labels';
- import { categoryPrice, countsPieces, stockCost, bagWeight, blankRecord, normalize, invoiceSign, wageNote, wageWeight, unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, today, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, refillRangeBps, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, rangeTypeLabels, rangeTypeOf, weightRangeText, type Audit, type ERPRecord, type Company, type LabelBatch, type Metal, type ProductLabel, type ProductLabelSummary, type Stock, type WeightRange } from '$lib/types';
+ import { categoryPrice, countsPieces, stockCost, bagWeight, blankRecord, normalize, invoiceSign, wageNote, wageWeight, unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, today, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, rangeTypeLabels, rangeTypeOf, weightRangeText, type Audit, type ERPRecord, type Company, type LabelBatch, type Metal, type ProductLabel, type ProductLabelSummary, type Stock, type WeightRange } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'finish'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  // A product's page prints its QR code or barcode; Generate Barcode lives on its own page (/products/:id/generate-code).
@@ -147,7 +147,7 @@
  // Rack "Shift stock": one line of this rack, all or part of its weight, to another rack.
  let shiftOpen=$state(false);let shiftLine=$state(0);let shiftWeight=$state<number|undefined>();let shiftPieces=$state<number|undefined>();let shiftTo=$state('');
  let shiftItem=$derived(r.rackItems[shiftLine]);
- // A rack lists its stock line by line (Single), by its products' range groups (Group wise), or its history.
+ // A rack lists its stock line by line (Single), by its products' range groups (Group wise), what can refill it (Re-fill), or its history.
  type RackHistoryProduct={productId:string;productName:string;productCode?:string;touchBps:number;inRackNow:boolean;currentWeightMg:number;currentPieces:number;lastWeightMg:number;lastPieces:number;lastAction:string;lastDetail:string;lastAt:string};
  type RackHistoryDelta={productId:string;productName:string;touchBps:number;beforeWeightMg:number;afterWeightMg:number;deltaWeightMg:number;beforePieces:number;afterPieces:number;deltaPieces:number};
  type RackHistoryEvent={id:string;at:string;actor:string;actorRole?:string;action:string;detail:string;items?:RackHistoryDelta[]};
@@ -156,19 +156,12 @@
  let rackHistoryBusy=$state(false);let rackHistoryError=$state('');
  $effect(()=>{const id=r.id,rev=r.rev,kind=r.kind,tab=rackView;if(kind!=='racks'||tab!=='history')return;let gone=false;rackHistoryBusy=true;rackHistoryError='';api<{data:{products:RackHistoryProduct[];events:RackHistoryEvent[]}}>(`/records/racks/${encodeURIComponent(id)}/history`).then(res=>{if(!gone&&r.id===id&&r.rev===rev)rackHistory=res.data??{products:[],events:[]}}).catch(e=>{if(!gone)rackHistoryError=(e as Error).message}).finally(()=>{if(!gone)rackHistoryBusy=false});return()=>{gone=true}});
  let grouped=$derived(r.kind==='racks'?byRangeGroup(r.rackItems,i=>i.touchBps,company,r.metal):[]);
- // A normal rack's refill marks that now hold more than the rack, paired with any matching temporary rack from the API.
- type RackRefillHit={rackId:string;productId:string;touchBps:number;fromRackId:string;fromRackName:string;fromTouchBps?:number;fromWeightMg:number;fromPieces:number;moveWeightMg:number;movePieces:number};
- let rackRefillHits=$state<RackRefillHit[]>([]);let rackRefillBusy=$state('');let refillTarget=$state<RefillTarget|null>(null);
- let rangeBps=$derived(refillRangeBps(settings));
- let refillStamp=$derived(`${rangeBps}|${r.id}|${r.rev??''}|${records.filter(x=>x.kind==='racks'&&x.temp&&x.metal===r.metal).map(x=>x.rev??x.id).join('|')}`);
- $effect(()=>{void refillStamp;if(r.kind!=='racks'||r.temp||r.box||!r.fills?.length){rackRefillHits=[];return}let gone=false;
-  api<Reply<RackRefillHit[]>>(`/records/racks/refill?metal=${encodeURIComponent(r.metal)}&rackId=${encodeURIComponent(r.id)}`).then(res=>{if(!gone)rackRefillHits=res.data??[]}).catch(()=>{if(!gone)rackRefillHits=[]});
+ // What the temporary racks can refill on a normal rack (RackRefill.svelte): on top of its page once the whole rack is low, and at any
+ // time in its Re-fill tab. Asked again after a save here or a live change of the records.
+ let rackRefill=$state.raw<RackRefillInfo|null>(null);let refillable=$derived(r.kind==='racks'&&!r.temp&&!r.box);
+ $effect(()=>{void r.rev;void store.changes.records;const id=r.id;if(!refillable){rackRefill=null;return}let gone=false;
+  api<Reply<RackRefillInfo>>(`/records/racks/${encodeURIComponent(id)}/refill`).then(res=>{if(!gone)rackRefill=res.data}).catch(()=>{if(!gone)rackRefill=null});
   return()=>{gone=true}});
- const refillHit=(pid:string,touch:number)=>rackRefillHits.find(x=>x.productId===pid&&x.touchBps===touch);
- const fromRackLive=(id:string,was:string)=>records.find(x=>x.id===id)?.name||was;
- const openRackRefill=(hit:RackRefillHit,name:string,shortMg:number,shortPcs:number)=>{refillTarget={rackId:r.id,rackName:r.name,productId:hit.productId,productName:name,touchBps:hit.touchBps,fromRackId:hit.fromRackId,fromRackName:fromRackLive(hit.fromRackId,hit.fromRackName),fromTouchBps:hit.fromTouchBps??hit.touchBps,fromWeightMg:hit.fromWeightMg,fromPieces:hit.fromPieces,shortWeightMg:shortMg,shortPieces:shortPcs,metal:r.metal}};
- async function dismissRackRefill(pid:string,touch:number){rackRefillBusy=`${pid}:${touch}`;try{const res=await store.after(api<Reply>(`/records/racks/${r.id}/refill`,'POST',{productId:pid,touchBps:touch,dismiss:true}));toast.success(res.message)}catch(e){toast.error((e as Error).message)}finally{rackRefillBusy=''}}
- let refills=$derived(r.kind!=='racks'||r.temp||r.box?[]:(r.fills??[]).map(f=>{const now=r.rackItems.filter(i=>i.productId===f.productId&&i.touchBps===f.touchBps);return {...f,name:records.find(x=>x.id===f.productId)?.name||now[0]?.productName||'Product',nowMg:now.reduce((t,i)=>t+i.weightMg,0),nowPcs:now.reduce((t,i)=>t+(i.pieces??0),0)}}).filter(f=>f.weightMg>f.nowMg||f.pieces>f.nowPcs));
  // The range groups a product is in, each with this product's stock in its range and the whole group's.
  let ownRanges=$derived(r.kind==='products'?rangeViews(company,records,r.metal).filter(v=>(v.group.productIds??[]).includes(r.id)):[]);
  // A rack's lines move only to another rack of its metal.
@@ -665,14 +658,8 @@
    <dl class="facts"><div><dt>QR code</dt><dd>{r.qrCode}</dd></div><div><dt>Counts</dt><dd>{rackQtyLabels[rackQtyOf(r,imit)]}{r.box?' · Box, sold whole':''}{r.temp?' · Temporary rack, refills the others':''}</dd></div><div><dt>Total {holds.pieces?'stock':'weight'}</dt><dd>{qtyLabel(r.weightMg,piecesOf(r.rackItems))}</dd></div>{#if r.boxWeightMg}<div><dt>Box weight</dt><dd>{grams(r.boxWeightMg)}</dd></div>{/if}<div><dt>Product lines</dt><dd>{r.rackItems.length}</dd></div><div><dt>Product types</dt><dd>{new Set(r.rackItems.map(i=>i.productId)).size}</dd></div><div><dt>Rack group</dt><dd>{r.group||'—'}</dd></div><div><dt>Low at</dt><dd>{r.minStockMg?grams(r.minStockMg):settings.rackLowMg?`${grams(settings.rackLowMg)} (default)`:'No alert'}</dd></div></dl>
    {#if qr}<div class="grid justify-items-center gap-1 self-start rounded-md border p-3 text-center"><img src={qr} alt={`QR code ${r.qrCode}`} class="size-36"/><strong class="text-xs">{r.qrCode}</strong><span class="label max-w-36 truncate">{r.name}</span></div>{/if}
   </div>
-  <!-- A normal rack's refill marks: how much of each product it held before sales or shifts took some off, against what it holds now, with the matching temporary rack and refill action right on the rack page. -->
-  {#if refills.length}<section class="grid gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-4" aria-label="Refill marks">
-   <div class="flex flex-wrap items-baseline justify-between gap-2"><h3 class="font-medium">To refill</h3><span class="label">Same product, same or nearest touch (±{percent(rangeBps)}); product stock stays the same.</span></div>
-   <div class="overflow-x-auto"><Table.Root class="data-table w-full"><thead><tr><th>Product</th>{#if !imit}<th class="num">Touch</th>{/if}<th class="num">Filled to</th><th class="num">Now</th><th class="num">Short</th><th>Temporary rack</th>{#if writable}<th class="no-print"></th>{/if}</tr></thead><tbody>
-    {#each refills as f (f.productId+f.touchBps)}{@const hit=refillHit(f.productId,f.touchBps)}{@const ft=hit?hit.fromTouchBps??hit.touchBps:0}{@const sMg=Math.max(0,f.weightMg-f.nowMg)}{@const sPcs=Math.max(0,f.pieces-f.nowPcs)}<tr><td translate="no">{f.name}</td>{#if !imit}<td class="num">{percent(f.touchBps)}</td>{/if}<td class="num tabular-nums">{qtyLabel(f.weightMg,f.pieces)}</td><td class="num tabular-nums">{qtyLabel(f.nowMg,f.nowPcs)}</td><td class="num tabular-nums font-semibold text-amber-700">{qtyLabel(sMg,sPcs)}</td><td>{#if hit}<a class="font-medium hover:underline" href={`/racks/${hit.fromRackId}`} translate="no">{fromRackLive(hit.fromRackId,hit.fromRackName)}</a> <span class="label tabular-nums">· {qtyLabel(hit.fromWeightMg,hit.fromPieces)}{!imit&&ft?` at ${percent(ft)}`:''}</span>{#if !imit&&ft!==hit.touchBps}<span class="ml-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs text-amber-700">nearest</span>{/if}{:else}<span class="label">None within ±{percent(rangeBps)}</span>{/if}</td>{#if writable}<td class="no-print whitespace-nowrap"><div class="flex justify-end gap-1.5">{#if hit}<Button size="sm" disabled={!!rackRefillBusy} onclick={()=>openRackRefill(hit,f.name,sMg,sPcs)}><ArrowRightLeft data-icon="inline-start"/>Refill {qtyLabel(hit.moveWeightMg,hit.movePieces)}</Button>{/if}<Button size="sm" variant="ghost" disabled={!!rackRefillBusy} aria-label={`Dismiss the refill of ${f.name}`} title="Take this rack as full" onclick={()=>dismissRackRefill(f.productId,f.touchBps)}><X/></Button></div></td>{/if}</tr>{/each}
-   </tbody></Table.Root></div>
-  </section>{/if}
-  <RefillDialog {store} target={refillTarget} onclose={()=>refillTarget=null}/>
+  <!-- The rack is low: what to refill it with, above its stock. -->
+  {#if rackRefill}<RackRefill {store} rack={r} info={rackRefill} view="low" {writable} {imit} onall={()=>rackView='refill'}/>{/if}
   {#if addOpen}<section class="no-print grid gap-3 rounded-lg border p-4">
    <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-medium">Add stock to this rack</h3><span class="label">{placeOnly?'It goes onto this rack; the product’s stock stays as it is.':imit?'The weight and pieces go onto this rack and into the product’s stock.':holds.weight?`The weight goes onto this rack and into the product’s stock at that touch${holds.pieces?'; pieces are counted on the rack only':''}.`:'The pieces are counted on this rack; the product’s stock (weight) stays as it is.'}</span></div>
    {#if scanDone}<p class="rounded-md bg-muted px-3 py-2">{scanDone}</p>{/if}
@@ -698,9 +685,9 @@
   </form>{/if}
   <Tabs.Root bind:value={rackView} class="grid gap-3">
    {#if !imit&&holds.weight}<Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Rack stock and history">
-    {#each [['single','In rack now'],['group','Group wise'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+    {#each [['single','In rack now'],['group','Group wise'],...(refillable?[['refill','Re-fill']]:[]),['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>{:else}<Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Rack stock and history">
-    {#each [['single','In rack now'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+    {#each [['single','In rack now'],...(refillable?[['refill','Re-fill']]:[]),['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>{/if}
    <!-- Product, its touch on a precious metal, and what the rack counts: weight, pieces or both. -->
    <Tabs.Content value="single"><div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th>{#if !imit}<th>Touch</th>{/if}{#if holds.weight}<th class="num">Weight</th>{/if}{#if holds.pieces}<th class="num">Pieces</th>{/if}</tr></thead><tbody>
@@ -710,6 +697,7 @@
     {#each grouped as x}<tr><td><a class="hover:underline" href={`/products/${x.productId}`}>{liveName(x.productId,x.lines[0].productName)}</a></td><td>{x.group?groupPath(company.rangeGroups??[],x.group):'No group'}</td><td class="tabular-nums">{x.group?groupRangeLabel(company.rangeGroups??[],x.group):x.lines.map(i=>percent(i.touchBps)).join(', ')}</td><td class="num">{grams(x.lines.reduce((s,i)=>s+i.weightMg,0))}</td></tr>{:else}<tr><td colspan="4" class="label">Nothing on this rack yet. Use “Add stock”.</td></tr>{/each}
    </tbody></Table.Root></div>
    {#if grouped.length&&!grouped.some(x=>x.group)}<p class="label">Groups are range groups: tick these products in one under Products → Range groups.</p>{/if}</Tabs.Content>
+   {#if refillable}<Tabs.Content value="refill">{#if rackRefill}<RackRefill {store} rack={r} info={rackRefill} view="all" {writable} {imit}/>{:else}<p class="label rounded-lg border px-3 py-10 text-center">The refills could not be loaded. Open the page again.</p>{/if}</Tabs.Content>{/if}
    <Tabs.Content value="history" class="grid gap-4">
     {#if rackHistoryError}<p class="text-destructive text-sm" role="alert">{rackHistoryError}</p>{/if}
     <div class="grid gap-2">

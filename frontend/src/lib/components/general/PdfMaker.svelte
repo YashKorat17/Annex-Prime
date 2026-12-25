@@ -12,13 +12,14 @@
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { api, type Reply } from '$lib/api';
  import type { BrochureItem, BrochureLook, BrochureStyle } from '$lib/brochure';
- import { brochurePicks, type BrochureEdit } from '$lib/brochurepicks';
+ import { brochurePicks, brochureUrl, type BrochureBody, type BrochureEdit, type BrochureLink, type BrochurePick as Pick } from '$lib/brochurepicks';
  import EditItem from './BrochureEdit.svelte';
+ import BrochureLinks from './BrochureLinks.svelte';
  import { cadImage, cadProblem, cadTones, type CadTone } from '$lib/cadimage';
  import { printInBrowser } from '$lib/printroute';
  import { route } from '$lib/router.svelte';
  import { fileUrl, sizeText, stonesTotal, type StorageItem, type StorageList } from '$lib/storage';
- import { canRead, countsPieces, grams, groupPath, groupRange, groupRangeLabel, imageSrc, inGroupRange, money, percent, piecesOf, printAccents, qtyLabel, rangeLabel, rangesOf, rangeViews, settingsOf, weightRangeText, type ERPRecord, type Metal, type PrintAccent, type RangeGroup, type RangeMember, type RangeView } from '$lib/types';
+ import { canRead, canWrite, countsPieces, grams, groupPath, groupRange, groupRangeLabel, imageSrc, inGroupRange, money, percent, piecesOf, printAccents, qtyLabel, rangeLabel, rangesOf, rangeViews, settingsOf, weightRangeText, type ERPRecord, type Metal, type PrintAccent, type RangeGroup, type RangeMember, type RangeView } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // PDF Maker: a brochure of the business's products and CAD designs with their photos and facts (lib/brochure.ts draws it). Products come
  // in by category, by range group or one by one, designs from the CAD Designer. A design without a picture gets one drawn from its own
@@ -27,11 +28,11 @@
  let {store}:{store:WorkspaceStore}=$props();
  let company=$derived(store.company);let metal=$derived(store.metal);
  const mayProducts=untrack(()=>canRead(store.user?.role??'','products'));
+ // A link shows the products to anyone who has it, so making one is for who may change them.
+ const mayLink=untrack(()=>mayProducts&&canWrite(store.user?.role??'','products'));
  const most=500;
 
  // ---------- what is in the brochure ----------
- // A product keeps the range groups it came from: then only its touches in those ranges show. '' came by category or one by one: every touch.
- type Pick={kind:'product'|'design';id:string;groups:string[];edit?:BrochureEdit};
  function saved<T>(key:string,none:T):T{try{return JSON.parse(localStorage.getItem(key)??'')??none}catch{return none}}
  const save=(key:string,v:unknown)=>{try{localStorage.setItem(key,JSON.stringify(v))}catch{/* no storage */}};
  const picksKey=untrack(()=>`annex:brochure:${store.company.id}`);
@@ -171,6 +172,16 @@
   return {...c,title:e.title||c.title,notes:e.notes??c.notes,photos:e.photos&&(chosen.length||!e.photos.length)?chosen.slice(0,5).map(i=>imageSrc(i)):c.photos,
    facts:[...c.facts.flatMap(([label,v]):[string,string][]=>{const say=e.facts?.[label];return say===undefined?[[label,v]]:say?[[label,say]]:[]}),...(e.more??[])]};
  }
+ // The dynamic link this brochure is joined to (BrochureLinks.svelte), on this device, and what the link keeps of it.
+ const linkKey=untrack(()=>`annex:brochure:link:${store.company.id}`);let linkId=$state(saved<string>(linkKey,''));let linkToken=$state('');
+ $effect(()=>save(linkKey,linkId));$effect(()=>{if(!linkId)linkToken=''});
+ let body=$derived<BrochureBody>({picks:picks.map(({kind,id,groups,edit})=>({kind,id,groups,...(edit?{edit}:{})})),look:{...look},show:[...show],by});
+ // A link's brochure comes onto the page in place of the one there, which one press brings back.
+ function openLink(l:BrochureLink){
+  const was={picks,look:{...look},show:[...show],by,linkId};
+  const put=(b:BrochureBody,id:string)=>{picks=b.picks;look={...start.look,...b.look};show=[...b.show];by=b.by;linkId=id};
+  put(l,l.id);toast.success('Changes you make now go to the link',was.picks.length?{duration:10000,action:{label:'Undo',onClick:()=>put(was,was.linkId)}}:undefined);
+ }
  let editing=$state.raw<Pick|null>(null);let editingItem=$derived(editing?plain(editing)[0]:undefined);
  function saveEdit(edit:BrochureEdit|undefined){const id=editing?.id;picks=picks.map(p=>p.id===id?{kind:p.kind,id:p.id,groups:p.groups,...(edit?{edit}:{})}:p);editing=null}
  // The PDF's letters are English ones; names typed in Hindi or Gujarati would come out blank.
@@ -182,10 +193,10 @@
  let preview=$state<{url:string;of:string}|null>(null);
  // Phones that cannot show a PDF in a page download it instead.
  const viewer=navigator.pdfViewerEnabled!==false;
- let signature=$derived(JSON.stringify([look,cards.map(c=>({...c,photos:c.photos.map(p=>typeof p==='string'?p:`${tone}${p.size}`)}))]));
+ let signature=$derived(JSON.stringify([look,linkToken,cards.map(c=>({...c,photos:c.photos.map(p=>typeof p==='string'?p:`${tone}${p.size}`)}))]));
  async function make(use:'preview'|'save'|'print'){
   if(making||!cards.length)return;
-  stopped=false;making={done:0,total:0};const of=signature,list=cards,how={...look};
+  stopped=false;making={done:0,total:0};const of=signature,list=cards,how:BrochureLook={...look,...(linkToken?{link:brochureUrl(linkToken)}:{})};
   try{
    const b=await import('$lib/brochure');forget=b.forgetPhotos;
    await b.loadPhotos(list,how,(done,total)=>{if(making)making={done,total}},()=>stopped);
@@ -260,7 +271,7 @@
    </section>
 
    <section class="grid min-w-0 gap-3 rounded-lg border bg-white p-4">
-    <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-semibold">In the brochure ({listed.length})</h3>{#if picks.length}<Button variant="ghost" size="sm" onclick={()=>picks=[]}><Trash2 data-icon="inline-start"/>Clear</Button>{/if}</div>
+    <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-semibold">In the brochure ({listed.length})</h3>{#if picks.length}<Button variant="ghost" size="sm" onclick={()=>{linkId='';picks=[]}}><Trash2 data-icon="inline-start"/>Clear</Button>{/if}</div>
     {#if anyDrawn||waiting.length||drawing}<div class="grid gap-2 rounded-md bg-muted/50 p-3 text-sm">
       <div class="flex flex-wrap items-center justify-between gap-2"><span>{waiting.length||drawing?`Drawing the CAD pictures: ${Math.max(1,waiting.length)} left`:'The CAD pictures are drawn'}</span><NativeSelect class="w-auto" aria-label="Metal of the drawn pictures" value={tone} onchange={e=>recolour(e.currentTarget.value)}>{#each Object.entries(cadTones) as [k,t] (k)}<option value={k}>{t.label}</option>{/each}</NativeSelect></div>
       {#if keepable.length&&!waiting.length}<Button class="justify-self-start" size="sm" variant="outline" disabled={keeping} onclick={()=>void keep(keepable)}><Save data-icon="inline-start"/>Keep them as the designs’ pictures ({keepable.length})</Button>{/if}
@@ -314,6 +325,8 @@
     {#if preview}{#if preview.of!==signature}<p class="text-sm text-amber-700">You changed something since this preview. Preview it again to see it.</p>{/if}<iframe src={preview.url} title="Brochure preview" class="h-[75vh] w-full rounded-md border"></iframe>
     {:else if viewer&&!making}<p class="label rounded-md border border-dashed px-3 py-12 text-center">The preview shows here.</p>{/if}
    </section>
+
+   {#if mayLink}<BrochureLinks {store} {body} bind:linkId bind:token={linkToken} undrawn={picks.filter(p=>picture(p.id)).length} onopen={openLink}/>{/if}
   </div>
  </div>
 </div>

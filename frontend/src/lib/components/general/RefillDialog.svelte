@@ -104,7 +104,7 @@
      <span class="font-semibold">{qtyLabel(target.fromWeightMg, target.fromPieces)}{!imit && fromTouch ? ` · ${percent(fromTouch)}` : ''}</span>
     </div>
     {#if !imit && fromTouch !== target.touchBps}
-     <div class="text-xs text-amber-700">Nearest touch: {percent(fromTouch)} for {percent(target.touchBps)}</div>
+     <div class="text-xs text-amber-700">{percent(fromTouch)} goes on in place of {percent(target.touchBps)}</div>
     {/if}
     {#if shortMg > 0 || shortPcs > 0}
      <div class="flex items-center justify-between gap-2">

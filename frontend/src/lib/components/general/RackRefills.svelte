@@ -9,11 +9,12 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import RefillDialog, { type RefillTarget } from './RefillDialog.svelte';
  // Refill from temporary racks: a normal rack remembers the most it held of each product line (its refill mark); a sale
- // or a trim leaves it short. When a temporary rack holds the same product at the same touch, or at the nearest touch
- // within the company's nearest-touch range (fromTouchBps, default ±3%), the API suggests moving the shortfall from it
- // (GET /records/racks/refill, Rust records_ext.rs). Refill shifts it (product stock stays the same; a line emptied
- // leaves its rack); Dismiss takes the rack as full as it is.
- type Refill={rackId:string;rackName:string;rackCode:string;productId:string;productName?:string;productCode?:string;touchBps:number;markWeightMg:number;markPieces:number;nowWeightMg:number;nowPieces:number;shortWeightMg:number;shortPieces:number;fromRackId:string;fromRackName:string;fromRackCode?:string;fromTouchBps?:number;fromWeightMg:number;fromPieces:number;moveWeightMg:number;movePieces:number;metal:string};
+ // or a trim leaves it short. Once the whole rack is at or under its low weight, the API suggests moving the shortfall from
+ // a temporary rack with the same product at the same touch, or at the nearest within the company's nearest-touch range
+ // (fromTouchBps, default ±3%); with none that near, from any touch of the product (near: false). more: how many other
+ // temporary lines hold it, which the rack's own page lists (GET /records/racks/refill, Rust records_ext.rs). Refill shifts
+ // it (product stock stays the same; a line emptied leaves its rack); Dismiss takes the line as full as it is.
+ type Refill={rackId:string;rackName:string;rackCode:string;productId:string;productName?:string;productCode?:string;touchBps:number;markWeightMg:number;markPieces:number;nowWeightMg:number;nowPieces:number;shortWeightMg:number;shortPieces:number;fromRackId:string;fromRackName:string;fromRackCode?:string;fromTouchBps?:number;near:boolean;more:number;fromWeightMg:number;fromPieces:number;moveWeightMg:number;movePieces:number;metal:string};
  // Stock on no rack at all (GET /records/racks/unracked): each product line holding more than every rack together, with
  // the rack that already keeps the most of that product; Place puts it there (product stock stays the same).
  type Loose={productId:string;productName:string;productCode:string;touchBps:number;stockWeightMg:number;stockPieces:number;freeWeightMg:number;freePieces:number;rackId:string;rackName:string;metal:string};
@@ -57,14 +58,14 @@
 {#if show}{@const err=show==='refill'?loadErr:looseErr}
 {#if err}<p class="no-print mt-4 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">{err}</p>
 {:else if !asked[show]}<div class="mt-4 grid gap-2" aria-label="Loading…">{#each {length:3} as _,i (i)}<Skeleton class="h-20 rounded-lg"/>{/each}</div>
-{:else if show==='refill'&&!visibleRows.length}{@render none(words.length?'No refill matches':'Nothing to refill','When a rack sells down a product that a temporary rack also holds, at the same or the nearest touch, the refill shows here.')}
+{:else if show==='refill'&&!visibleRows.length}{@render none(words.length?'No refill matches':'Nothing to refill','When a rack sells down to its low weight and a temporary rack holds its products, the refill shows here. A rack that is not low yet has its refills on its own page, under Re-fill.')}
 {:else if show==='loose'&&!visibleLoose.length}{@render none(words.length?'No stock matches':'All stock is on a rack','Products in stock but on no rack, temporary rack or box show here, to be placed.')}{/if}
 {/if}
 
 {#if show==='refill'&&visibleRows.length}
 <section class="no-print mt-4 grid gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3" aria-label="Refill from temporary racks">
  <div class="flex flex-wrap items-center justify-between gap-2">
-  <h3 class="flex items-center gap-2 font-medium"><PackageCheck class="size-4"/>Refill from temporary racks <span class="label font-normal">· {visibleRows.length} line{visibleRows.length===1?'':'s'} sold down; same product, same or nearest touch (±{percent(rangeBps)}), product stock stays the same</span></h3>
+  <h3 class="flex items-center gap-2 font-medium"><PackageCheck class="size-4"/>Refill from temporary racks <span class="label font-normal">· {visibleRows.length} line{visibleRows.length===1?'':'s'} on low racks; same product, nearest touch first (±{percent(rangeBps)}), product stock stays the same</span></h3>
  </div>
  <ul class="grid gap-2">
   {#each visibleRows.slice(0,shown) as x (key(x))}
@@ -72,11 +73,11 @@
     <div class="min-w-0 text-sm">
      <div class="truncate"><a class="font-medium hover:underline" href={`/racks/${x.rackId}`} translate="no">{rackName(x.rackId,x.rackName)}</a> · <a class="hover:underline" href={`/products/${x.productId}`} translate="no">{productName(x.productId,x.productName)}</a>{x.touchBps?` · ${percent(x.touchBps)}`:''}</div>
      <div class="label tabular-nums">Holds {qtyLabel(x.nowWeightMg,x.nowPieces)} of {qtyLabel(x.markWeightMg,x.markPieces)} · short {qtyLabel(x.shortWeightMg,x.shortPieces)}</div>
-     <div class="tabular-nums">Take from <a class="font-medium hover:underline" href={`/racks/${x.fromRackId}`} translate="no">{rackName(x.fromRackId,x.fromRackName)}</a> <span class="label">· it holds {qtyLabel(x.fromWeightMg,x.fromPieces)}{fromTouch(x)?` at ${percent(fromTouch(x))}`:''}</span>{#if fromTouch(x)!==x.touchBps}<span class="ml-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs text-amber-700">nearest touch: {percent(fromTouch(x))} for {percent(x.touchBps)}</span>{/if}</div>
+     <div class="tabular-nums">Take from <a class="font-medium hover:underline" href={`/racks/${x.fromRackId}`} translate="no">{rackName(x.fromRackId,x.fromRackName)}</a> <span class="label">· it holds {qtyLabel(x.fromWeightMg,x.fromPieces)}{fromTouch(x)?` at ${percent(fromTouch(x))}`:''}</span>{#if fromTouch(x)!==x.touchBps}<span class="ml-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs text-amber-700">{x.near?'nearest':'other'} touch: {percent(fromTouch(x))} for {percent(x.touchBps)}</span>{/if}{#if x.more}<a class="label ml-1 text-xs hover:underline" href={`/racks/${x.rackId}`}>{x.more} more to choose from</a>{/if}</div>
     </div>
     {#if writable}<div class="flex gap-2">
      <Button size="sm" disabled={!!busy} onclick={()=>openRefill(x)}><ArrowRightLeft data-icon="inline-start"/>Refill {qtyLabel(x.moveWeightMg,x.movePieces)}</Button>
-     <Button size="sm" variant="ghost" disabled={!!busy} aria-label={`Dismiss the refill of ${rackName(x.rackId,x.rackName)}`} title="Take this rack as full" onclick={()=>dismiss(x)}><X/></Button>
+     <Button size="sm" variant="ghost" disabled={!!busy} aria-label={`Dismiss the refill of ${rackName(x.rackId,x.rackName)}`} title="Take this line as full" onclick={()=>dismiss(x)}><X/></Button>
     </div>{/if}
    </li>
   {/each}

@@ -25,12 +25,13 @@ const failure = (status: number, error?: string) => Object.assign(new Error(erro
 // The app's version (VERSION at the project's root). The API sends its own with every reply (X-App-Version): a newer
 // one than this page was built with offers a reload, once a page.
 export const appVersion = __APP_VERSION__;
-let versionTold = false;
+// The message leaves after half a minute, and comes back an hour later while the page is still the old one.
+let versionTold = 0;
 function checkVersion(response: Response) {
  const server = response.headers.get('X-App-Version');
- if (versionTold || !server || server === appVersion || server === 'dev') return;
- versionTold = true;
- void import('svelte-sonner').then(({ toast }) => toast.info(`AnnexOne ${server} is on the server; this page is ${appVersion}.`, { duration: Infinity, action: { label: 'Reload', onClick: () => location.reload() } }));
+ if (Date.now() - versionTold < 3_600_000 || !server || server === appVersion || server === 'dev') return;
+ versionTold = Date.now();
+ void import('svelte-sonner').then(({ toast }) => toast.info(`AnnexOne ${server} is on the server; this page is ${appVersion}.`, { id: 'app-version', duration: 30000, action: { label: 'Reload', onClick: () => location.reload() } }));
 }
 // A busy server answers a read 503 with Retry-After (admission, the API's guard.rs): it comes back a moment later, up to six
 // times, each wait longer and spread at random so that many tabs do not all return at once.
@@ -40,7 +41,7 @@ const busyTries = 6;
 // kept a while: pressing Save again sends the same change under the same key, and a bill that was saved after all is not
 // saved twice. A change sent twice on purpose (the first was answered) has a key each time. Not for a bill's email, which
 // carries a file: once.rs leaves it out.
-const keyed = /^\/(records|settlements|melting|labels|contacts|planner|reminders|aes|ai)(?=[/?]|$)(?!.*\/email$)/;
+const keyed = /^\/(records|settlements|melting|labels|contacts|planner|reminders|aes|ai|brochures)(?=[/?]|$)(?!.*\/email$)/;
 const changeTries = 3, keepKey = 10 * 60_000;
 const unanswered = new Map<string, { key: string; until: number }>();
 const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
