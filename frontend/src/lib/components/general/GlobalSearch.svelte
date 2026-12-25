@@ -20,7 +20,7 @@
  let sections=$derived([...menu(user),...apps(user)]);
  let icons=$derived(Object.fromEntries((sections??[]).flatMap(s=>s?.items??[]).map(i=>[i.href,i.icon])) as Record<string,MenuItem['icon']>);
  // Every page, settings tab and new record this person can open; a kind they cannot see has no menu icon, so it drops out. A page both the
- // sidebar and More apps list (AI insights) comes once: the results are a keyed list, and a key twice stops it from opening at all.
+ // sidebar and More apps list (Statistics) comes once: the results are a keyed list, and a key twice stops it from opening at all.
  let pages=$derived<Hit[]>([
   ...(sections??[]).flatMap(s=>(s?.items??[]).map(i=>({key:i.href,group:s.title||'Go to',title:i.label,sub:s.title,href:i.href,icon:i.icon}))),
   ...searchPages.map(i=>({key:i.href,group:i.section,title:i.label,sub:i.section,href:i.href,icon:i.icon})),

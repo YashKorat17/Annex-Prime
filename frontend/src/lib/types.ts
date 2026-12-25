@@ -73,7 +73,7 @@ export interface ERPRecord {
  // group: a product's group such as Chain, or a rack's group; those sharing the name form it. "Shop / Front Counter" is a group inside a group.
  category: string; group: string; metal: string; metals?: string[]; purity: string; hsn: string; qrCode: string; images: string[];
  saleRatePaise: number; purchaseRatePaise: number; saleWastageBps: number; purchaseWastageBps: number; minStockMg: number; stocks: Stock[]; rackItems: RackItem[];
- // Products: the rates and wastages Statistics counts profit with (AI insights → Statistics), for that count alone: they never change
+ // Products: the rates and wastages Statistics counts profit with, for that count alone: they never change
  // the product's own above, nor what bills fill in. Blank: the product's own, else the metal's default.
  profitSaleRatePaise?: number; profitPurchaseRatePaise?: number; profitSaleWastageBps?: number; profitPurchaseWastageBps?: number;
  // Racks: what the rack counts (blank: the metal's way, see rackQtyOf); a box is sold whole by scanning it on a bill and removed once a sale empties it (soldIn: that bill).
@@ -367,12 +367,8 @@ export const notesLabel = (notes: NoteCount[]) => notes.map(n => `${n.count} × 
 // root: the one root account of the whole server, for its whole life; it alone sees backups.
 // signature: the person's own saved signature (an image ID), used to accept AES invoices with a signature.
 export interface User { id: string; name: string; email: string; username?: string; role: string; roleId?: string; active: boolean; root?: boolean; signature?: string;
- /** Root let this person use every model of AI insights (root console); else the page is Statistics: Demand and Customers. */
- aiFull?: boolean;
  /** Root let this person see live rates (MCX and live bullion feeds); root always sees them without permission. */
  liveRate?: boolean }
-/** Every model of AI insights (forecasts, patterns, reordering, the analytics engine): root and the people root lets in. */
-export const fullAi = (user: Pick<User, 'root' | 'aiFull'> | null | undefined) => !!(user?.root || user?.aiFull);
 /** Live rates (MCX Futures, Alt+R, and /liverates): root always sees them without permission; other logged-in users need permission. */
 export const canLiveRate = (user: Pick<User, 'root' | 'liveRate'> | null | undefined) => !!(user?.root || user?.liveRate);
 // An AES acceptance (backend aes_pages.rs): who accepted and when, the signature image when signed, and an open asking to take it back
@@ -518,14 +514,14 @@ export const kindFeatures: Record<string,string> = { planner:'reminders', invoic
 export const pageFeatures: Record<string,string> = { '/planner':'reminders', '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/ai':'ai', '/predictions':'ai', '/scanner':'scanner', '/apis':'layouts' };
 export const pageOpens = (href: string) => hasFeature(pageFeatures[href] ?? '');
 // The features' names, as the root console lists them (the API's featureList).
-export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses & Incomes', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Desktop', instant:'Instant Print', layouts:'Print layouts', scale:'Weighing scale', barcode:'Barcode scanner', team:'Team members', firms:'More companies' };
+export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses & Incomes', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', care:'Customer care', ai:'Statistics', scanner:'Phone scanner', printing:'AnnexOne Desktop', instant:'Instant Print', layouts:'Print layouts', scale:'Weighing scale', barcode:'Barcode scanner', team:'Team members', firms:'More companies' };
 export const accessLabel = (x: Access) => `${x.plan}${x.free ? ' · free' : ''}${x.endsAt ? ` · until ${dateLabel(new Date(new Date(x.endsAt).getTime() - 1000).toISOString())}` : ''}`;
 export interface Feature { key: string; label: string; group: string; about: string }
 export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; storageMb?: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
 export interface Subscription { accountId: string; planId: string; full: boolean; free: boolean; startsAt: string; endsAt?: string; note: string; by: string; updatedAt: string }
 export interface RootCompany { id: string; name: string; slug: string; gstin: string; city: string; state: string; main: boolean; createdAt: string }
-export interface RootMember { id: string; aiFull?: boolean; liveRate?: boolean; name: string; email: string; username: string; role: string; active: boolean; company: string; createdAt: string }
-export interface RootAccount { id: string; name: string; email: string; username: string; root?: boolean; aiFull?: boolean; liveRate?: boolean; storageMb?: number; active: boolean; createdAt: string; deleteAt?: string; companies: RootCompany[] | null; team: RootMember[] | null; subscription?: Subscription; access: Access }
+export interface RootMember { id: string; liveRate?: boolean; name: string; email: string; username: string; role: string; active: boolean; company: string; createdAt: string }
+export interface RootAccount { id: string; name: string; email: string; username: string; root?: boolean; liveRate?: boolean; storageMb?: number; active: boolean; createdAt: string; deleteAt?: string; companies: RootCompany[] | null; team: RootMember[] | null; subscription?: Subscription; access: Access }
 export interface RootOverview { accounts: number; users: number; activeUsers: number; companies: number; plans: number; subscriptions: number; free: number; ended: number; suspended: number; problems: number; blocks: number; defaultPlan: string }
 export interface Problem { id: string; code: string; topic: string; status: 'open'|'working'|'resolved'; by: string; email: string; company: string; slug: string; page: string; device: string; version: string; messages: { id: string; from: 'user'|'root'; by: string; text: string; at: string }[] | null; createdAt: string; updatedAt: string }
 export const problemTopics: Record<string,string> = { bug:'Something does not work', data:'Wrong numbers or data', slow:'Slow or not loading', print:'Printing', account:'Sign-in, account or devices', plan:'My plan or billing', idea:'An idea', other:'Something else' };
@@ -1451,3 +1447,5 @@ export interface Contact { id: string; name: string; businessName?: string; abou
 export interface ContactTag { id: string; name: string; createdAt: string }
 export interface TaggedContact { who: string; tagIds: string[]; updatedAt: string }
 export type ContactInput = Pick<Contact,'name'|'businessName'|'about'|'phones'|'email'|'address'|'city'|'state'|'notes'>;
+// What a phone's .vcf file brings: people added, people brought up to date, people with nothing new, and those left out.
+export interface ContactImport { created: number; updated: number; same: number; skipped: number }

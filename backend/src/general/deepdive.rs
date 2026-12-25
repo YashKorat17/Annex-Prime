@@ -32,7 +32,7 @@ use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::board::live_book;
-use super::guard::require_read;
+use super::guard::{require_read, server_only};
 use crate::auth::can_read;
 use super::layers::{self, news};
 use super::book::{day_number, day_string, sale_sign, today_number, AiBook};
@@ -242,25 +242,29 @@ pub(super) async fn metal_of(a: &A, c: &Ctx) -> Result<(String, bool), axum::res
     Ok((m, imit))
 }
 
+/// dive is the company's Deep Dive of a metal: as stored for this half day, or worked out now (once) and stored.
+pub(super) async fn dive(a: &A, tid: &str, metal: &str, imit: bool) -> anyhow::Result<DeepDive> {
+    if let Some(d) = stored(a, tid, metal).await {
+        return Ok(d);
+    }
+    let d = work_out(a, tid, metal, imit).await?;
+    keep(a, tid, metal, &d).await;
+    Ok(d)
+}
+
 /// get_deep_dive: GET /api/ai/deepdive?metal= is the company's Deep Dive of that metal: as stored for this half day,
-/// or worked out now (once) and stored; the market news of the last days is added as it is read.
+/// or worked out now (once) and stored; the market news of the last days is added as it is read. Since v2.00 it is for the
+/// root account alone: people read what comes of it on the Statistics page (plain.rs).
 pub async fn get_deep_dive(a: A, c: Ctx) -> Res {
+    server_only(&c)?;
     // Like the other statistics, it reads the company's bills and products.
     require_read(&c, "invoices")?;
     require_read(&c, "products")?;
     let (metal, imit) = metal_of(&a, &c).await?;
-    let tid = c.tenant().to_string();
-    let mut dd = match stored(&a, &tid, &metal).await {
-        Some(d) => d,
-        None => {
-            let d = work_out(&a, &tid, &metal, imit).await.map_err(|e| {
-                tracing::warn!("deep dive {tid} {metal}: {e}");
-                fail(500, "The Deep Dive could not be worked out; try again shortly")
-            })?;
-            keep(&a, &tid, &metal, &d).await;
-            d
-        }
-    };
+    let mut dd = dive(&a, c.tenant(), &metal, imit).await.map_err(|e| {
+        tracing::warn!("deep dive {} {metal}: {e}", c.tenant());
+        fail(500, "The Deep Dive could not be worked out; try again shortly")
+    })?;
     // Who orders again names customers and retail buyers; the stored copy is for every role.
     if !can_read(&c.actor().role, "customers") || !can_read(&c.actor().role, "retail") {
         dd.repeats.lines.clear();
@@ -846,7 +850,7 @@ fn festivals(daily: &BTreeMap<i32, f64>) -> Vec<FestivalRow> {
 
 // ---------- trending categories ----------
 
-fn trending(book: &AiBook, imit: bool, cats: &HashMap<String, String>) -> Vec<TrendCat> {
+pub(super) fn trending(book: &AiBook, imit: bool, cats: &HashMap<String, String>) -> Vec<TrendCat> {
     let today = today_number();
     // category → (last 14 days, the 84 days before, bills in the last 14)
     let mut by: HashMap<String, (f64, f64, HashSet<String>)> = HashMap::new();

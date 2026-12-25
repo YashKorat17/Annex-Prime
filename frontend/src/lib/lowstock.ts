@@ -52,7 +52,7 @@ export function lowTree(c: Company, records: ERPRecord[], metal: Metal): LowTree
 // The share of a product's sales at the touches a row counts (1 for every touch, or when nothing has sold yet).
 export const rangeShare = (mix: PurityShare[] | null | undefined, range: TouchRange | null) => !range || !mix?.length ? 1 : mix.filter(m => inRange(range, m.touchBps)).reduce((sum, m) => sum + m.share, 0);
 
-// A row's priority from AnnexOne AI's demand (the Demand and Reordering of AI insights): what it sells a day at the touches the
+// A row's priority from AnnexOne AI's demand (the reorder plan, ai.ts): what it sells a day at the touches the
 // row counts, and so the days its stock there lasts, against the lead time of an order. High: it runs out before an order would
 // arrive; Medium: within the lead time and the cover days after it; Low: later, or no demand lately (basis idle). A product never
 // sold (or the plan not loaded) is judged by its gap instead: High when half its minimum or more is missing, Medium from a fifth.

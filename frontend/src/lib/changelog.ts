@@ -5,6 +5,20 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.00', date: '2026-12-25',
+  changes: [
+   'Contacts: Upload .vcf brings in the contacts of a phone. Export or share your contacts from the phone as a .vcf file and choose it here. AnnexOne first shows how many are new, how many you already have and how many have no number, and adds them when you agree.',
+   'Contacts: nobody is added twice. When a contact in the file is one you already have, by number, email or the same name, the two become one: a second number is added beside the first, and what was blank is filled in. A customer gets the new number on their own record. Nothing you wrote before is changed.',
+   'Contacts: a person can now have up to 10 numbers.',
+   'Statistics is one simple page in everyday words. The layers, models, error tables and other mathematics are gone from it: AnnexOne still works them out on the server and uses them, but you only see what comes of them.',
+   'Statistics, Profit: today, the last 7 days, this month, this year or any dates, each beside the time just before it, with a chart.',
+   'Statistics, Profit to expect: one figure for tomorrow, the next 15 days, the next 30 days or next month, instead of a different one from each method.',
+   'Statistics: trending products and categories, top customers in the time you choose, and what to refill: what will finish, by when to order it and how much to buy. Tick the products and make the purchase orders from there.',
+   'Statistics, Weight you may sell: the weight each product may sell in the next 30 days, from how it sells and where the MCX price is going, and whether your stock is enough.',
+   'The purchase rate and wastage that profit is counted with are now set in one place: on the product, or for the whole metal in Settings.',
+  ],
+ },
+ {
   version: '1.99', date: '2026-12-25',
   changes: [
    'Contacts: tags. Make your own words, such as Silver wholesaler or Gives credit, and put them on anyone in the list: customers, employees, retail buyers and the contacts you added. The Tags button makes, renames and deletes them.',

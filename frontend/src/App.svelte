@@ -18,7 +18,7 @@
  import { desktop } from '$lib/desktop';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
  import { industryOf } from '$lib/industry';
- import { accessLabel, roleLabel, featureLabels, fullAi, canLiveRate, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, settingsOf, unitOf, dateLabel, percent, invoiceTypes, kinds, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
+ import { accessLabel, roleLabel, featureLabels, canLiveRate, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, settingsOf, unitOf, dateLabel, percent, invoiceTypes, kinds, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { gates, loadSiteFlags } from '$lib/gates.svelte';
  import { patterns } from '$lib/validate';
  import type { AfterSave } from '$lib/rowmenu';
@@ -70,8 +70,7 @@
  const PlannerPageView = lazy(() => import('$lib/components/general/PlannerPage.svelte'));
  const ContactsPageView = lazy(() => import('$lib/components/general/ContactsPage.svelte'));
  const RetailPageView = lazy(() => import('$lib/components/general/RetailPage.svelte'));
- // The AI page is one live board (AiBoard); the Predictions page is now its Predictions tab, and old links go there.
- const AiBoardView = lazy(() => import('$lib/components/general/AiBoard.svelte'));
+ const StatisticsPageView = lazy(() => import('$lib/components/general/StatisticsPage.svelte'));
  const ChangelogPageView = lazy(() => import('$lib/components/general/ChangelogPage.svelte'));
  const LabelApisView = lazy(() => import('$lib/components/general/LabelApis.svelte'));
  const ReportProblemView = lazy(() => import('$lib/components/general/ReportProblem.svelte'));
@@ -100,12 +99,12 @@
  async function chooseFirm(id:string){if(id===store.company.id)return;try{await store.switchFirm(id)}catch(e){toast.error((e as Error).message)}}
  // Every address and what it shows is in routes.ts: the public site, signing in, and the workspace's pages.
  let view=$derived<View>(viewOf(route.path));
- // The Predictions page is now the AI page's Predictions tab: old links and bookmarks land there.
- $effect(()=>{if(view.page==='predictions')go('/ai?tab=predictions',true)});
+ // Predictions are a part of the Statistics page: old links and bookmarks land there.
+ $effect(()=>{if(view.page==='predictions')go('/ai',true)});
  // An alias, an old address or a stray slash is put right in the address bar first, so each page has one address.
- $effect(()=>{if(route.path==='/statistics'){go('/ai?tab=statistics',true);return}const to=canonical(route.path);if(to)go(to+location.search+location.hash,true)});
+ $effect(()=>{const to=canonical(route.path);if(to)go(to+location.search+location.hash,true)});
  // The lists a page works from in memory: store.need loads each once (then it stays current), and the page shows Loading
- // until they are in. The overview, the list pages and the AI page ask the server for what they show, so they need none;
+ // until they are in. The overview, the list pages and Statistics ask the server for what they show, so they need none;
  // every other page reads every list, as before (v1.68).
  const lightPages=['overview','list','ai','predictions','changelog','storage','cad','apis','team'];
  // v1.69: a record's page reads the record and what it shows besides it from the server (/related): kept in the store
@@ -168,8 +167,6 @@
  let crumbs=$derived.by(()=>{const c:{label:string;href?:string}[]=[];if(view.page==='overview')return [{label:'Overview'}];if(view.page==='missing')return [{label:'Not found'}];if(view.page==='site')return [{label:siteTitles[view.site]}];
   if(view.page==='process'){const id=view.product;return [{label:'Processes',href:'/processes'},{label:store.records.find(x=>x.kind==='products'&&x.id===id)?.name??'Process'}]}
   if('kind' in view){const k=kindLabels[view.kind];c.push(listHome);if(view.page==='form')c.push({label:view.id?`Edit ${record?.code||k.one.toLowerCase()}`:`New ${k.one.toLowerCase()}`});if(view.page==='detail')c.push({label:record?.name&&!['invoices','retail','estimates','payments','orders'].includes(view.kind)?record.name:record?.code||'Record'});if(view.page==='generate-code')c.push({label:record?.name||record?.code||'Product',href:`/products/${view.id}`},{label:'Generate Barcode'});return c}
-  // AI insights is Statistics for those root has not let use every model.
-  if(view.page==='ai'&&!fullAi(user))return [{label:'Statistics'}];
   return [{label:pageTitles[view.page]}]});
  let title=$derived(crumbs.at(-1)!.label);
  $effect(()=>{document.title=`${user?title:authMode?authTitles[authMode]:sitePage?siteTitles[sitePage]:'Not found'} · AnnexOne`});
@@ -352,8 +349,8 @@
   {:else if view.page==='cad'}{#if CadDesignerView.current}{const C=$derived(CadDesignerView.current)}<C {store}/>{/if}
   {:else if view.page==='dies'}{#if DiesPageView.current}{const C=$derived(DiesPageView.current)}{#key store.company.id}<C {store} writable={canWrite(user.role,'dies')}/>{/key}{/if}
   {:else if view.page==='pdf-maker'}{#if PdfMakerView.current}{const C=$derived(PdfMakerView.current)}{#key store.company.id}<C {store}/>{/key}{/if}
-  {:else if view.page==='ai'}{#if AiBoardView.current}{const C=$derived(AiBoardView.current)}{#key `${store.company.id}/${store.metal}`}<C {store}/>{/key}{/if}
-  {:else if view.page==='predictions'}<p class="label rounded-lg border px-4 py-10 text-center">Predictions are now on the AI page…</p>
+  {:else if view.page==='ai'}{#if StatisticsPageView.current}{const C=$derived(StatisticsPageView.current)}{#key `${store.company.id}/${store.metal}`}<C {store}/>{/key}{/if}
+  {:else if view.page==='predictions'}<p class="label rounded-lg border px-4 py-10 text-center">Predictions are now on the Statistics page…</p>
   {:else if view.page==='liverates'}{#if canLiveRate(user)}{#if LiveRatesView.current}{const C=$derived(LiveRatesView.current)}<C/>{/if}{:else}<p class="label rounded-lg border px-4 py-10 text-center">Live rates are for the root account and the people it lets in.</p>{/if}
   {:else if view.page==='scanner'}{#if ScannerView.current}{const C=$derived(ScannerView.current)}<C records={store.records} dies={canRead(user.role,'dies')}/>{/if}
   {:else if view.page==='marginer'}{#if MarginerPageView.current}{const C=$derived(MarginerPageView.current)}<C {store} writable={canWrite(user.role,'products')}/>{/if}

@@ -14,8 +14,6 @@ export const rootAccounts = (q: string, filter: string, limit: number, offset: n
 export interface GiveInput { planId?: string; full: boolean; free: boolean; endsAt: string; note: string }
 export const giveSubscription = (id: string, input: GiveInput) => api<Reply<Subscription>>(`/root/accounts/${id}/subscription`, 'PUT', input);
 export const endSubscription = (id: string) => api<Reply>(`/root/accounts/${id}/subscription`, 'DELETE');
-/** Every model of AI insights for one person (owner or team member), or Statistics, Demand and Customers only. */
-export const setAiAccess = (personId: string, on: boolean) => api<Reply>(`/root/people/${personId}/ai`, 'POST', { on });
 /** Live rates access (MCX and live bullion feeds) for one person (owner or team member). Root always has it. */
 export const setLiveRateAccess = (personId: string, on: boolean) => api<Reply>(`/root/people/${personId}/live-rate`, 'POST', { on });
 export const setStorageLimit = (id: string, storageMb: number) => api<Reply<{ storageMb: number }>>(`/root/accounts/${id}/storage`, 'PATCH', { storageMb });

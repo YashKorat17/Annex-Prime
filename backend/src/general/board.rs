@@ -40,7 +40,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
-use crate::auth::{authenticate_actor, can_read, enforce_plan, enforce_rate_limit, fail_resp, load_company, require_read};
+use crate::auth::{authenticate_actor, can_read, enforce_plan, enforce_rate_limit, fail_resp, load_company, require_full_ai, require_read};
 use crate::general::book::{day_number, day_string, first_nonzero, rate_milli_of, sale_sign, today_number, AiBook, BookRows, Rows};
 use crate::general::handlers::{json_ok_envelope, AppState};
 use crate::commodities::metalrates;
@@ -558,8 +558,7 @@ pub struct BoardQuery {
 }
 
 /// GET /api/ai/board?metal=&from=YYYY-MM-DD&to=YYYY-MM-DD — every figure of the AI page, live (see the top of the file).
-/// Statistics (totals, profit, ranges, customers, days) are for anyone with the AI feature; predictions, market rates
-/// and their effect on sales are for root and the people root lets use every model, as the Predictions page was.
+/// For the root account alone since v2.00: people read the Statistics page, which plain.rs answers.
 pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<BoardQuery>) -> Response {
     let actor = match authenticate_actor(&headers, &state.db, &state.redis, &state.auth).await {
         Ok(a) => a,
@@ -569,6 +568,9 @@ pub async fn get_board(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
         return r;
     }
     if let Err(r) = enforce_plan(&actor, "ai", &state.db, &state.redis, &state.auth).await {
+        return r;
+    }
+    if let Err(r) = require_full_ai(&actor) {
         return r;
     }
     for kind in ["invoices", "products"] {

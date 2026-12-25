@@ -37,7 +37,7 @@ const aliases: Record<string, string> = {
 // Pages of the workspace that are not a module's records.
 export const appPages = ['contacts', 'scanner', 'backups', 'team', 'activity', 'settings', 'storage', 'cad', 'dies', 'pdf-maker', 'care', 'marginer', 'processes', 'melting', 'apps', 'reminders', 'planner', 'ai', 'predictions', 'liverates', 'root', 'changelog', 'apis'] as const;
 export type AppPage = (typeof appPages)[number];
-export const pageTitles: Record<AppPage | 'aes', string> = { contacts: 'Contacts', scanner: 'Scanner', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', storage: 'Storage', cad: 'CAD Designer', dies: 'Dies', 'pdf-maker': 'PDF Maker', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', melting: 'Melting Process', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'AI insights', predictions: 'Predictions', liverates: 'Live rates', root: 'Root console', changelog: 'Changelog', apis: 'Label APIs' };
+export const pageTitles: Record<AppPage | 'aes', string> = { contacts: 'Contacts', scanner: 'Scanner', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', storage: 'Storage', cad: 'CAD Designer', dies: 'Dies', 'pdf-maker': 'PDF Maker', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', melting: 'Melting Process', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'Statistics', predictions: 'Predictions', liverates: 'Live rates', root: 'Root console', changelog: 'Changelog', apis: 'Label APIs' };
 
 export type View =
  | { page: 'overview' | 'missing' | AppPage }

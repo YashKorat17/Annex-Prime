@@ -7,7 +7,7 @@ use axum::http::Method;
 use super::guard::{G, OWN_RECORD, OWN_SETTLE};
 use crate::commodities::market;
 use super::web::{by_part, h, part, Routes};
-use super::{aes_pages, ai, apis, auth, backup, block, brochures, contact_tags, contacts, deepdive, dies, layers, root, site, files, ledger, live, mail, pins, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
+use super::{aes_pages, ai, apis, auth, backup, block, brochures, contact_tags, contacts, deepdive, dies, layers, root, site, files, ledger, live, mail, pins, plain, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
 
 /// auth_limit is the sign-in page's limit: every call that tries a password, code or M-Pin counts on it.
 fn auth_limit() -> G {
@@ -105,6 +105,8 @@ pub fn router(a: &A) -> axum::Router {
     // Contacts (contacts.rs): people the company added who are none of its records; the customers' right opens them.
     r.api(get.clone(), "/api/contacts", vec![G::Permit("customers")], h(contacts::list_contacts));
     r.api(post.clone(), "/api/contacts", vec![G::Permit("customers")], h(contacts::save_contact));
+    // The people of a phone's .vcf file, joined to those the company has.
+    r.api(post.clone(), "/api/contacts/import", vec![G::Permit("customers"), G::Rate("contacts-import", 20, 600)], h(contacts::import_contacts));
     r.api(patch.clone(), "/api/contacts/:id", vec![G::Permit("customers")], h(contacts::save_contact));
     r.api(delete.clone(), "/api/contacts/:id", vec![G::Permit("customers")], h(contacts::delete_contact));
     // The tags on the people the Contacts page lists (contact_tags.rs).
@@ -197,10 +199,14 @@ pub fn router(a: &A) -> axum::Router {
 
     // AnnexOne AI's reorders become purchase orders, one per supplier (ai.rs); the insights are the analytics modules'.
     r.api(post.clone(), "/api/ai/reorder", vec![G::Rate("ai", 30, 60), G::Seated, G::Rate("ai-send", 20, 600)], h(ai::ai_send_reorder));
-    // Statistics → Deep Dive (deepdive.rs): repeat orders, MCX price and demand, festivals, trending categories and the
-    // market news, as stored by the background rounds; the product list marks the trending categories.
+    // The Statistics page (plain.rs): what was earned and who bought, then what to expect and refill.
+    r.api(get.clone(), "/api/ai/plain", vec![G::Rate("ai-plain", 60, 60), G::Seated], h(plain::get_plain));
+    r.api(get.clone(), "/api/ai/plain/ahead", vec![G::Rate("ai", 30, 60), G::Seated], h(plain::get_ahead));
+    // For the root account alone, the mathematics behind it. Deep Dive (deepdive.rs): repeat orders, MCX price and demand,
+    // festivals, trending categories and the market news, as stored by the background rounds; the product list marks the
+    // trending categories.
     r.api(get.clone(), "/api/ai/deepdive", vec![G::Rate("ai", 30, 60), G::Seated], h(deepdive::get_deep_dive));
-    // Statistics → Layers (layers/mod.rs): gathered data, relations and predictions, each method with a sheet of its own.
+    // Layers (layers/mod.rs): gathered data, relations and predictions, each method with a sheet of its own.
     r.api(get.clone(), "/api/ai/layers", vec![G::Rate("ai-layers", 90, 60), G::Seated], h(layers::get_layers));
     r.api(get.clone(), "/api/ai/layers/:id", vec![G::Rate("ai-layers", 90, 60), G::Seated], h(layers::get_layer));
     r.api(get.clone(), "/api/page/products/trending", vec![G::Permit("products")], h(deepdive::get_trending));

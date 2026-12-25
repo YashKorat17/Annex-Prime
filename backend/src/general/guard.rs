@@ -218,6 +218,9 @@ fn limits(method: &Method, p: &str) -> (usize, Duration) {
         // A PDF sent by email may be up to MAX_SEND_PDF (record_more.rs); the small body cap would
         // turn a bill with photos away before its handler could read it.
         (super::record_more::MAX_SEND_PDF + (1 << 20), mins(5))
+    } else if p == "/api/contacts/import" {
+        // A phone's whole address book (contacts.rs), without its photos.
+        (8 << 20, mins(2))
     } else if p == "/api/storage/files" && m(&Method::POST) {
         (MAX_STORAGE_SINGLE + (1 << 20), mins(10))
     } else if p.starts_with("/api/storage/uploads/") && m(&Method::PUT) {
@@ -1110,6 +1113,16 @@ pub fn require_read(c: &Ctx, kind: &str) -> Result<(), Response> {
         Ok(())
     } else {
         Err(fail(403, "Your role does not allow this"))
+    }
+}
+
+/// server_only keeps the statistics' mathematics to the server and the root account that runs it: people read what comes of
+/// it in plain words (plain.rs).
+pub fn server_only(c: &Ctx) -> Result<(), Response> {
+    if c.actor().root {
+        Ok(())
+    } else {
+        Err(fail(403, "These figures are for the server only; open Statistics"))
     }
 }
 

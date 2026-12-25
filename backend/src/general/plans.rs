@@ -38,7 +38,7 @@ pub const FEATURES: [Feature; 22] = [
     ("work", "Employees and works", "Work", "Workers, work given out and work payments"),
     ("aes", "Annex Ecosystem", "Online", "Invoices between companies on AnnexOne"),
     ("care", "Customer care", "Online", "Reports from customers and the safety report"),
-    ("ai", "AI insights", "Insights", "Forecasts, reorders and customer scores"),
+    ("ai", "Statistics", "Insights", "Profit, what to expect, trends, top customers and what to refill"),
     ("scanner", "Phone scanner", "Insights", "Scanning products with a phone"),
     ("printing", "AnnexOne Desktop", "Workspace", "Signing a Windows PC in to AnnexOne Desktop, its print queue and printers"),
     // AnnexOne Desktop's parts (DESKTOP_PARTS): each also needs AnnexOne Desktop itself.

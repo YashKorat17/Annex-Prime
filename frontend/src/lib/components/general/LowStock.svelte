@@ -23,7 +23,7 @@
  let imitation=$derived(isImitation(settingsOf(company),metal));
  // The reorder plan of every product of the metal: loaded when the tab opens, again when the metal changes or Refresh is pressed.
  let plan=$state<ReorderPlan|null>(null);let planning=$state(false);let planError=$state('');
- // AI priority also needs AI insights in the account's plan (root console → Plans).
+ // AI priority also needs Statistics in the account's plan (root console → Plans).
  let aiAllowed=$derived(canRead(store.user?.role??'','invoices')&&hasFeature('ai'));
  async function loadPlan(){if(!aiAllowed)return;const m=metal;planning=true;planError='';try{const p=await loadReorder(m,{lead:7,cover:30,service:95},true);if(m===metal)plan=p}catch(e){if(m===metal){plan=null;planError=(e as Error).message}}finally{planning=false}}
  let planFor='';

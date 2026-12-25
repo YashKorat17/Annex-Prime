@@ -9,8 +9,8 @@
 <script lang="ts">
  // A chart of one or more series over the same days on one axis: lines (solid, or dashed for what is expected), bars from
  // zero, and an optional shaded likely range. A crosshair and a tooltip with every series' value follow the pointer (touch
- // too); two or more series get a legend, so a series is never told apart by colour alone. Every chart on the AI page also
- // has a table beside it. tick formats the axis (short), format the tooltip (exact).
+ // too); two or more series get a legend, so a series is never told apart by colour alone.
+ // tick formats the axis (short), format the tooltip (exact).
  let {xs,series,band,format,tick=format,dateOf=(x:string)=>x,label,height=220,zero=true}:{xs:string[];series:Series[];band?:{low:(number|null|undefined)[];high:(number|null|undefined)[]};format:(v:number)=>string;tick?:(v:number)=>string;dateOf?:(x:string)=>string;label:string;height?:number;zero?:boolean}=$props();
  let width=$state(640);
  const pad={l:78,r:10,t:10,b:24};

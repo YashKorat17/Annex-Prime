@@ -46,6 +46,7 @@ pub mod once;
 pub mod pages;
 pub mod patterns;
 pub mod pins;
+pub mod plain;
 pub mod planner;
 pub mod plans;
 pub mod process;

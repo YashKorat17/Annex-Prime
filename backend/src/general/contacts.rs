@@ -2,13 +2,21 @@
 //! hallmarking centre, a repairer). The Contacts page shows these together with everyone the company already has
 //! (customers, employees and the buyers on its retail bills, which the page reads from their own lists), so this module
 //! keeps only the ones added there. Who may look at or change customers may do so with contacts.
+//!
+//! A phone's contacts come in from a .vcf file (import_contacts): the page reads the file and sends the people in it.
+//! Somebody the company has already is brought up to date with what is new, a second number above all; the others are added.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bson::{doc, Document};
 use serde::Deserialize;
+use serde_json::json;
 
+use super::ledger::ch;
+use super::store::{find_records, index_records, live_scope, records_by_id, save_record};
 use super::util::{new_id, now, phone_key, short_text, title_words};
 use super::web::{biz, done, fail, ok, Ctx, Res, E};
-use super::{audit, contact_tags, A};
+use super::{audit, contact_tags, live, A};
 use crate::db::FindOpts;
 use crate::m::{to_doc, Time};
 use crate::model;
@@ -16,8 +24,12 @@ use crate::ops::{valid_email, valid_phone};
 
 /// The most contacts a company adds; the page holds them all, to search as one types.
 const MAX_CONTACTS: i64 = 5000;
-/// The most numbers one contact has.
-const MAX_PHONES: usize = 5;
+/// The most numbers one contact has, as many as a customer.
+const MAX_PHONES: usize = 10;
+/// The longest notes of a contact, in characters.
+const MAX_NOTES: usize = 1000;
+/// The most people one file brings at once.
+const MAX_IMPORT: usize = 5000;
 
 model! {
     /// Contact is one person or business added on the Contacts page. about says what they are to the company (Courier).
@@ -79,7 +91,7 @@ fn clean(i: &ContactIn) -> Result<Contact, E> {
         return Err(biz("Enter a phone number or an email"));
     }
     let notes = i.notes.trim().to_string();
-    if notes.chars().count() > 1000 {
+    if notes.chars().count() > MAX_NOTES {
         return Err(biz("A contact's notes are up to 1,000 characters"));
     }
     Ok(Contact {
@@ -152,4 +164,266 @@ pub async fn delete_contact(a: A, c: Ctx) -> Res {
     })
     .await?;
     done(200, &format!("{} deleted", r.name))
+}
+
+// ---------- a phone's contacts, from a .vcf file ----------
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ImportIn {
+    contacts: Vec<ContactIn>,
+    /// only count what the file would bring; nothing is saved
+    check: bool,
+}
+
+/// Who already has a number: a contact added here (its place in the list), a customer, or an employee.
+#[derive(Clone)]
+enum Known {
+    Added(usize),
+    Customer(String),
+    Employee,
+}
+
+/// tidy makes a contact of a person as a phone keeps them. A phone keeps short codes, half-typed addresses and people
+/// under no name, which must not stop the rest of the file: what cannot be used is left out, and a person without a name
+/// goes by their business, number or email. None when no number or email is left.
+fn tidy(i: &ContactIn) -> Option<Contact> {
+    let mut phones: Vec<String> = Vec::new();
+    for p in i.phones.iter().map(|p| p.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|p| valid_phone(p)) {
+        if phones.len() < MAX_PHONES && !phones.iter().any(|x| phone_key(x) == phone_key(&p)) {
+            phones.push(p);
+        }
+    }
+    let email = i.email.trim().to_lowercase();
+    let email = if valid_email(&email) { email } else { String::new() };
+    let first = phones.first().cloned().unwrap_or_default();
+    let name = [&i.name, &i.business_name, &first, &email].into_iter().map(|s| short_text(s, 120)).find(|s| s.chars().count() >= 2)?;
+    clean(&ContactIn {
+        name,
+        business_name: i.business_name.clone(),
+        about: i.about.clone(),
+        phones,
+        email,
+        address: i.address.clone(),
+        city: i.city.clone(),
+        state: i.state.clone(),
+        notes: i.notes.trim().chars().take(MAX_NOTES).collect(),
+    })
+    .ok()
+}
+
+/// joined is how many numbers two contacts have together, each counted once.
+fn joined(a: &Contact, b: &Contact) -> usize {
+    a.phones.len() + b.phones.iter().filter(|p| !a.phones.iter().any(|x| phone_key(x) == phone_key(p))).count()
+}
+
+/// merge brings what new knows and r does not into r: each number r lacks, and what r has blank. What r says already
+/// stays as it is. An email other than r's, or a number past the most a contact has, goes into the notes, so no way to
+/// reach the person is lost. True when r changed.
+fn merge(r: &mut Contact, new: &Contact) -> bool {
+    let mut changed = false;
+    let mut left: Vec<String> = Vec::new();
+    for p in &new.phones {
+        if r.phones.iter().any(|x| phone_key(x) == phone_key(p)) {
+            continue;
+        }
+        if r.phones.len() < MAX_PHONES {
+            r.phones.push(p.clone());
+            changed = true;
+        } else {
+            left.push(p.clone());
+        }
+    }
+    for (to, from) in [
+        (&mut r.business_name, &new.business_name),
+        (&mut r.about, &new.about),
+        (&mut r.address, &new.address),
+        (&mut r.city, &new.city),
+        (&mut r.state, &new.state),
+        (&mut r.notes, &new.notes),
+    ] {
+        if to.is_empty() && !from.is_empty() {
+            to.clone_from(from);
+            changed = true;
+        }
+    }
+    if r.email.is_empty() && !new.email.is_empty() {
+        r.email.clone_from(&new.email);
+        changed = true;
+    } else if !new.email.is_empty() && r.email != new.email {
+        left.push(new.email.clone());
+    }
+    for x in left {
+        if !r.notes.contains(&x) && r.notes.chars().count() + x.chars().count() < MAX_NOTES {
+            if !r.notes.is_empty() {
+                r.notes.push('\n');
+            }
+            r.notes.push_str(&x);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// import_contacts: POST /api/contacts/import {contacts: [{name, phones…}], check} takes in the people of a phone's .vcf
+/// file. A person is somebody the company has when one of their numbers is, else (among the contacts added here) their
+/// email, else their whole name; they get the numbers and details that are new, and the rest of the file becomes new
+/// contacts. A customer gets the new numbers on their own record; an employee's record is left to the Employees page.
+/// check only counts, for the page to ask before anything is saved.
+pub async fn import_contacts(a: A, c: Ctx) -> Res {
+    let input: ImportIn = c.bind("Send the contacts as JSON")?;
+    if input.contacts.is_empty() {
+        return Err(fail(422, "The file has no contacts in it"));
+    }
+    if input.contacts.len() > MAX_IMPORT {
+        return Err(fail(422, "One file brings up to 5,000 contacts; split it into smaller ones"));
+    }
+    let tid = c.tenant();
+    // Two people adding at once must not pass the limit together, nor add the same person twice.
+    let _lock = a.lock_tenant(tid).await;
+    let have: Vec<Contact> = a.db.collection("contacts").find_as(doc! {"tid": tid}, FindOpts::new().sort(doc! {"name": 1}).limit(MAX_CONTACTS)).await?;
+    let phones_of = || FindOpts::new().projection(doc! {"phones": 1});
+    let (customers, employees) = tokio::try_join!(find_records(&a, "customers", live_scope(tid), phones_of()), find_records(&a, "employees", live_scope(tid), phones_of()))?;
+
+    // Who has each number; where several do, a contact added here comes before a customer, and a customer before an employee.
+    let mut by_phone: HashMap<String, Known> = HashMap::new();
+    for r in &employees {
+        by_phone.extend(r.phones.iter().map(|p| (phone_key(p), Known::Employee)));
+    }
+    // How many numbers each customer has, those of the file counted in.
+    let mut numbers: HashMap<String, usize> = HashMap::new();
+    for r in &customers {
+        numbers.insert(r.id.clone(), r.phones.len());
+        by_phone.extend(r.phones.iter().map(|p| (phone_key(p), Known::Customer(r.id.clone()))));
+    }
+    let mut by_email: HashMap<String, usize> = HashMap::new();
+    // A name two contacts share already says nothing about which of them is meant (None).
+    let mut by_name: HashMap<String, Option<usize>> = HashMap::new();
+    for (n, r) in have.iter().enumerate() {
+        by_phone.extend(r.phones.iter().map(|p| (phone_key(p), Known::Added(n))));
+        if !r.email.is_empty() {
+            by_email.insert(r.email.clone(), n);
+        }
+        by_name.entry(r.name.to_lowercase()).and_modify(|x| *x = None).or_insert(Some(n));
+    }
+
+    // people are the contacts the company had and, after them, the file's new ones.
+    let mut people = have.clone();
+    let mut touched: BTreeSet<usize> = BTreeSet::new();
+    let mut to_customers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let (mut same, mut skipped) = (0usize, 0usize);
+    for new in &input.contacts {
+        let Some(new) = tidy(new) else {
+            skipped += 1;
+            continue;
+        };
+        let known = new
+            .phones
+            .iter()
+            .find_map(|p| by_phone.get(&phone_key(p)).cloned())
+            .or_else(|| by_email.get(&new.email).map(|n| Known::Added(*n)))
+            .or_else(|| {
+                // The same name with other numbers: one person's second number, as long as one contact holds it all.
+                let n = by_name.get(&new.name.to_lowercase()).copied().flatten()?;
+                let r = &people[n];
+                (joined(r, &new) <= MAX_PHONES && (r.email.is_empty() || new.email.is_empty() || r.email == new.email)).then_some(Known::Added(n))
+            });
+        let at = match known {
+            Some(Known::Added(n)) => {
+                if !merge(&mut people[n], &new) {
+                    same += 1;
+                } else if n < have.len() {
+                    touched.insert(n);
+                }
+                n
+            }
+            Some(Known::Customer(id)) => {
+                let mut any = false;
+                let held = numbers.entry(id.clone()).or_default();
+                for p in &new.phones {
+                    if *held >= MAX_PHONES || by_phone.contains_key(&phone_key(p)) {
+                        continue;
+                    }
+                    *held += 1;
+                    by_phone.insert(phone_key(p), Known::Customer(id.clone()));
+                    to_customers.entry(id.clone()).or_default().push(p.clone());
+                    any = true;
+                }
+                same += usize::from(!any);
+                continue;
+            }
+            Some(Known::Employee) => {
+                same += 1;
+                continue;
+            }
+            None => {
+                by_name.entry(new.name.to_lowercase()).and_modify(|x| *x = None).or_insert(Some(people.len()));
+                people.push(new.clone());
+                people.len() - 1
+            }
+        };
+        for p in &people[at].phones {
+            by_phone.entry(phone_key(p)).or_insert(Known::Added(at));
+        }
+        if !people[at].email.is_empty() {
+            by_email.entry(people[at].email.clone()).or_insert(at);
+        }
+    }
+    let (created, updated) = (people.len() - have.len(), touched.len() + to_customers.len());
+    if people.len() as i64 > MAX_CONTACTS {
+        return Err(fail(409, format!("A company keeps up to {MAX_CONTACTS} contacts; with this file it would have {}", people.len())));
+    }
+    let counts = json!({ "created": created, "updated": updated, "same": same, "skipped": skipped });
+    if input.check {
+        return ok(200, "Checked", &counts);
+    }
+
+    let t = now();
+    for (n, r) in people.iter_mut().enumerate() {
+        if n >= have.len() {
+            (r.id, r.tenant_id, r.created_at, r.updated_at) = (new_id(), tid.to_string(), t, t);
+        } else if touched.contains(&n) {
+            r.updated_at = t;
+        }
+    }
+    let (ar, cr, hr, pr, tr, wr) = (&a, &c, &have, &people, &touched, &to_customers);
+    let changed = audit::tx(&a, || async move {
+        let (a, c, tid) = (ar, cr, cr.tenant());
+        let col = a.db.collection("contacts");
+        for part in pr[hr.len()..].chunks(1000) {
+            col.insert_many(part.iter().map(to_doc).collect(), true).await?;
+        }
+        if created > 0 {
+            // One line for all the new ones: a phone holds thousands.
+            let names: Vec<&str> = pr[hr.len()..].iter().take(200).map(|r| r.name.as_str()).collect();
+            audit::change(a, c, "imported contacts", "contacts", "", &format!("{created} from a file"), None, Some(&json!({ "count": created, "names": names }))).await?;
+        }
+        for &n in tr {
+            let r = &pr[n];
+            col.replace_one(doc! {"_id": &r.id, "tid": tid}, to_doc(r), false).await?;
+            audit::change(a, c, "updated contact", "contacts", &r.id, &r.name, Some(&audit::snap(&hr[n])), Some(&audit::snap(r))).await?;
+        }
+        let ids: Vec<String> = wr.keys().cloned().collect();
+        let mut changed = Vec::new();
+        for (id, before) in records_by_id(a, tid, "customers", &ids).await? {
+            let mut r = before.clone();
+            for p in &wr[&id] {
+                if r.phones.len() < MAX_PHONES && !r.phones.iter().any(|x| phone_key(x) == phone_key(p)) {
+                    r.phones.push(p.clone());
+                }
+            }
+            r.updated_at = t;
+            save_record(a, &r).await?;
+            ch(a, c, "updated customers", "customers", &r.id, &r.code, Some(&before), Some(&r)).await?;
+            changed.push(r);
+        }
+        Ok::<_, E>(changed)
+    })
+    .await?;
+    if !changed.is_empty() {
+        index_records(&a, &changed);
+        // The route announces contacts alone; the customers' lists changed as well.
+        live::changed(&a, tid, "records", "");
+    }
+    ok(200, &format!("{created} contacts added, {updated} brought up to date"), &counts)
 }

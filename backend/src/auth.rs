@@ -224,12 +224,11 @@ pub fn tab_header(headers: &HeaderMap) -> String {
         .to_string()
 }
 
+/// require_full_ai: the models, their errors and every other piece of the statistics' mathematics are for the root account
+/// alone since v2.00.
 pub fn require_full_ai(actor: &AuthedActor) -> Result<(), Response> {
-    if !actor.root && !actor.ai_full {
-        return Err(fail_resp(
-            403,
-            "AI insights' forecasts and models are for the root account and the people it lets in",
-        ));
+    if !actor.root {
+        return Err(fail_resp(403, "These figures are for the server only; open Statistics"));
     }
     Ok(())
 }

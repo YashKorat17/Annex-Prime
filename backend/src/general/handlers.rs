@@ -16,7 +16,7 @@ use crate::cache::{ai_slot, RedisCache};
 use crate::config::Config;
 use crate::docdb::DocDb;
 use crate::general::forecast::{active_fc_cache_kind, compute_forecast};
-use crate::general::insights::{compute_insights, compute_reorder, statistics_only, ReorderOpts};
+use crate::general::insights::{compute_insights, compute_reorder, ReorderOpts};
 use crate::general::intel::build_intel_report;
 use crate::models::Company;
 use crate::general::stats::evaluate_past_predictions;
@@ -158,7 +158,7 @@ pub async fn get_ai_insights(
     Query(query): Query<MetalQuery>,
 ) -> Response {
     let (actor, metal, imitation, unit, _seat) =
-        match prepare_ai_call(&state, &headers, query.metal.as_deref(), false).await {
+        match prepare_ai_call(&state, &headers, query.metal.as_deref(), true).await {
             Ok(v) => v,
             Err(r) => return r,
         };
@@ -174,11 +174,6 @@ pub async fn get_ai_insights(
         })
         .await
     {
-        // Who buys, with their phones, needs the right to customers and to retail bills, which name buyers too.
-        Ok((raw, _)) if !(actor.root || actor.ai_full) => match statistics_only(&raw, crate::auth::can_read(&actor.role, "customers") && crate::auth::can_read(&actor.role, "retail")) {
-            Some(stripped) => json_ok_envelope("Statistics", &stripped),
-            None => fail_resp(500, "Something went wrong"),
-        },
         Ok((raw, _)) => json_ok_envelope("AI insights", &raw),
         Err(err) => err_500("get_ai_insights", tid, &err),
     }
@@ -231,8 +226,8 @@ pub async fn get_ai_reorder(
         })
         .await
     {
-        // How past predictions came out, with sales and profit, is part of the full AI alone, as in the insights.
-        Ok((raw, _)) if !(actor.root || actor.ai_full) => match serde_json::from_slice::<HashMap<String, Box<serde_json::value::RawValue>>>(&raw) {
+        // How past predictions came out, with sales and profit, is for the root account alone.
+        Ok((raw, _)) if !actor.root => match serde_json::from_slice::<HashMap<String, Box<serde_json::value::RawValue>>>(&raw) {
             Ok(mut plan) => {
                 plan.remove("statistics");
                 match serde_json::to_vec(&plan) {
@@ -285,7 +280,7 @@ pub async fn get_ai_statistics_summary(
     Query(query): Query<SummaryQuery>,
 ) -> Response {
     let (actor, metal, imitation, _, _seat) =
-        match prepare_ai_call(&state, &headers, query.metal.as_deref(), false).await {
+        match prepare_ai_call(&state, &headers, query.metal.as_deref(), true).await {
             Ok(v) => v,
             Err(r) => return r,
         };

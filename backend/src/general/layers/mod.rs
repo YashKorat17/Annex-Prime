@@ -46,7 +46,7 @@ use tokio::sync::Mutex;
 use super::board::{line_profit, live_book, Live};
 use super::book::{ist_day_of_millis, sale_sign, today_number, AiBook};
 use super::deepdive::{bucket_of, mcx_closes, metal_of, week_move};
-use super::guard::{can_read, require_read};
+use super::guard::{can_read, require_read, server_only};
 use super::settle::Payer;
 use super::util::now;
 use super::web::{fail, ok, Ctx, Res};
@@ -804,6 +804,7 @@ fn sheet_json(c: &Ctx, m: &Method, s: &Sheet, at: &str, run: &Run) -> Value {
 
 /// opened is what both routes begin with: the metal asked for and the company's layers in it.
 async fn opened(a: &A, c: &Ctx) -> Result<(String, bool, Arc<Run>), axum::response::Response> {
+    server_only(c)?;
     require_read(c, "invoices")?;
     require_read(c, "products")?;
     let (metal, imit) = metal_of(a, c).await?;

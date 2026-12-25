@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use futures::{stream, StreamExt};
 use rustc_hash::{FxHashMap, FxHashSet};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::algorithms::aimath::{
     croston, demand_class, fit_bgnbd, fit_gamma_gamma, forecast_ensemble, mann_kendall,
@@ -1836,52 +1836,6 @@ pub async fn compute_insights(
     }
 
     resp
-}
-
-/// statistics_only is the insights as a person without the full AI reads them; buyers: their role opens customers.
-pub fn statistics_only(raw_json: &[u8], buyers: bool) -> Option<Vec<u8>> {
-    #[derive(Deserialize)]
-    struct View<'a> {
-        #[serde(borrow)]
-        metal: Option<&'a serde_json::value::RawValue>,
-        #[serde(borrow)]
-        imitation: Option<&'a serde_json::value::RawValue>,
-        #[serde(borrow)]
-        today: Option<&'a serde_json::value::RawValue>,
-        #[serde(borrow)]
-        demand: Option<&'a serde_json::value::RawValue>,
-        #[serde(borrow)]
-        groups: Option<&'a serde_json::value::RawValue>,
-        #[serde(borrow)]
-        customers: Option<&'a serde_json::value::RawValue>,
-    }
-    #[derive(Serialize)]
-    struct Out<'a> {
-        full: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        metal: Option<&'a serde_json::value::RawValue>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        imitation: Option<&'a serde_json::value::RawValue>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        today: Option<&'a serde_json::value::RawValue>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        demand: Option<&'a serde_json::value::RawValue>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        groups: Option<&'a serde_json::value::RawValue>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        customers: Option<&'a serde_json::value::RawValue>,
-    }
-    let v: View<'_> = serde_json::from_slice(raw_json).ok()?;
-    serde_json::to_vec(&Out {
-        full: false,
-        metal: v.metal,
-        imitation: v.imitation,
-        today: v.today,
-        demand: v.demand,
-        groups: v.groups,
-        customers: v.customers.filter(|_| buyers),
-    })
-    .ok()
 }
 
 // ---------- Reordering ----------
