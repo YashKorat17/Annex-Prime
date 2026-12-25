@@ -12,6 +12,8 @@ services:
     build: { context: ., args: { DOMAIN: "${DOMAIN:?Set DOMAIN in .env}" } }
     image: annexone-app:latest
     restart: unless-stopped
+    # How many app servers run side by side (README, Several app servers). Caddy shares the visitors out among them.
+    deploy: { replicas: "${APP_REPLICAS:-1}" }
     environment:
       APP_ORIGIN: https://${DOMAIN:?Set DOMAIN in .env}
       DOMAIN: ${DOMAIN}

@@ -21,6 +21,7 @@
  import { route } from '$lib/router.svelte';
  import TableMenu from './TableMenu.svelte';
  import ExpenseMonths, { flowRange, monthName, yearName, yearOf, type FlowMonth } from './ExpenseMonths.svelte';
+ import PageSkeleton from './PageSkeleton.svelte';
 
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
@@ -347,7 +348,7 @@
 {#if kind==='racks'}<RackRefills {store} {metal} {writable} {query} show={listView==='refill'||listView==='loose'?listView:''} bind:refillIds bind:counts={rackCounts}/>{/if}
 {#if lowTab}<p class="label mt-3">{settings.rackLowMg?`Racks at ${grams(settings.rackLowMg)} or less, or at their own low weight, the lightest first.`:'Racks at their own low weight or less, the lightest first.'} <a class="underline" href="/settings?tab=racks">Set the low weight</a></p>{/if}
 {#if rackWork}<!-- drawn above -->
-{:else if !ready}<p class="label mt-6 py-12 text-center">{srvError||'Loading…'}</p>
+{:else if !ready}{#if srvError}<p class="label mt-6 py-12 text-center">{srvError}</p>{:else}<div class="mt-4"><PageSkeleton/></div>{/if}
 {:else if kind==='commodities'}<MetalStockBook {company} {records} rows={filtered} {metal} {writable} remove={r=>deleting=r} menu={rowMenu}/>
 <!-- Works: a tab for each work template and a grouped view by job and employee, as in Annex Enterprise. -->
 {:else if kind==='works'}<WorksBoard rows={filtered} {records} {company} {writable} remove={r=>deleting=r} {chosen} {tick} removeChosen={()=>bulkOpen=true} menu={rowMenu}/>

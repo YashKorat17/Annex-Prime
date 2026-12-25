@@ -219,6 +219,8 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
     // The request log (reqlog.rs): a company's requests newest first. The TTL index lets the database drop each one 90
     // days on (the day files in LOG_DIR/requests keep them all).
     put("requests", vec![m(key(&[("at", -1), ("_id", -1)])), m(plain(&[("at", 1)])).ttl(super::reqlog::KEEP_SECS)]);
+    // jobs: those due, those of a company (deleted with it), and those given up, gone after a while.
+    put("jobs", vec![m(plain(&[("at", 1)])), m(one("tid")), m(plain(&[("end", 1)])).ttl(super::jobs::KEEP_FAILED)]);
     put("signins", vec![m(plain(&[("lk", 1), ("at", -1)])), m(plain(&[("at", 1)])).ttl(RISK_LOG_TTL)]);
     // Blocks: the root console lists them newest first; start-up reads the ones still running.
     put("blocked_devices", vec![m(plain(&[("at", -1)])), m(plain(&[("lift_at", 1), ("until", 1)]))]);

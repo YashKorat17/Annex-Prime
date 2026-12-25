@@ -69,6 +69,8 @@ async fn serve() -> anyhow::Result<()> {
     let auth = AuthState::new();
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
+        // A server that takes no connection at all is given up sooner than one that is slow to answer.
+        .connect_timeout(Duration::from_secs(5))
         .tcp_nodelay(true)
         .pool_max_idle_per_host(8)
         .build()?;

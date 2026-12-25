@@ -1,5 +1,4 @@
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
 
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -495,36 +494,4 @@ pub async fn create_notice(
     if let Err(e) = db.insert_doc(&db.main_db, "notices", &id, &d).await {
         tracing::warn!("notice insert failed for {tid}: {e:#}");
     }
-}
-
-/// Sends a plain-text email over SMTP (STARTTLS or implicit TLS on port 465).
-pub async fn send_mail(cfg: &Config, to: &str, subject: &str, body: &str) -> Result<(), anyhow::Error> {
-    if cfg.smtp_host.is_empty() {
-        tracing::info!("SMTP not configured; email to {to}: {subject}");
-        return Ok(());
-    }
-    use lettre::message::header::ContentType;
-    use lettre::transport::smtp::authentication::Credentials;
-    use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
-
-    let from_addr = format!("AnnexOne <{}>", cfg.smtp_from);
-    let email = Message::builder()
-        .from(from_addr.parse()?)
-        .to(to.parse()?)
-        .subject(subject)
-        .header(ContentType::TEXT_PLAIN)
-        .body(body.to_string())?;
-
-    let mut builder = if cfg.smtp_port == 465 {
-        AsyncSmtpTransport::<Tokio1Executor>::relay(&cfg.smtp_host)?.port(cfg.smtp_port)
-    } else {
-        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.smtp_host)?.port(cfg.smtp_port)
-    };
-    builder = builder.timeout(Some(Duration::from_secs(15)));
-    if !cfg.smtp_user.is_empty() {
-        builder = builder.credentials(Credentials::new(cfg.smtp_user.clone(), cfg.smtp_password.clone()));
-    }
-    let mailer = builder.build();
-    mailer.send(email).await?;
-    Ok(())
 }

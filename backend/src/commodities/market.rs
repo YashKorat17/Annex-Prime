@@ -207,17 +207,19 @@ pub async fn read_up_to(mut res: reqwest::Response, max: usize) -> anyhow::Resul
     Ok(body)
 }
 
+/// MCX_SITE is Moneycontrol in its circuit breaker (breaker.rs): charts and quotes come from it.
+pub const MCX_SITE: &str = "Moneycontrol";
+
 /// get reads a Moneycontrol page or price, as a browser asks for it.
 async fn get(a: &A, url: &str) -> anyhow::Result<(Vec<u8>, u16)> {
-    let res = a
+    let req = a
         .http
         .get(url)
         .timeout(Duration::from_secs(10))
         .header("User-Agent", USER_AGENT)
         .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7")
-        .header("Accept-Language", "en-US,en;q=0.9")
-        .send()
-        .await?;
+        .header("Accept-Language", "en-US,en;q=0.9");
+    let res = crate::general::breaker::call(MCX_SITE, req).await?;
     let status = res.status().as_u16();
     Ok((read_up_to(res, 2 << 20).await?, status))
 }
@@ -767,6 +769,7 @@ pub fn auto_mcx(a: &A) {
             _ = a.quit.cancelled() => return,
             _ = tokio::time::sleep(Duration::from_secs(40)) => {}
         }
+        crate::general::lead::turn().await;
         fill_history(&a).await;
         let (mut last_hour, mut last_fill) = (String::new(), today());
         loop {
@@ -774,6 +777,7 @@ pub fn auto_mcx(a: &A) {
                 _ = a.quit.cancelled() => return,
                 _ = tokio::time::sleep(Duration::from_secs(300)) => {}
             }
+            crate::general::lead::turn().await;
             let n = Utc::now();
             let day = today();
             if day != last_fill && n.with_timezone(&ist()).hour() >= 1 {

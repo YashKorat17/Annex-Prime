@@ -389,7 +389,7 @@ async fn alter(state: &AppState, tid: &str, id: &str, mut f: impl FnMut(&mut Doc
     let Some((old, new, ())) = out else { return Ok(None) };
     let (old, new) = (StorageItem::from_doc(&old), StorageItem::from_doc(&new));
     let put = new.clone();
-    shelf::change(tid, |s| s.put(put)).await;
+    shelf::change(state, tid, |s| s.put(put)).await;
     Ok(Some((old, new)))
 }
 
@@ -541,7 +541,7 @@ async fn add_item(state: &AppState, tid: &str, d: &Document) -> Result<StorageIt
     let it = StorageItem::from_doc(d);
     state.db.insert_doc(&state.db.files_db, "storage_items", &it.id, d).await?;
     let put = it.clone();
-    shelf::change(tid, |s| s.put(put)).await;
+    shelf::change(state, tid, |s| s.put(put)).await;
     Ok(it)
 }
 
@@ -696,7 +696,7 @@ async fn cad_category_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
     .await?;
     if let Some(to) = to.as_ref().filter(|_| !held.is_empty()) {
         items(state).update_many(doc! {"_id": {"$in": &held}, "tid": tid}, doc! {"$set": {"spec.cat": to, "u_at": now}}).await.map_err(|e| AppErr::Internal(e.into()))?;
-        shelf::forget(tid);
+        shelf::moved(state, tid).await;
     }
     state.redis.publish_changed(tid, "storage", tab, false);
     let did = match &to {
@@ -1637,7 +1637,7 @@ pub async fn erase(state: &AppState, tid: &str, shelf: &Shelf, it: &Arc<StorageI
         for r in futures::future::join_all(going).await {
             r?;
         }
-        shelf::change(tid, |s| part.iter().for_each(|x| s.remove(&x.id))).await;
+        shelf::change(state, tid, |s| part.iter().for_each(|x| s.remove(&x.id))).await;
         let paths: Vec<&String> = part.iter().flat_map(|x| [&x.path, &x.thumb_path, &x.med_path, &x.low_path]).collect();
         drop_files(state, tid, paths).await;
     }
@@ -2393,6 +2393,7 @@ pub fn spawn_upload_cleaner(state: Arc<AppState>) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(120)).await;
         loop {
+            super::lead::turn().await;
             let cutoff_ms = Utc::now().timestamp_millis() - UPLOAD_LIFE_SECS * 1000;
             let c_hi = encode_datetime_key(BsonDateTime::from_millis(cutoff_ms));
             if let Ok(rows) = state.db.query_idx_docs_bucketed(&state.db.files_db, "storage_uploads", "at_1", None, Some(c_hi), Some(100)).await {

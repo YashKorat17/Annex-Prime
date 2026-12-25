@@ -14,6 +14,7 @@ pub mod backup;
 pub mod block;
 pub mod board;
 pub mod book;
+pub mod breaker;
 pub mod care;
 pub mod contacts;
 pub mod deepdive;
@@ -29,13 +30,16 @@ pub mod indexes;
 pub mod industry;
 pub mod insights;
 pub mod intel;
+pub mod jobs;
 pub mod labels;
 pub mod layers;
+pub mod lead;
 pub mod ledger;
 pub mod live;
 pub mod loops;
 pub mod mail;
 pub mod notify;
+pub mod once;
 pub mod pages;
 pub mod patterns;
 pub mod pins;
@@ -133,7 +137,8 @@ pub struct App {
     pub log_q: mpsc::Sender<Vec<Audit>>,
     /// req_q carries every finished request to the request log's writer (reqlog.rs).
     pub req_q: mpsc::Sender<ReqLog>,
-    pub event_q: mpsc::Sender<events::Event>,
+    /// job_wake wakes a worker of the jobs left to do after a request (jobs.rs).
+    pub job_wake: tokio::sync::Notify,
     /// streams counts each person's (or shop visitor's) open live and scan streams.
     pub streams: Mutex<HashMap<String, i32>>,
     /// low_wait: companies with a low stock check waiting to run.
@@ -182,7 +187,6 @@ impl App {
         let (audit_tx, audit_rx) = mpsc::channel(16384);
         let (log_tx, log_rx) = mpsc::channel(16384);
         let (req_tx, req_rx) = mpsc::channel(65536);
-        let (event_tx, event_rx) = mpsc::channel(16384);
         let n = cpus();
         let a = Arc::new(App {
             db: dbc.database(&cfg.database),
@@ -209,7 +213,7 @@ impl App {
             audit_q: audit_tx,
             log_q: log_tx,
             req_q: req_tx,
-            event_q: event_tx,
+            job_wake: tokio::sync::Notify::new(),
             streams: Mutex::new(HashMap::new()),
             low_wait: Mutex::new(HashSet::new()),
             pin_secret,
@@ -253,10 +257,6 @@ impl App {
         }
         tokio::spawn(audit::log_worker(a.cfg.log_dir.clone(), log_rx));
         tokio::spawn(reqlog::worker(Arc::downgrade(&a), a.cfg.log_dir.clone(), req_rx));
-        let event_rx = Arc::new(tokio::sync::Mutex::new(event_rx));
-        for _ in 0..events::WORKERS {
-            tokio::spawn(events::worker(Arc::downgrade(&a), event_rx.clone()));
-        }
         Ok(a)
     }
 
@@ -317,6 +317,9 @@ pub async fn start(a: &A) -> anyhow::Result<()> {
     plans::desktop_parts_once(a).await;
     loops::ensure_self_employees(a).await;
     storage::bring_cads(a).await;
+    // Which server does the rounds is settled before they begin; what was left to do when the server stopped is done now.
+    lead::start(a).await;
+    jobs::start(a);
     tokio::spawn(search::worker(a.clone()));
     let b = a.clone();
     tokio::spawn(async move { search::sync_search_index(&b).await });
@@ -333,7 +336,7 @@ pub async fn start(a: &A) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// stop gives the queued activity-log entries, log lines, requests and events a moment to be written before the
+/// stop gives the queued activity-log entries, log lines, requests and jobs a moment to be written before the
 /// process ends.
 pub async fn stop(a: &A) {
     let until = Instant::now() + Duration::from_secs(5);
@@ -341,7 +344,7 @@ pub async fn stop(a: &A) {
         && (a.audit_q.capacity() < a.audit_q.max_capacity()
             || a.log_q.capacity() < a.log_q.max_capacity()
             || a.req_q.capacity() < a.req_q.max_capacity()
-            || a.event_q.capacity() < a.event_q.max_capacity())
+            || jobs::busy())
     {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

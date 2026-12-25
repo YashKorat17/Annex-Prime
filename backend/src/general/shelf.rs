@@ -26,10 +26,10 @@ use tokio::sync::Mutex;
 use super::handlers::AppState;
 use super::roles;
 use crate::auth::{can_read, can_write};
+use crate::kv::Op;
 use crate::ops::{set_opt_i64, set_opt_str};
 
-/// A shelf is read whole again after this long, for a change made by another server.
-// ponytail: one server keeps this right by itself; several would need the change told through Redis.
+/// A shelf is read whole again after this long, whatever Redis says of it (version_key).
 const AGAIN: Duration = Duration::from_secs(900);
 
 /// Level is what a person named on an item may do with it.
@@ -520,22 +520,32 @@ impl Shelf {
     }
 }
 
-/// One company's place among the SHELVES: the shelf, once read.
-type Slot = Mutex<Option<Arc<Shelf>>>;
+/// One company's place among the SHELVES: the shelf, once read, and the version it was read at.
+type Slot = Mutex<Option<(Arc<Shelf>, Vec<u8>)>>;
 
 static SHELVES: LazyLock<DashMap<String, Arc<Slot>>> = LazyLock::new(DashMap::new);
+
+/// version_key holds the version of a company's Storage: a new random word with every change, by whichever server made
+/// it, so each server knows whether the shelf in its RAM is still right. It outlasts AGAIN; missing, the version is blank.
+fn version_key(state: &AppState, tid: &str) -> String {
+    format!("annexprime:{}:shelf:{tid}", state.cfg.database)
+}
+const VERSION_KEEP: Duration = Duration::from_secs(24 * 3600);
 
 /// shelf_of is a company's Storage, from RAM or read now; several asking at once read it once.
 pub async fn shelf_of(state: &AppState, tid: &str) -> anyhow::Result<Arc<Shelf>> {
     super::ram::touch(tid);
     let slot = SHELVES.entry(tid.to_string()).or_default().value().clone();
     let mut held = slot.lock().await;
-    if let Some(s) = held.as_ref().filter(|s| s.read_at.elapsed() < AGAIN) {
+    // The version is read before the items: a change saved in between has the shelf read once more, never missed. With
+    // Redis away the shelf stays as it was.
+    let version = state.redis.one(Op::Get(version_key(state, tid))).await.map(|v| v.bytes().unwrap_or_default()).ok();
+    if let Some((s, _)) = held.as_ref().filter(|(s, at)| s.read_at.elapsed() < AGAIN && version.as_ref().is_none_or(|v| v == at)) {
         return Ok(s.clone());
     }
     let rows = state.db.find_docs_by_tid(&state.db.files_db, "storage_items", tid).await?;
     let s = Arc::new(Shelf::new(rows.iter().filter(|(d, _)| !d.get_bool("is_delete").unwrap_or(false)).map(|(d, _)| StorageItem::from_doc(d))));
-    *held = Some(s.clone());
+    *held = Some((s.clone(), version.unwrap_or_default()));
     Ok(s)
 }
 
@@ -544,14 +554,33 @@ pub async fn adds(state: &AppState, tid: &str, who: &Who) -> bool {
     who.write || who.boss || shelf_of(state, tid).await.is_ok_and(|s| s.all().any(|x| s.can(x, who).write))
 }
 
-/// change puts a saved change on a company's shelf, when it is in RAM. Call it after the database has it: a shelf read
-/// meanwhile holds the change already, and putting it there again does no harm.
-pub async fn change(tid: &str, f: impl FnOnce(&mut Shelf)) {
-    let Some(slot) = SHELVES.get(tid).map(|e| e.value().clone()) else { return };
-    let mut held = slot.lock().await;
-    if let Some(s) = held.as_mut() {
-        f(Arc::make_mut(s));
+/// change puts a saved change on a company's shelf, when it is in RAM, and tells the other servers. Call it after the
+/// database has it: a shelf read meanwhile holds the change already, and putting it there again does no harm.
+pub async fn change(state: &AppState, tid: &str, f: impl FnOnce(&mut Shelf)) {
+    let slot = SHELVES.get(tid).map(|e| e.value().clone());
+    let mut held = match &slot {
+        Some(s) => Some(s.lock().await),
+        None => None,
+    };
+    let next = super::util::new_id().into_bytes();
+    let before = state.redis.one(Op::SetGet(version_key(state, tid), next.clone(), VERSION_KEEP)).await.map(|v| v.bytes().unwrap_or_default());
+    let Some(held) = held.as_deref_mut() else { return };
+    match (held.as_mut(), before) {
+        (Some((s, at)), Ok(before)) if *at == before => {
+            f(Arc::make_mut(s));
+            *at = next;
+        }
+        // Another server changed something since this shelf was read: it is read anew.
+        _ => *held = None,
     }
+}
+
+/// moved has every server read a company's shelf anew, after a change of many items at once.
+pub async fn moved(state: &AppState, tid: &str) {
+    if let Err(e) = state.redis.one(Op::SetGet(version_key(state, tid), super::util::new_id().into_bytes(), VERSION_KEEP)).await {
+        tracing::warn!("storage of {tid}: the other servers were not told of a change: {e}");
+    }
+    forget(tid);
 }
 
 /// forget lets go of one company's shelf, or with no company of all of them.

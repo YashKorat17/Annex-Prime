@@ -2,7 +2,11 @@ import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { defineConfig, type Plugin } from 'vite'
 import tailwindcss from '@tailwindcss/vite'
 import { readFileSync } from 'node:fs'
+import { readdir, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
+import { promisify } from 'node:util'
+import { brotliCompress, constants } from 'node:zlib'
 
 // ANNEX_TLS_CERT and ANNEX_TLS_KEY give phones on the network HTTPS, which browsers require before allowing the camera.
 // ANNEX_API points the /api proxy at another API address.
@@ -30,9 +34,27 @@ const masterPage = (): Plugin => ({
   },
 })
 
+// A Brotli copy beside every text file of the build (app.js.br), made once here at the strongest setting, which is far too
+// slow to do for each visitor: an eighth smaller than gzip. The server gives it to the browsers that take it (backend statics.rs).
+const brotliCopies = (): Plugin => ({
+  name: 'annex-brotli',
+  apply: 'build',
+  async writeBundle({ dir }) {
+    if (!dir) return
+    const squeeze = promisify(brotliCompress)
+    const files = (await readdir(dir, { recursive: true })).filter((f) => /\.(html|m?js|css|svg|json|wasm|txt|xml|ttf)$/.test(f))
+    await Promise.all(files.map(async (f) => {
+      const raw = await readFile(join(dir, f))
+      if (raw.length < 512) return
+      const small = await squeeze(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } })
+      if (small.length < raw.length) await writeFile(join(dir, `${f}.br`), small)
+    }))
+  },
+})
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [tailwindcss(), svelte(), masterPage()],
+  plugins: [tailwindcss(), svelte(), masterPage(), brotliCopies()],
   define: { __APP_VERSION__: JSON.stringify(version) },
   resolve: { alias: { $lib: fileURLToPath(new URL('./src/lib', import.meta.url)) } },
   // The project's one .env is in the root; only DOMAIN (shops' own web addresses, <slug>.DOMAIN) reaches the browser.

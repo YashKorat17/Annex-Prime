@@ -35,6 +35,17 @@ function checkVersion(response: Response) {
 // A busy server answers a read 503 with Retry-After (admission, the API's guard.rs): it comes back a moment later, up to six
 // times, each wait longer and spread at random so that many tabs do not all return at once.
 const busyTries = 6;
+// Changes to the books carry a key of their own (Idempotency-Key, the API's once.rs), so one that is sent again is made
+// once. A change whose answer never came goes again by itself, up to three times in all; when that fails too, its key is
+// kept a while: pressing Save again sends the same change under the same key, and a bill that was saved after all is not
+// saved twice. A change sent twice on purpose (the first was answered) has a key each time. Not for a bill's email, which
+// carries a file: once.rs leaves it out.
+const keyed = /^\/(records|settlements|melting|labels|contacts|planner|reminders|aes|ai)(?=[/?]|$)(?!.*\/email$)/;
+const changeTries = 3, keepKey = 10 * 60_000;
+const unanswered = new Map<string, { key: string; until: number }>();
+const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+// Nobody knows yet whether the change was made: no answer, a server that is away or busy, or one still at it.
+const noAnswer = (r: Response | null) => !r || r.status === 502 || r.status === 503 || r.status === 504 || (r.status === 409 && r.headers.has('Retry-After'));
 // The button that was pressed for a call shows it is waiting until the reply is here (waiting.svelte.ts).
 export async function api<T = Reply>(path: string, method = 'GET', body?: unknown): Promise<T> { const done = onButton(method); try { return await call<T>(path, method, body); } finally { done(); } }
 // keepSession tells the server the person is still working (idle.ts), without the button pressed last showing a wait.
@@ -42,11 +53,27 @@ export async function keepSession() { try { await call<Reply>('/auth/keep', 'POS
 // keepalive: a page that closes still gets its goodbye to the scanner's other side sent.
 async function call<T>(path: string, method: string, body?: unknown, proof?: string, tries = 0): Promise<T> {
  const form = body instanceof FormData;
- const send = () => fetch(`/api${path}`, { method, credentials:'same-origin', keepalive: path.startsWith('/scan/'), headers: { 'X-Tab':tabId, ...(firm ? {'X-Firm':firm} : {}), ...(body !== undefined && !form ? {'Content-Type':'application/json'} : {}), ...(method !== 'GET' ? {'X-CSRF-Token':csrf} : {}), ...(proof ? {'X-Risk-Proof':proof} : {}) }, body: form ? body : body !== undefined ? JSON.stringify(body) : undefined });
+ const sent = body !== undefined && !form ? JSON.stringify(body) : undefined;
+ const change = method !== 'GET' && !form && keyed.test(path) ? `${firm} ${method} ${path} ${sent ?? ''}` : '';
+ const kept = change ? unanswered.get(change) : undefined;
+ // Taken out while it is on its way: the same change sent beside it is another one.
+ if (kept) unanswered.delete(change);
+ const again = !!kept && kept.until > Date.now(), key = again ? kept.key : change ? newKey() : '';
+ const send = () => fetch(`/api${path}`, { method, credentials:'same-origin', keepalive: path.startsWith('/scan/'), headers: { 'X-Tab':tabId, ...(firm ? {'X-Firm':firm} : {}), ...(body !== undefined && !form ? {'Content-Type':'application/json'} : {}), ...(method !== 'GET' ? {'X-CSRF-Token':csrf} : {}), ...(proof ? {'X-Risk-Proof':proof} : {}), ...(key ? {'Idempotency-Key':key} : {}) }, body: form ? body : sent });
  // The first reads were asked for before this code was here (early.ts); one that failed is asked for again.
  const first = method === 'GET' && !tries ? takeEarly(path) : undefined;
- const response = await (first ? first.catch(send) : send())
-  .catch(() => { throw new Error('No connection to the server. Check the network and try again.'); });
+ let answer = await (first ? first.catch(send) : send()).catch(() => null);
+ for (let n = 1; key && n < changeTries && noAnswer(answer) && navigator.onLine; n++) {
+  void answer?.body?.cancel().catch(() => {});
+  await new Promise(done => setTimeout(done, 1500 * n * (0.7 + Math.random() * 0.6)));
+  answer = await send().catch(() => null);
+ }
+ if (key && noAnswer(answer)) {
+  for (const [k, v] of unanswered) if (v.until <= Date.now()) unanswered.delete(k);
+  unanswered.set(change, { key, until: Date.now() + keepKey });
+ }
+ const response = answer;
+ if (!response) throw new Error('No connection to the server. Check the network and try again.');
  checkVersion(response);
  if (response.status === 503 && method === 'GET' && tries < busyTries && response.headers.get('Retry-After')) {
   void response.body?.cancel().catch(() => {});
@@ -70,6 +97,8 @@ async function call<T>(path: string, method: string, body?: unknown, proof?: str
   // A refused purchase touch change names the bills already holding its stock (affectedInvoices), for the page's list.
   throw Object.assign(failure(response.status, data.error), data.affectedInvoices ? { affectedInvoices: data.affectedInvoices as AffectedInvoice[] } : {});
  }
+ // Pressed again after no answer came, and the first one had been saved: said so, as nothing was added this time.
+ if (again && response.headers.has('Idempotency-Replayed') && typeof data.message === 'string') data.message = `${data.message} (saved the first time; nothing was added twice)`;
  return data as T;
 }
 // Pages people outside the company open (links, customer care): no team session and no CSRF token. A failed call is theirs to explain, never a sign-out.
@@ -167,13 +196,15 @@ export async function loadChanges(role: string, cursors: ListCursors): Promise<(
 }
 // Exact code or QR first, then the closest matches from the vector index (Qdrant), in any module or one.
 export const searchRecords = async (q: string, kind?: string) => (await api<Reply<ERPRecord[]>>(`/search?q=${encodeURIComponent(q)}${kind ? `&kind=${kind}` : ''}`)).data.map(normalize);
-// Photos are made ready in the browser before they go up, so uploads stay small and quick on a shop's mobile data:
-// the file is decoded once, turned upright by its camera tag, and drawn at most 1600 px on its longest side (JPEG on
-// white: a transparent PNG signature would otherwise turn black). Where a small copy is asked for (lists and a shop's
-// front show it, about 480 px, under 512 KB), it is drawn from that same decode, not from the compressed photo, so it
-// is sharper and costs no second decode; both are encoded side by side. Re-encoding also drops the camera's tags (a
-// phone's GPS position), which a product photo on a public shop page must not carry.
-async function encode(bitmap: ImageBitmap, side: number, qualities: number[], limit: number): Promise<Blob | null> {
+// Photos are made ready in the browser before they go up, so uploads stay small and quick on a shop's mobile data: the
+// file is decoded once, turned upright by its camera tag, and drawn at most 1600 px on its longest side, on white: a
+// transparent PNG signature would otherwise turn black. A photo goes up as WebP, about a quarter smaller than JPEG at
+// the same look, from the browsers that can write it (Safari cannot: it sends JPEG); signatures and logos stay JPEG.
+// Where a small copy is asked for (lists and a shop's front show it, about 480 px, under 512 KB), it is drawn from that
+// same decode, not from the compressed photo, so it is sharper and costs no second decode; both are encoded side by
+// side. Re-encoding also drops the camera's tags (a phone's GPS position), which a product photo on a public shop page
+// must not carry.
+async function encode(bitmap: ImageBitmap, side: number, qualities: number[], limit: number, type = 'image/jpeg'): Promise<Blob | null> {
  const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
  const w = Math.max(1, Math.round(bitmap.width * scale)), h = Math.max(1, Math.round(bitmap.height * scale));
  // OffscreenCanvas encodes off the page's thread where the browser has it; an older one uses a canvas element.
@@ -184,17 +215,19 @@ async function encode(bitmap: ImageBitmap, side: number, qualities: number[], li
  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
  g.drawImage(bitmap, 0, 0, w, h);
  for (const quality of qualities) {
-  const blob = off ? await off.convertToBlob({ type: 'image/jpeg', quality }) : await new Promise<Blob | null>(done => (canvas as HTMLCanvasElement).toBlob(done, 'image/jpeg', quality));
+  let blob = off ? await off.convertToBlob({ type, quality }) : await new Promise<Blob | null>(done => (canvas as HTMLCanvasElement).toBlob(done, type, quality));
+  // A browser that cannot write WebP answers with a PNG, many times the size.
+  if (blob && blob.type !== type) { type = 'image/jpeg'; blob = off ? await off.convertToBlob({ type, quality }) : await new Promise<Blob | null>(done => (canvas as HTMLCanvasElement).toBlob(done, type, quality)); }
   if (blob && blob.size < limit) return blob;
  }
  return null;
 }
-export async function prepareImage(file: Blob, withThumb = false): Promise<{ full: Blob; thumb?: Blob }> {
+export async function prepareImage(file: Blob, withThumb = false, type = 'image/jpeg'): Promise<{ full: Blob; thumb?: Blob }> {
  const name = file instanceof File ? file.name : 'This file';
  let bitmap: ImageBitmap;
  try { bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { throw new Error(`${name} is not an image this browser can read. Use a JPEG, PNG or WebP photo.`); }
  try {
-  const [full, thumb] = await Promise.all([encode(bitmap, 1600, [0.82, 0.7, 0.5], 4_500_000), withThumb ? encode(bitmap, 480, [0.72, 0.55, 0.4], 500_000) : Promise.resolve(undefined)]);
+  const [full, thumb] = await Promise.all([encode(bitmap, 1600, [0.82, 0.7, 0.5], 4_500_000, type), withThumb ? encode(bitmap, 480, [0.72, 0.55, 0.4], 500_000, type) : Promise.resolve(undefined)]);
   if (!full) throw new Error('This image is too detailed to upload. Try a smaller photo.');
   if (withThumb && !thumb) throw new Error('The small copy of this photo could not be made. Try a smaller photo.');
   return { full, thumb: thumb ?? undefined };

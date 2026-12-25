@@ -200,22 +200,24 @@ pub async fn read(a: &A) -> anyhow::Result<usize> {
     let mut silent: Vec<String> = Vec::new();
     let col = a.pop.collection("news");
     for (region, topic, url) in FEEDS {
-        let got = async { a.http.get(url).header("User-Agent", USER_AGENT).timeout(Duration::from_secs(20)).send().await?.error_for_status() };
+        // A site that is down is left alone for the rest of its feeds, instead of waiting for each of them in turn.
+        let site = url.split('/').nth(2).unwrap_or(url);
         let got = async {
-            let mut r = got.await?;
+            let asked = a.http.get(url).header("User-Agent", USER_AGENT).timeout(Duration::from_secs(20));
+            let mut r = crate::general::breaker::call(site, asked).await?.error_for_status().map_err(|e| e.without_url())?;
             let mut raw: Vec<u8> = Vec::new();
-            while let Some(part) = r.chunk().await? {
+            while let Some(part) = r.chunk().await.map_err(|e| e.without_url())? {
                 raw.extend_from_slice(&part);
                 if raw.len() > MAX_FEED {
                     break;
                 }
             }
-            Ok::<_, reqwest::Error>(String::from_utf8_lossy(&raw).into_owned())
+            Ok::<_, anyhow::Error>(String::from_utf8_lossy(&raw).into_owned())
         };
         let text = match got.await {
             Ok(t) => t,
             Err(e) => {
-                silent.push(format!("{region} {topic}: {}", e.without_url()));
+                silent.push(format!("{region} {topic}: {e}"));
                 continue;
             }
         };

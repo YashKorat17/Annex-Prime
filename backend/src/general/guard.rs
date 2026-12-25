@@ -527,18 +527,30 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
             n if known || super::desktop::desktop_owner(&a.old.db, desktop_token(&parts.headers)).await.is_some() => n,
             _ => ANON_BODY,
         };
+        // A change sent with a key of its own is made once, however often it arrives (once.rs).
+        let mut once = super::once::key_of(&method, &path, &parts.headers).and_then(|k| {
+            let p = parts.extensions.get::<Prefetched>()?;
+            Some((k.to_string(), super::once::who(&p.key, p.raw.as_deref())?, bytes::Bytes::new()))
+        });
         // A small body is taken in before the request takes a lane, so senders of slow bodies hold up only themselves.
         let body = if admitted && method != Method::GET && method != Method::HEAD && limit <= SMALL_BODY {
             let Some(_sending) = Sending::start(&ip, known) else { break 'answer busy() };
             match tokio::time::timeout(BODY_WAIT, axum::body::to_bytes(body, limit)).await {
-                Ok(Ok(b)) => Body::from(b),
+                Ok(Ok(b)) => {
+                    if let Some(o) = &mut once {
+                        o.2 = b.clone();
+                    }
+                    Body::from(b)
+                }
                 Ok(Err(_)) => break 'answer fail(413, "The request is too large"),
                 Err(_) => break 'answer fail(408, "The request took too long to arrive; please try again"),
             }
         } else {
+            // A long body is not read here, so nothing says what a key was given for.
+            once = None;
             Body::new(http_body_util::Limited::new(body, limit))
         };
-        let _lane = if admitted && limit <= SMALL_BODY {
+        let lane = if admitted && limit <= SMALL_BODY {
             let (sem, wait) = if method == Method::GET { (&a.lanes, 8) } else { (&a.write_lanes, 10) };
             match sem.clone().try_acquire_owned() {
                 Ok(p) => Some(p),
@@ -551,12 +563,20 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
             None
         };
         let req = Request::from_parts(parts, body);
-        match tokio::time::timeout(timeout, super::reqlog::within(here.clone(), next.run(req))).await {
-            Ok(r) => r,
-            Err(_) => {
-                tracing::warn!("request {req_id} {method} {path}: out of time after {}s", timeout.as_secs());
-                busy()
+        let (clock, id, m, p) = (here.clone(), req_id.clone(), method.clone(), path.clone());
+        let go = async move {
+            let _lane = lane;
+            match tokio::time::timeout(timeout, super::reqlog::within(clock, next.run(req))).await {
+                Ok(r) => r,
+                Err(_) => {
+                    tracing::warn!("request {id} {m} {p}: out of time after {}s", timeout.as_secs());
+                    busy()
+                }
             }
+        };
+        match once {
+            Some((key, who, sent)) => super::once::run(&a, &who, &key, &method, &format!("{path}?{query}"), &sent, Box::pin(go)).await,
+            None => go.await,
         }
     };
     secure(&a, &mut resp, &req_id);

@@ -5,6 +5,20 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.95', date: '2026-12-25',
+  changes: [
+   'A bill, payment or other entry is never saved twice when the internet drops while you save. The app sends it again by itself, and if you press Save again, AnnexOne sees that it is the same one and tells you it was saved the first time.',
+   'Emails that AnnexOne sends in the background (reminders, dues, low stock, customer care answers) are no longer lost when the mail server is away or AnnexOne restarts: they wait and go out when it is back.',
+   'When a price or news site or the mail server stops answering, AnnexOne leaves it alone for a short while instead of waiting for it again and again, so pages that use it stay quick.',
+   'New photos of products and CAD designs are stored in the smaller WebP format, so they upload and open faster. Photos you already have stay as they are.',
+   'The app itself downloads faster: its files are about an eighth smaller.',
+   'While a list or a record is loading, the page shows its outline instead of the word Loading, so nothing jumps when it arrives, and pages change with a soft fade.',
+   'Ticking a planner milestone, reading or archiving notifications, and deleting a contact, reminder or planner now show at once. If AnnexOne cannot save the change, it is put back and the page says why.',
+   'The Annex Ecosystem page finds customers on AnnexOne quicker when you have many of them, and racks with many products save quicker.',
+   'AnnexOne Desktop: the Notifications panel starts below the window’s own bar, so its title and its close button are no longer hidden behind it, and a message in a narrow window no longer comes up behind the bar. Pop-ups in Windows name what they are about, works due and older unread ones too.',
+  ],
+ },
+ {
   version: '1.94', date: '2026-12-25',
   changes: [
    'You are signed out by yourself after 15 minutes without use, with a warning a minute before. While you work, in any tab, you stay signed in; a day’s sign-in still ends after 8 hours as before.',

@@ -38,7 +38,17 @@ impl std::fmt::Display for LoginRefused {
 
 impl std::error::Error for LoginRefused {}
 
+/// SERVER is the mail server's name in its circuit breaker (breaker.rs).
+const SERVER: &str = "the mail server";
+
+/// refused says the mail server will never take this email: the address is wrong, or takes no mail. The server's own
+/// login or its day's quota (5.4.5) refused is not that: those come right, and the email goes then.
+pub fn refused(e: &anyhow::Error) -> bool {
+    e.is::<lettre::address::AddressError>() || e.downcast_ref::<lettre::transport::smtp::Error>().is_some_and(|e| e.is_permanent() && !e.to_string().contains("5.4.5"))
+}
+
 async fn deliver(a: &A, m: Message) -> anyhow::Result<()> {
+    super::breaker::ready(SERVER)?;
     let cfg = &a.cfg;
     let params = TlsParameters::new(cfg.smtp_host.clone())?;
     // Codes and this server's mail password never travel in the open: where the mail server says it has no TLS, or
@@ -52,7 +62,10 @@ async fn deliver(a: &A, m: Message) -> anyhow::Result<()> {
     if !cfg.smtp_user.is_empty() {
         b = b.credentials(Credentials::new(cfg.smtp_user.clone(), cfg.smtp_password.clone())).authentication(vec![Mechanism::Plain, Mechanism::Login]);
     }
-    match b.build().send(m).await {
+    let sent = b.build().send(m).await;
+    // A mail server that answers, if only to say no, is up.
+    super::breaker::note(SERVER, sent.as_ref().err().is_none_or(|e| e.status().is_some()));
+    match sent {
         Ok(_) => Ok(()),
         Err(e) if e.status().is_some_and(|s| s.to_string().starts_with("535") || s.to_string().starts_with("534")) => Err(LoginRefused(e.to_string()).into()),
         Err(e) => Err(e.into()),

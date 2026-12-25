@@ -22,7 +22,22 @@
 	header Alt-Svc clear
 	# Everything else, the API and the app's pages, is the one Rust server (backend/).
 	handle {
-		reverse_proxy app:8080 {
+		reverse_proxy {
+			# Every app server there is (APP_REPLICAS in .env; one unless it says more): Docker's DNS names them all, and is
+			# asked again every second, so one that starts or stops is seen without a reload.
+			dynamic a {
+				name app
+				port 8080
+				refresh 1s
+			}
+			# A visitor stays with one server while it is up: an upload in parts and the copies in its RAM are there. The
+			# sessions are in Redis, so any other one takes over from it.
+			lb_policy client_ip_hash
+			# A server that is stopping or starting takes no connection: the request waits for one that does, up to 15 seconds,
+			# instead of failing. Nothing was sent to it yet, so no change is made twice. No server is marked as down here
+			# (fail_duration): one broken upload would shut out everybody where there is a single server.
+			lb_try_duration 15s
+			lb_try_interval 250ms
 			# The visitor's own address, worked out above, replaces whatever X-Forwarded-For the request arrived with.
 			header_up X-Forwarded-For {client_ip}
 			transport http {

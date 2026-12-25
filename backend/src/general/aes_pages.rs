@@ -18,7 +18,7 @@ use crate::commodities::metals::{settings_for, settings_of};
 use super::process::{rate_basis, step_billed, step_works};
 use super::records::valid_images;
 use super::store::{col, find_records, get_record, read_company, rev_of, save_record, with_names};
-use super::util::{ist, now};
+use super::util::{bson_i64, ist, now};
 use super::web::{biz, done, fail, list_limit, ok, reply, Ctx, Res, E};
 use super::A;
 use crate::db::{FindAndModify, FindOpts};
@@ -528,15 +528,22 @@ pub async fn list_matches(a: A, c: Ctx) -> Res {
     let parties = find_records(&a, "customers", doc! {"tid": tid, "is_delete": {"$ne": true}, "gstin": {"$gt": ""}}, FindOpts::new()).await.map_err(E::from)?;
     let gstins: Vec<&str> = parties.iter().map(|p| p.gstin.as_str()).collect();
     let holders: Vec<Company> = a.db.collection("companies").find_as(doc! {"gstin": {"$in": gstins}, "_id": {"$ne": tid}}, FindOpts::new()).await.map_err(E::from)?;
+    let held: Vec<(&Record, &Company)> = parties.iter().filter_map(|p| holders.iter().find(|h| h.gstin == p.gstin && !settings_of(h).aes_receive_off).map(|h| (p, h))).collect();
+    // Whose usernames say who they are, a company's or one of its people's (of any company, as aes_company finds them).
+    let names: Vec<&str> = held.iter().map(|(p, _)| p.username.as_str()).filter(|n| !n.is_empty()).collect();
+    let mut named: HashSet<String> = HashSet::new();
+    if !names.is_empty() {
+        let only = || FindOpts::new().projection(doc! {"uname": 1});
+        let (companies, users) = (a.db.collection("companies"), a.db.collection("users"));
+        let (x, y) = tokio::join!(companies.find(doc! {"uname": {"$in": &names}}, only()), users.find(doc! {"uname": {"$in": &names}, "active": true}, only()));
+        named.extend(x.map_err(E::from)?.iter().chain(&y.map_err(E::from)?).filter_map(|d| d.get_str("uname").ok().map(String::from)));
+    }
+    let held: Vec<(&Record, &Company)> = held.into_iter().filter(|(p, _)| !named.contains(&p.username)).take(limit.max(0) as usize).collect();
+    let ids: Vec<&str> = held.iter().map(|(p, _)| p.id.as_str()).collect();
+    let counted = col(&a, "invoices").aggregate(vec![doc! {"$match": {"tid": tid, "cus_id": {"$in": ids}, "status": {"$ne": "draft"}, "is_delete": {"$ne": true}}}, doc! {"$group": {"_id": "$cus_id", "n": {"$sum": 1}}}]).await.map_err(E::from)?;
+    let counts: HashMap<&str, i64> = counted.iter().filter_map(|d| Some((d.get_str("_id").ok()?, bson_i64(d.get("n"))))).collect();
     let mut rows = Vec::new();
-    for p in &parties {
-        let Some(to) = holders.iter().find(|h| h.gstin == p.gstin) else { continue };
-        if settings_of(to).aes_receive_off {
-            continue;
-        }
-        if matches!(aes_company(&a, &p.username, "").await, Ok((_, true))) {
-            continue; // their username says who they are
-        }
+    for (p, to) in held {
         let state = if p.aes_ok == to.id {
             "yes"
         } else if p.aes_no == to.id {
@@ -544,7 +551,6 @@ pub async fn list_matches(a: A, c: Ctx) -> Res {
         } else {
             "ask"
         };
-        let n = col(&a, "invoices").count(doc! {"tid": tid, "cus_id": &p.id, "status": {"$ne": "draft"}, "is_delete": {"$ne": true}}).await.map_err(E::from)?;
         rows.push(AesMatch {
             customer: Record { id: p.id.clone(), kind: p.kind.clone(), code: p.code.clone(), name: p.name.clone(), gstin: p.gstin.clone(), ..Default::default() },
             company: Company {
@@ -559,11 +565,8 @@ pub async fn list_matches(a: A, c: Ctx) -> Res {
             },
             joined: to.created_at.chrono().with_timezone(&ist()).format("%Y-%m-%d").to_string(),
             state: state.into(),
-            invoices: n,
+            invoices: counts.get(p.id.as_str()).copied().unwrap_or(0),
         });
-        if rows.len() as i64 == limit {
-            break;
-        }
     }
     reply(200, &json!({"data": crate::m::json(&rows), "message": format!("{} GSTIN matches", rows.len())}))
 }

@@ -25,7 +25,7 @@ use super::storage::erase;
 use super::store::{col, find_records, read_company, text_filter, with_names};
 use super::util::{account_password, device_name, firm_ids, ist_start, new_id, now, short_text, valid_day};
 use super::web::{biz, db_error, done, fail, ok, reply, Ctx, Res, E};
-use super::{audit, live, mail, A};
+use super::{audit, live, A};
 use crate::db::{DbError, FindAndModify, FindOpts};
 use crate::kv::Op;
 use crate::m::{from_doc, json as api_json, to_bson, to_doc, Time};
@@ -762,9 +762,7 @@ pub async fn answer_problem(a: A, c: Ctx) -> Res {
         if !p2.email.is_empty() {
             let site = a2.cfg.origins.first().map(|o| o.trim_end_matches('/').to_string()).unwrap_or_default();
             let body = format!("AnnexOne answered your problem report {}:\r\n\r\n{}\r\n\r\nRead it and answer in AnnexOne under Customer care, Problems: {site}/care?tab=problems\r\n", p2.code, m.text);
-            if let Err(e) = mail::send(&a2, &p2.email, &format!("AnnexOne answered {}", p2.code), &body).await {
-                tracing::warn!("problem answer email for {} failed: {e}", p2.code);
-            }
+            super::jobs::mail(&a2, &p2.tenant_id, &p2.email, &format!("AnnexOne answered {}", p2.code), &body);
         }
     });
     ok(200, &format!("Answer sent to {}", p.company), &p)

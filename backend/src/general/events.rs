@@ -2,20 +2,16 @@
 //! purchase order sent through the Annex Ecosystem tells the company it reached (aes); every device signed out at once
 //! emails the person (devices).
 //!
-//! Events run on a bounded pool of in-process workers, so requests answer right away.
+//! Events are jobs (jobs.rs): requests answer right away, and a server that stops in between loses none.
 
-use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
 
 use super::util::{new_id, now, spawn};
 use super::A;
 use crate::m::Time;
 use crate::mdl::{Company, Notice};
-
-pub const WORKERS: usize = 16;
 
 fn no(b: &bool) -> bool {
     !*b
@@ -67,40 +63,16 @@ pub struct Event {
     pub kept: bool,
 }
 
-/// worker handles queued events until the server stops.
-pub async fn worker(a: Weak<super::App>, rx: Arc<tokio::sync::Mutex<mpsc::Receiver<Event>>>) {
-    loop {
-        let e = rx.lock().await.recv().await;
-        let Some(e) = e else { return };
-        let Some(a) = a.upgrade() else { return };
-        handle(&a, e).await;
-    }
-}
-
-/// emit queues an event for the workers, or runs it apart when they are behind.
+/// emit has an event handled: at once as a rule, and later when its handler fails or the server stops first (jobs.rs).
 pub fn emit(a: &A, mut e: Event) {
     if e.at.is_zero() {
         e.at = now();
     }
-    if let Err(mpsc::error::TrySendError::Full(e) | mpsc::error::TrySendError::Closed(e)) = a.event_q.try_send(e) {
-        let a = a.clone();
-        spawn("event", async move { handle(&a, e).await });
-    }
+    super::jobs::event(a, e);
 }
 
-/// handle runs an event's handler, for a minute at most.
-async fn handle(a: &A, e: Event) {
-    let (kind, tid) = (e.kind.clone(), e.tid.clone());
-    let res: anyhow::Result<()> = match tokio::time::timeout(Duration::from_secs(60), dispatch(a, e)).await {
-        Ok(r) => r,
-        Err(_) => Err(anyhow::anyhow!("timed out")),
-    };
-    if let Err(err) = res {
-        tracing::warn!("event {kind} of {tid} failed: {err}");
-    }
-}
-
-async fn dispatch(a: &A, e: Event) -> anyhow::Result<()> {
+/// dispatch runs an event's handler. It may run again for the same event, after a failure.
+pub async fn dispatch(a: &A, e: Event) -> anyhow::Result<()> {
     match e.kind.as_str() {
         "devices.signed-out" => tell_signed_out(a, &e).await,
         "aes.shared" => super::aes::share_notice(a, &e).await,
@@ -130,12 +102,13 @@ async fn tell_signed_out(a: &A, e: &Event) -> anyhow::Result<()> {
     super::mail::send(a, &e.email, "Your AnnexOne account was signed out everywhere", &body).await
 }
 
-/// notice_title names a notice on AnnexOne Desktop's pop-ups.
-pub fn notice_title(n: &Notice) -> &'static str {
-    match n.kind.as_str() {
+/// notice_title names a notice of a kind on AnnexOne Desktop's pop-ups: one that comes in now, and one that waited while
+/// the app was closed (desktop.rs printer_notices). The kinds are the NOTICE_ ones and the words beside them in mdl.rs.
+pub fn notice_title(kind: &str) -> &'static str {
+    match kind {
         "reminder" => "Annex Reminder · AnnexOne",
         "due" => "Customer dues · AnnexOne",
-        "workdue" => "Works due · AnnexOne",
+        "work-due" => "Works due · AnnexOne",
         "order" => "New order · AnnexOne",
         "payment" => "Payment · AnnexOne",
         "aes" => "Annex Ecosystem · AnnexOne",
@@ -144,6 +117,10 @@ pub fn notice_title(n: &Notice) -> &'static str {
         "comment" => "Product comment · AnnexOne",
         "care" => "Customer care · AnnexOne",
         "problem" => "Problem report · AnnexOne",
+        "security" => "Security · AnnexOne",
+        "plan" => "Your plan · AnnexOne",
+        "account" => "Your account · AnnexOne",
+        "payout" => "Payout · AnnexOne",
         _ => "Notification · AnnexOne",
     }
 }
@@ -165,7 +142,7 @@ pub async fn notice(a: &A, tid: &str, mut n: Notice, email: bool) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(1)).await;
         super::live::changed(&a2, &tid2, "notices", "");
-        let data = serde_json::json!({"id": n.id, "kind": n.kind, "title": notice_title(&n), "body": n.text, "link": n.link, "from": n.from, "ref": n.reference, "at": n.at});
+        let data = serde_json::json!({"id": n.id, "kind": n.kind, "title": notice_title(&n.kind), "body": n.text, "link": n.link, "from": n.from, "ref": n.reference, "at": n.at});
         let _ = tokio::time::timeout(Duration::from_secs(5), crate::general::desktop::to_printer(&a2.old, &tid2, "", "notice", data)).await;
     });
     if email {
@@ -180,9 +157,7 @@ pub async fn notice(a: &A, tid: &str, mut n: Notice, email: bool) {
 pub async fn mail_company(a: &A, tid: &str, subject: &str, body: &str) {
     let Ok(company) = super::store::read_company(a, tid).await else { return };
     for addr in mail_to(&company) {
-        if let Err(e) = super::mail::send(a, &addr, subject, body).await {
-            tracing::warn!("email to {addr} failed: {e}");
-        }
+        super::jobs::mail(a, tid, &addr, subject, body);
     }
 }
 

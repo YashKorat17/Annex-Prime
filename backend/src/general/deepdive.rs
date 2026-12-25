@@ -994,7 +994,12 @@ pub fn start(a: &A) {
             _ = tokio::time::sleep(Duration::from_secs(150)) => {}
         }
         loop {
-            if let Err(e) = tokio::spawn(round(a.clone())).await {
+            // The leader makes the rounds (lead.rs); the other servers read again what it may have changed of the days they
+            // keep in RAM.
+            if !super::lead::leads() {
+                load_holidays(&a).await;
+                crate::commodities::calendar::load(&a).await;
+            } else if let Err(e) = tokio::spawn(round(a.clone())).await {
                 tracing::error!("deep dive round: {e}");
             }
             tokio::select! {

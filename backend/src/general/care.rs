@@ -15,8 +15,9 @@ use crate::auth::{
 };
 use crate::docdb::{encode_str_key, DocDb};
 use crate::general::handlers::AppState;
+use crate::general::jobs::mail_later;
 use crate::ops::{
-    bson_now_ms, code_of, create_notice, new_token, new_uuid, ok_val, send_mail, spawn_audit,
+    bson_now_ms, code_of, create_notice, new_token, new_uuid, ok_val, spawn_audit,
     title_words, valid_email, valid_phone, AppErr,
 };
 
@@ -249,11 +250,11 @@ pub async fn open_ticket(
         st.redis.publish_changed(&tid_c, "notices", "", false);
         if mails && !co_email.is_empty() {
             let body_txt = format!("{notice_txt}:\r\n\r\n{text}\r\n\r\nAnswer it in AnnexOne under Customer care.\r\n");
-            let _ = send_mail(&st.cfg, &co_email, &format!("New customer care report {code_c}"), &body_txt).await;
+            mail_later(&tid_c, &co_email, &format!("New customer care report {code_c}"), &body_txt);
         }
         if mails && !st.cfg.care_email.is_empty() && SAFETY_TOPICS.contains(&topic.as_str()) {
             let body_txt = format!("Business: {co_name} ({slug})\r\nTopic: {topic}\r\nFrom: {name_c}, {phone} {email}\r\n\r\n{text}\r\n");
-            let _ = send_mail(&st.cfg, &st.cfg.care_email, &format!("Customer safety report {code_c}"), &body_txt).await;
+            mail_later(&tid_c, &st.cfg.care_email, &format!("Customer safety report {code_c}"), &body_txt);
         }
     });
     ok_val(StatusCode::CREATED, &format!("Report {code} sent"), json!({ "code": code, "track": track }))
@@ -421,12 +422,9 @@ pub async fn patch_ticket(
         let track = updated.get_str("trk").unwrap_or_default().to_string();
         spawn_audit(&state.db, &actor, "replied to report", "tickets", &id, &code, "PATCH", &format!("/api/care/{id}"), None::<&Value>, Some(&json!({ "text": text })));
         if !email.is_empty() {
-            let st = state.clone();
-            let pub_u = public_url(&state).to_string();
-            tokio::spawn(async move {
-                let mail_body = format!("There is a reply to your report {code}:\r\n\r\n{text}\r\n\r\nRead it and answer here: {pub_u}/help/{track}\r\n\r\nWhoever sent the report can read what is written there. If you did not send it, do not answer; ignore this email.\r\n");
-                let _ = send_mail(&st.cfg, &email, &format!("A reply to your report {code}"), &mail_body).await;
-            });
+            let pub_u = public_url(&state);
+            let mail_body = format!("There is a reply to your report {code}:\r\n\r\n{text}\r\n\r\nRead it and answer here: {pub_u}/help/{track}\r\n\r\nWhoever sent the report can read what is written there. If you did not send it, do not answer; ignore this email.\r\n");
+            mail_later(updated.get_str("tid").unwrap_or_default(), &email, &format!("A reply to your report {code}"), &mail_body);
         }
         return ok_val(StatusCode::OK, "Reply sent", ticket_to_json(&updated));
     }
@@ -520,7 +518,7 @@ pub async fn report_problem(
         }
         if !st.cfg.care_email.is_empty() {
             let body_txt = format!("Company: {co_name} ({slug})\r\nFrom: {by_name} <{by_email}>\r\nTopic: {topic}\r\nPage: {page}\r\nDevice: {dev_n}, app {ver}\r\n\r\n{text}\r\n\r\nAnswer it in AnnexOne's root console.\r\n");
-            let _ = send_mail(&st.cfg, &st.cfg.care_email, &format!("Problem report {code_c} from {}", short_text(&co_name, 80)), &body_txt).await;
+            mail_later("", &st.cfg.care_email, &format!("Problem report {code_c} from {}", short_text(&co_name, 80)), &body_txt);
         }
     });
     ok_val(StatusCode::CREATED, &format!("Report {code} sent to AnnexOne. Its answer shows under Customer care → Problems."), problem_to_json(&doc))

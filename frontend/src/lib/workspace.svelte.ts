@@ -390,9 +390,10 @@ export class WorkspaceStore {
  // Uploads one photo (product or CAD design), signature or logo; the API stores it under uploads/<company>/<use>/ and returns its ID.
  async addImage(file: File, use: 'products' | 'signatures' | 'logos' | 'cad' = 'products') {
   // Photos of products and designs also go up small: lists show that copy (?size=thumb).
-  const { full, thumb } = await prepareImage(file, use === 'products' || use === 'cad');
-  const form = new FormData(); form.append('use', use); form.append('file', full, file.name.replace(/\.[^.]*$/, '') + '.jpg');
-  if (thumb) form.append('thumb', thumb, 'thumb.jpg');
+  const photo = use === 'products' || use === 'cad', { full, thumb } = await prepareImage(file, photo, photo ? 'image/webp' : 'image/jpeg');
+  const ext = (b: Blob) => b.type === 'image/webp' ? '.webp' : '.jpg';
+  const form = new FormData(); form.append('use', use); form.append('file', full, file.name.replace(/\.[^.]*$/, '') + ext(full));
+  if (thumb) form.append('thumb', thumb, `thumb${ext(thumb)}`);
   return (await api<Reply<{ id: string }>>('/images', 'POST', form)).data.id;
  }
  addUser(input: { name: string; email: string; username: string; password: string; role: string }) { return this.after(api('/team', 'POST', input)); }
@@ -481,10 +482,19 @@ export class WorkspaceStore {
  // The inbox's latest 50; the archived ones load when their tab opens.
  async loadNotices() { this.notices = (await api<Reply<Notice[]>>('/notices?limit=50')).data; }
  async loadArchivedNotices() { this.archivedNotices = (await api<Reply<Notice[]>>('/notices?archived=1&limit=100')).data; }
+ // ahead shows a small change at once and lets the server follow; one it refuses is put back as the server has it (or as it
+ // was, when that cannot be read), and the page says why. Never for money or stock: those show what the server has saved.
+ private async ahead<T>(show: () => void, load: () => Promise<unknown>, back: () => void, call: () => Promise<T>): Promise<T> {
+  show();
+  try { return await call(); } catch (e) { await load().catch(back); throw e; }
+ }
  // One notification, or all of them.
- async readNotices(id = '') { await api('/notices/read', 'POST', { id }); await this.loadNotices(); }
+ async readNotices(id = '') { const was = this.notices; await this.ahead(() => { this.notices = was.map(n => !id || n.id === id ? { ...n, read: true } : n); }, () => this.loadNotices(), () => { this.notices = was; }, () => api('/notices/read', 'POST', { id })); await this.loadNotices(); }
  // Archive notifications (or move them back to the inbox); with no ids, archive every read one in the inbox.
- async archiveNotices(ids: string[], archived = true) { const reply = await api<Reply<{ count: number }>>('/notices/archive', 'POST', ids.length ? { ids, archived } : { read: true, archived: true }); await Promise.all([this.loadNotices(), archived && !this.archivedNotices.length ? Promise.resolve() : this.loadArchivedNotices()]); return reply; }
+ async archiveNotices(ids: string[], archived = true) {
+  const was = this.notices, wasArchived = this.archivedNotices, moves = (n: Notice) => ids.length ? ids.includes(n.id) : n.read;
+  const reply = await this.ahead(() => { if (archived) this.notices = was.filter(n => !moves(n)); else this.archivedNotices = wasArchived.filter(n => !moves(n)); }, () => Promise.all([this.loadNotices(), archived ? null : this.loadArchivedNotices()]), () => { this.notices = was; this.archivedNotices = wasArchived; }, () => api<Reply<{ count: number }>>('/notices/archive', 'POST', ids.length ? { ids, archived } : { read: true, archived: true }));
+  await Promise.all([this.loadNotices(), archived && !this.archivedNotices.length ? Promise.resolve() : this.loadArchivedNotices()]); return reply; }
  async loadTickets() { this.opened.add('tickets'); this.tickets = (await api<Reply<Ticket[]>>('/care?limit=500')).data; }
  // A report's status ({ status }) and an answer ({ text }) go to one address.
  async replyTicket(id: string, text: string) { const reply = await api(`/care/${id}`, 'PATCH', { text }); await this.loadTickets(); return reply; }
@@ -492,7 +502,7 @@ export class WorkspaceStore {
  async loadReminders() { this.opened.add('reminders'); this.reminders = (await api<Reply<Reminder[]>>('/reminders?limit=1000')).data; }
  private async withReminders<T>(call: Promise<Reply<T>>) { const reply = await call; await this.loadReminders(); return reply; }
  saveReminder(input: ReminderInput, id = '') { return this.withReminders(api<Reply<Reminder>>(`/reminders${id ? `/${id}` : ''}`, id ? 'PATCH' : 'POST', input)); }
- deleteReminder(r: Reminder) { return this.withReminders(api<Reply>(`/reminders/${r.id}`, 'DELETE')); }
+ deleteReminder(r: Reminder) { const was = this.reminders; return this.withReminders(this.ahead(() => { this.reminders = was.filter(x => x.id !== r.id); }, () => this.loadReminders(), () => { this.reminders = was; }, () => api<Reply>(`/reminders/${r.id}`, 'DELETE'))); }
  // Paid moves a repeating reminder to its next date and closes a one-time one, and files the payment under Expenses (in
  // the metal's book the app is in) unless expense is false; undo takes the last payment back, with its expense.
  payReminder(r: Reminder, paid: { date: string; amountPaise: number; note: string; expense: boolean; method: string }) { return this.withReminders(api<Reply<Reminder>>(`/reminders/${r.id}/paid`, 'POST', { ...paid, metal: this.metal })); }
@@ -503,12 +513,13 @@ export class WorkspaceStore {
  async loadPlanners() { this.opened.add('planners'); this.planners = (await api<Reply<Planner[]>>('/planner')).data ?? []; }
  private async withPlanners<T>(call: Promise<Reply<T>>) { const reply = await call; await this.loadPlanners(); if (this.opened.has('reminders')) quiet(this.loadReminders()); return reply; }
  savePlanner(input: PlannerInput, id = '') { return this.withPlanners(api<Reply<Planner>>(`/planner${id ? `/${id}` : ''}`, id ? 'PATCH' : 'POST', input)); }
- deletePlanner(p: Planner) { return this.withPlanners(api<Reply>(`/planner/${p.id}`, 'DELETE')); }
- tickMilestone(p: Planner, milestoneId: string, done: boolean) { return this.withPlanners(api<Reply<Planner>>(`/planner/${p.id}/milestones/${milestoneId}`, 'POST', { done })); }
+ deletePlanner(p: Planner) { return this.plannersAhead(list => list.filter(x => x.id !== p.id), () => api<Reply>(`/planner/${p.id}`, 'DELETE')); }
+ tickMilestone(p: Planner, milestoneId: string, done: boolean) { return this.plannersAhead(list => list.map(x => x.id === p.id ? { ...x, milestones: x.milestones.map(m => m.id === milestoneId ? { ...m, done } : m) } : x), () => api<Reply<Planner>>(`/planner/${p.id}/milestones/${milestoneId}`, 'POST', { done })); }
+ private plannersAhead<T>(change: (list: Planner[]) => Planner[], call: () => Promise<Reply<T>>) { const was = this.planners; return this.withPlanners(this.ahead(() => { this.planners = change(was); }, () => this.loadPlanners(), () => { this.planners = was; }, call)); }
  // Contacts: people the company added who are none of its records.
  async loadContacts() { this.opened.add('contacts'); this.contacts = (await api<Reply<Contact[]>>('/contacts')).data ?? []; }
  async saveContact(input: ContactInput, id = '') { const reply = await api<Reply<Contact>>(`/contacts${id ? `/${id}` : ''}`, id ? 'PATCH' : 'POST', input); await this.loadContacts(); return reply; }
- async deleteContact(c: Contact) { const reply = await api<Reply>(`/contacts/${c.id}`, 'DELETE'); await this.loadContacts(); return reply; }
+ async deleteContact(c: Contact) { const was = this.contacts; const reply = await this.ahead(() => { this.contacts = was.filter(x => x.id !== c.id); }, () => this.loadContacts(), () => { this.contacts = was; }, () => api<Reply>(`/contacts/${c.id}`, 'DELETE')); await this.loadContacts(); return reply; }
  // Problem reports to AnnexOne (care.rs): the Report a problem button on Customer care, and their answers.
  async loadProblems() { this.opened.add('problems'); this.problems = (await api<Reply<Problem[]>>('/problems?limit=200')).data; }
  async reportProblem(input: { topic: string; text: string; page?: string; version?: string }) { const reply = await api<Reply<Problem>>('/problems', 'POST', input); quiet(this.loadProblems()); return reply; }

@@ -19,7 +19,7 @@ use crate::general::handlers::AppState;
 use crate::models::{metal_to_bson, Company};
 use crate::ops::{
     bson_now_ms, clean_list, code_of, create_notice, ist_now, ist_today, new_uuid, ok_val, rupees,
-    send_mail, set_opt_bool, set_opt_i64, set_opt_str, spawn_audit, title_words, valid_day,
+    set_opt_bool, set_opt_i64, set_opt_str, spawn_audit, title_words, valid_day,
     valid_email, AppErr, MAX_MONEY,
 };
 use crate::general::planner::{doc_to_planner, set_milestone_days, sync_planner_reminders, tick_milestone, unlink_milestone};
@@ -770,10 +770,11 @@ pub async fn email_reminder(State(state): State<Arc<AppState>>, headers: HeaderM
     let party = party_name(&state, tid, &r.party_kind, &r.party_id).await;
     let subject = format!("Reminder: {}, {}", r.title, reminder_when(&r, &today));
     let body = format!("To remember at {}:\r\n\r\n{}{}", co.name, reminder_line(&r, &party, &today), MAIL_FOOTER);
+    let Some(a) = super::live::app() else { return AppErr::BadGateway("The email could not be sent; try again in a while".into()).into_response("email_reminder") };
     let mut sent = Vec::new();
     for addr in to {
         if !mail_room(&state, tid).await { return AppErr::TooMany("Your company sent 200 reminder emails today; the rest can go tomorrow".into()).into_response("email_reminder"); }
-        if send_mail(&state.cfg, &addr, &subject, &body).await.is_ok() { sent.push(addr); }
+        if super::mail::send(&a, &addr, &subject, &body).await.is_ok() { sent.push(addr); }
     }
     if sent.is_empty() {
         return AppErr::BadGateway("The email could not be sent; try again in a while".into()).into_response("email_reminder");
@@ -820,6 +821,7 @@ pub fn spawn_reminder_loops(state: Arc<AppState>) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(25)).await;
         loop {
+            super::lead::turn().await;
             run_mail_and_notices(&s1).await;
             tokio::time::sleep(Duration::from_secs(1800)).await;
         }
@@ -827,6 +829,7 @@ pub fn spawn_reminder_loops(state: Arc<AppState>) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(180)).await;
         loop {
+            super::lead::turn().await;
             run_due_coordinator(&state).await;
             tokio::time::sleep(Duration::from_secs(3600)).await;
         }
@@ -885,7 +888,7 @@ async fn run_mail_and_notices(state: &AppState) {
             if !mail_room(state, &tid).await { break; }
             let subject = format!("Reminder: {} thing(s) to remember at {}", body_lines.len(), co.name);
             let body = format!("To remember at {}:\r\n\r\n{}{}", co.name, body_lines.join("\r\n"), MAIL_FOOTER);
-            let _ = send_mail(&state.cfg, &addr, &subject, &body).await;
+            super::jobs::mail_later(&tid, &addr, &subject, &body);
         }
         state.redis.publish_changed(&tid, "reminders", "", false);
     }

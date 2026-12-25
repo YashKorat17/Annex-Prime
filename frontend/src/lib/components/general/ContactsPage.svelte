@@ -82,7 +82,7 @@
   catch (err) { error = (err as Error).message; } finally { busy = false; }
  }
  let removing = $state<Contact | null>(null);
- async function remove() { if (!removing) return; busy = true; try { toast.success((await store.deleteContact(removing)).message); removing = null; } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
+ async function remove() { if (!removing) return; const gone = removing; busy = true; removing = null; try { toast.success((await store.deleteContact(gone)).message); } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
 </script>
 
 {#snippet badge(r: Row)}{@const k = kindOf[r.from]}<span class={['inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium', k.tone]}><k.icon class="size-3"/>{k.label}</span>{/snippet}

@@ -27,6 +27,7 @@
  import { lazy } from '$lib/lazy.svelte';
  import { celebrate, success } from '$lib/success.svelte';
  import { printAsk } from '$lib/printoptions.svelte';
+ import PageSkeleton from '$lib/components/general/PageSkeleton.svelte';
  import { imageView } from '$lib/imageview.svelte';
  import { pageOpensFor } from '$lib/roles';
  import { firstPage } from '$lib/menu';
@@ -128,6 +129,11 @@
  // Not from the sign-in page: signing in lands on the overview, which needs no list.
  $effect(()=>{const k=pageKinds;if(store.user&&!route.path.startsWith('/login'))untrack(()=>void store.need(k).catch(e=>toast.error((e as Error).message)))});
  let pageReady=$derived(store.has(pageKinds));
+ // Another page comes in with a short fade, so it does not snap into place; not for whoever asked for less motion. Only
+ // its opacity moves: a transform would carry the fixed bars inside the page along with it.
+ let pageEl=$state<HTMLElement>();
+ let shownPath=route.path;
+ $effect(()=>{const path=route.path;if(path===shownPath)return;shownPath=path;if(!matchMedia('(prefers-reduced-motion: reduce)').matches)untrack(()=>pageEl)?.animate([{opacity:0.25},{opacity:1}],{duration:180,easing:'ease-out'})});
  let record=$derived('id' in view&&view.id?store.records.find(x=>x.id===view.id&&x.kind===view.kind):undefined);
  // The list a record's page goes back to: Retail invoices (/retail) are a table of their own.
  let listHome=$derived('kind' in view?{label:kindLabels[view.kind].many,href:`/${kindPath(view.kind)}`}:{label:'',href:'/'});
@@ -307,7 +313,7 @@
   </div>
  </header>
  <!-- Weights draw with the company's decimals; a change in Settings redraws the page. -->
- {#key store.weightFormat}<main class={['mx-auto w-full flex-1 p-3 sm:p-4',view.page==='settings'?'md:px-4 md:py-5':'max-w-7xl md:p-6',view.page!=='form'&&(newKind?'max-lg:pb-[calc(var(--tabbar-h)+5.5rem)]':'max-lg:pb-[calc(var(--tabbar-h)+1rem)]')]}>
+ {#key store.weightFormat}<main bind:this={pageEl} class={['mx-auto w-full flex-1 p-3 sm:p-4',view.page==='settings'?'md:px-4 md:py-5':'max-w-7xl md:p-6',view.page!=='form'&&(newKind?'max-lg:pb-[calc(var(--tabbar-h)+5.5rem)]':'max-lg:pb-[calc(var(--tabbar-h)+1rem)]')]}>
   {#if store.loadError}<Alert.Root variant="destructive" class="mb-4"><Alert.Title>Could not load the workspace</Alert.Title><Alert.Description><p>{store.loadError}</p><Button size="sm" variant="outline" onclick={()=>store.refresh().catch(()=>{/* the alert shows why */})}>Try again</Button></Alert.Description></Alert.Root>{/if}
   {#if store.access?.suspended&&view.page!=='care'}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">AnnexOne suspended this account</p><p>{store.access.suspended}</p><p class="label">Your data is kept. Report a problem to AnnexOne to sort it out; the answer shows under Customer care → Problems.</p><div class="flex flex-wrap justify-center gap-2"><Button onclick={()=>reporting=true}>Report a problem</Button><Button variant="outline" href="/care?tab=problems">Your reports</Button><Button variant="ghost" onclick={logout}>Log out</Button></div></div>
   {:else if planLocked}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">{featureLabels[planLocked]??planLocked} is not in your plan</p><p class="label">Your account is on {store.access?.plan??'a plan'}, which does not include it. Ask AnnexOne to change your plan; your data is kept.</p><div class="flex flex-wrap justify-center gap-2"><Button href="/">Go to overview</Button><Button variant="outline" href="/care?tab=problems">Ask AnnexOne</Button></div></div>
@@ -315,7 +321,7 @@
   {:else if gatedPage}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">{gatedPage}</p><p class="label">{'kind' in view?'Metal stock keeps fine, and an imitation metal such as General has none. Its stock is the products’ own, under Products.':'AnnexOne does not take payments for plans yet. Ask AnnexOne which plan suits your business.'}</p><Button variant="outline" href="/">Go to Overview</Button></div>
   <!-- Plans, downloads and the legal pages open here too, inside the workspace, for someone signed in. -->
   {:else if view.page==='site'}<div class="mx-auto max-w-6xl">{#if view.site==='plans'}{#if SitePlansView.current}{@const C=SitePlansView.current}<C access={store.access} signedIn/>{/if}{:else if view.site==='downloads'}{#if SiteDownloadsView.current}{@const C=SiteDownloadsView.current}<C root={!!user.root}/>{/if}{:else}<div class="mx-auto max-w-3xl">{#if SiteLegalView.current}{@const C=SiteLegalView.current}<C page={view.site}/>{/if}</div>{/if}</div>
-  {:else if !pageReady}<p class="label py-12 text-center">Loading…</p>
+  {:else if !pageReady}<PageSkeleton shape={view.page==='detail'||view.page==='form'?view.page:'list'}/>
   {:else if view.page==='overview'}{#if DashboardView.current}{@const C=DashboardView.current}<C records={store.view} company={store.company} who={user.id} metal={store.metal} stamp={store.changes.records??0} ready={async()=>{await store.need(kinds);return store.records}} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)} liveRate={canLiveRate(user)}/>{/if}
   {:else if view.page==='list'&&view.kind==='retail'}{#if RetailPageView.current}{@const C=RetailPageView.current}<C {store}/>{/if}
   {:else if view.page==='list'}{#if RecordsView.current}{@const C=RecordsView.current}{#key view.kind}<C kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}{/if}
@@ -324,19 +330,19 @@
    <div class={['mx-auto grid gap-3',['invoices','retail','estimates','orders','payments'].includes(v.kind)?'max-w-6xl':'max-w-4xl']}>
     <Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(v.id?`/${kindPath(v.kind)}/${v.id}`:listHome.href)}><ArrowLeft data-icon="inline-start"/>Back</Button>
     {#if !canWrite(user.role,v.kind)}<p>Your role does not allow this action.</p>
-    {:else if v.id&&!record&&!store.recordsLoaded}<p class="label py-8 text-center">Loading…</p>
+    {:else if v.id&&!record&&!store.recordsLoaded}<PageSkeleton shape="form"/>
     {:else if v.id&&!record}<p>This record was not found. It may have been deleted.</p>
     {:else if RecordFormView.current}{@const C=RecordFormView.current}{#key `${v.kind}/${v.id}/${v.invoice}/${store.metal}/${route.query.has('retail')}`}<C kind={v.kind} records={store.records} company={store.company} metal={store.metal} {busy} submit={save} editing={!!record} addImage={(f:File)=>store.addImage(f)} addCustomer={async c=>(await store.create('customers',c)).data} findBusiness={q=>store.findAes(q)} initial={record||(v.invoice?{invoiceId:v.invoice} as ERPRecord:undefined)} {store}/>{/key}{/if}
    </div>
   {:else if view.page==='detail'}
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(listHome.href)}><ArrowLeft data-icon="inline-start"/>Back</Button>
     <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if RecordDetailView.current}{@const C=RecordDetailView.current}{#key record.id}<C {record} records={store.records} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>record?.kind==='retail'?store.payRetail(record,p):store.pay(p))} {store} settleable={canSettle(user.role,record.kind)} settle={r=>run(()=>store.settle(r))}/>{/key}{/if}</section></div>
-   {:else if !store.recordsLoaded||(bundleKey&&bundleDone!==bundleKey)}<p class="label py-12 text-center">Loading…</p>
+   {:else if !store.recordsLoaded||(bundleKey&&bundleDone!==bundleKey)}<PageSkeleton shape="detail"/>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This record was not found. It may have been deleted.</p><Button variant="outline" href={`/${kindPath(view.kind)}`}>Back to {kindLabels[view.kind].many.toLowerCase()}</Button></div>{/if}
   {:else if view.page==='generate-code'}
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(`/products/${record.id}`)}><ArrowLeft data-icon="inline-start"/>Back</Button>
     <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if ProductLabelsView.current}{@const C=ProductLabelsView.current}{#key record.id}<C product={record} {store} touchAt={Number(route.query.get('touch'))||0}/>{/key}{/if}</section></div>
-   {:else if !store.recordsLoaded}<p class="label py-12 text-center">Loading…</p>
+   {:else if !store.recordsLoaded}<PageSkeleton shape="detail"/>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This product was not found. It may have been deleted.</p><Button variant="outline" href="/products">Back to products</Button></div>{/if}
   {:else if view.page==='contacts'}{#if ContactsPageView.current}{@const C=ContactsPageView.current}{#key store.company.id}<C {store} writable={canWrite(user.role,'customers')}/>{/key}{/if}
   {:else if view.page==='aes'}{#if AesView.current}{@const C=AesView.current}<C {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>{/if}

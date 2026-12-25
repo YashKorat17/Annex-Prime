@@ -9,6 +9,7 @@ use chrono::{Months, Utc};
 
 use super::audit;
 use super::events::{mail_company, notice};
+use super::lead;
 use crate::commodities::metals::{metals_of, settings_of, touch_label};
 use super::record_ops::rupees;
 use super::store::{col, find_records, index_records, read_company, records_by_id, set_fields, with_names};
@@ -19,7 +20,7 @@ use crate::m::Time;
 use crate::mdl::{User, metal_bson, Audit, Company, Notice, Record, RackItem, Settings, NOTICE_AES, NOTICE_DUE, NOTICE_WORK_DUE};
 
 /// every runs a round after a first wait, then again each period, until the server stops; a round that panics is
-/// logged and the next one still runs.
+/// logged and the next one still runs. Of several servers the leader alone runs them (lead.rs).
 fn every<F, Fut>(a: &A, name: &'static str, first: Duration, period: Duration, round: F)
 where
     F: Fn(A) -> Fut + Send + 'static,
@@ -32,6 +33,7 @@ where
             _ = tokio::time::sleep(first) => {}
         }
         loop {
+            lead::turn().await;
             if let Err(e) = tokio::spawn(round(a.clone())).await {
                 tracing::error!("{name}: {e}");
             }

@@ -46,10 +46,11 @@ const FILES: &str = "files";
 const MAX_BACKUP_DOCS: u64 = 1 << 30;
 const MAX_BACKUP_BYTES: u64 = 8 << 30;
 
-// NOT_BACKED_UP are the collections a backup leaves out: device M-Pins and the 90-day request log (its day files keep
-// it). Everything else—including metal_rates and backups—is backed up and restored; account and company password and
-// firm M-Pin hashes stay stripped below (KEPT_HASHES / SECRET_KEYS).
-const NOT_BACKED_UP: [&str; 2] = ["mpins", "requests"];
+// NOT_BACKED_UP are the collections a backup leaves out: device M-Pins, the 90-day request log (its day files keep
+// it) and the jobs still to do (jobs.rs), as a restore must not send old emails again. Everything else—including
+// metal_rates and backups—is backed up and restored; account and company password and firm M-Pin hashes stay stripped
+// below (KEPT_HASHES / SECRET_KEYS).
+const NOT_BACKED_UP: [&str; 3] = ["mpins", "requests", "jobs"];
 
 /// KEPT_HASHES are the collections whose password and M-Pin hashes stay on the server: a backup can be downloaded, and
 /// a hash in it could be cracked offline. A restore keeps the hashes each account and firm has now.
@@ -545,14 +546,26 @@ static ONE_RESTORE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// CLOSED while a whole database is being put back: the app answers "try again" then (guard.rs). What somebody saved in the
 /// meantime would be lost or stop the restore half-way, and a password changed then would come back as it was.
 static CLOSED: AtomicBool = AtomicBool::new(false);
+/// ELSEWHERE is the same of another server, as Redis tells it (lead.rs share_closed).
+static ELSEWHERE: AtomicBool = AtomicBool::new(false);
+
+/// closed_here says this server is putting a backup back.
+pub fn closed_here() -> bool {
+    CLOSED.load(Ordering::Acquire)
+}
+
+/// closed_elsewhere keeps whether another server is putting a backup back, and says whether it has just ended.
+pub fn closed_elsewhere(now: bool) -> bool {
+    ELSEWHERE.swap(now, Ordering::AcqRel) && !now
+}
 
 struct Closed;
 
 impl Closed {
     async fn now() -> Closed {
         CLOSED.store(true, Ordering::Release);
-        // What was already being saved ends first.
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        // What was already being saved ends first; the other servers hear of it within two seconds (lead.rs).
+        tokio::time::sleep(Duration::from_secs(5)).await;
         Closed
     }
 }
@@ -565,7 +578,7 @@ impl Drop for Closed {
 
 /// closed says a request has to wait for the restore: all but the restore's own page and the status.
 pub fn closed(path: &str) -> bool {
-    CLOSED.load(Ordering::Acquire) && path != "/api/status" && !path.starts_with("/api/backups")
+    (closed_here() || ELSEWHERE.load(Ordering::Acquire)) && path != "/api/status" && !path.starts_with("/api/backups")
 }
 
 /// restore_backup puts a backup back: a database backup replaces every collection it holds, every company's; a backup
@@ -1178,6 +1191,7 @@ pub fn auto_backups(a: &A) {
             _ = tokio::time::sleep(Duration::from_secs(60)) => {}
         }
         loop {
+            super::lead::turn().await;
             let _ = tokio::time::timeout(AUTO_BACKUP_LIMIT, backup_due(&a)).await;
             tokio::select! {
                 _ = a.quit.cancelled() => return,

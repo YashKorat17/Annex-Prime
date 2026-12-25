@@ -77,7 +77,14 @@ pub async fn pay_retail(a: A, c: Ctx) -> Res {
   lists held in RAM, caught up through `u_at` when the list version moves, rows written as `/api/records` writes them
   by the field table in `rowjson_fields.rs`. After a `Record` field (or a struct it holds) changes in `mdl.rs`, run
   `python3 scripts/gen-fields.py` to write that table again. Paid states and credit scores are in `settle.rs`.
-- Async events (`events.rs`) run on a bounded in-process worker pool; add an arm to its dispatch for a new one.
+- Work left for after the reply is a job kept in MongoDB (`jobs.rs`), tried again until it is done, so it may run twice:
+  events (`events.rs`: `emit`, and an arm in its `dispatch` for a new one) and emails nobody waits for (`jobs::mail`).
+  One-time codes go out at once with `mail::send`.
+- Several servers may run (`APP_REPLICAS`). A new round that must happen once waits for `lead::turn()` first; something
+  kept in RAM needs a way to hear of another server's change (the list version, `shelf.rs`'s version, or a live message).
+- Requests to an outside service go through its circuit breaker: `breaker::call("Name", request)`.
+- Changes under the paths of `AREAS` in `once.rs` take an `Idempotency-Key`; a new area that saves records goes there and
+  into `keyed` in `frontend/src/lib/api.ts`.
 
 ## Uploads and files
 

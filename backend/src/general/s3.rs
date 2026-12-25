@@ -108,7 +108,7 @@ impl S3 {
         let sent = if body.is_empty() && *method != Method::GET && *method != Method::HEAD { sent.header("content-length", "0") } else { sent.body(body) };
         // The time holds for the whole reply, and a backup is read to its end only as fast as root downloads it.
         let limit = if *method == Method::GET && !key.is_empty() { 8 * 3600 } else { 900 };
-        Ok(sent.timeout(Duration::from_secs(limit)).send().await.map_err(|e| e.without_url())?)
+        super::breaker::call("S3", sent.timeout(Duration::from_secs(limit))).await
     }
 
     /// call is send for a request that must succeed. A line that drops, or a busy S3, is tried three times.

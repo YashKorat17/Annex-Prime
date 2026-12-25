@@ -55,6 +55,7 @@ pub fn spawn_product_clear_loop(state: Arc<AppState>) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(120)).await;
         loop {
+            super::lead::turn().await;
             clear_due(&state).await;
             tokio::time::sleep(Duration::from_secs(3600)).await;
         }

@@ -1183,7 +1183,7 @@ pub async fn printer_notices(State(state): State<Arc<AppState>>, headers: Header
     let rows = state.db.query_idx_docs(&state.db.main_db, "notices", "tid_1_at_-1__id_1", encode_str_key(&actor.tenant_id), None, None, false, false, Some(25)).await.unwrap_or_default();
     let out: Vec<Value> = rows.into_iter().map(|(n, _)| n).filter(|n| !gbool(n, "arch") && !gbool(n, "read") && crate::general::roles::notice_opens(&actor.role, &gstr(n, "link"))).map(|n| {
         let kind = gstr(&n, "kind");
-        let title = match kind.as_str() { "reminder" => "Reminder due", "care" => "Customer care", "problem" => "Problem report", _ => "AnnexOne" };
+        let title = crate::general::events::notice_title(&kind);
         json!({
             "id": gstr(&n, "_id"), "kind": kind, "title": title, "body": gstr(&n, "text"),
             "link": gstr(&n, "link"), "from": gstr(&n, "from"), "ref": gstr(&n, "ref"),

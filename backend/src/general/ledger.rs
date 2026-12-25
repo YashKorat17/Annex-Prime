@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::audit::{self, rec_snap};
 use super::guard::can_write;
 use crate::commodities::metals::{fine_step, fine_text, half_away, is_imitation, qty_label, rack_holds, round_fine, settings_for, touch_at, MAX_MONEY, MAX_WEIGHT};
-use super::store::{col, find_record, find_records, get_record, held, set_fields};
+use super::store::{col, find_record, find_records, get_record, held, records_by_id, set_fields};
 use super::util::{new_id, now, past, title_words};
 use super::web::{biz, Ctx, E};
 use super::A;
@@ -288,13 +288,16 @@ pub async fn trim_racks(a: &A, c: &Ctx, p: &Record, touch: i64, detail: &str) ->
 /// fill_rack checks each rack line's product is of the rack's metal, copies its name and totals the rack weight.
 pub async fn fill_rack(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
     r.weight_mg = 0;
-    for i in 0..r.rack_items.len() {
-        let p = get_record(a, tid, "products", &r.rack_items[i].product_id).await.map_err(|_| biz("A product on this rack is unavailable"))?;
+    // Read at once: a rack may hold hundreds of products.
+    let ids: Vec<String> = r.rack_items.iter().map(|x| x.product_id.clone()).collect();
+    let products = records_by_id(a, tid, "products", &ids).await?;
+    for item in &mut r.rack_items {
+        let p = products.get(&item.product_id).ok_or_else(|| biz("A product on this rack is unavailable"))?;
         if p.metal != r.metal {
             return Err(biz(format!("{} is {}; rack {} holds {} only", p.name, p.metal, r.name, r.metal)));
         }
-        r.rack_items[i].product_name = p.name;
-        r.weight_mg += r.rack_items[i].weight_mg;
+        item.product_name = p.name.clone();
+        r.weight_mg += item.weight_mg;
     }
     if r.weight_mg > MAX_WEIGHT {
         return Err(biz("Rack weight is outside the supported range"));

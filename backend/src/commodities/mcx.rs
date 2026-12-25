@@ -74,16 +74,14 @@ async fn fetch_mcx_chart(
     let url = format!(
         "https://priceapi.moneycontrol.com/techCharts/commodity/history?symbol={contract}&resolution={res}&from={from}&to={to}"
     );
-    let resp = http
+    let req = http
         .get(url)
         .timeout(Duration::from_secs(12))
         .header("User-Agent", MCX_USER_AGENT)
         .header("Accept", "application/json")
         .header("Origin", "https://www.moneycontrol.com")
-        .header("Referer", "https://www.moneycontrol.com/")
-        .send()
-        .await
-        .ok()?;
+        .header("Referer", "https://www.moneycontrol.com/");
+    let resp = crate::general::breaker::call(super::market::MCX_SITE, req).await.ok()?;
     if !resp.status().is_success() {
         return None;
     }

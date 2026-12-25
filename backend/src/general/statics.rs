@@ -15,11 +15,12 @@ use super::util::bare_host;
 use super::web::{fail, Ctx, Res};
 use super::A;
 
-/// Entry is one file of the app, kept in memory with its gzip copy.
+/// Entry is one file of the app, kept in memory with its Brotli copy (made by the build, vite.config.ts) and its gzip copy.
 pub struct Entry {
     content_type: &'static str,
     etag: String,
     raw: bytes::Bytes,
+    br: Option<bytes::Bytes>,
     gz: Option<bytes::Bytes>,
     immutable: bool,
 }
@@ -86,10 +87,26 @@ pub fn load(dir: &str) -> Option<HashMap<String, Entry>> {
                     }
                 }
             }
-            m.insert(web.clone(), Entry { content_type: content_type(&ext), etag: format!("\"{}-{h:x}\"", raw.len()), raw: bytes::Bytes::from(raw), gz, immutable: web.starts_with("/assets/") });
+            m.insert(web.clone(), Entry { content_type: content_type(&ext), etag: format!("\"{}-{h:x}\"", raw.len()), raw: bytes::Bytes::from(raw), br: None, gz, immutable: web.starts_with("/assets/") });
+        }
+    }
+    // app.js.br is app.js for the browsers that take Brotli, not a file of its own.
+    let small: Vec<String> = m.keys().filter(|k| k.ends_with(".br")).cloned().collect();
+    for k in small {
+        let Some(z) = m.remove(&k) else { continue };
+        if let Some(e) = m.get_mut(k.trim_end_matches(".br")) {
+            e.br = Some(z.raw).filter(|z| z.len() < e.gz.as_ref().unwrap_or(&e.raw).len());
         }
     }
     (!m.is_empty()).then_some(m)
+}
+
+/// takes says whether an Accept-Encoding header lists a coding, and not as refused (q=0).
+fn takes(accept: &str, coding: &str) -> bool {
+    accept.split(',').any(|x| {
+        let (name, q) = x.split_once(';').unwrap_or((x, ""));
+        name.trim().eq_ignore_ascii_case(coding) && q.trim().strip_prefix("q=").and_then(|n| n.parse::<f32>().ok()) != Some(0.0)
+    })
 }
 
 /// clean_path is path.Clean of a rooted path: no empty, "." or ".." elements.
@@ -166,12 +183,16 @@ async fn page(a: &A, method: &Method, p: &str, headers: &HeaderMap) -> Response 
             if !m.is_empty() && m == e.etag {
                 return (StatusCode::NOT_MODIFIED, h).into_response();
             }
-            if let Some(gz) = &e.gz {
-                if hv(header::ACCEPT_ENCODING).contains("gzip") && hv(header::RANGE).is_empty() {
-                    h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-                    h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-                    h.insert(header::CONTENT_LENGTH, HeaderValue::from(gz.len()));
-                    return (StatusCode::OK, h, Body::from(gz.clone())).into_response();
+            if e.br.is_some() || e.gz.is_some() {
+                h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+            }
+            if hv(header::RANGE).is_empty() {
+                let accept = hv(header::ACCEPT_ENCODING);
+                for (coding, copy) in [("br", &e.br), ("gzip", &e.gz)] {
+                    let Some(z) = copy.as_ref().filter(|_| takes(&accept, coding)) else { continue };
+                    h.insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
+                    h.insert(header::CONTENT_LENGTH, HeaderValue::from(z.len()));
+                    return (StatusCode::OK, h, Body::from(z.clone())).into_response();
                 }
             }
             h.insert(header::CONTENT_LENGTH, HeaderValue::from(e.raw.len()));

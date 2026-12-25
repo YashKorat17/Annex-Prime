@@ -71,7 +71,7 @@
  }
  async function tickIt(p: Planner, m: Milestone, done: boolean) { busy = true; try { toast.success((await store.tickMilestone(p, m.id, done)).message); } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
  let removing = $state<Planner | null>(null);
- async function remove() { if (!removing) return; busy = true; try { toast.success((await store.deletePlanner(removing)).message); removing = null; } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
+ async function remove() { if (!removing) return; const gone = removing; busy = true; removing = null; try { toast.success((await store.deletePlanner(gone)).message); } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
  const remindOptions: [number, string][] = [[0, 'On the day'], [1, '1 day before'], [2, '2 days before'], [3, '3 days before'], [5, '5 days before'], [7, '7 days before'], [10, '10 days before'], [15, '15 days before'], [30, '30 days before']];
 </script>
 

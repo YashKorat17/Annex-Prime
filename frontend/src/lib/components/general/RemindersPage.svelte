@@ -112,7 +112,7 @@
  async function emailNow(r: Reminder) { busy = true; try { toast.success((await store.emailReminder(r)).message); } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
  async function undo(r: Reminder) { busy = true; try { toast.success((await store.undoReminder(r)).message); } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
  let removing = $state<Reminder | null>(null);
- async function remove() { if (!removing) return; busy = true; try { toast.success((await store.deleteReminder(removing)).message); removing = null; } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
+ async function remove() { if (!removing) return; const gone = removing; busy = true; removing = null; try { toast.success((await store.deleteReminder(gone)).message); } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
 </script>
 
 <div class="grid gap-4">

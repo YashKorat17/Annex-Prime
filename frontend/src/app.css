@@ -385,6 +385,10 @@ html.desktop-frame {
 	background: var(--primary);
 	color: var(--primary-foreground);
 }
+/* Toasts at the top come below a phone's notch and AnnexOne Desktop's title bar, which takes the presses on what is under it. */
+[data-sonner-toaster][data-sonner-theme][data-y-position='top'] {
+	top: max(var(--offset-top, 24px), calc(var(--safe-top) + 8px));
+}
 /* Phones: svelte-sonner gives the toast list the screen's whole width from its left margin, so toasts ran past the right
    edge. Between the two margins instead, below the notch. */
 @media (max-width: 600px) {
@@ -395,7 +399,7 @@ html.desktop-frame {
 		transform: none;
 	}
 	[data-sonner-toaster][data-sonner-theme][data-y-position='top'] {
-		top: max(var(--mobile-offset-top, 16px), env(safe-area-inset-top, 0px));
+		top: max(var(--mobile-offset-top, 16px), calc(var(--safe-top) + 8px));
 	}
 	[data-sonner-toaster][data-sonner-theme] [data-sonner-toast] {
 		width: 100%;

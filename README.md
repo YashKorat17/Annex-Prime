@@ -20,6 +20,10 @@ Development keeps its data in databases of its own (`annexprime_dev`…) on the 
 
 `Dockerfile` builds one small image with the API and the built app; `compose.production.yaml` runs it with MongoDB (a one-node replica set), Redis and Caddy, which gets and renews a free HTTPS certificate for your domain. On a Linux server with Docker: point the domain's DNS at the server, open ports 80 and 443, copy the project with its `.env` (`MONGO_PASSWORD`, `MONGO_KEY`, `REDIS_PASSWORD`, `MPIN_KEY` and `SMTP_*`), set `DOMAIN` in it to your domain, then run `docker compose -f compose.production.yaml up -d --build`. Only Caddy is published; uploaded files and backups live in the `app_data` volume. Bring data across by restoring a backup .zip from the app's **Backups** page.
 
+### Several app servers
+
+`APP_REPLICAS=2` (or more) in `.env` and `docker compose -f compose.production.yaml up -d` run that many app servers side by side; Caddy finds them by themselves, keeps each visitor with one while it is up and passes requests on to another when it is not. They need `USE_REDIS=yes` (compose sets it) and share the `app_data` volume, so they run on one machine; on several machines that volume has to be a shared disk. One of them, the leader (`backend/src/general/lead.rs`), does what must happen once: reminders, dues, the daily backup, the statistics' rounds; when it stops, another takes over within 30 seconds.
+
 AnnexOne Cloud (businesses' own websites) and the shopping links with their `<slug>.DOMAIN` addresses were removed in v1.35; v1.39 took their runner, its Docker socket and the wildcard certificates out of `compose.production.yaml` and the `Caddyfile`. Their old collections (`links`, `cloud_sites`, `sites`, `web_orders`, `shoppers`, `link_comments`) were backed up and dropped in v1.82 (`RETIRED_COLLECTIONS` in `general/indexes.rs`, which drops them again when an old backup brings them back).
 
 Open **http://localhost:5173** on a PC. Pages have their own addresses (`/customers`, `/customers/<id>`, `/customers/<id>/edit`, `/metal-stock`, `/scanner`, `/files`, `/backups`); signing out or an ended session leads to `/login`. The API listens on **127.0.0.1:8080**. Vite proxies `/api` to it so browser requests use one origin. No database port is exposed to the LAN. The Compose file is for local development; do not use `docker compose down -v` unless you intentionally want to remove all local database volumes.
@@ -121,9 +125,13 @@ and root gives it in the master console (Plans). The collections they left (`pay
 
 **Caching**: the app keeps Redis. EVCache (Netflix's Java client over memcached) has no Rust client, no pub/sub (the live streams, scanning and printing ride on Redis channels), no sets or transactions, and keeps nothing across a restart (sessions would sign out), so it would not suit this app.
 
-## Events (Background Workers)
+## Events and jobs (Background Workers)
 
-Async app events run inside the API via a pool of background workers (`backend/src/general/events.rs`): AES delivery notices (`aes.shared`, `aes.delivered`, `aes.withdrawn`), and security sign-out emails (`devices.signed-out`).
+What a request leaves to do after it has answered is a job in MongoDB (`backend/src/general/jobs.rs`), so a restart loses none: the app's events (`events.rs`: AES delivery notices `aes.shared`, `aes.delivered` and `aes.withdrawn`, and security sign-out emails `devices.signed-out`) and the emails nobody waits for. A job that fails is tried again up to seven times over about nine hours; one given up stays in `jobs` with its error for 30 days. One-time codes are sent at once and never kept.
+
+**A service that is down** (the mail server, S3, Moneycontrol, a news site) is left alone after five failures in a row and tried again a little later (`breaker.rs`), so nobody waits for it again and again.
+
+**A change sent twice is made once**: the app sends changes to the books with an `Idempotency-Key`, and the API answers a repeat with the first one's reply (`once.rs`).
 
 ## Product categories
 
@@ -173,6 +181,7 @@ Every variable is in `.env`, with a comment on each. In particular:
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Email for verification codes (587 STARTTLS or 465 TLS; Gmail needs an app password). Required in production, which refuses to start with `SMTP_USER` but no password |
 | `CARE_EMAIL` | Gets a copy of Customer Care reports of fraud or misused data, since the business may be what they are about |
 | `ROOT_RESET` | `yes` lets the root account's password be reset by email on a device it never signed in on (no by default). Only for when all of its devices are lost: set it, restart, reset the password, then take it out and restart again |
+| `APP_REPLICAS` | How many app servers `compose.production.yaml` runs (1 by default; see Several app servers) |
 | `ROOT_EMAIL` | The root account of the whole server, one in its whole life (none by default; compose asks for it): the first company owner signed up with it becomes root for good. Only root sees Backups, which hold the whole database; it cannot be deleted |
 | `DOMAIN` | The site's domain on a real server; the root console opens at `master.DOMAIN`. Read by the API and by the frontend build. |
 | `UPLOAD_DIR`, `BACKUP_DIR` | Uploads (images and files) and backups; default `uploads` at the project root and `data/backups` under `backend` (not committed) |
