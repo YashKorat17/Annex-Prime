@@ -11,6 +11,9 @@
 //
 // New words on a page show in English until their text is added, as the key, to both i18n/hi.json and i18n/gu.json
 // (an API message too: the toast shows the API's own English).
+import hi from './i18n/hi.json?url';
+import gu from './i18n/gu.json?url';
+
 export type Lang = 'en' | 'hi' | 'gu';
 export const languages: { code: Lang; name: string; english: string }[] = [
  { code: 'en', name: 'English', english: 'English' },
@@ -24,10 +27,14 @@ const savedLang = (): Lang => { try { const v = localStorage.getItem(storageKey)
 export const lang = $state<{ code: Lang; loading: boolean }>({ code: 'en', loading: false });
 
 type Dict = Record<string, string>;
-const loaders: Record<Exclude<Lang, 'en'>, () => Promise<{ default: Dict }>> = {
- hi: () => import('./i18n/hi.json'),
- gu: () => import('./i18n/gu.json'),
-};
+// A dictionary is fetched as the data it is, not imported: over half a megabyte each, a browser reads one as JSON much
+// quicker than as a script.
+const files: Record<Exclude<Lang, 'en'>, string> = { hi, gu };
+async function dictionary(code: Exclude<Lang, 'en'>): Promise<Dict> {
+ const r = await fetch(files[code]);
+ if (!r.ok) throw new Error('The words of this language did not load; reload the page and try again');
+ return r.json();
+}
 
 // strong: the words around the changing parts are long enough to be the app's own, so any text may fill them; a weak
 // template ("New {0}", "{0} sales") is used only when what fills it is itself a word of the dictionary ("New invoice").
@@ -274,7 +281,7 @@ export async function setLang(code: Lang) {
  }
  lang.loading = true;
  try {
-  const dict = (await loaders[code]()).default;
+  const dict = await dictionary(code);
   unwatch();
   if (words) restore();
   load(dict, code);

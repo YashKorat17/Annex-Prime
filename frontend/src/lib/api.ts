@@ -31,7 +31,7 @@ function checkVersion(response: Response) {
  const server = response.headers.get('X-App-Version');
  if (Date.now() - versionTold < 3_600_000 || !server || server === appVersion || server === 'dev') return;
  versionTold = Date.now();
- void import('svelte-sonner').then(({ toast }) => toast.info(`AnnexOne ${server} is on the server; this page is ${appVersion}.`, { id: 'app-version', duration: 30000, action: { label: 'Reload', onClick: () => location.reload() } }));
+ void import('$lib/toast').then(({ toast }) => toast.info(`AnnexOne ${server} is on the server; this page is ${appVersion}.`, { id: 'app-version', duration: 30000, action: { label: 'Reload', onClick: () => location.reload() } }));
 }
 // A busy server answers a read 503 with Retry-After (admission, the API's guard.rs): it comes back a moment later, up to six
 // times, each wait longer and spread at random so that many tabs do not all return at once.

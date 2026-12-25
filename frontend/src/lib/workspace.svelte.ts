@@ -229,9 +229,9 @@ export class WorkspaceStore {
  private reload(area: string, whole = area === 'all', tab = '') {
   if (area === 'signed-out') return sessionEnded();
   // Root gave the account another plan, ended it or suspended it: the page starts again with what it opens now.
-  if (area === 'access') { void import('svelte-sonner').then(({ toast }) => toast.info('Your AnnexOne plan changed. Reloading…')); setTimeout(() => location.reload(), 1500); return; }
+  if (area === 'access') { void import('$lib/toast').then(({ toast }) => toast.info('Your AnnexOne plan changed. Reloading…')); setTimeout(() => location.reload(), 1500); return; }
   // The person's role, or what it opens, changed (Team): the page starts again with what it opens now.
-  if (area === 'role') { if (tab && (tab === this.user?.id || tab === this.user?.roleId)) { void import('svelte-sonner').then(({ toast }) => toast.info('Your role changed. Reloading…')); setTimeout(() => location.reload(), 1500); } return; }
+  if (area === 'role') { if (tab && (tab === this.user?.id || tab === this.user?.roleId)) { void import('$lib/toast').then(({ toast }) => toast.info('Your role changed. Reloading…')); setTimeout(() => location.reload(), 1500); } return; }
   this.changes[area] = (this.changes[area] ?? 0) + 1;
   const all = area === 'all', is = (...areas: string[]) => all || areas.includes(area);
   // A restore replaced everything, records with older stamps among them: the lists load whole.
@@ -348,7 +348,7 @@ export class WorkspaceStore {
  // and a sign-in page shown over one would tell the person this computer is closed when it is not.
  // Nobody worked here for 15 minutes (idle.ts). The page closes even when the server cannot be told: it ends the session itself.
  // The message waits for whoever comes back, and leaves soon after their first touch or key.
- private async idleOut() { try { await api('/auth/logout', 'POST'); } catch { /* ended already, or no connection */ } if (this.user) this.signedOut(); void import('svelte-sonner').then(({ toast }) => { const id = toast.info('You were signed out after 15 minutes without use.', { duration: Infinity }); for (const sign of ['pointerdown', 'keydown'] as const) addEventListener(sign, () => setTimeout(() => toast.dismiss(id), 8000), { once: true, capture: true }); }); }
+ private async idleOut() { try { await api('/auth/logout', 'POST'); } catch { /* ended already, or no connection */ } if (this.user) this.signedOut(); void import('$lib/toast').then(({ toast }) => { const id = toast.info('You were signed out after 15 minutes without use.', { duration: Infinity }); for (const sign of ['pointerdown', 'keydown'] as const) addEventListener(sign, () => setTimeout(() => toast.dismiss(id), 8000), { once: true, capture: true }); }); }
  async logout() { try { await api('/auth/logout', 'POST'); } catch (e) { if ((e as { status?: number }).status !== 401) throw e; } this.signedOut(); }
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.

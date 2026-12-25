@@ -7,7 +7,7 @@ const limit = 15 * 60_000, warnAt = 14 * 60_000, look = 10_000, every = 60_000;
 const key = 'annex:used', toastId = 'idle';
 let last = 0, sent = 0, timer = 0, warned = false;
 // Loaded only when it has something to say, as the rest of the first page does.
-const say = (show: boolean) => { warned = show; void import('svelte-sonner').then(({ toast }) => { if (show) toast.warning('Still there? You will be signed out in a minute.', { id: toastId, duration: Infinity, description: 'Touch the screen or press a key to stay signed in.' }); else toast.dismiss(toastId); }); };
+const say = (show: boolean) => { warned = show; void import('$lib/toast').then(({ toast }) => { if (show) toast.warning('Still there? You will be signed out in a minute.', { id: toastId, duration: Infinity, description: 'Touch the screen or press a key to stay signed in.' }); else toast.dismiss(toastId); }); };
 let ping: () => Promise<unknown> = async () => {}, out: () => void = () => {};
 function newest() { try { return Math.max(last, Number(localStorage.getItem(key)) || 0); } catch { return last; } }
 // used marks the person as working here. A computer that wakes after the limit sends its first touch here before the

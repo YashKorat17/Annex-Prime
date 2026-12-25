@@ -18,7 +18,8 @@ WORKDIR /src/backend
 COPY backend/.cargo ./.cargo
 COPY backend/Cargo.toml backend/Cargo.lock ./
 # The dependencies build first, in a layer of their own, so a change to the API's code rebuilds only the API.
-RUN mkdir src && echo "fn main() {}" > src/main.rs && cargo build --release --locked && rm -rf src
+# The empty program uses none of them, which cargo would warn of one by one; the API's own build below still warns.
+RUN mkdir src && echo "fn main() {}" > src/main.rs && CARGO_BUILD_WARNINGS=allow cargo build --release --locked && rm -rf src
 COPY backend/src ./src
 COPY VERSION /src/VERSION
 RUN touch src/main.rs && cargo build --release --locked && mkdir -p /out/data/uploads /out/data/downloads /out/data/backups /out/data/logs && cp target/release/annexprime /out/annexprime
