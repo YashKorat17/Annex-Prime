@@ -1,18 +1,18 @@
 <script lang="ts">
  import { onDestroy, onMount, untrack } from 'svelte';
- import { Archive, ArchiveRestore, BadgeCheck, Bell, BellRing, Bug, Check, Clock, CreditCard, FileText, Hammer, IndianRupee, Inbox, LifeBuoy, MessageSquare, ShieldAlert, ShoppingBag, UserCog, Wallet, Workflow } from '@lucide/svelte';
+ import { Archive, ArchiveRestore, BadgeCheck, Bell, BellRing, Bug, Check, Clock, CreditCard, Ellipsis, FileText, Hammer, IndianRupee, Inbox, LifeBuoy, MessageSquare, ShieldAlert, ShoppingBag, UserCog, Wallet, Workflow } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
- import * as Dialog from '$lib/components/ui/dialog';
+ import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
+ import * as Sheet from '$lib/components/ui/sheet';
  import * as Tabs from '$lib/components/ui/tabs';
- import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { desktop } from '$lib/desktop';
  import { go } from '$lib/router.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { hasFeature, noticeKind, type Notice, type NoticeKind } from '$lib/types';
  // The header's notifications: invoices from other companies on AnnexOne, companies a seller must confirm, orders from links, customer reports,
  // works past their due dates (workdue.rs) and the rest of the notice* kinds in mdl.rs. Each shows its kind, whom it is from and the code
- // it names; a kind filter narrows the list, and archiving moves one (or every read one) out of the inbox. New ones also show a message.
+ // it names, in a panel at the right (the whole screen on a phone); a kind filter narrows the list, and archiving moves one (or every read one) out of the inbox. New ones also show a message.
  let {store}:{store:WorkspaceStore}=$props();
  let open=$state(false);
  type Box='inbox'|'unread'|'archived';
@@ -100,35 +100,39 @@
  {#if unread||wave}<BellRing class={wave?'animate-bounce':''}/>{:else}<Inbox/>{/if}
  {#if unread}<span class="bg-destructive absolute -top-1.5 -right-1.5 rounded-full px-1.5 text-xs font-semibold text-white tabular-nums">{unread}</span>{/if}
 </Button>
-<Dialog.Root bind:open><Dialog.Content class="flex max-h-[92vh] flex-col gap-3 sm:max-w-xl">
- <Dialog.Header><Dialog.Title class="flex flex-wrap items-center justify-between gap-2 pr-6"><span>Notifications</span>{#if notifSupported&&!desktop?.notify&&notifPerm==='default'}<Button type="button" size="sm" variant="outline" class="h-7 text-xs" onclick={requestDesktopPermission}><Bell class="size-3.5"/>Enable Windows / desktop alerts</Button>{/if}</Dialog.Title><Dialog.Description>What came in for this company: reminders due, invoices from other businesses, orders and payments on your links, reports, dues and works past their dates.</Dialog.Description></Dialog.Header>
- <div class="flex flex-wrap items-center justify-between gap-2">
-  <Tabs.Root value={box} onValueChange={v=>box=v as Box}><Tabs.List aria-label="Notifications">{#each boxes as [v,text] (v)}<Tabs.Trigger value={v}>{text}{#if v==='unread'&&unread} <span class="tabular-nums">({unread})</span>{/if}</Tabs.Trigger>{/each}</Tabs.List></Tabs.Root>
-  {#if box==='inbox'||box==='unread'}<div class="flex gap-2">
-   {#if unread}<Button variant="outline" size="sm" disabled={busy} onclick={()=>run(()=>store.readNotices())}><Check/>Mark all read</Button>{/if}
-   {#if store.notices.some(n=>n.read)}<Button variant="outline" size="sm" disabled={busy} title="Archive every read notification" onclick={archiveRead}><Archive/>Archive read</Button>{/if}
+<Sheet.Root bind:open><Sheet.Content side="right" class="gap-0 p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-md">
+ <Sheet.Header class="gap-3 border-b p-4 pb-3">
+  <div class="flex items-center gap-2 pr-9">
+   <Sheet.Title class="text-lg font-semibold">Notifications</Sheet.Title>
+   {#if unread}<span class="bg-destructive rounded-full px-2 py-0.5 text-xs font-semibold text-white tabular-nums">{unread} new</span>{/if}
+   {#if box!=='archived'&&store.notices.length}<DropdownMenu.Root><DropdownMenu.Trigger>{#snippet child({props})}<Button {...props} variant="ghost" size="icon-sm" class="ml-auto" disabled={busy} aria-label="More for notifications" title="More"><Ellipsis/></Button>{/snippet}</DropdownMenu.Trigger>
+    <DropdownMenu.Content align="end" class="w-56">
+     <DropdownMenu.Item class="justify-start" disabled={!unread} onSelect={()=>run(()=>store.readNotices())}><Check/>Mark all read</DropdownMenu.Item>
+     <DropdownMenu.Item class="justify-start" disabled={!store.notices.some(n=>n.read)} onSelect={archiveRead}><Archive/>Archive every read one</DropdownMenu.Item>
+     {#if kind}<DropdownMenu.Separator/><DropdownMenu.Item class="justify-start" disabled={!shown.length} onSelect={archiveShown}><Archive/>Archive {box==='inbox'?'read ':''}{noticeKinds[kind].label.toLowerCase()} notifications</DropdownMenu.Item>{/if}
+    </DropdownMenu.Content></DropdownMenu.Root>{/if}
+  </div>
+  <Sheet.Description class="sr-only">What came in for this company: reminders due, invoices from other businesses, orders and payments on your links, reports, dues and works past their dates.</Sheet.Description>
+  <Tabs.Root value={box} onValueChange={v=>box=v as Box}><Tabs.List class="grid w-full grid-cols-3" aria-label="Notifications">{#each boxes as [v,text] (v)}<Tabs.Trigger value={v}>{text}{#if v==='unread'&&unread} <span class="tabular-nums">({unread})</span>{/if}</Tabs.Trigger>{/each}</Tabs.List></Tabs.Root>
+  {#if kinds.length>1}<div class="no-scrollbar -mx-4 flex gap-1.5 overflow-x-auto px-4" role="group" aria-label="Kind">
+   {#each [{k:'' as const,n:source.length},...kinds] as {k,n} (k)}{@const K=k?noticeKinds[k]:null}<button type="button" aria-pressed={kind===k} onclick={()=>kind=kind===k?'':k} class={['flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors',kind===k?'bg-foreground text-background border-foreground':'hover:bg-muted']}>{#if K}<K.icon class="size-3"/>{/if}{K?.label??'All'}<span class="tabular-nums opacity-60">{n}</span></button>{/each}
   </div>{/if}
- </div>
- {#if kinds.length>1}<ToggleGroup.Root type="single" variant="outline" size="sm" class="no-scrollbar -mx-1 max-w-full flex-nowrap justify-start overflow-x-auto px-1 pb-0.5" value={kind} onValueChange={v=>kind=kind===v?'':(v as NoticeKind|'')} aria-label="Kind">
-  <ToggleGroup.Item value="" class="shrink-0 text-xs">All <span class="tabular-nums">{source.length}</span></ToggleGroup.Item>
-  {#each kinds as {k,n} (k)}{@const K=noticeKinds[k]}<ToggleGroup.Item value={k} class="shrink-0 gap-1 text-xs"><K.icon class="size-3"/>{K.label} <span class="tabular-nums">{n}</span></ToggleGroup.Item>{/each}
- </ToggleGroup.Root>{/if}
- <div class="-mx-2 min-h-24 overflow-y-auto px-2">
-  {#each days as d (d.key)}<div class="label sticky top-0 z-10 bg-white py-1.5 text-xs font-medium uppercase tracking-wide">{dayName(d.key)}</div>
-   <ul class="grid gap-1 pb-2">{#each d.list as n (n.id)}{@const K=kindOf(n)}<li class={['group relative flex items-start gap-3 rounded-md border px-3 py-2.5',n.read?'bg-white':'border-black/20 bg-muted/40']}>
-    <span class={['mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full',K.tone]}><K.icon class="size-4"/></span>
-    <button type="button" class="min-w-0 flex-1 text-left" onclick={()=>follow(n)}>
-     <span class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs"><span class="font-semibold">{K.label}</span>{#if n.from}<span class="text-muted-foreground">· {n.from}</span>{/if}{#if n.ref}<span class="bg-muted rounded px-1.5 font-mono text-[11px]">{n.ref}</span>{/if}<span class="text-muted-foreground ml-auto shrink-0">{clock(n.at)}</span></span>
-     <span class={['mt-0.5 block break-words text-sm',!n.read&&'font-medium']}>{n.text}</span>
+ </Sheet.Header>
+ {#if notifSupported&&!desktop?.notify&&notifPerm==='default'}<div class="bg-muted/50 flex items-center gap-3 border-b px-4 py-2.5 text-xs"><BellRing class="size-4 shrink-0"/><span class="min-w-0 flex-1">See new ones on this device even when AnnexOne is behind another window.</span><Button type="button" size="sm" variant="outline" class="h-7 shrink-0 text-xs" onclick={requestDesktopPermission}>Turn on</Button></div>{/if}
+ <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-6">
+  {#each days as d (d.key)}<div class="bg-popover/95 text-muted-foreground sticky top-0 z-10 flex justify-between px-4 pt-3 pb-1.5 text-xs font-medium backdrop-blur"><span>{dayName(d.key)}</span><span class="tabular-nums">{d.list.length}</span></div>
+   <ul class="divide-y">{#each d.list as n (n.id)}{@const K=kindOf(n)}<li class={['group hover:bg-muted/50 relative flex items-start gap-3 px-4 py-3 transition-colors',!n.read&&'bg-blue-50/60']}>
+    {#if !n.read}<span class="absolute inset-y-0 left-0 w-0.5 bg-blue-600" aria-hidden="true"></span>{/if}
+    <span class={['flex size-9 shrink-0 items-center justify-center rounded-lg',K.tone]}><K.icon class="size-4.5"/></span>
+    <button type="button" class="min-w-0 flex-1 cursor-pointer text-left" onclick={()=>follow(n)}>
+     <span class={['block text-sm leading-snug break-words',!n.read&&'font-semibold']}>{n.text}</span>
+     <span class="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs"><span>{K.label}</span>{#if n.from}<span aria-hidden="true">·</span><span class="max-w-40 truncate" translate="no">{n.from}</span>{/if}{#if n.ref}<span class="bg-muted text-foreground rounded px-1.5 font-mono text-[11px]" translate="no">{n.ref}</span>{/if}<span aria-hidden="true">·</span><span class="shrink-0">{clock(n.at)}</span>{#if !n.read}<span class="sr-only">Unread</span>{/if}</span>
     </button>
-    {#if !n.read}<span class="bg-destructive absolute top-2 left-2 size-2 rounded-full" aria-label="Unread"></span>{/if}
-    <div class="flex shrink-0 flex-col gap-1">
+    <div class="flex shrink-0 gap-0.5 transition-opacity focus-within:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-within:opacity-100">
      {#if box==='archived'}<Button variant="ghost" size="icon" class="size-7" disabled={busy} title="Move back to the inbox" aria-label="Move back to the inbox" onclick={()=>archive(n,false)}><ArchiveRestore class="size-4"/></Button>
-     {:else}<Button variant="ghost" size="icon" class="size-7" disabled={busy} title="Archive" aria-label="Archive" onclick={()=>archive(n,true)}><Archive class="size-4"/></Button>
-      {#if !n.read}<Button variant="ghost" size="icon" class="size-7" disabled={busy} title="Mark read" aria-label="Mark read" onclick={()=>run(()=>store.readNotices(n.id))}><Check class="size-4"/></Button>{/if}{/if}
+     {:else}{#if !n.read}<Button variant="ghost" size="icon" class="size-7" disabled={busy} title="Mark read" aria-label="Mark read" onclick={()=>run(()=>store.readNotices(n.id))}><Check class="size-4"/></Button>{/if}<Button variant="ghost" size="icon" class="size-7" disabled={busy} title="Archive" aria-label="Archive" onclick={()=>archive(n,true)}><Archive class="size-4"/></Button>{/if}
     </div>
    </li>{/each}</ul>
-  {:else}<p class="label py-6 text-center">{box==='archived'?(archLoading?'Loading…':'Nothing archived.'):box==='unread'?'All read.':'Nothing yet.'}</p>{/each}
+  {:else}<div class="text-muted-foreground flex flex-col items-center gap-3 px-6 py-20 text-center text-sm"><span class="bg-muted flex size-12 items-center justify-center rounded-full">{#if box==='archived'}<Archive class="size-5"/>{:else}<Inbox class="size-5"/>{/if}</span>{box==='archived'?(archLoading?'Loading…':'Nothing archived.'):box==='unread'?'All read.':'Nothing yet.'}</div>{/each}
  </div>
- {#if kind&&shown.length&&box!=='archived'}<div class="flex justify-end border-t pt-2"><Button variant="outline" size="sm" disabled={busy} onclick={archiveShown}><Archive/>Archive {box==='inbox'?'read ':''}{noticeKinds[kind].label.toLowerCase()} notifications</Button></div>{/if}
-</Dialog.Content></Dialog.Root>
+</Sheet.Content></Sheet.Root>

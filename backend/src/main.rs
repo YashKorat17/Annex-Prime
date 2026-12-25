@@ -132,6 +132,7 @@ async fn serve() -> anyhow::Result<()> {
         .route("/api/storage/uploads", post(storage::start_upload))
         .route("/api/storage/cad", get(storage::cad_home))
         .route("/api/storage/cad/categories", put(storage::cad_category))
+        .route("/api/storage/access", put(storage::storage_access_many))
         .route("/api/storage/{id}", get(storage::get_storage_item).patch(storage::update_storage_item).delete(storage::delete_storage_item))
         .route("/api/storage/{id}/file", get(storage::download_storage_file))
         .route("/api/storage/{id}/share", post(storage::share_storage_item))

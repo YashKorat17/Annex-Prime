@@ -242,7 +242,7 @@ fn limits(method: &Method, p: &str) -> (usize, Duration) {
 fn master_api(method: &Method, p: &str) -> bool {
     match p {
         "/api/status" | "/api/auth/me" | "/api/live" => method == Method::GET,
-        "/api/auth/login" | "/api/auth/logout" => method == Method::POST,
+        "/api/auth/login" | "/api/auth/logout" | "/api/auth/keep" => method == Method::POST,
         _ if p == "/api/public/downloads" || p.starts_with("/api/public/downloads/") => method == Method::GET,
         _ => p == "/api/backups" || p.starts_with("/api/backups/") || p == "/api/root" || p.starts_with("/api/root/"),
     }
@@ -870,6 +870,13 @@ async fn authenticate(a: &A, c: &mut Ctx) -> Result<(), Response> {
     // A session works on the address it was made on: the app's or the master console's.
     if s.master != c.master {
         return Err(fail(401, "Please sign in"));
+    }
+    // Left unused too long: the session ends here, whatever an open tab went on asking by itself.
+    if super::auth::idle(&s) {
+        a.hot.sessions.forget(&key);
+        a.old.auth.hot_sessions.remove(&key);
+        let _ = a.kv.run(vec![Op::Del(vec![key.clone(), root_unlock_for(a, &key)]), Op::SRem(util::user_sessions_key(&s.user_id), vec![key])]).await;
+        return Err(fail(401, super::auth::IDLE_OUT));
     }
     // Last seen, for the devices list: once a minute is close enough, and only over the session as read, so requests
     // running alongside a company switch never switch it back.

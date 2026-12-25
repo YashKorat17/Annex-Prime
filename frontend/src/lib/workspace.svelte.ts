@@ -1,5 +1,6 @@
 import { metalKey } from './early';
-import { api, clearSessionHint, sendFile, setAuth, loadWorkspace, loadChanges, loadKinds, searchRecords, sessionEnded, prepareImage, tabId, getApiLabels, getPrintingDevices, type AuthResponse, type ListCursors, type Reply } from './api';
+import { stopIdle, watchIdle } from './idle';
+import { api, clearSessionHint, keepSession, sendFile, setAuth, loadWorkspace, loadChanges, loadKinds, searchRecords, sessionEnded, prepareImage, tabId, getApiLabels, getPrintingDevices, type AuthResponse, type ListCursors, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
 import { setCodeLook } from './codes';
@@ -86,6 +87,9 @@ export class WorkspaceStore {
  firms = $state<Firm[]>([]);
  // AnnexOne's product categories (root console → Categories): product forms pick from them.
  categories = $state<string[]>([]);
+ // What a gram (or a piece) of each category costs, in paise: the cost of its products with no purchase rate of their own.
+ // It comes with the categories, and only for who reads products.
+ categoryPrices = $state<Record<string, number>>({});
  // The company a switch waits on (FirmUnlock): every switch asks for the M-Pin this device keeps for it, or for the registered
  // company the account's password; a company not on this device is added under Settings → Devices first.
  unlocking = $state<Firm | null>(null);
@@ -138,7 +142,7 @@ export class WorkspaceStore {
  }
  // The plan's access is set before the person, so the first page already hides what the plan leaves out. A suspended account loads
  // nothing more: its page says why and offers to report a problem.
- async authenticate(auth: AuthResponse) { setAuth(auth); this.access = auth.access ?? null; setAccess(this.access); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (this.master) return; this.knownAuth = { company: auth.company, firms: this.firms }; if (auth.user.role === 'owner') quiet(this.loadPrivacyRequests()); else this.privacyRequests = []; if (this.access?.suspended) return; quiet(this.loadCategories()); if (canRead(auth.user.role, 'expenses') && hasFeature('reminders')) quiet(this.loadReminders()); void this.refresh().catch(() => { /* loadError says why */ }); }
+ async authenticate(auth: AuthResponse) { setAuth(auth); this.access = auth.access ?? null; setAccess(this.access); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); watchIdle(keepSession, () => void this.idleOut()); if (this.master) return; this.knownAuth = { company: auth.company, firms: this.firms }; if (auth.user.role === 'owner') quiet(this.loadPrivacyRequests()); else this.privacyRequests = []; if (this.access?.suspended) return; quiet(this.loadCategories()); if (canRead(auth.user.role, 'expenses') && hasFeature('reminders')) quiet(this.loadReminders()); void this.refresh().catch(() => { /* loadError says why */ }); }
  // The page starts afresh in the company: its own records, metals, live updates and lists. Every switch asks first (unlock): the
  // company's M-Pin on this device, signed with the device key, or the account's password for the registered company and for a
  // company not on this device yet. Opened with the password while not on this device, the company goes on to Devices to add its M-Pin.
@@ -163,13 +167,15 @@ export class WorkspaceStore {
  deleteFirmCode(id: string, password: string) { return api<Reply>(`/firms/${id}/delete`, 'POST', { password }); }
  async deleteFirm(id: string, password: string, code: string) { const reply = await api<Reply>(`/firms/${id}/delete`, 'POST', { password, code }); await this.loadFirms(); return reply; }
  async loadCategories() {
-  const reply = await api<Reply<string[]> & { trending?: Record<string, Record<string, number>> }>('/categories');
-  this.categories = reply.data ?? [];
+  const reply = await api<Reply<string[]> & { trending?: Record<string, Record<string, number>>; prices?: Record<string, number> }>('/categories');
+  this.categories = reply.data ?? []; this.categoryPrices = reply.prices ?? {};
   if (reply.trending) this.company = { ...this.company, trendingCategories: reply.trending };
  }
  // Root alone (the API checks): the list in its order.
- async saveCategories(list: string[], colors: Record<string, string> = this.company.categoryColors ?? {}) {
-  const reply = await api<Reply<string[]>>('/categories', 'PUT', { categories: list, colors });
+ // prices: what a gram (or a piece) of each costs, in paise; left out, those kept stay.
+ async saveCategories(list: string[], colors: Record<string, string> = this.company.categoryColors ?? {}, prices?: Record<string, number>) {
+  const reply = await api<Reply<string[]>>('/categories', 'PUT', { categories: list, colors, ...(prices ? { prices } : {}) });
+  if (prices) this.categoryPrices = prices;
   const saved = reply.data ?? list;
   this.categories = saved;
   const kept: Record<string, string> = {};
@@ -318,7 +324,7 @@ export class WorkspaceStore {
   if (any && !this.onlineCheck) this.onlineCheck = setInterval(() => { if (this.user && document.visibilityState === 'visible') void this.loadPrintingDevices(); }, 120000);
   else if (!any && this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; }
  }
- signedOut() { this.turn++; this.loading = null; this.again = false; this.privacyRequests = []; this.categories = []; printing.labels = []; this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.contacts = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { stopIdle(); this.turn++; this.loading = null; this.again = false; this.privacyRequests = []; this.categories = []; this.categoryPrices = {}; printing.labels = []; this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.contacts = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
  // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
  // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls
@@ -340,6 +346,8 @@ export class WorkspaceStore {
  async resume() { if (!this.user && !this.checking) await this.init().catch(() => { /* the sign-in page stays */ }); }
  // Signed out only once the API says so (or says there was no session): a sign-out that did not reach it leaves the session open,
  // and a sign-in page shown over one would tell the person this computer is closed when it is not.
+ // Nobody worked here for 15 minutes (idle.ts). The page closes even when the server cannot be told: it ends the session itself.
+ private async idleOut() { try { await api('/auth/logout', 'POST'); } catch { /* ended already, or no connection */ } if (this.user) this.signedOut(); void import('svelte-sonner').then(({ toast }) => toast.info('You were signed out after 15 minutes without use.', { duration: Infinity })); }
  async logout() { try { await api('/auth/logout', 'POST'); } catch (e) { if ((e as { status?: number }).status !== 401) throw e; } this.signedOut(); }
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.

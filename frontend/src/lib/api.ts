@@ -2,6 +2,7 @@ import type { Access, ApiLabel, Company, ERPRecord, Firm, Kind, User, Workspace,
 import { canRead, kinds, normalize } from './types';
 import { onButton } from './waiting.svelte';
 import { homeMetalKey, sessionHintKey, takeEarly } from './early';
+import { used } from './idle';
 let csrf = '';
 // The firm this tab shows: a switch in another tab makes the API refuse this tab's calls (412), and it reloads.
 let firm = '';
@@ -36,6 +37,8 @@ function checkVersion(response: Response) {
 const busyTries = 6;
 // The button that was pressed for a call shows it is waiting until the reply is here (waiting.svelte.ts).
 export async function api<T = Reply>(path: string, method = 'GET', body?: unknown): Promise<T> { const done = onButton(method); try { return await call<T>(path, method, body); } finally { done(); } }
+// keepSession tells the server the person is still working (idle.ts), without the button pressed last showing a wait.
+export async function keepSession() { try { await call<Reply>('/auth/keep', 'POST'); } catch (e) { if ((e as { status?: number }).status === 401) signedOut(); throw e; } }
 // keepalive: a page that closes still gets its goodbye to the scanner's other side sent.
 async function call<T>(path: string, method: string, body?: unknown, proof?: string, tries = 0): Promise<T> {
  const form = body instanceof FormData;
@@ -87,7 +90,8 @@ export function sendFile<T = Reply>(path: string, form: FormData, progress: (per
   request.setRequestHeader('X-CSRF-Token', csrf);
   request.setRequestHeader('X-Tab', tabId);
   if (firm) request.setRequestHeader('X-Firm', firm);
-  request.upload.onprogress = e => { if (e.lengthComputable && e.total > 0) progress(Math.round(e.loaded * 100 / e.total)); };
+  // A long upload is work too: nobody is signed out while a file is on its way.
+  request.upload.onprogress = e => { used(); if (e.lengthComputable && e.total > 0) progress(Math.round(e.loaded * 100 / e.total)); };
   request.onerror = () => failed(new Error('The connection dropped during the upload; try again.'));
   request.onload = () => {
    if (request.status >= 200 && request.status < 300) return done(request.response);
@@ -110,7 +114,7 @@ export function sendPart(path: string, part: Blob, progress: (loaded: number) =>
   request.setRequestHeader('X-Tab', tabId);
   request.setRequestHeader('Content-Type', 'application/octet-stream');
   if (firm) request.setRequestHeader('X-Firm', firm);
-  request.upload.onprogress = e => progress(e.loaded);
+  request.upload.onprogress = e => { used(); progress(e.loaded); };
   request.onerror = () => failed(new Error('The connection dropped during the upload'));
   request.ontimeout = () => failed(new Error('The upload timed out'));
   request.onload = () => {

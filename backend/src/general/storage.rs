@@ -81,6 +81,10 @@ const MAX_MINUTES: i64 = 365 * 24 * 60;
 /// The CAD Designer's folder at Home, and the categories a company makes for its designs.
 const CAD_FOLDER: &str = "CAD designs";
 const MAX_CAD_CATEGORIES: usize = 200;
+/// The most a gram of a category may cost, in paise.
+const MAX_GRAM_PAISE: i64 = 100_000_000;
+/// How many items one request may open to people (storage_access_many).
+const MAX_AT_ONCE: usize = 200;
 /// A whole download of these sizes is sent packed when that saves enough (packs). A larger file goes as it is, so one that
 /// stopped part-way carries on from there.
 const PACK_SIZES: std::ops::RangeInclusive<u64> = (64 << 10)..=(64 << 20);
@@ -189,11 +193,13 @@ pub struct LinkBody {
     pub remove: Option<String>,
 }
 
-/// CategoryBody adds a CAD category, or renames it (to), or takes it off the list (remove).
+/// CategoryBody adds a CAD category, or renames it (to), or takes it off the list (remove). price is what a gram of its
+/// designs costs, in paise, for the total cost the CAD Designer shows; 0 takes the price off.
 #[derive(Deserialize)]
 pub struct CategoryBody {
     pub name: String,
     pub to: Option<String>,
+    pub price: Option<i64>,
     #[serde(default)]
     pub remove: bool,
 }
@@ -216,6 +222,19 @@ pub struct AccessBody {
     pub private: bool,
     #[serde(default)]
     pub people: Vec<PersonIn>,
+}
+
+/// AccessManyBody says who sees several items at once. The people named are given that beside those named already (one
+/// named already gets the new right in place of the old), or lose their name with remove. private is left as it is
+/// unless it is sent.
+#[derive(Deserialize)]
+pub struct AccessManyBody {
+    pub ids: Vec<String>,
+    #[serde(default)]
+    pub people: Vec<PersonIn>,
+    #[serde(default)]
+    pub remove: bool,
+    pub private: Option<bool>,
 }
 
 /// FileQuery: v is the file's version, put in an address so the browser may keep what it gets.
@@ -435,7 +454,7 @@ async fn list_storage_inner(state: &AppState, tid: &str, who: &Who, q: ListQuery
         }
         let shown = if anywhere {
             let has = |t: &str| t.to_lowercase().contains(&needle);
-            (needle.is_empty() || has(&it.name) || spec.is_some_and(|s| has(&s.code) || has(&s.category) || has(&s.notes) || s.stones.iter().any(|t| has(&t.shape) || has(&t.size))))
+            (needle.is_empty() || has(&it.name) || has_code(it, &needle) || spec.is_some_and(|s| has(&s.category) || has(&s.notes) || s.stones.iter().any(|t| has(&t.shape) || has(&t.size))))
                 && (category.is_empty() || spec.is_some_and(|s| s.category.to_lowercase() == category))
                 && match want.as_str() {
                     "new" => spec.is_some() && it.downloaded_at.is_none(),
@@ -571,7 +590,14 @@ fn cad_categories(shelf: &Shelf, who: &Who) -> Vec<serde_json::Value> {
             all.entry(s.category.to_lowercase()).or_insert_with(|| (s.category.clone(), 0)).1 += 1;
         }
     }
-    all.into_values().map(|(name, count)| serde_json::json!({ "name": name, "count": count })).collect()
+    // What a gram costs is for who works on the designs, not for who is given one to look at.
+    let priced = shelf.cad().filter(|f| shelf.can(f, who).write).map(|f| f.cat_prices.as_slice()).unwrap_or_default();
+    all.into_iter()
+        .map(|(key, (name, count))| match priced.iter().find(|(c, _)| c.to_lowercase() == key) {
+            Some((_, paise)) => serde_json::json!({ "name": name, "count": count, "pricePaise": paise }),
+            None => serde_json::json!({ "name": name, "count": count }),
+        })
+        .collect()
 }
 
 /// GET /api/storage/cad — the CAD Designer page: its folder (made when somebody who may add to it first opens the page), its
@@ -603,8 +629,9 @@ async fn cad_home_inner(state: &AppState, actor: &AuthedActor, who: &Who) -> Res
     }))
 }
 
-/// PUT /api/storage/cad/categories {name, to, remove} adds a CAD category, renames it with every design in it (onto a name
-/// that is there: the two become one), or takes one no design is in off the list. Answers the list.
+/// PUT /api/storage/cad/categories {name, to, remove, price} adds a CAD category, renames it with every design in it (onto a
+/// name that is there: the two become one, at the price that one has), takes one no design is in off the list, or sets what
+/// a gram of it costs. Answers the list.
 pub async fn cad_category(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<CategoryBody>) -> Response {
     let (actor, who) = match auth_storage(&state, &Method::PUT, &headers, "api", 600, 60).await {
         Ok(a) => a,
@@ -635,7 +662,10 @@ async fn cad_category_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
     if body.remove && !held.is_empty() {
         return Err(AppErr::Biz(format!("{} in {name}. Rename the category, or give them another one first.", if held.len() == 1 { "1 design is".into() } else { format!("{} designs are", held.len()) })));
     }
-    if !body.remove && to.is_none() && cad.cats.len() >= MAX_CAD_CATEGORIES {
+    if body.price.is_some_and(|p| !(0..=MAX_GRAM_PAISE).contains(&p)) {
+        return Err(AppErr::Bad("Enter the price of a gram, up to ₹10,00,000".into()));
+    }
+    if !body.remove && to.is_none() && cad.cats.len() >= MAX_CAD_CATEGORIES && !cad.cats.iter().any(|c| same(c, &name)) {
         return Err(AppErr::Conflict(format!("Keep up to {MAX_CAD_CATEGORIES} categories")));
     }
     let now = bson_now_ms();
@@ -647,6 +677,20 @@ async fn cad_category_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
         }
         cats.sort_by_key(|c| c.to_lowercase());
         d.extend(doc! {"cats": cats, "u_at": now});
+        // Its price goes with it to the new name, and away with the category.
+        let mut prices = shelf::cat_prices(d);
+        let had = prices.iter().find(|(c, _)| same(c, &name)).map(|(_, p)| *p);
+        prices.retain(|(c, _)| !same(c, &name));
+        let named = to.as_ref().unwrap_or(&name);
+        let price = body.price.or(had).unwrap_or(0);
+        if !body.remove && price > 0 && !prices.iter().any(|(c, _)| same(c, named)) {
+            prices.push((named.clone(), price));
+        }
+        if prices.is_empty() {
+            d.remove("cat_px");
+        } else {
+            d.insert("cat_px", prices.into_iter().map(|(n, p)| Bson::Document(doc! {"n": n, "p": p})).collect::<Vec<_>>());
+        }
         true
     })
     .await?;
@@ -659,7 +703,7 @@ async fn cad_category_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
         Some(to) => format!("{name} is now {to}"),
         None => name.clone(),
     };
-    let action = if body.remove { "removed CAD category" } else if to.is_some() { "renamed CAD category" } else { "added CAD category" };
+    let action = if body.remove { "removed CAD category" } else if to.is_some() { "renamed CAD category" } else if body.price.is_some() { "priced CAD category" } else { "added CAD category" };
     spawn_audit(&state.db, actor, action, "storage", &cad.id, &did, "PUT", "/api/storage/cad/categories", None::<&StorageItem>, None::<&StorageItem>);
     Ok(cad_categories(shelf_of(state, tid).await?.as_ref(), who))
 }
@@ -752,7 +796,7 @@ async fn save_file(state: &AppState, actor: &AuthedActor, who: &Who, tab: &str, 
     set_opt_str(&mut d, "thumb", thumb_rel);
     // A file put among the CAD designs is one: it has its code, and is new until somebody takes it.
     if shelf.get(&f.parent).is_some_and(|p| shelf.trail(p).any(|x| x.cad)) {
-        d.insert("spec", Specs { code: design_code(&f.id), ..Default::default() }.to_doc());
+        d.insert("spec", Specs { code: free_code(&shelf, &f.id), ..Default::default() }.to_doc());
     }
     let it = add_item(state, tid, &d).await?;
     state.redis.publish_changed(tid, "storage", tab, false);
@@ -763,6 +807,24 @@ async fn save_file(state: &AppState, actor: &AuthedActor, who: &Who, tab: &str, 
 /// design_code is the code a design gets, from its ID.
 fn design_code(id: &str) -> String {
     format!("CAD-{}", id.chars().take(8).collect::<String>().to_uppercase())
+}
+
+/// free_code is the code of a new design. Every design has one of its own, as it is printed on its die as a QR code: when
+/// another item of the company has the short one already, more of the ID goes into it.
+fn free_code(shelf: &Shelf, id: &str) -> String {
+    let short = design_code(id);
+    if shelf.all().any(|x| x.id != id && x.kind == "file" && (x.specs.as_ref().is_some_and(|s| s.code == short) || design_code(&x.id) == short)) {
+        return format!("CAD-{}", id.chars().filter(|c| *c != '-').take(20).collect::<String>().to_uppercase());
+    }
+    short
+}
+
+/// has_code finds an item by its design code, a file among the designs without details too: its code comes from its ID.
+fn has_code(it: &StorageItem, needle: &str) -> bool {
+    match it.specs.as_ref().filter(|s| !s.code.is_empty()) {
+        Some(s) => s.code.to_lowercase().contains(needle),
+        None => it.kind == "file" && needle.starts_with("cad-") && design_code(&it.id).to_lowercase().contains(needle),
+    }
 }
 
 /// grants_of is the people named on an item's document, to change them in place.
@@ -1240,9 +1302,14 @@ pub async fn get_storage_item(State(state): State<Arc<AppState>>, headers: Heade
     ok_val(StatusCode::OK, "Item", it.seen(can, who.boss))
 }
 
+/// code_of is a file's design code: the one it has, else the one it gets now.
+fn code_of(shelf: &Shelf, it: &StorageItem) -> String {
+    it.specs.as_ref().map(|s| s.code.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| free_code(shelf, &it.id))
+}
+
 /// clean_specs tidies and checks a file's details. Its code is given once and stays.
-async fn clean_specs(state: &AppState, it: &StorageItem, s: Specs) -> Result<Specs, AppErr> {
-    let code = it.specs.as_ref().map(|o| o.code.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| design_code(&it.id));
+async fn clean_specs(state: &AppState, shelf: &Shelf, it: &StorageItem, s: Specs) -> Result<Specs, AppErr> {
+    let code = code_of(shelf, it);
     let mut out = Specs { code, category: title_words(&s.category), notes: s.notes.trim().to_string(), weight_mg: s.weight_mg, x_um: s.x_um, y_um: s.y_um, z_um: s.z_um, stones: Vec::new(), images: s.images };
     if out.category.chars().count() > 60 || out.notes.chars().count() > 4000 {
         return Err(AppErr::Biz("Keep the category to 60 characters and the description to 4,000".into()));
@@ -1324,9 +1391,12 @@ async fn update_storage_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
     }
     let specs = match body.specs {
         Some(_) if it.kind != "file" => return Err(AppErr::Bad("Details are kept on files, not folders".into())),
-        Some(s) => Some(clean_specs(state, &it, s).await?.to_doc()),
+        Some(s) => Some(clean_specs(state, &shelf, &it, s).await?.to_doc()),
         None => None,
     };
+    // A file among the CAD designs always has its code, one moved there and one whose details are taken off too.
+    let designs = it.kind == "file" && shelf.get(parent.unwrap_or(&it.parent_id)).is_some_and(|p| shelf.trail(p).any(|x| x.cad));
+    let bare = designs.then(|| Specs { code: code_of(&shelf, &it), ..Default::default() }.to_doc());
     // What goes into a private folder is closed to outside links, as it is when it is made private itself.
     if hides {
         end_links(state, tid, &shelf, &it).await?;
@@ -1349,6 +1419,9 @@ async fn update_storage_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
             d.insert("spec", s.clone());
         } else if body.no_specs {
             d.remove("spec");
+        }
+        if let Some(b) = bare.as_ref().filter(|_| !d.contains_key("spec")) {
+            d.insert("spec", b.clone());
         }
         if body.fresh {
             d.remove("dl_at");
@@ -1430,6 +1503,95 @@ async fn storage_access_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
     state.redis.publish_changed(tid, "storage", tab, false);
     spawn_audit(&state.db, actor, "changed who sees a file", "storage", id, &new.name, "PUT", &format!("/api/storage/{id}/access"), Some(&old), Some(&new));
     Ok(new.seen(can, who.boss))
+}
+
+/// PUT /api/storage/access {ids, people: [{user, level, minutes}], remove, private} — the owner opens several designs, files
+/// or folders to people at once, or takes those names off them again. Whoever else is named on them stays.
+pub async fn storage_access_many(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<AccessManyBody>) -> Response {
+    let (actor, who) = match auth_storage(&state, &Method::PUT, &headers, "api", 600, 60).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match access_many_inner(&state, &actor, &who, body, &tab_header(&headers)).await {
+        Ok(n) => ok_val(StatusCode::OK, &format!("Access saved on {n} {}", if n == 1 { "item" } else { "items" }), n),
+        Err(e) => e.into_response("storage_access_many"),
+    }
+}
+
+async fn access_many_inner(state: &AppState, actor: &AuthedActor, who: &Who, body: AccessManyBody, tab: &str) -> Result<usize, AppErr> {
+    if !who.boss {
+        return Err(AppErr::Forbidden("Only the owner says who sees a file".into()));
+    }
+    let tid = &actor.tenant_id;
+    let ids: BTreeSet<&str> = body.ids.iter().map(String::as_str).collect();
+    if ids.is_empty() || ids.len() > MAX_AT_ONCE {
+        return Err(AppErr::Bad(format!("Choose 1 to {MAX_AT_ONCE} items at a time")));
+    }
+    if body.people.len() > MAX_PEOPLE || (body.people.is_empty() && body.private.is_none()) {
+        return Err(AppErr::Bad("Choose who gets access".into()));
+    }
+    let shelf = shelf_of(state, tid).await?;
+    // Everything is checked before the first item changes, so a refusal changes none of them.
+    let mut list = Vec::with_capacity(ids.len());
+    for id in ids {
+        list.push(found(&shelf, who, id)?.0);
+    }
+    if !body.remove && body.people.iter().any(|p| p.level == Level::Once) && list.iter().any(|x| x.kind == "folder") {
+        return Err(AppErr::Bad("A one-time download is given file by file; leave the folders out".into()));
+    }
+    let team = state.db.find_docs_by_tid(&state.db.main_db, "users", tid).await?;
+    let mut given: Vec<Grant> = Vec::new();
+    for p in &body.people {
+        if !team.iter().any(|(d, _)| d.get_str("_id").ok() == Some(p.user.as_str())) {
+            return Err(AppErr::Bad("Choose people of your team".into()));
+        }
+        if given.iter().any(|g| g.user == p.user) {
+            return Err(AppErr::Bad("Name each person once".into()));
+        }
+        // Given here a one-time download may be taken anew: the owner has just given it.
+        given.push(Grant { user: p.user.clone(), level: p.level, used: None, until: ends(p.minutes)? });
+    }
+    let named = |g: &Grant| given.iter().any(|n| n.user == g.user);
+    if !body.remove && list.iter().any(|x| x.access.iter().filter(|g| !named(g)).count() + given.len() > MAX_PEOPLE) {
+        return Err(AppErr::Bad(format!("Name up to {MAX_PEOPLE} people on one item")));
+    }
+    let mut done = 0;
+    for it in &list {
+        let out = alter(state, tid, &it.id, |d| {
+            // Read from the document as it is now, so a download taken this moment stays taken for whoever else is named.
+            let mut people = StorageItem::from_doc(d).access;
+            people.retain(|g| !named(g));
+            if !body.remove {
+                people.extend(given.iter().cloned());
+            }
+            d.insert("u_at", bson_now_ms());
+            if people.is_empty() {
+                d.remove("acc");
+            } else {
+                d.insert("acc", grants_doc(&people));
+            }
+            match body.private {
+                Some(true) => {
+                    d.insert("priv", true);
+                }
+                Some(false) => {
+                    d.remove("priv");
+                }
+                None => {}
+            }
+            true
+        })
+        .await?;
+        let Some((old, new)) = out else { continue };
+        // One made private is no longer open to outside links, as in storage_access_inner.
+        if new.private && !old.private {
+            end_links(state, tid, shelf_of(state, tid).await?.as_ref(), it).await?;
+        }
+        spawn_audit(&state.db, actor, "changed who sees a file", "storage", &new.id, &new.name, "PUT", "/api/storage/access", Some(&old), Some(&new));
+        done += 1;
+    }
+    state.redis.publish_changed(tid, "storage", tab, false);
+    Ok(done)
 }
 
 /// DELETE /api/storage/:id

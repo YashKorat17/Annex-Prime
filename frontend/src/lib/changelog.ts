@@ -5,6 +5,21 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.94', date: '2026-12-25',
+  changes: [
+   'You are signed out by yourself after 15 minutes without use, with a warning a minute before. While you work, in any tab, you stay signed in; a day’s sign-in still ends after 8 hours as before.',
+   'More apps: Contacts, Processes, Melting Process and the CAD Designer moved there from the menu. A CAD designer’s own role keeps the designer in the menu.',
+   'Notifications have a new look: a panel at the side with tabs, a filter for each kind, unread ones marked, and a menu to mark all read or archive them together.',
+   'PDF Maker: choose how the pages look (cards, a list, big photos or a price list), how many photos of each product show, and use Edit on any product to change its name, text and details for this PDF alone and to pick and order its photos.',
+   'CAD Designer: Select picks several designs at once, to give or take access, print QR codes, put them in a category, make a PDF, download or delete them.',
+   'CAD Designer: every design has an ID of its own. Print its QR code on stickers for the dies, on an A4 sheet or a label roll, and scan a die to open its design.',
+   'Categories have a default price. Set what a gram (or a piece) costs under Products → Add category, or Settings → Metal and weights: products without a purchase rate count their total cost and their profit in Statistics from it. CAD categories have a price too, for the cost of a design.',
+   'Products: the list shows the total cost of the stock listed, and a product’s page the cost of its own.',
+   'Expenses & Incomes, month by month: a financial year as bars or a table, each month against the one before it, and what the money went on by category. Pick a month to see its entries; a search looks through every month.',
+   'Security: a computer left open or a tab closed without signing out no longer stays signed in for hours, and what categories cost is shown only to who may see it.',
+  ],
+ },
+ {
   version: '1.93', date: '2026-12-24',
   changes: [
    'New: Contacts, in the menu under Sales. It lists everyone you have a number for, customers, employees and retail buyers, and there you add contacts who are none of these, such as a courier or a hallmarking centre. Search by name, phone, business or city, then call, WhatsApp or email.',

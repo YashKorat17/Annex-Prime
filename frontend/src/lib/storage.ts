@@ -15,7 +15,8 @@ export interface StorageItem {
  specs?: Specs; downloadedAt?: string; downloadedBy?: string; private?: boolean; access?: Grant[]; createdByName?: string; createdAt: string; updatedAt: string;
  canDownload?: boolean; oneTime?: boolean; canChange?: boolean;
 }
-export interface Counted { name: string; count: number }
+/** pricePaise: what a gram of the category costs, for who works on the designs (CadCategories.svelte). */
+export interface Counted { name: string; count: number; pricePaise?: number }
 /** The CAD Designer page (GET /storage/cad): its folder ('' when only some folders in it are the person's), its categories, and what they may do. */
 export interface CadHome { folderId: string; designs: number; categories: Counted[]; canEdit: boolean; canManage: boolean; canTeam: boolean }
 export interface StorageList { items: StorageItem[]; breadcrumbs: StorageItem[]; usedBytes: number; limitBytes: number; unlimited: boolean; categories: Counted[]; waiting: number; canAdd: boolean; canManage: boolean }
@@ -28,6 +29,16 @@ export const openLinks = (it: StorageItem) => (it.shareToken ? 1 : 0) + (it.link
 export const levels: [AccessLevel, string][] = [['see', 'See only'], ['load', 'See and download'], ['once', 'Download once'], ['edit', 'Upload and change']];
 // A design's size in mm: the X, Y and Z that were given ("X 12.5 × Z 3.2 mm"), else ''.
 export const sizeText = (s?: Specs) => { const given = ([['X', s?.xUm], ['Y', s?.yUm], ['Z', s?.zUm]] as const).filter(([, v]) => v).map(([k, v]) => `${k} ${+((v ?? 0) / 1000).toFixed(3)}`); return given.length ? `${given.join(' × ')} mm` : ''; };
+/** A design's own ID, printed on its die as a QR code: the code it was given, or for a file without details the one its record's ID makes
+ * (the API's design_code). */
+export const designCode = (it: StorageItem) => it.specs?.code || `CAD-${it.id.slice(0, 8).toUpperCase()}`;
+/** The design ID in what a scanner read: the ID alone, or a link that holds it. '' when there is none. */
+export const readDesignCode = (text: string) => /(?:^|[=/])(CAD-[0-9A-F]{8,32})(?:$|[&#])/i.exec(text.trim())?.[1].toUpperCase() ?? '';
+/** What a design costs, in paise: its finished weight at its category's price a gram. 0 without either. */
+export const designCost = (it: StorageItem, categories: Counted[]) => {
+ const name = it.specs?.category?.trim().toLowerCase(), price = name ? categories.find(c => c.name.toLowerCase() === name)?.pricePaise ?? 0 : 0;
+ return Math.round((it.specs?.weightMg ?? 0) * price / 1000);
+};
 export const stonesTotal = (s?: Specs) => { const pcs = (s?.stones ?? []).reduce((n, r) => n + (r.pieces ?? 0), 0), ct = (s?.stones ?? []).reduce((n, r) => n + (r.caratMilli ?? 0), 0); return pcs ? `${pcs} ${pcs === 1 ? 'stone' : 'stones'}${ct ? ` · ${ct / 1000} ct` : ''}` : ''; };
 // A file's address. Shown in the page it carries the file's version, so the browser keeps what it got until the file changes.
 export function fileUrl(item: StorageItem, o: { inline?: boolean; quality?: string; chunk?: number } = {}) {

@@ -10,6 +10,7 @@
 //! records API's JSON (rowjson.rs) plus what the app worked out from other lists: an invoice's paid state (settle.rs), a
 //! customer's credit score, a product's low flag and the racks holding it.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -479,6 +480,7 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
     };
     // Every word of a search must be in the row, in any order, so a name typed in another order still finds it.
     let words: Vec<&str> = text.split_whitespace().collect();
+    let months = if kind == "expenses" && !export { expense_months(&cat_rows) } else { Value::Null };
     let mut picked: Vec<Arc<Document>> = cat_rows
         .into_iter()
         .filter(|d| {
@@ -525,6 +527,25 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
         }
         counts.insert("inPaise".into(), json!(inn));
         counts.insert("outPaise".into(), json!(out));
+    }
+    // Products: what the stock of those listed costs, each at its purchase rate, or its category's default price without
+    // one. Stock counted in pieces has no weight, and its rate is for a piece.
+    if kind == "products" {
+        let (mut cost, mut unpriced) = (0i128, 0usize);
+        for d in &picked {
+            let rate = Some(gi64(d, "p_rate")).filter(|r| *r != 0).unwrap_or_else(|| co.category_price(&gstr(d, "cat")));
+            let stocks = d.get_array("stk").ok().into_iter().flatten().filter_map(Bson::as_document);
+            let (wt, pcs) = stocks.fold((0i64, 0i64), |(w, p), s| (w + gi64(s, "wt"), p + gi64(s, "pcs")));
+            if rate == 0 {
+                unpriced += usize::from(wt > 0 || pcs > 0);
+            } else if wt > 0 {
+                cost += i128::from(wt) * i128::from(rate) / 1000;
+            } else {
+                cost += i128::from(pcs.max(0)) * i128::from(rate);
+            }
+        }
+        counts.insert("costPaise".into(), json!(i64::try_from(cost).unwrap_or(i64::MAX)));
+        counts.insert("unpriced".into(), json!(unpriced));
     }
     let total = picked.len();
     let limit = if export { 5000 } else { q.limit.unwrap_or(15).clamp(1, 100) };
@@ -587,10 +608,54 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
         "message": format!("{total} {kind} found"), "data": data, "total": total, "page": page, "limit": limit,
         "counts": counts, "statuses": statuses,
     });
+    if !months.is_null() {
+        reply["months"] = months;
+    }
     if kind == "products" {
         reply["categories"] = Value::Array(categories.into_iter().map(|(n, c)| json!({ "name": n, "count": c })).collect());
     }
     (StatusCode::OK, axum::Json(reply)).into_response()
+}
+
+/// expense_months is every month's money in and out over all the expenses and incomes, whatever is searched for or picked in
+/// the list, newest first: `{month: "2026-12", inPaise, outPaise, count, cats: [{name, inPaise, outPaise, count}]}`, its
+/// categories by the money that went through them.
+fn expense_months(rows: &[Arc<Document>]) -> Value {
+    #[derive(Default)]
+    struct Sum {
+        inn: i64,
+        out: i64,
+        count: usize,
+    }
+    impl Sum {
+        fn add(&mut self, income: bool, amount: i64) {
+            if income { self.inn += amount } else { self.out += amount }
+            self.count += 1;
+        }
+    }
+    // A category goes by its name in small letters, and shows as it was first typed.
+    #[derive(Default)]
+    struct Month {
+        sum: Sum,
+        cats: BTreeMap<String, (String, Sum)>,
+    }
+    let mut months: BTreeMap<String, Month> = BTreeMap::new();
+    for d in rows {
+        let date = gstr(d, "date");
+        let Some(month) = date.get(..7) else { continue };
+        let (income, amount) = (gstr(d, "dir") == "income", gi64(d, "amt"));
+        let cat = gstr(d, "cat").split_whitespace().collect::<Vec<_>>().join(" ");
+        let m = months.entry(month.to_string()).or_default();
+        m.sum.add(income, amount);
+        m.cats.entry(cat.to_lowercase()).or_insert_with(|| (cat, Sum::default())).1.add(income, amount);
+    }
+    let list = months.into_iter().rev().map(|(month, Month { sum, cats })| {
+        let mut cats: Vec<(String, Sum)> = cats.into_values().collect();
+        cats.sort_by_key(|(_, s)| std::cmp::Reverse(s.inn + s.out));
+        let cats: Vec<Value> = cats.iter().map(|(name, s)| json!({ "name": name, "inPaise": s.inn, "outPaise": s.out, "count": s.count })).collect();
+        json!({ "month": month, "inPaise": sum.inn, "outPaise": sum.out, "count": sum.count, "cats": cats })
+    });
+    Value::Array(list.collect())
 }
 
 /// The names of the companies AES bills went to (aes_to), which belong to no one company.

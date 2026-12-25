@@ -43,6 +43,8 @@ type HmacSha256 = Hmac<Sha256>;
 const MAX_FIRMS: usize = 5;
 const MAX_CATEGORIES: usize = 200;
 const MAX_CATEGORY_NAME: usize = 80;
+/// The most a gram (or a piece) of a category may cost, in paise.
+const MAX_CATEGORY_PRICE: i64 = 100_000_000;
 const MAX_PRIV_DEVICES: usize = 10;
 const MAX_PIN_TRIES: i64 = 5;
 const PIN_VERSION: i64 = 2;
@@ -357,7 +359,8 @@ pub async fn sessions_of(state: &AppState, user_id: &str) -> Result<BTreeMap<Str
     let mut ended = Vec::new();
     for (k, v) in keys.into_iter().zip(vals) {
         if let Some(raw) = v {
-            if let Ok(s) = serde_json::from_slice::<Session>(&raw) {
+            // One left unused past IDLE_LIMIT has ended, though its key may wait for its next request.
+            if let Some(s) = serde_json::from_slice::<Session>(&raw).ok().filter(|s| (Utc::now() - s.used.unwrap_or(s.seen)).num_milliseconds() <= crate::general::auth::IDLE_LIMIT.as_millis() as i64) {
                 live.insert(k, s);
                 continue;
             }
@@ -1716,7 +1719,14 @@ pub async fn list_categories(State(state): State<Arc<AppState>>, headers: Header
         }
     } else { Vec::new() };
     let trending = co_doc.as_ref().and_then(trending_categories_json).unwrap_or_else(|| json!({}));
-    (StatusCode::OK, Json(json!({ "message": format!("{} categories", list.len()), "data": list, "trending": trending }))).into_response()
+    // What a category costs is for who sees what the products cost.
+    let mut prices = Map::new();
+    if can_read(&actor.role, "products") {
+        for (k, v) in co_doc.as_ref().and_then(|d| d.get_document("cat_px").ok()).into_iter().flatten() {
+            prices.insert(k.clone(), json!(v.as_i64().or_else(|| v.as_i32().map(i64::from)).unwrap_or(0)));
+        }
+    }
+    (StatusCode::OK, Json(json!({ "message": format!("{} categories", list.len()), "data": list, "trending": trending, "prices": prices }))).into_response()
 }
 
 /// PUT /api/categories
@@ -1747,10 +1757,25 @@ pub async fn save_categories(State(state): State<Arc<AppState>>, headers: Header
             }
         }
     }
+    // prices: what a gram (or a piece) of each costs, in paise. A form that only adds a category sends none, and what is
+    // kept stays, for the categories still on the list.
+    let mut prices: Option<Document> = None;
+    if let Some(px) = body.get("prices").and_then(Value::as_object) {
+        let mut kept = Document::new();
+        for (k, v) in px {
+            let Some(name) = list.iter().find(|x| x.eq_ignore_ascii_case(k.trim())) else { continue };
+            let paise = v.as_i64().unwrap_or(-1);
+            if !(0..=MAX_CATEGORY_PRICE).contains(&paise) { return fail_resp(400, "Enter a category's price in rupees, up to ₹10,00,000"); }
+            if paise > 0 { kept.insert(name.clone(), paise); }
+        }
+        prices = Some(kept);
+    }
     let tid = &actor.tenant_id;
     let now = bson_now_ms();
     let _ = state.db.update_doc_with(&state.db.main_db, "companies", tid, |old| {
         let mut d = old.clone();
+        let px = prices.clone().unwrap_or_else(|| old.get_document("cat_px").cloned().unwrap_or_default().into_iter().filter(|(k, _)| list.iter().any(|x| x.eq_ignore_ascii_case(k))).collect());
+        if px.is_empty() { d.remove("cat_px"); } else { d.insert("cat_px", px); }
         d.insert("cats", list.clone());
         d.insert("cats_set", true);
         d.insert("cats_at", now);
@@ -1758,6 +1783,8 @@ pub async fn save_categories(State(state): State<Arc<AppState>>, headers: Header
         Ok(Some((d, ())))
     }).await;
     state.auth.hot_companies.remove(tid);
+    // Statistics works its profit from the categories' prices too, so it starts afresh with them.
+    if prices.is_some() { crate::general::board::forget(tid); }
     state.redis.publish_changed(tid, "company", "", false);
     ok_val(StatusCode::OK, "Categories saved", list)
 }

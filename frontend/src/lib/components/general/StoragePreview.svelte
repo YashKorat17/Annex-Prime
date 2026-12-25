@@ -1,16 +1,16 @@
 <script lang="ts">
  import { onDestroy, onMount } from 'svelte';
- import { Download, FileText } from '@lucide/svelte';
+ import { Download, FileText, QrCode } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import * as Dialog from '$lib/components/ui/dialog';
  import { api, type Reply } from '$lib/api';
- import { fileUrl, sizeText, stonesTotal, type StorageItem } from '$lib/storage';
+ import { designCode, fileUrl, sizeText, stonesTotal, type StorageItem } from '$lib/storage';
  import { viewImages } from '$lib/imageview.svelte';
  import { bytes, dateLabel, grams, imageSrc } from '$lib/types';
  // One file of Storage or of the CAD Designer opened: a photo, video, sound or PDF shows here (a video in the quality the line carries), and a
- // design with its pictures, weight, size and stones. ontake downloads it; onfresh hands on what the server says of it now.
- let {item,business,ontake,onfresh=()=>{},onclose}:{item:StorageItem;business:string;ontake:(item:StorageItem)=>void;onfresh?:(item:StorageItem)=>void;onclose:()=>void}=$props();
+ // design with its pictures, weight, size and stones. ontake downloads it; onfresh hands on what the server says of it now; onqr, in the CAD Designer, prints the design's QR code.
+ let {item,business,ontake,onfresh=()=>{},onqr,onclose}:{item:StorageItem;business:string;ontake:(item:StorageItem)=>void;onfresh?:(item:StorageItem)=>void;onqr?:(item:StorageItem)=>void;onclose:()=>void}=$props();
  type VideoQuality = 'original'|'medium'|'low';
  // svelte-ignore state_referenced_locally
  let p = $state(item);
@@ -157,13 +157,13 @@
    {#if s}
     <div class="grid gap-3 rounded-md border p-3 text-sm">
      {#if s.images?.length}<div class="flex flex-wrap gap-2">{#each s.images as id, i (id)}<button type="button" class="size-20 overflow-hidden rounded-md border" aria-label={`Picture ${i + 1} full size`} onclick={() => viewImages(s.images!, i, p.name)}><img src={imageSrc(id, true)} alt="" loading="lazy" class="size-full object-cover"/></button>{/each}</div>{/if}
-     <dl class="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">{#each [['Code', s.code], ['Category', s.category], ['Finished weight', s.weightMg ? grams(s.weightMg) : ''], ['Size', sizeText(s)]] as [label, value] (label)}{#if value}<div class="min-w-0"><dt class="label">{label}</dt><dd class="font-medium break-words" translate="no">{value}</dd></div>{/if}{/each}</dl>
+     <dl class="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">{#each [['Code', designCode(p)], ['Category', s.category], ['Finished weight', s.weightMg ? grams(s.weightMg) : ''], ['Size', sizeText(s)]] as [label, value] (label)}{#if value}<div class="min-w-0"><dt class="label">{label}</dt><dd class="font-medium break-words" translate="no">{value}</dd></div>{/if}{/each}</dl>
      {#if s.stones?.length}<div><p class="font-medium">Diamonds and stones · {stonesTotal(s)}</p><table class="mt-1 w-full max-w-md text-left"><thead class="label"><tr><th class="py-1 pr-3 font-normal">Shape</th><th class="py-1 pr-3 font-normal">Size</th><th class="py-1 pr-3 text-right font-normal">Pieces</th><th class="py-1 text-right font-normal">Carat</th></tr></thead><tbody>{#each s.stones as t, i (i)}<tr class="border-t"><td class="py-1 pr-3">{t.shape || '—'}</td><td class="py-1 pr-3" translate="no">{t.size || '—'}</td><td class="py-1 pr-3 text-right tabular-nums">{t.pieces ?? 0}</td><td class="py-1 text-right tabular-nums">{t.caratMilli ? (t.caratMilli / 1000).toFixed(3) : '—'}</td></tr>{/each}</tbody></table></div>{/if}
      {#if s.notes}<p class="whitespace-pre-line">{s.notes}</p>{/if}
      {#if p.downloadedAt}<p class="label">Downloaded by {p.downloadedBy} · {dateLabel(p.downloadedAt)}</p>{/if}
     </div>
    {/if}
-   {#if s || p.canDownload}<div class="flex flex-wrap justify-end gap-2">{#if s}<Button variant="outline" title="A PDF sheet of its pictures and details" onclick={() => void sheet()}><FileText data-icon="inline-start"/>PDF</Button>{/if}{#if p.canDownload}<Button variant="outline" onclick={() => { ontake(p); if (p.oneTime) onclose(); }}><Download data-icon="inline-start"/>{p.oneTime ? 'Download once' : 'Download'}</Button>{/if}</div>{/if}
+   {#if s || p.canDownload}<div class="flex flex-wrap justify-end gap-2">{#if onqr}<Button variant="outline" title="Its QR code, to stick on the die" onclick={() => onqr(p)}><QrCode data-icon="inline-start"/>QR code</Button>{/if}{#if s}<Button variant="outline" title="A PDF sheet of its pictures and details" onclick={() => void sheet()}><FileText data-icon="inline-start"/>PDF</Button>{/if}{#if p.canDownload}<Button variant="outline" onclick={() => { ontake(p); if (p.oneTime) onclose(); }}><Download data-icon="inline-start"/>{p.oneTime ? 'Download once' : 'Download'}</Button>{/if}</div>{/if}
   </div>
  </Dialog.Content>
 </Dialog.Root>

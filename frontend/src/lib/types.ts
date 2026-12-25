@@ -383,6 +383,10 @@ export interface AesAcceptance { at: string; byName: string; sign?: string; undo
 // industry: what kind of business it is (industry.ts); worksIn: gold, silver or general, chosen on registering.
 export interface Company { id: string; name: string; slug: string; username?: string; currency: string; businessType?: string; industry?: string; worksIn?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; logo?: string; logoFit?: LogoFit; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null; categoryColors?: Record<string,string>; trendingCategories?: Record<string,Record<string,number>> }
 export const categoryColor = (c: Pick<Company, 'categoryColors'> | null | undefined, name?: string) => { if (!name || !c?.categoryColors) return ''; return c.categoryColors[name] ?? Object.entries(c.categoryColors).find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1] ?? ''; };
+// categoryPrice is a category's default price in paise a gram (a piece when the metal counts in pieces), 0 when it has none.
+export const categoryPrice = (prices: Record<string, number>, name?: string) => { const n = name?.trim().toLowerCase(); return n ? Object.entries(prices).find(([k]) => k.toLowerCase() === n)?.[1] ?? 0 : 0; };
+// stockCost is what a product's stock costs at a rate: by its weight, or by its pieces when it has no weight. Mirrors pages.rs.
+export const stockCost = (weightMg: number, pieces: number, ratePaise: number) => weightMg > 0 ? Math.round(weightMg * ratePaise / 1000) : Math.max(0, pieces) * ratePaise;
 // How the company works: the metal the app opens in (oneMetal: the only one, with no Gold | Silver switch),
 // decimals for weights, low stock and low rack emails (mailTo empty: the business email), rack auto-remove: lines of
 // rackClearMg or less, unused for rackClearAfter months or days, come off their rack, and rackLowMg: the weight

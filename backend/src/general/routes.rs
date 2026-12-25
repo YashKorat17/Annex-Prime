@@ -44,6 +44,7 @@ pub fn router(a: &A) -> axum::Router {
 
     // The signed-in app.
     r.api(post.clone(), "/api/auth/logout", vec![], h(auth::logout));
+    r.api(post.clone(), "/api/auth/keep", vec![], h(auth::keep));
     r.api(get.clone(), "/api/live", vec![], h(live::live_events));
 
     // The company's own roles and a member's new password (roles.rs): for the owner and administrators.

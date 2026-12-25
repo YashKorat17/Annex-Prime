@@ -313,7 +313,7 @@ impl AiBook {
     /// build works a book out from a company's records as they are now.
     pub fn build(from: &BookRows, company: Company, metal: &str, imitation: bool) -> Self {
         let all = |r: &Rows| r.iter().cloned().collect::<Vec<_>>();
-        let (inv_recs, ret_recs, prod_recs, cust_recs, pay_recs) = (all(&from.invoices), all(&from.retail), all(&from.products), all(&from.customers), all(&from.payments));
+        let (inv_recs, ret_recs, mut prod_recs, cust_recs, pay_recs) = (all(&from.invoices), all(&from.retail), all(&from.products), all(&from.customers), all(&from.payments));
 
         let mut bills = Vec::with_capacity(inv_recs.len() + ret_recs.len());
         let mut purchases = Vec::new();
@@ -363,6 +363,17 @@ impl AiBook {
             if d > rate_day {
                 rate_day = d;
                 fine_rate = rp;
+            }
+        }
+
+        // A product with no purchase rate, its own or one set for Statistics, costs its category's default price. It goes on
+        // this book's copy alone: the rows kept for the next book stay as they were read, as the price may change by then.
+        if !company.category_prices.is_empty() {
+            for p in prod_recs.iter_mut().filter(|p| p.purchase_rate_paise == 0 && p.profit_purchase_rate_paise == 0) {
+                let price = company.category_price(&p.category);
+                if price > 0 {
+                    Arc::make_mut(p).category_rate_paise = price;
+                }
             }
         }
 
@@ -764,6 +775,7 @@ pub fn decode_record_bson(kind: &str, raw: &[u8], filter_metal_bson: Option<&str
             "cus_name" => if let Some(s) = val.as_str() { rec.customer_name = s.to_string(); },
             "name" => if let Some(s) = val.as_str() { rec.name = s.to_string(); },
             "grp" => if let Some(s) = val.as_str() { rec.group = s.to_string(); },
+            "cat" if kind == "products" => if let Some(s) = val.as_str() { rec.category = s.to_string(); },
             "min_wt" => rec.min_stock_mg = raw_i64(val),
             "r_qty" => if let Some(s) = val.as_str() { rec.rack_qty = s.to_string(); },
             "box" => rec.is_box = val.as_bool().unwrap_or(false),

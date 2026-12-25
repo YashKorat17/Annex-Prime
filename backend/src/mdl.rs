@@ -107,6 +107,9 @@ model! {
         blocked_devices: Vec<String> => "block_dev" o, "-";
         categories: Vec<String> => "cats" o, "-";
         category_colors: BTreeMap<String, String> => "cat_clr" o, "categoryColors" o;
+        /// What a gram (or a piece) of a category costs, in paise, for its products with no purchase rate of their own.
+        /// It goes out with the categories (GET /api/categories) to who reads products, never with the company.
+        category_prices: BTreeMap<String, i64> => "cat_px" o, "-";
         trending_categories: BTreeMap<String, BTreeMap<String, f64>> => "cat_trend" o, "trendingCategories" o;
         categories_set: bool => "cats_set" o, "-";
         categories_at: Option<Time> => "cats_at" o, "-";
@@ -403,6 +406,9 @@ model! {
         ip: String => "ip" o, "ip" o;
         at: Time => "at", "at";
         seen: Time => "seen", "seen";
+        /// used is when the person last worked in the app (auth.rs keep): 15 minutes without it ends the session.
+        /// seen moves with every request, the ones an open tab sends by itself too.
+        used: Option<Time> => "used" o, "used" o;
         home: bool => "home" o, "home" o;
         master: bool => "master" o, "master" o;
     }

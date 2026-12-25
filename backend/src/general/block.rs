@@ -231,8 +231,9 @@ pub async fn sessions_of(a: &A, user_id: &str) -> anyhow::Result<Vec<(String, Se
     let (mut live, mut ended) = (Vec::new(), Vec::new());
     for (k, v) in keys.into_iter().zip(vals) {
         match v.bytes().and_then(|raw| crate::db::mode::with_json(|| serde_json::from_slice::<Session>(&raw)).ok()) {
-            Some(s) => live.push((k, s)),
-            None => ended.push(k),
+            // One left unused too long has ended too, though its key may wait in Redis for its next request.
+            Some(s) if !super::auth::idle(&s) => live.push((k, s)),
+            _ => ended.push(k),
         }
     }
     if !ended.is_empty() {

@@ -359,7 +359,7 @@ pub fn feature_of(route: &str, method: &str, kind: &str) -> &'static str {
 
 /// suspended_may: what a suspended account still opens, to read why and report a problem.
 pub fn suspended_may(route: &str) -> bool {
-    route == "/api/auth/me" || route == "/api/auth/logout" || route == "/api/live" || route.starts_with("/api/problems") || route.starts_with("/api/account") || route.starts_with("/api/devices")
+    route == "/api/auth/me" || route == "/api/auth/logout" || route == "/api/auth/keep" || route == "/api/live" || route.starts_with("/api/problems") || route.starts_with("/api/account") || route.starts_with("/api/devices")
 }
 
 /// desktop_parts_once gives every plan that opened AnnexOne Desktop before its parts were split the four parts, once

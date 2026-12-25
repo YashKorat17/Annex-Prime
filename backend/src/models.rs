@@ -135,6 +135,8 @@ pub struct Session {
     #[serde(default)] pub ip: String,
     pub at: DateTime<Utc>,
     pub seen: DateTime<Utc>,
+    /// When the person last worked in the app (general/auth.rs keep); kept when a company switch writes the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub used: Option<DateTime<Utc>>,
     #[serde(default)] pub home: bool,
     #[serde(default)] pub master: bool,
 }
@@ -264,6 +266,8 @@ pub struct Company {
     pub metals: Vec<MetalSetting>,
     pub work_templates: Vec<WorkTemplate>,
     pub range_groups: Vec<RangeGroup>,
+    /// What a gram (or a piece) of a product category costs, in paise, by the category's name in small letters.
+    pub category_prices: FxHashMap<String, i64>,
     pub deleting: bool,
 }
 
@@ -271,6 +275,11 @@ impl Company {
     /// rack_refill_range_bps_or_default is the nearest-touch range in basis points for temporary-rack refills (default 3%).
     pub fn rack_refill_range_bps_or_default(&self) -> i64 {
         if self.rack_refill_range_bps > 0 { self.rack_refill_range_bps } else { 300 }
+    }
+
+    /// category_price is the default price of a product's category, 0 when it has none.
+    pub fn category_price(&self, category: &str) -> i64 {
+        self.category_prices.get(&category.trim().to_lowercase()).copied().unwrap_or(0)
     }
 
     pub fn stock_mg(&self, metal: &str) -> i64 {
@@ -457,6 +466,9 @@ pub struct Record {
     pub profit_purchase_rate_paise: i64,
     pub profit_sale_wastage_bps: i64,
     pub profit_purchase_wastage_bps: i64,
+    /// A product's category, and that category's default price: its cost when it has no purchase rate (AiBook::build).
+    pub category: String,
+    pub category_rate_paise: i64,
     pub processes: Vec<ProcessStep>,
     pub weight_mg: i64,
     pub net_mg: i64,

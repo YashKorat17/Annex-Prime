@@ -227,11 +227,12 @@ pub(super) fn line_profit(book: &AiBook, retail: bool, l: &Line) -> LineProfit {
         out.cost_fine = out.sale_fine - out.fine;
         return out;
     };
-    // The product's own purchase wastage and rate: its purchase figures first, else those set for Statistics.
+    // The product's own purchase wastage and rate: its purchase figures first, else those set for Statistics; a rate
+    // still missing is its category's default price.
     // v1.80: the product's own figures win. Statistics' figures only fill what the product lacks: a copy saved there
     // once (4.5%) went on hiding the product's later purchase wastage (4%), and the fine profit came out short.
     let p_wst = first_nonzero(&[p.purchase_wastage_bps, p.profit_purchase_wastage_bps]);
-    let p_rate = first_nonzero(&[p.purchase_rate_paise, p.profit_purchase_rate_paise]);
+    let p_rate = first_nonzero(&[p.purchase_rate_paise, p.profit_purchase_rate_paise, p.category_rate_paise]);
     if book.imitation {
         out.labour_paise = sold - cost_by(&l.rate_type, net, l.pieces, p_rate);
         return out;

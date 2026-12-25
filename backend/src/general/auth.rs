@@ -33,6 +33,12 @@ use crate::mdl::{Company, GstSetup, PrivDevice, Session, User};
 
 /// SESSION_TTL is how long a sign-in lasts.
 pub const SESSION_TTL: Duration = Duration::from_secs(8 * 3600);
+/// IDLE_LIMIT: a session nobody works in ends sooner. The app signs out after 15 minutes without a touch, a key or a
+/// scan (frontend idle.ts); the two minutes more cover its last word on the way, and the server ends the session
+/// itself when the tab was closed or the computer slept. Use never moves the end that SESSION_TTL sets, so a stolen
+/// cookie cannot be kept alive for good.
+pub const IDLE_LIMIT: Duration = Duration::from_secs(17 * 60);
+pub const IDLE_OUT: &str = "You were signed out after 15 minutes without use. Please sign in.";
 /// Wrong passwords for one login from one address before it rests for FAIL_WINDOW; MAX_ACCOUNT_FAILS from every
 /// address together, so guessing from many addresses at once stops too (the emailed reset and M-Pins still work).
 pub const MAX_FAILS: i64 = 10;
@@ -520,7 +526,7 @@ pub async fn new_session(a: &A, c: &mut Ctx, u: User, company: Company, home: bo
         }
         agent.truncate(cut);
     }
-    let s = Session { user_id: u.id.clone(), tenant_id: company.id.clone(), csrf: random_token(), device, agent, ip: c.ip.clone(), at: now, seen: now, home, master: c.master };
+    let s = Session { user_id: u.id.clone(), tenant_id: company.id.clone(), csrf: random_token(), device, agent, ip: c.ip.clone(), at: now, seen: now, used: Some(now), home, master: c.master };
     let data = crate::db::mode::with_json(|| serde_json::to_vec(&s)).unwrap_or_default();
     let key = session_key(&token);
     let mut ops = vec![
@@ -1005,6 +1011,39 @@ pub async fn logout(a: A, c: Ctx) -> Res {
     c.set_cookie(SESSION_COOKIE, "", -1, a.cfg.secure_cookies);
     super::ram::leave(c.tenant());
     done(200, "Signed out")
+}
+
+/// idle tells whether a session was left unused past IDLE_LIMIT. One made before `used` was kept goes by its last
+/// request.
+pub fn idle(s: &Session) -> bool {
+    Time::now().ms() - s.used.unwrap_or(s.seen).ms() > IDLE_LIMIT.as_millis() as i64
+}
+
+/// keep: POST /auth/keep, sent by an open tab at most once a minute while the person works in it: the session's 15
+/// minutes start again. Written over the session as it stands, so one ended meanwhile stays ended and a company
+/// switch is never undone; the token itself stays, as a new one would sign out the tabs and requests still on the old.
+pub async fn keep(a: A, c: Ctx) -> Res {
+    let key = c.session_key.clone();
+    for _ in 0..4 {
+        let Ok(v) = a.kv.one(Op::Get(key.clone())).await else { return err(503, "The server is busy; trying again") };
+        let Some(old) = v.bytes() else { break };
+        let Ok(mut s) = crate::db::mode::with_json(|| serde_json::from_slice::<Session>(&old)) else { break };
+        s.used = Some(Time::now());
+        let data = crate::db::mode::with_json(|| serde_json::to_vec(&s)).unwrap_or_default();
+        if data.is_empty() {
+            break;
+        }
+        match a.kv.one(Op::Swap(key.clone(), old, data)).await {
+            Ok(v) if v.int() == 1 => {
+                a.hot.sessions.forget(&key);
+                a.old.auth.hot_sessions.remove(&key);
+                return done(200, "Still signed in");
+            }
+            Ok(_) => {}
+            Err(_) => return err(503, "The server is busy; trying again"),
+        }
+    }
+    err(401, "Session expired. Please sign in.")
 }
 
 /// PRIV_REQ_TTL: a private company's device approval waits this long.

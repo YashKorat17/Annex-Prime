@@ -1,6 +1,6 @@
 <script lang="ts">
  import { onDestroy, untrack } from 'svelte';
- import { ArrowDown, ArrowUp, BookImage, Check, Download, DraftingCompass, Eye, ImageDown, Plus, Printer, Save, Search, Trash2, X } from '@lucide/svelte';
+ import { ArrowDown, ArrowUp, BookImage, Check, Download, DraftingCompass, Eye, ImageDown, LayoutGrid, LayoutList, Pencil, Plus, Printer, Save, Search, Table2, Trash2, X, Images } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
@@ -11,8 +11,9 @@
  import * as Tabs from '$lib/components/ui/tabs';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { api, type Reply } from '$lib/api';
- import type { BrochureItem, BrochureLook } from '$lib/brochure';
- import { brochurePicks } from '$lib/brochurepicks';
+ import type { BrochureItem, BrochureLook, BrochureStyle } from '$lib/brochure';
+ import { brochurePicks, type BrochureEdit } from '$lib/brochurepicks';
+ import EditItem from './BrochureEdit.svelte';
  import { cadImage, cadProblem, cadTones, type CadTone } from '$lib/cadimage';
  import { printInBrowser } from '$lib/printroute';
  import { route } from '$lib/router.svelte';
@@ -21,7 +22,8 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // PDF Maker: a brochure of the business's products and CAD designs with their photos and facts (lib/brochure.ts draws it). Products come
  // in by category, by range group or one by one, designs from the CAD Designer. A design without a picture gets one drawn from its own
- // STL or OBJ file (lib/cadimage.ts), which can be kept as its picture. What is in the brochure and how it looks stays on this device.
+ // STL or OBJ file (lib/cadimage.ts), which can be kept as its picture. Each one's words and photos can be changed for the brochure
+ // alone (BrochureEdit.svelte), and the brochure comes in four styles. What is in the brochure and how it looks stays on this device.
  let {store}:{store:WorkspaceStore}=$props();
  let company=$derived(store.company);let metal=$derived(store.metal);
  const mayProducts=untrack(()=>canRead(store.user?.role??'','products'));
@@ -29,7 +31,7 @@
 
  // ---------- what is in the brochure ----------
  // A product keeps the range groups it came from: then only its touches in those ranges show. '' came by category or one by one: every touch.
- type Pick={kind:'product'|'design';id:string;groups:string[]};
+ type Pick={kind:'product'|'design';id:string;groups:string[];edit?:BrochureEdit};
  function saved<T>(key:string,none:T):T{try{return JSON.parse(localStorage.getItem(key)??'')??none}catch{return none}}
  const save=(key:string,v:unknown)=>{try{localStorage.setItem(key,JSON.stringify(v))}catch{/* no storage */}};
  const picksKey=untrack(()=>`annex:brochure:${store.company.id}`);
@@ -113,10 +115,16 @@
  // What a card can say; the design ones stand on CAD designs alone.
  const lines=[['code','Code'],['category','Category'],['touch','Touch'],['ranges','Weight and size ranges'],['stock','Weight in stock'],['rate','Sale rate'],['wastage','Sale wastage'],['hsn','HSN'],['weight','Design weight'],['size','Design size'],['stones','Diamonds and stones'],['notes','Notes']] as const;
  const forDesigns=['weight','size','stones'];
- const start={look:{title:'',subtitle:'',paper:'A4',wide:false,per:6,accent:'',cover:true,fill:true,contact:true} as BrochureLook,show:['code','category','touch','ranges','weight','size','stones'] as string[],by:'category'};
+ const start={look:{style:'cards',photos:0,title:'',subtitle:'',paper:'A4',wide:false,per:6,accent:'',cover:true,fill:true,contact:true} as BrochureLook,show:['code','category','touch','ranges','weight','size','stones'] as string[],by:'category'};
  const last=saved<Partial<typeof start>>('annex:brochure',{});
  let look=$state<BrochureLook>({...start.look,...last.look});let show=$state<string[]>(last.show??start.show);let by=$state(last.by??start.by);
  $effect(()=>save('annex:brochure',{look,show,by}));
+ const styles:[BrochureStyle,string,string,typeof BookImage][]=[['cards','Cards','Photo above the details',LayoutGrid],['list','List','Photo beside the details',LayoutList],['photos','Gallery','Photos with the name and code',Images],['table','Price list','A line each, a column a detail',Table2]];
+ // How many to a page each style offers: a price list's lines are low, so it takes more.
+ let pers=$derived(look.style==='table'?[6,9,12,20]:[1,2,4,6,9,12]);
+ function restyle(v:BrochureStyle){look.style=v;if(!pers.includes(look.per))look.per=v==='table'?12:6}
+ // How many photos of an item this look shows, as brochure.ts photosShown.
+ let photosShow=$derived(look.style==='table'?1:look.photos||(look.per<=2?5:1));
  let anyDesign=$derived(picks.some(p=>p.kind==='design'));let anyProduct=$derived(picks.some(p=>p.kind==='product'));
  let shownLines=$derived(lines.filter(([k])=>forDesigns.includes(k)?anyDesign:k==='code'||k==='category'||k==='notes'||anyProduct||!anyDesign));
 
@@ -140,19 +148,31 @@
  // Grouped by range a product stands under each group it came from (or, added another way, each it holds stock in), with that
  // range's touches; otherwise once, with the touches of all of them.
  let cards=$derived.by<BrochureItem[]>(()=>{
-  const all=company.rangeGroups??[];
-  const out=picks.flatMap(p=>{
-   if(p.kind==='design'){const d=designById.get(p.id);return d?[designCard(d)]:[]}
-   const r=products.get(p.id);if(!r)return [];
-   const from=p.groups.includes('')?[]:all.filter(g=>p.groups.includes(g.id));
-   if(by!=='range')return [productCard(r,from,by==='category'?r.category?.trim()||others:'')];
-   let at=from;
-   if(!at.length){const mine=rangesOf(company,r.id,r.metal as Metal),holding=mine.filter(g=>stocksIn(r,[g]).length);at=holding.length?holding:mine.slice(0,1)}
-   return at.length?at.map(g=>productCard(r,[g],[groupPath(all,g),groupRange(all,g)?rangeLabel(groupRange(all,g)!):''].filter(Boolean).join(' · '))):[productCard(r,[],others)];
-  });
+  const out=picks.flatMap(p=>plain(p).map(c=>edited(c,p)));
   const end=(s:string)=>s===cadHead?2:s===others?1:0;
   return by==='range'?out.sort((a,b)=>end(a.section)-end(b.section)||a.section.localeCompare(b.section,undefined,{numeric:true})):out;
  });
+ // What the brochure says of one before any change made here for it: more than one card when it stands under several ranges.
+ function plain(p:Pick):BrochureItem[]{
+  const all=company.rangeGroups??[];
+  if(p.kind==='design'){const d=designById.get(p.id);return d?[designCard(d)]:[]}
+  const r=products.get(p.id);if(!r)return [];
+  const from=p.groups.includes('')?[]:all.filter(g=>p.groups.includes(g.id));
+  if(by!=='range')return [productCard(r,from,by==='category'?r.category?.trim()||others:'')];
+  let at=from;
+  if(!at.length){const mine=rangesOf(company,r.id,r.metal as Metal),holding=mine.filter(g=>stocksIn(r,[g]).length);at=holding.length?holding:mine.slice(0,1)}
+  return at.length?at.map(g=>productCard(r,[g],[groupPath(all,g),groupRange(all,g)?rangeLabel(groupRange(all,g)!):''].filter(Boolean).join(' · '))):[productCard(r,[],others)];
+ }
+ const imagesOf=(p:Pick)=>(p.kind==='product'?products.get(p.id)?.images:designById.get(p.id)?.specs?.images)??[];
+ // The changes made for the brochure (BrochureEdit.svelte) over the record's own words. Photos chosen but deleted since are passed over.
+ function edited(c:BrochureItem,p:Pick):BrochureItem{
+  const e=p.edit;if(!e)return c;
+  const own=imagesOf(p),chosen=(e.photos??[]).filter(i=>own.includes(i));
+  return {...c,title:e.title||c.title,notes:e.notes??c.notes,photos:e.photos&&(chosen.length||!e.photos.length)?chosen.slice(0,5).map(i=>imageSrc(i)):c.photos,
+   facts:[...c.facts.flatMap(([label,v]):[string,string][]=>{const say=e.facts?.[label];return say===undefined?[[label,v]]:say?[[label,say]]:[]}),...(e.more??[])]};
+ }
+ let editing=$state.raw<Pick|null>(null);let editingItem=$derived(editing?plain(editing)[0]:undefined);
+ function saveEdit(edit:BrochureEdit|undefined){const id=editing?.id;picks=picks.map(p=>p.id===id?{kind:p.kind,id:p.id,groups:p.groups,...(edit?{edit}:{})}:p);editing=null}
  // The PDF's letters are English ones; names typed in Hindi or Gujarati would come out blank.
  let foreign=$derived(/[\u0900-\u0aff]/.test([look.title,look.subtitle,...cards.map(c=>c.title)].join()));
  let noPhoto=$derived(cards.filter(c=>!c.photos.length).length);
@@ -176,12 +196,12 @@
    else{if(preview)URL.revokeObjectURL(preview.url);preview={url:URL.createObjectURL(doc.output('blob')),of}}
   }catch(e){toast.error((e as Error).message)}finally{making=null}
  }
- // Products ticked on the Products page come along with the visit.
- untrack(()=>{const ids=brochurePicks.ids;brochurePicks.ids=[];if(ids.length)add(ids.map((id):Pick=>({kind:'product',id,groups:['']})))});
+ // Products ticked on the Products page, or designs in the CAD Designer, come along with the visit.
+ untrack(()=>{const {ids,designs:drawnUp}=brochurePicks;brochurePicks.ids=[];brochurePicks.designs=[];if(ids.length||drawnUp.length)add([...ids.map((id):Pick=>({kind:'product',id,groups:['']})),...drawnUp.map((id):Pick=>({kind:'design',id,groups:[]}))])});
  onDestroy(()=>{gone=true;stopped=true;letGo();forget();if(preview)URL.revokeObjectURL(preview.url)});
 
  let listLimit=$state(20);
- const thumbOf=(p:Pick)=>{if(p.kind==='product'){const i=products.get(p.id)?.images?.[0];return i?imageSrc(i,true):''}const d=designById.get(p.id);return d?designThumb(d):''};
+ const thumbOf=(p:Pick)=>{const main=p.edit?.photos?.find(i=>imagesOf(p).includes(i));if(main)return imageSrc(main,true);if(p.kind==='product'){const i=products.get(p.id)?.images?.[0];return i?imageSrc(i,true):''}const d=designById.get(p.id);return d?designThumb(d):''};
  const designThumb=(d:StorageItem)=>d.specs?.images?.length?imageSrc(d.specs.images[0],true):isPicture(d)&&d.hasThumb?fileUrl(d,{inline:true,quality:'low'}):picture(d.id)?.url??'';
  const nameOf=(p:Pick)=>p.kind==='product'?products.get(p.id)?.name:designById.get(p.id)&&designName(designById.get(p.id)!);
  const aboutOf=(p:Pick)=>p.kind==='product'?[products.get(p.id)?.code,products.get(p.id)?.category].filter(Boolean).join(' · '):[designById.get(p.id)?.specs?.code,designById.get(p.id)?.specs?.category].filter(Boolean).join(' · ');
@@ -246,12 +266,13 @@
       {#if keepable.length&&!waiting.length}<Button class="justify-self-start" size="sm" variant="outline" disabled={keeping} onclick={()=>void keep(keepable)}><Save data-icon="inline-start"/>Keep them as the designs’ pictures ({keepable.length})</Button>{/if}
      </div>{/if}
     {#if listed.length}<ul class="grid gap-1">{#each listed.slice(0,listLimit) as p,i (p.id)}{@const why=pictureless(p)}{@const own=picture(p.id)}<li class="flex min-w-0 items-center gap-2.5 rounded-md border p-1.5">
-      {@render thumb(thumbOf(p))}
-      <span class="min-w-0 flex-1"><span class="block truncate text-sm font-medium" translate="no">{nameOf(p)}</span><span class="label block truncate text-xs" translate="no">{aboutOf(p)}</span>{#if why}<span class="block text-xs text-amber-700">{why}</span>{:else if drawing===p.id}<span class="label block text-xs">Drawing its picture…</span>{/if}</span>
+      <button type="button" class="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left" title="Change its text and photos" onclick={()=>editing=p}>{@render thumb(thumbOf(p))}
+      <span class="min-w-0 flex-1"><span class="flex min-w-0 items-center gap-1.5"><span class="truncate text-sm font-medium" translate="no">{p.edit?.title||nameOf(p)}</span>{#if p.edit}<span class="bg-muted shrink-0 rounded px-1.5 text-[11px]">Edited</span>{/if}</span><span class="label block truncate text-xs" translate="no">{aboutOf(p)}</span>{#if why}<span class="block text-xs text-amber-700">{why}</span>{:else if drawing===p.id}<span class="label block text-xs">Drawing its picture…</span>{/if}</span></button>
+      <div class="flex shrink-0 items-center"><Button variant="ghost" size="icon-sm" class="max-sm:hidden" aria-label={`Edit ${nameOf(p)}`} title="Edit its text and photos" onclick={()=>editing=p}><Pencil/></Button>
       {#if own}<Button variant="ghost" size="icon-sm" href={own.url} download={`${nameOf(p)}.jpg`} aria-label="Save the drawn picture" title="Save the drawn picture"><ImageDown/></Button>{/if}
       <Button variant="ghost" size="icon-sm" disabled={!i} aria-label={`Move ${nameOf(p)} up`} onclick={()=>move(p.id,-1)}><ArrowUp/></Button>
       <Button variant="ghost" size="icon-sm" disabled={i===listed.length-1} aria-label={`Move ${nameOf(p)} down`} onclick={()=>move(p.id,1)}><ArrowDown/></Button>
-      <Button variant="ghost" size="icon-sm" aria-label={`Take ${nameOf(p)} out`} onclick={()=>drop(p.id)}><X/></Button>
+      <Button variant="ghost" size="icon-sm" aria-label={`Take ${nameOf(p)} out`} onclick={()=>drop(p.id)}><X/></Button></div>
      </li>{/each}</ul>
      {#if listed.length>listLimit}<Button variant="outline" size="sm" class="justify-self-center" onclick={()=>listLimit+=50}>Show more ({listed.length-listLimit})</Button>{/if}
     {:else}<p class="label rounded-md border border-dashed px-3 py-8 text-center">Nothing yet. Add products by category or range, or CAD designs.</p>{/if}
@@ -262,12 +283,14 @@
   <div class="grid min-w-0 gap-4">
    <section class="@container grid min-w-0 gap-3 rounded-lg border bg-white p-4">
     <h3 class="font-semibold">How it looks</h3>
+    <div class="grid grid-cols-2 gap-2 @lg:grid-cols-4" role="radiogroup" aria-label="Style">{#each styles as [v,name,about,Icon] (v)}<button type="button" role="radio" aria-checked={look.style===v} onclick={()=>restyle(v)} class={['grid cursor-pointer gap-1 rounded-md border p-2.5 text-left transition-colors',look.style===v?'border-foreground bg-muted':'hover:bg-muted/50']}><Icon class="size-4"/><span class="text-sm font-medium">{name}</span><span class="label text-xs leading-snug">{about}</span></button>{/each}</div>
     <div class="grid gap-3 @md:grid-cols-2">
      <label class="grid gap-1.5"><span class="label">Title</span><Input bind:value={look.title} maxlength={80} placeholder="Product brochure"/></label>
      <label class="grid gap-1.5"><span class="label">Line under the title (optional)</span><Input bind:value={look.subtitle} maxlength={160}/></label>
      <label class="grid gap-1.5"><span class="label">Paper</span><NativeSelect class="w-full" bind:value={look.paper}><option value="A4">A4</option><option value="A5">A5</option></NativeSelect></label>
-     <label class="grid gap-1.5"><span class="label">Layout</span><NativeSelect class="w-full" value={look.wide?'wide':'tall'} onchange={e=>look.wide=e.currentTarget.value==='wide'}><option value="tall">Portrait</option><option value="wide">Landscape</option></NativeSelect></label>
-     <label class="grid gap-1.5"><span class="label">On each page</span><NativeSelect class="w-full" value={String(look.per)} onchange={e=>look.per=Number(e.currentTarget.value)}>{#each [1,2,4,6,9,12] as n (n)}<option value={String(n)}>{n}</option>{/each}</NativeSelect></label>
+     <label class="grid gap-1.5"><span class="label">Page</span><NativeSelect class="w-full" value={look.wide?'wide':'tall'} onchange={e=>look.wide=e.currentTarget.value==='wide'}><option value="tall">Portrait</option><option value="wide">Landscape</option></NativeSelect></label>
+     <label class="grid gap-1.5"><span class="label">On each page</span><NativeSelect class="w-full" value={String(look.per)} onchange={e=>look.per=Number(e.currentTarget.value)}>{#each pers as n (n)}<option value={String(n)}>{n}</option>{/each}</NativeSelect></label>
+     {#if look.style!=='table'}<label class="grid gap-1.5"><span class="label">Photos of each</span><NativeSelect class="w-full" value={String(look.photos)} onchange={e=>look.photos=Number(e.currentTarget.value)}><option value="0">As many as there is room for</option><option value="1">The main photo only</option><option value="3">Up to 3</option><option value="5">Up to 5</option></NativeSelect></label>{/if}
      <label class="grid gap-1.5"><span class="label">Under headings</span><NativeSelect class="w-full" bind:value={by}><option value="">No headings</option><option value="category">By category</option><option value="range">By range group</option></NativeSelect></label>
      <label class="grid gap-1.5"><span class="label">Colour</span><NativeSelect class="w-full" value={look.accent} onchange={e=>look.accent=e.currentTarget.value as PrintAccent}>{#each Object.entries(printAccents) as [k,a] (k)}<option value={k}>{a.label}</option>{/each}</NativeSelect></label>
     </div>
@@ -276,7 +299,7 @@
      <label class="flex items-center gap-2"><Switch size="sm" bind:checked={look.fill}/>Photos fill their frame</label>
      <label class="flex items-center gap-2"><Switch size="sm" bind:checked={look.contact}/>Your phone, email and city</label>
     </div>
-    <fieldset class="grid gap-2"><legend class="label mb-2">Details under each photo</legend><div class="grid grid-cols-2 gap-2 text-sm">{#each shownLines as [k,label] (k)}<label class="flex items-center gap-2"><Checkbox checked={show.includes(k)} onCheckedChange={v=>show=flip(show,[k],!!v)}/>{label}</label>{/each}</div></fieldset>
+    <fieldset class="grid gap-2"><legend class="label mb-2">Details of each{#if look.style==='photos'} (a gallery says the name and code alone){/if}</legend><div class="grid grid-cols-2 gap-2 text-sm">{#each shownLines as [k,label] (k)}<label class="flex items-center gap-2"><Checkbox checked={show.includes(k)} onCheckedChange={v=>show=flip(show,[k],!!v)}/>{label}</label>{/each}</div></fieldset>
     {#if foreign}<p class="text-sm text-amber-700">The PDF prints English letters only. Text in Hindi or Gujarati comes out blank.</p>{/if}
    </section>
 
@@ -294,3 +317,5 @@
   </div>
  </div>
 </div>
+
+{#if editing&&editingItem}{#key editing.id}<EditItem item={editingItem} images={imagesOf(editing)} edit={editing.edit} most={photosShow} onsave={saveEdit} onclose={()=>editing=null}/>{/key}{/if}

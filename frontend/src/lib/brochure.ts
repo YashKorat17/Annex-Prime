@@ -1,23 +1,32 @@
 import { jsPDF } from 'jspdf';
+import { autoTable, type RowInput } from 'jspdf-autotable';
 import { preparing } from './waiting.svelte';
 import { imageData, loadFonts, safeText, withFonts, type PDFImage } from './pdf';
 import { fitOf, logoBox } from './logofit';
 import { logoOf, printAccents, type Company, type PrintAccent } from './types';
-// The PDF Maker's brochure: a cover, then products and CAD designs as cards with their photo and facts, so many to a page, under
-// headings when they are grouped. What a card says is worked out by the page (PdfMaker.svelte); this file only lays it out.
+// The PDF Maker's brochure: a cover, then products and CAD designs with their photo and facts in one of four styles (cards, a list,
+// photos alone, a price list), so many to a page, under headings when they are grouped. What a card says is worked out by the page (PdfMaker.svelte); this file only lays it out.
 
 /** One card: its photos are addresses, or pictures made in the browser (a drawn CAD file). section is the heading it goes under. */
 export interface BrochureItem { id: string; title: string; section: string; facts: [string, string][]; notes: string; photos: (string | Blob)[] }
-export interface BrochureLook { title: string; subtitle: string; paper: 'A4' | 'A5'; wide: boolean; per: number; accent: PrintAccent; cover: boolean; fill: boolean; contact: boolean }
+/** cards: the photo above its details. list: one under another, the photo beside its details. photos: a gallery with the name and code
+ * alone. table: a price list, a line each with a small photo and a column for each detail. */
+export type BrochureStyle = 'cards' | 'list' | 'photos' | 'table';
+/** photos: how many of an item's photos show; 0 leaves it to the room there is (one, or up to five with one or two to a page). */
+export interface BrochureLook { style: BrochureStyle; photos: number; title: string; subtitle: string; paper: 'A4' | 'A5'; wide: boolean; per: number; accent: PrintAccent; cover: boolean; fill: boolean; contact: boolean }
 /** Cards across and down a page, upright and on its side, by how many a page holds. */
 export const brochureGrids: Record<number, { tall: [number, number]; wide: [number, number] }> = {
  1: { tall: [1, 1], wide: [1, 1] }, 2: { tall: [1, 2], wide: [2, 1] }, 4: { tall: [2, 2], wide: [2, 2] }, 6: { tall: [2, 3], wide: [3, 2] }, 9: { tall: [3, 3], wide: [3, 3] }, 12: { tall: [3, 4], wide: [4, 3] },
 };
+// A list has its items one under another, side by side only where a page on its side has the room.
+const listGrids: typeof brochureGrids = {
+ 1: { tall: [1, 1], wide: [1, 1] }, 2: { tall: [1, 2], wide: [1, 2] }, 4: { tall: [1, 4], wide: [1, 4] }, 6: { tall: [1, 6], wide: [2, 3] }, 9: { tall: [1, 9], wide: [3, 3] }, 12: { tall: [2, 6], wide: [3, 4] },
+};
 const papers = { A4: [210, 297], A5: [148, 210] } as const;
 const sheetOf = (o: BrochureLook) => { const [w, h] = papers[o.paper]; return o.wide ? { W: h, H: w } : { W: w, H: h }; };
-const gridOf = (o: BrochureLook) => { const g = brochureGrids[o.per] ?? brochureGrids[6]; return o.wide ? g.wide : g.tall; };
-// One or two to a page have room for more of a product's photos under the first.
-const photosShown = (o: BrochureLook) => o.per <= 2 ? 5 : 1;
+const gridOf = (o: BrochureLook) => { const grids = o.style === 'list' ? listGrids : brochureGrids, g = grids[o.per] ?? grids[6]; return o.wide ? g.wide : g.tall; };
+// Unless the look says how many, one or two to a page have room for more of a product's photos under the first. A price list has one.
+const photosShown = (o: BrochureLook) => o.style === 'table' ? 1 : o.photos || (o.per <= 2 ? 5 : 1);
 
 // ---------- photos ----------
 // Each photo is read once and kept as JPEG bytes no larger than its place on paper needs (200 dots an inch), so the PDF stays small
@@ -54,7 +63,7 @@ async function readPhoto(src: string | Blob, size: number, stopped: () => boolea
 /** Reads the photos a brochure shows, four at a time; told hears how many are done, and stopped ends it early. A photo that cannot be
  * read is tried again the next time; the brochure shows its initials meanwhile. */
 export async function loadPhotos(items: BrochureItem[], look: BrochureLook, told: (done: number, total: number) => void, stopped: () => boolean) {
- const { W } = sheetOf(look), size = Math.min(1600, Math.max(640, Math.round(W / gridOf(look)[0] / 25.4 * 200)));
+ const { W } = sheetOf(look), size = look.style === 'table' ? 400 : Math.min(1600, Math.max(640, Math.round(W / gridOf(look)[0] / 25.4 * 200)));
  const todo = [...new Set(items.flatMap(i => i.photos.slice(0, photosShown(look))))].filter(src => { const k = kept.get(src); return !k?.image || k.size < size; });
  let at = 0, done = 0;
  told(0, todo.length);
@@ -106,12 +115,16 @@ async function drawBrochure(items: BrochureItem[], look: BrochureLook, company: 
  }
  /** An item's first photo and, where there is room, a row of its others under it. */
  function photos(it: BrochureItem, x: number, y: number, w: number, h: number) {
-  const more = it.photos.slice(1, photosShown(look)).filter(p => image(p)), s = more.length ? Math.min(h * 0.22, (w - 2 * 3) / 4) : 0;
+  const more = it.photos.slice(1, photosShown(look)).filter(p => image(p)), room = more.length ? Math.min(h * 0.22, (w - 2 * 3) / 4) : 0;
+  // Stamps smaller than this show nothing: the first photo has the whole frame then.
+  const s = room < 5 ? 0 : room;
   frame(it.photos[0], x, y, w, h - (s ? s + 2 : 0), it.title);
-  more.forEach((p, i) => frame(p, x + i * (s + 2), y + h - s, s, s, it.title));
+  if (s) more.forEach((p, i) => frame(p, x + i * (s + 2), y + h - s, s, s, it.title));
  }
  /** What a card says, line by line: its name, its facts with their labels in a column, its notes. */
- function wordsOf(it: BrochureItem, w: number): Row[] {
+ function wordsOf(item: BrochureItem, w: number): Row[] {
+  // A gallery says the name and the code alone.
+  const it = look.style === 'photos' ? { ...item, facts: item.facts.filter(f => f[0] === 'Code'), notes: '' } : item;
   const big = Math.min(16, Math.max(7.5, w * 0.085 + 2.6)), size = Math.max(6.5, big * 0.8), most = look.per === 1 ? 14 : look.per === 2 ? 8 : 3, out: Row[] = [];
   pen(big, true);
   wrap(it.title, w, 2).forEach(text => out.push({ text, label: '', size: big, bold: true, soft: false, gap: 0 }));
@@ -173,8 +186,8 @@ async function drawBrochure(items: BrochureItem[], look: BrochureLook, company: 
  }
  if (page.length) pages.push(page);
  const small = look.paper === 'A5' ? 6.5 : 7.5, headH = look.paper === 'A5' ? 8 : 9.5, cw = (inner - gap * (cols - 1)) / cols;
- pages.forEach((strips, n) => {
-  if (n || look.cover) doc.addPage([W, H], W > H ? 'landscape' : 'portrait');
+ /** The top and foot of a page; what follows starts at the height it answers. */
+ function dress(n: number, total: number) {
   let y = M;
   if (!n && !look.cover) {
    // Without a cover the first page starts with the business, the title and the line under it.
@@ -187,9 +200,40 @@ async function drawBrochure(items: BrochureItem[], look: BrochureLook, company: 
    pen(small, false, soft); doc.text(wrap(business, inner * 0.38, 1), W - M, y + 2.5, { align: 'right' });
    y += 4.5;
   }
-  doc.setDrawColor(...accent); doc.setLineWidth(0.4); doc.line(M, y, W - M, y); y += 4;
+  doc.setDrawColor(...accent); doc.setLineWidth(0.4); doc.line(M, y, W - M, y);
+  pen(small, false, soft); if (look.contact && contact) doc.text(wrap(contact, inner - 20, 1), M, H - M); doc.text(`${n + 1} / ${total}`, W - M, H - M, { align: 'right' });
+  return y + 4;
+ }
+ const filename = `${title.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'Brochure'}.pdf`;
+
+ // ---------- the price list ----------
+ if (look.style === 'table') {
+  if (look.cover) doc.addPage([W, H], W > H ? 'landscape' : 'portrait');
+  // A column for each detail any item has, in the order the items say them. Lines too small to hold a photo grow no further.
+  const labels = [...new Set(items.flatMap(i => i.facts.map(f => f[0])))], size = look.paper === 'A5' ? 6.5 : labels.length > 6 && !look.wide ? 7 : 8;
+  const first = look.cover ? M + 8.5 : M + 24, high = Math.max(9, Math.min(42, (H - M - 5 - (M + 8.5) - 10) / look.per)), side = Math.min(high - 2, inner * 0.2);
+  const body: RowInput[] = [], of: (BrochureItem | null)[] = [];
+  for (const [head, list] of groups) {
+   if (head) { body.push([{ content: safeText(head), colSpan: labels.length + 2, styles: { fontStyle: 'bold', fontSize: size + 1.5, fillColor: tint, minCellHeight: 0 } }]); of.push(null); }
+   for (const it of list) { const say = new Map(it.facts); body.push(['', safeText([it.title, it.notes].filter(Boolean).join('\n')), ...labels.map(l => safeText(say.get(l) ?? ''))]); of.push(it); }
+  }
+  autoTable(doc, {
+   startY: first, margin: { left: M, right: M, top: M + 8.5, bottom: M + 5 }, theme: 'grid', rowPageBreak: 'avoid',
+   head: [['', 'Name', ...labels.map(safeText)]], body,
+   styles: { font: 'Inter', fontSize: size, cellPadding: 1.2, textColor: 23, lineColor: 224, lineWidth: 0.2, valign: 'middle', overflow: 'linebreak', minCellHeight: high },
+   headStyles: { fillColor: [...accent] as [number, number, number], textColor: 255, fontStyle: 'bold', minCellHeight: 0 },
+   columnStyles: { 0: { cellWidth: side + 2 }, 1: { fontStyle: 'bold', minCellWidth: inner * 0.2 } },
+   didDrawCell: d => { const it = d.section === 'body' && !d.column.index ? of[d.row.index] : null; if (it) frame(it.photos[0], d.cell.x + 1, d.cell.y + (d.cell.height - side) / 2, d.cell.width - 2, side, it.title); },
+  });
+  const skip = look.cover ? 1 : 0, total = doc.getNumberOfPages() - skip;
+  for (let n = 0; n < total; n++) { doc.setPage(n + 1 + skip); dress(n, total); }
+  return { document: doc, filename };
+ }
+
+ pages.forEach((strips, n) => {
+  if (n || look.cover) doc.addPage([W, H], W > H ? 'landscape' : 'portrait');
+  let y = dress(n, pages.length);
   const bottom = H - M - 5;
-  pen(small, false, soft); if (look.contact && contact) doc.text(wrap(contact, inner - 20, 1), M, H - M); doc.text(`${n + 1} / ${pages.length}`, W - M, H - M, { align: 'right' });
   const heads = strips.filter(s => 'head' in s).length, ch = (bottom - y - heads * headH - (rows - 1) * gap) / rows;
   for (const strip of strips) {
    if ('head' in strip) {
@@ -198,10 +242,11 @@ async function drawBrochure(items: BrochureItem[], look: BrochureLook, company: 
     pen(headH + 1.5, true); doc.text(wrap(strip.head, inner - cwidth - 8, 1), M + 3.5, y + (headH - 3.4) / 2, { baseline: 'middle' });
     y += headH; continue;
    }
-   // A card much wider than high has its photo beside its words, any other above them; one row's cards keep one height for the photo.
-   const pad = Math.min(4, cw * 0.05), beside = cw > ch * 1.3, pw = beside ? Math.min(cw * 0.5, ch * 1.25) : cw;
+   // A list, and a card much wider than high, has its photo beside its words, any other above them; one row's cards keep one height
+   // for the photo. A list of one or two to a page is high: its photo stops short of a tall strip.
+   const pad = Math.min(4, cw * 0.05), beside = look.style === 'list' || (look.style !== 'photos' && cw > ch * 1.3), pw = beside ? Math.min(cw * 0.5, ch * 1.25) : cw;
    const said = strip.cards.map(it => within(wordsOf(it, beside ? cw - pw - 2 * pad : cw - 2 * pad), beside ? ch - 2 * pad : ch * 0.58 - 2 * pad));
-   const ph = beside ? ch : ch - Math.max(...said.map(heightOf)) - 2 * pad;
+   const ph = beside ? look.style === 'list' ? Math.min(ch, pw * 1.3) : ch : ch - Math.max(...said.map(heightOf)) - 2 * pad;
    strip.cards.forEach((it, i) => {
     const x = M + i * (cw + gap);
     photos(it, x, y, pw, ph);
@@ -211,7 +256,7 @@ async function drawBrochure(items: BrochureItem[], look: BrochureLook, company: 
    y += ch + gap;
   }
  });
- return { document: doc, filename: `${title.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'Brochure'}.pdf` };
+ return { document: doc, filename };
 }
 
 /** Makes the PDF, with the "Preparing PDF" panel over the page meanwhile. loadPhotos goes first. */

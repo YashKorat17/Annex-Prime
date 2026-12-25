@@ -6,6 +6,7 @@
  import { uid, type ERPRecord } from '$lib/types';
  import { pairCode, endScans, findLabel, listenScans, type Scan, type PairTarget } from '$lib/scan';
  import { beep } from '$lib/tone';
+ import { used } from '$lib/idle';
  // Scanning for a bill or a rack: with this device's camera, or a paired phone (its Scanner page) that sends what it scans.
  // A bill also takes racks: pick a line of the scanned rack, or store the next lines on it.
  let { target, label, records, metal, onscan, pairing = $bindable(false) }: { target: PairTarget; label: string; records: ERPRecord[]; metal?: string; onscan: (s: Scan) => void; pairing?: boolean } = $props();
@@ -17,7 +18,7 @@
  let devices = $derived(Object.values(phones));
  function heard(s: Scan) {
   if (s.device) { if (s.bye) delete phones[s.device]; else phones[s.device] = { by: s.by || 'Phone', at: Date.now() }; }
-  if (s.productId || s.rackId) onscan(s);
+  if (s.productId || s.rackId) { used(); onscan(s); }
  }
  $effect(() => {
   if (!pairing) { connected = false; phones = {}; qr = ''; return; }
@@ -28,7 +29,7 @@
   return () => { stop(); clearInterval(sweep); endScans(link); };
  });
  function scanned(code: string) {
-  error = ''; const hit = findLabel(code, records), r = hit?.record;
+  used(); error = ''; const hit = findLabel(code, records), r = hit?.record;
   if (!r) { error = `No product or rack has the code “${code}”.`; beep(false); return; }
   beep(target === 'doc' || r.kind === 'products');
   if (r.kind === 'products') { rack = undefined; onscan({ productId: r.id, rackId: '', touchBps: hit!.touchBps, grossMg: hit!.grossMg || undefined, bagMg: hit!.bagMg || undefined, weightMg: hit!.weightMg || undefined, pieces: hit!.pieces || undefined, tag: hit!.tag || undefined, rangeId: hit!.rangeId || undefined }); }

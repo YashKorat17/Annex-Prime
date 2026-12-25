@@ -1,10 +1,13 @@
 <script lang="ts">
+ import { used } from '$lib/idle';
  import { Check, Package, Send, Smartphone, Unlink } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
  import QrScanner from './QrScanner.svelte';
  import RackItems from './RackItems.svelte';
+ import { go } from '$lib/router.svelte';
+ import { readDesignCode } from '$lib/storage';
  import { findLabel, readPair, sendScan, type Scan } from '$lib/scan';
  import { beep } from '$lib/tone';
  import { imageSrc, piecesOf, qtyLabel, stockChip, stockTotal, uid, type ERPRecord } from '$lib/types';
@@ -48,7 +51,11 @@
  }
  function show(r: ERPRecord) { clearTimeout(closer); sent = ''; found = r; open = true; }
  function scanned(code: string) {
+  used(); // scanning is work, though nothing on the screen is touched
   if (sending || sent) return;
+  // The QR code of a CAD design's die opens the design.
+  const design = readDesignCode(code);
+  if (design) { beep(); go(`/cad?design=${design}`); return; }
   const p = readPair(code);
   if (p) { beep(); pair = p; open = false; note(`Paired with ${p.label}`); return; }
   if (!pair) { beep(false); note('Scan the pairing code on the invoice or rack page first.', false); return; }

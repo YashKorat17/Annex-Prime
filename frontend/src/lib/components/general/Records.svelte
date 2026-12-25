@@ -20,6 +20,7 @@
  import { brochurePicks } from '$lib/brochurepicks';
  import { route } from '$lib/router.svelte';
  import TableMenu from './TableMenu.svelte';
+ import ExpenseMonths, { flowRange, monthName, yearName, yearOf, type FlowMonth } from './ExpenseMonths.svelte';
 
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
@@ -81,11 +82,11 @@
  // lists, and the products' range and low views, work from lists in memory as before (store.need loads them).
  const serverKinds:Kind[]=['invoices','customers','products','payments','orders','estimates','expenses'];
  let server=$derived(serverKinds.includes(kind)&&listView==='single');
- type PageReply={data:ERPRecord[];total:number;page:number;counts:Record<string,number>;statuses:Record<string,number>;categories?:{name:string;count:number}[]};
+ type PageReply={data:ERPRecord[];total:number;page:number;counts:Record<string,number>;statuses:Record<string,number>;categories?:{name:string;count:number}[];months?:FlowMonth[]};
  let srv=$state<PageReply|null>(null);let srvError=$state('');let srvAsk=0;
  const srvQuery=(extra:Record<string,string>={})=>{const p=new URLSearchParams({metal,page:String(page),limit:String(size),filter,...extra});const q=query.trim();if(q)p.set('q',q);
   if(kind==='invoices')p.set('stage',invoiceStage);if(kind==='orders'){p.set('side',orderSide);p.set('progress',orderProgress)}if(kind==='products')p.set('category',catTab);if(kind==='customers')p.set('sort',custSort);
-  if(hasPeriod){if(dateRange.from)p.set('from',dateRange.from);if(dateRange.to)p.set('to',dateRange.to)}return p};
+  if(hasRange){if(dateRange.from)p.set('from',dateRange.from);if(dateRange.to)p.set('to',dateRange.to)}return p};
  // Asked again when the request changes or any record changes here or elsewhere (records moves with every save and live update).
  $effect(()=>{if(!server)return;const p=srvQuery().toString();void records;const key=`${kind}?${p}`,pageCache=cacheFor(`${company.id}/${store.user?.id??''}`),hit=pageCache.get(key);
   if(hit){const reply=hit.reply as PageReply;untrack(()=>{srv=reply;srvError=''});if(hit.records===records&&Date.now()-hit.at<30_000)return}
@@ -147,10 +148,15 @@
  type Period='today'|'week'|'month'|'last'|'year'|'all'|'dates';
  const periods:[Period,string][]=[['today','Today'],['week','7 days'],['month','This month'],['last','Last month'],['year','This year'],['all','All'],['dates','Dates']];
  let hasPeriod=$derived(kind==='invoices'||kind==='payments');
+ // Expenses & Incomes list the month picked above them (ExpenseMonths), this one at first, or its whole financial year. A
+ // search looks through every month.
+ let flowMonth=$state(today().slice(0,7));let flowYear=$state(yearOf(today().slice(0,7)));
+ let hasRange=$derived(hasPeriod||kind==='expenses');
  let period=$state<Period>('all');let from=$state('');let to=$state('');
  const day=(d:Date)=>d.toISOString().slice(0,10);
  const shift=(iso:string,days:number)=>day(new Date(Date.parse(`${iso}T12:00:00Z`)+days*86400000));
  let dateRange=$derived.by(()=>{
+  if(kind==='expenses')return query.trim()?{from:'',to:''}:flowRange(flowYear,flowMonth);
   const t=today(),[y,m]=t.split('-').map(Number);
   switch(period){
    case 'today':return {from:t,to:t};
@@ -173,7 +179,7 @@
  const lowFirst=(list:ERPRecord[])=>kind==='racks'&&!query.trim()?[...list].sort((a,b)=>Number(refillFrom.has(b.id))-Number(refillFrom.has(a.id))||Number(lowRack(b))-Number(lowRack(a))||(lowRack(a)?a.weightMg-b.weightMg:0))
   // Customers, top to bottom by fine: the biggest balance first (receivable before payable at the same size), or by name.
   :kind==='customers'&&!query.trim()?[...list].sort((a,b)=>custSort==='name'?a.name.localeCompare(b.name):filter==='payable'?mainBal(a)-mainBal(b):filter==='receivable'?mainBal(b)-mainBal(a):Math.abs(mainBal(b))-Math.abs(mainBal(a))||mainBal(b)-mainBal(a)):list;
- let filtered=$derived(server?all:lowFirst((found??all.filter(x=>text(x).includes(query.trim().toLowerCase()))).filter(x=>(!lowTab||lowRack(x))&&(filter==='all'||statusOf(x)===filter||(kind==='invoices'&&(filter==='tax'?!x.noTax:filter==='notax'&&x.noTax))||(kind==='expenses'&&(filter==='income'?x.direction==='income':filter==='expense'&&x.direction!=='income'))||(kind==='customers'&&(filter==='receivable'?mainBal(x)>0:filter==='payable'&&mainBal(x)<0)))&&(kind!=='products'||listView!=='single'||catTab==='all'||(catTab==='__none__'? !x.category.trim():x.category.trim().toLowerCase()===catTab.toLowerCase()))&&(!hasPeriod||inDateRange(x.date)))));
+ let filtered=$derived(server?all:lowFirst((found??all.filter(x=>text(x).includes(query.trim().toLowerCase()))).filter(x=>(!lowTab||lowRack(x))&&(filter==='all'||statusOf(x)===filter||(kind==='invoices'&&(filter==='tax'?!x.noTax:filter==='notax'&&x.noTax))||(kind==='expenses'&&(filter==='income'?x.direction==='income':filter==='expense'&&x.direction!=='income'))||(kind==='customers'&&(filter==='receivable'?mainBal(x)>0:filter==='payable'&&mainBal(x)<0)))&&(kind!=='products'||listView!=='single'||catTab==='all'||(catTab==='__none__'? !x.category.trim():x.category.trim().toLowerCase()===catTab.toLowerCase()))&&(!hasRange||inDateRange(x.date)))));
  // Expenses & Incomes: money in and out of what is listed, and what is left.
  // Orders' tab counts and expenses' totals come from the server in its lists.
  let progressShown=$derived(server&&kind==='orders'?(srv?.counts??{}):progressCounts);
@@ -332,11 +338,11 @@
  {#if writable}<Button variant="ghost" size="sm" class="ml-auto shrink-0" onclick={()=>catOpen=true}><Plus data-icon="inline-start"/>Add category</Button>{/if}
 </Tabs.List></Tabs.Root>{/if}
 {#if catOpen}<Dialog.Root bind:open={catOpen}><Dialog.Content class="max-h-[85vh] overflow-y-auto sm:max-w-2xl"><Dialog.Header><Dialog.Title>Product categories</Dialog.Title><Dialog.Description>Add, rename, color and order them; each shows as a tab on this page. Pick one on a product’s form.</Dialog.Description></Dialog.Header><Categories {store} canEdit={writable}/></Dialog.Content></Dialog.Root>{/if}
-{#if kind==='expenses'}<div class="mt-3 grid grid-cols-3 gap-2 text-sm" aria-label="Totals of what is listed">
- <div class="rounded-lg border p-3"><div class="label">Incomes</div><div use:fit class="text-lg font-semibold tabular-nums text-emerald-700">+{money(flowTotals.in)}</div></div>
- <div class="rounded-lg border p-3"><div class="label">Expenses</div><div use:fit class="text-lg font-semibold tabular-nums text-red-700">−{money(flowTotals.out)}</div></div>
- <div class="rounded-lg border p-3"><div class="label">Net</div><div use:fit class={['text-lg font-semibold tabular-nums',flowTotals.in-flowTotals.out<0&&'text-red-700']}>{money(flowTotals.in-flowTotals.out)}</div></div>
-</div>{/if}
+{#if kind==='expenses'&&srv}{@const only=filter==='income'?'Incomes':filter==='expense'?'Expenses':filter==='all'?'':filter}
+ <ExpenseMonths months={srv.months??[]} bind:year={flowYear} bind:month={flowMonth} picked={()=>page=1} listed={flowTotals} narrowed={query.trim()?`Found in every month${only?` · ${only}`:''}`:only?`${only} · ${flowMonth?monthName(flowMonth):yearName(flowYear)}`:''}/>
+{/if}
+<!-- What the products listed cost: at each one's purchase rate, or its category's default price. -->
+{#if kind==='products'&&server&&srv?.counts.costPaise}<p class="mt-3 text-sm"><span class="label">Total cost of the stock listed</span> <strong class="font-semibold tabular-nums">{money(srv.counts.costPaise)}</strong>{#if srv.counts.unpriced}<span class="label"> · {srv.counts.unpriced} in stock {srv.counts.unpriced===1?'has':'have'} no purchase rate or category price</span>{/if}</p>{/if}
 <!-- Always here on the Racks page, for the tabs' counts and the Refill ready tags; it draws only in its own two tabs. -->
 {#if kind==='racks'}<RackRefills {store} {metal} {writable} {query} show={listView==='refill'||listView==='loose'?listView:''} bind:refillIds bind:counts={rackCounts}/>{/if}
 {#if lowTab}<p class="label mt-3">{settings.rackLowMg?`Racks at ${grams(settings.rackLowMg)} or less, or at their own low weight, the lightest first.`:'Racks at their own low weight or less, the lightest first.'} <a class="underline" href="/settings?tab=racks">Set the low weight</a></p>{/if}
@@ -383,7 +389,7 @@
   </div></td>
  </tr>{/each}
  </tbody></Table.Root></TableMenu>
- {:else}<div class="grid justify-items-center gap-3 px-4 py-12 text-center"><p class="font-medium">{lowTab&&!query?'No racks are low':query||filter!=='all'||(kind==='products'&&catTab!=='all')||(hasPeriod&&period!=='all')?'No matching records':`No ${label} yet`}</p>{#if writable&&!query&&!lowTab&&filter==='all'&&!(kind==='products'&&catTab!=='all')&&!(hasPeriod&&period!=='all')}<Button href={`/${kindPath(kind)}/new${kind==='orders'&&orderSide==='sent'?'?type=purchase':''}`}><Plus data-icon="inline-start"/>{kind==='orders'&&orderSide==='sent'?'New purchase order':'Add the first one'}</Button>{/if}</div>{/if}
+ {:else}<div class="grid justify-items-center gap-3 px-4 py-12 text-center"><p class="font-medium">{lowTab&&!query?'No racks are low':query||filter!=='all'||(kind==='products'&&catTab!=='all')||(hasPeriod&&period!=='all')?'No matching records':kind==='expenses'?`No entries in ${flowMonth?monthName(flowMonth):yearName(flowYear)}`:`No ${label} yet`}</p>{#if writable&&!query&&!lowTab&&filter==='all'&&!(kind==='products'&&catTab!=='all')&&!(hasPeriod&&period!=='all')}<Button href={`/${kindPath(kind)}/new${kind==='orders'&&orderSide==='sent'?'?type=purchase':''}`}><Plus data-icon="inline-start"/>{kind==='orders'&&orderSide==='sent'?'New purchase order':'Add the first one'}</Button>{/if}</div>{/if}
 </div>
 {#if kind==='orders'&&orderSide==='sent'}{/if}
 <div class="no-print mt-3 flex flex-wrap items-center justify-between gap-2"><span class="label">{count?`${(shown-1)*size+1}–${Math.min(shown*size,count)} of ${count}`:'0 records'}</span><div class="flex gap-2"><Button variant="outline" size="sm" disabled={shown===1} onclick={()=>page=shown-1}>Previous</Button><Button variant="outline" size="sm" disabled={shown*size>=count} onclick={()=>page=shown+1}>Next</Button></div></div>

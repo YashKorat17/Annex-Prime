@@ -171,6 +171,9 @@ pub struct StorageItem {
     pub cad: bool,
     #[serde(skip)]
     pub cats: Vec<String>,
+    /// What a gram of a category costs, in paise, for the categories that have a price (cat_px).
+    #[serde(skip)]
+    pub cat_prices: Vec<(String, i64)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub specs: Option<Specs>,
     /// When and by whom the file was first taken by somebody who does not add files (the Wax Department, say).
@@ -267,6 +270,13 @@ pub fn int_of(d: &Document, k: &str) -> i64 {
 
 fn text(d: &Document, k: &str) -> String {
     d.get_str(k).unwrap_or_default().to_string()
+}
+
+/// cat_prices reads the CAD categories' prices, kept as rows of name and paise a gram: a name may hold a dot, which a
+/// field's name should not.
+pub fn cat_prices(d: &Document) -> Vec<(String, i64)> {
+    let rows = d.get_array("cat_px").map(|a| a.as_slice()).unwrap_or_default().iter().filter_map(Bson::as_document);
+    rows.map(|r| (text(r, "n"), int_of(r, "p"))).filter(|(n, p)| !n.is_empty() && *p > 0).collect()
 }
 
 impl Specs {
@@ -370,6 +380,7 @@ impl StorageItem {
             given: d.contains_key("share_one") || d.get_array("links").is_ok_and(|l| !l.is_empty()),
             cad: d.get_bool("cad").unwrap_or(false),
             cats: d.get_array("cats").map(|a| a.as_slice()).unwrap_or_default().iter().filter_map(Bson::as_str).map(String::from).collect(),
+            cat_prices: cat_prices(d),
             specs: d.get_document("spec").ok().map(Specs::from_doc),
             downloaded_at: when(d, "dl_at"),
             downloaded_by: text(d, "dl_by"),

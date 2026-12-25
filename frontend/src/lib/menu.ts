@@ -14,7 +14,7 @@ export type MenuSection = { title: string; items: MenuItem[] };
 // What a role does not open (staff do not see what the company spends and pays its people; a custom role only what it names:
 // roles.ts) stays off the menu with its empty sections.
 // A page the account's plan leaves out (root console → Plans) is off the menu too; the API refuses it anyway.
-// The sidebar fits the industry: Processes (making steps on products) only for a business that makes or works on goods; the page itself
+// The menus fit the industry: Processes (making steps on products) only for a business that makes or works on goods; the page itself
 // stays open from products and search. A company from before industries (none yet) keeps everything.
 const industryOff = (href: string) => href === '/processes' && !!gates.industry && !industryByKey(gates.industry)?.making;
 const productIcon = () => gates.industry ? industryIcons[gates.industry] : Gem;
@@ -23,29 +23,31 @@ export const moreApps: MenuItem = { href: '/apps', label: 'More apps', icon: Bad
 // Storage stands in More apps; a role of the company's own that opens it (a CAD designer, the Wax Department) has it in the sidebar.
 const storage: MenuItem = { href: '/storage', label: 'Storage', icon: HardDrive, about: 'Files, videos and CAD designs in folders, shared with whom you choose' };
 const storageFirst = (user: User) => user.role.includes('{') && canRead(user.role, 'storage');
-// The CAD Designer is in the sidebar beside the products; a role of the company's own has it once it opens the designs, all files, or
-// only what it is given by name (a role with nothing but downloads).
+// The CAD Designer stands in More apps as Storage does; a role of the company's own that opens the designs (a CAD designer) has it in
+// the sidebar, as it works there all day. Such a role has it once it opens the designs, all files, or only what it is given by name
+// (a role with nothing but downloads).
 const cad: MenuItem = { href: '/cad', label: 'CAD Designer', icon: DraftingCompass, about: 'CAD designs with their diamonds, weights and categories, shared by folder, person or timed link' };
 const byNameOnly = (user: User) => user.role.includes('{') && canRead(user.role, 'downloads') && !canRead(user.role, 'storage') && !canRead(user.role, 'designs');
 const cadFirst = (user: User) => canRead(user.role, 'storage') || canRead(user.role, 'designs') || byNameOnly(user);
+const cadInSidebar = (user: User) => user.role.includes('{') && cadFirst(user);
 // The PDF Maker makes brochures of products and of CAD designs, for whoever sees either.
 const pdfMaker: MenuItem = { href: '/pdf-maker', label: 'PDF Maker', icon: BookImage, about: 'Brochures of your products and CAD designs with photos, to send or print' };
 export const menu = (user: User): MenuSection[] => allowed(user, [
  { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, moreApps] },
- { title: 'Sales', items: [{ href: '/customers', label: 'Customers', icon: Users }, { href: '/contacts', label: 'Contacts', icon: BookUser }, { href: '/invoices', label: 'Invoices', icon: ReceiptText }, { href: '/retail', label: 'Retail invoices', icon: Store }, { href: '/estimates', label: 'Estimates', icon: FileText }, { href: '/payments', label: 'Payments', icon: Wallet }] },
- { title: 'Inventory', items: [{ href: '/products', label: 'Products', icon: productIcon() }, { href: '/processes', label: 'Processes', icon: Workflow }, { href: '/melting', label: 'Melting Process', icon: Flame }, { href: '/metal-stock', label: 'Metal stock', icon: Coins }, ...(cadFirst(user) ? [cad] : [])] },
+ { title: 'Sales', items: [{ href: '/customers', label: 'Customers', icon: Users }, { href: '/invoices', label: 'Invoices', icon: ReceiptText }, { href: '/retail', label: 'Retail invoices', icon: Store }, { href: '/estimates', label: 'Estimates', icon: FileText }, { href: '/payments', label: 'Payments', icon: Wallet }] },
+ { title: 'Inventory', items: [{ href: '/products', label: 'Products', icon: productIcon() }, { href: '/metal-stock', label: 'Metal stock', icon: Coins }, ...(cadInSidebar(user) ? [cad] : [])] },
  ...(storageFirst(user) ? [{ title: 'Files', items: [storage] }] : []),
  { title: 'Finance', items: [{ href: '/expenses', label: 'Expenses & Incomes', icon: ArrowDownLeft }] },
  { title: 'Annex Ecosystem', items: [{ href: '/aes', label: 'AES invoices', icon: Network }] },
  { title: 'Workspace', items: [{ href: '/settings', label: 'Settings', icon: Settings }] },
 ]);
-// More apps: AI insights, Scanner, Orders, Racks, Annex Reminder, Planner, all of Work, Online, Team, Backups and the Activity log.
+// More apps: AI insights, Scanner, Orders, Contacts, Racks, Processes, Melting Process, the CAD Designer, Annex Reminder, Planner, all of Work, Online, Team, Backups and the Activity log.
 export const apps = (user: User): MenuSection[] => {
  const admin = ['owner', 'admin'].includes(user.role);
  return allowed(user, [
   { title: 'Insights', items: [fullAi(user) ? { href: '/ai', label: 'AI insights', icon: Sparkles, about: 'Statistics, profit, forecasts, patterns and what to buy' } : { href: '/ai', label: 'Statistics', icon: Sparkles, about: 'Sales, profit, demand and customers' }, ...(canLiveRate(user) ? [{ href: '/liverates', label: 'Live rates', icon: TrendingUp, about: 'Live bullion and MCX rates' }] : []), { href: '/scanner', label: 'Scanner', icon: ScanLine, about: 'Scan products with this phone' }] },
-  { title: 'Sales', items: [{ href: '/orders', label: 'Orders', icon: ShoppingBag, about: 'Customer orders to make or deliver' }] },
-  { title: 'Inventory', items: [{ href: '/racks', label: 'Racks', icon: Warehouse, about: 'What sits on each rack' }, ...(canRead(user.role, 'products') || cadFirst(user) ? [pdfMaker] : [])] },
+  { title: 'Sales', items: [{ href: '/orders', label: 'Orders', icon: ShoppingBag, about: 'Customer orders to make or deliver' }, { href: '/contacts', label: 'Contacts', icon: BookUser, about: 'Phone numbers and addresses of everybody you deal with' }] },
+  { title: 'Inventory', items: [{ href: '/racks', label: 'Racks', icon: Warehouse, about: 'What sits on each rack' }, { href: '/processes', label: 'Processes', icon: Workflow, about: 'The making steps of your products, who does them and what they cost' }, { href: '/melting', label: 'Melting Process', icon: Flame, about: 'Metal melted together, its touch and its loss' }, ...(cadFirst(user) && !cadInSidebar(user) ? [cad] : []), ...(canRead(user.role, 'products') || cadFirst(user) ? [pdfMaker] : [])] },
   { title: 'Finance', items: [{ href: '/reminders', label: 'Annex Reminder', icon: BellRing, about: 'Tasks, calls, meetings, salaries, bills and orders due' }] },
   { title: 'Planning', items: [{ href: '/planner', label: 'Planner', icon: CalendarRange, about: 'Plans with milestones and due dates, reminded in Annex Reminder' }] },
   { title: 'Work', items: [{ href: '/employees', label: 'Employees', icon: HardHat, about: 'Workers, affiliate partners and their balances' }, { href: '/works', label: 'Works', icon: Hammer, about: 'Work given out and its templates' }, { href: '/wages', label: 'Work payments', icon: HandCoins, about: 'Money paid to workers' }] },

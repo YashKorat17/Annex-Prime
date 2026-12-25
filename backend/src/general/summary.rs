@@ -295,7 +295,8 @@ pub(crate) fn eval_line_profit(
     // v1.80: the product's own rates and wastages first; those Statistics set for profit only fill what the product
     // lacks. A copy saved there once went on hiding the product's later figures (4.5% purchase wastage over its 4%).
     let own_sale_rate = if p.sale_rate_paise != 0 { p.sale_rate_paise } else { p.profit_sale_rate_paise };
-    let own_buy_rate = if p.purchase_rate_paise != 0 { p.purchase_rate_paise } else { p.profit_purchase_rate_paise };
+    // Without either, a product costs its category's default price.
+    let own_buy_rate = [p.purchase_rate_paise, p.profit_purchase_rate_paise, p.category_rate_paise].into_iter().find(|v| *v != 0).unwrap_or(0);
     let own_sale_w_prod = if p.sale_wastage_bps != 0 { p.sale_wastage_bps } else { p.profit_sale_wastage_bps };
     let own_buy_w = if p.purchase_wastage_bps != 0 { p.purchase_wastage_bps } else { p.profit_purchase_wastage_bps };
     let own_sale_w = if l.wastage_bps != 0 { l.wastage_bps } else { own_sale_w_prod };
@@ -887,7 +888,7 @@ pub fn build_statistics_summary(book: &AiBook, params: &SummaryParams) -> Statis
         .collect();
         let mut tags = Vec::new();
         if sr == 0 { tags.push("No sale rate".to_string()); }
-        if br == 0 { tags.push("No purchase rate".to_string()); }
+        if br == 0 && p.category_rate_paise == 0 { tags.push("No purchase rate".to_string()); }
         if !book.imitation && sw == 0 { tags.push("No sale wstg".to_string()); }
         if !book.imitation && bw == 0 { tags.push("No purchase wstg".to_string()); }
         if tags.is_empty() {

@@ -257,7 +257,7 @@ pub async fn authenticate_actor_ex(
         let (tid, uid) = crate::general::desktop::desktop_owner(db, tok).await.ok_or_else(|| fail_resp(401, "This computer was signed out of AnnexOne Desktop. Sign in again."))?;
         let user = active_user(db, redis, auth, &uid, &tid).await?;
         let now = Utc::now();
-        let sess = Session { user_id: uid, tenant_id: tid, csrf: String::new(), device: String::new(), agent: "AnnexOne Desktop".into(), ip: client_ip(headers), at: now, seen: now, home: false, master: false };
+        let sess = Session { user_id: uid, tenant_id: tid, csrf: String::new(), device: String::new(), agent: "AnnexOne Desktop".into(), ip: client_ip(headers), at: now, seen: now, used: None, home: false, master: false };
         let actor = AuthedActor {
             tenant_id: sess.tenant_id.clone(), user_id: user.id, name: user.name, email: user.email, role: user.role, root: user.root,
             ai_full: user.ai_full, csrf: String::new(), bearer: true, ip: client_ip(headers), ua: "AnnexOne Desktop".into(),
@@ -284,6 +284,11 @@ pub async fn authenticate_actor_ex(
 
     if sess.master && !allow_master {
         return Err(fail_resp(401, "Please sign in"));
+    }
+    // Left unused too long (general/auth.rs IDLE_LIMIT): refused here as the newer modules' guard refuses it, which
+    // also deletes it.
+    if Utc::now().timestamp_millis() - sess.used.unwrap_or(sess.seen).timestamp_millis() > crate::general::auth::IDLE_LIMIT.as_millis() as i64 {
+        return Err(fail_resp(401, crate::general::auth::IDLE_OUT));
     }
     let user = active_user(db, redis, auth, &sess.user_id, &sess.tenant_id).await?;
     // Signed out everywhere since this session began (general/auth.rs end_sessions).
@@ -800,6 +805,13 @@ pub fn decode_company_bson(raw: &[u8]) -> anyhow::Result<Company> {
                 for fe in fd.iter_elements().flatten() {
                     if let Ok(fv) = fe.value() {
                         co.metals_mg.insert(fe.key().to_string(), raw_i64(fv));
+                    }
+                }
+            },
+            "cat_px" => if let Ok(RawBsonRef::Document(px)) = elem.value() {
+                for pe in px.iter_elements().flatten() {
+                    if let Ok(pv) = pe.value() {
+                        co.category_prices.insert(pe.key().as_str().trim().to_lowercase(), raw_i64(pv));
                     }
                 }
             },
