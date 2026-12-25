@@ -5,6 +5,12 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.97', date: '2026-12-25', changes: [],
+  desktop: { version: '1.17.1', changes: [
+   'The AnnexMart window is gone, and so is Open AnnexMart in the menu beside the clock. AnnexMart itself left AnnexOne in version 1.93, so they opened nothing.',
+  ] },
+ },
+ {
   version: '1.96', date: '2026-12-25',
   changes: [
    'PDF Maker: dynamic links. Make a link of a brochure and send it instead of, or beside, the PDF: anyone who has it sees everything the PDF shows, in the same look. A new photo, rate or stock shows there by itself, and so does what you change in the brochure later. Copy, open, change or delete your links in the PDF Maker; the PDF carries the address too.',
