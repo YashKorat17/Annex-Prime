@@ -41,6 +41,7 @@
  import { bytes, canWrite, dateLabel, grams, money } from '$lib/types';
  import { drawable, undrawn, Uploads, type UploadPlan } from '$lib/uploads.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
+ import { downloading } from '$lib/waiting.svelte';
  // The CAD Designer: the company's jewellery designs, seen as designs. They are files of Storage, in a folder of its own (/storage shows
  // the same ones), so they count to its space and follow its rules: a folder, a design or a link is for whom it is given to. The stones,
  // weight, size, category and pictures of a design are the file's details. What a person may do comes with each item from the API, which
@@ -103,7 +104,7 @@
  async function makeFolder(e:SubmitEvent){e.preventDefault();if(await run(()=>api('/storage/folders','POST',{parentId:here,name:folderName.trim()}))){folderName='';folderOpen=false}}
  async function saveRename(e:SubmitEvent){e.preventDefault();const r=renaming;if(r&&await run(()=>api(`/storage/${r.id}`,'PATCH',{name:renameText.trim()})))renaming=null}
  async function remove(){const d=deleting;if(d&&await run(()=>api(`/storage/${d.id}`,'DELETE')))deleting=null}
- async function sheet(item:StorageItem){try{const {exportDesignPDF}=await import('$lib/designpdf');await exportDesignPDF(item,store.company.name)}catch(e){toast.error((e as Error).message)}}
+ async function sheet(item:StorageItem){try{await downloading(`design:${item.id}`,async()=>(await import('$lib/designpdf')).exportDesignPDF(item,store.company.name),'PDF')}catch(e){toast.error((e as Error).message)}}
  // A design is marked downloaded once somebody who only downloads has it: the list says so a moment later.
  function take(item:StorageItem){download(item);if(item.oneTime||item.specs)setTimeout(()=>void load(),1500)}
  // Everything in the CAD Designer's own folder, and that folder, with who is named on each, whatever is open or searched for now.
@@ -147,7 +148,7 @@
  const target=(id:string,name:string,mayGo:boolean)=>tilearea(()=>picks.lands(id,mayGo&&!!id),()=>void picks.move(picks.dragged,id,name),picks.hold(id,name));
 
  // Browsers start downloads one by one, so there is a moment between them.
- async function takeAll(){const list=takeable.slice(0,20);busy=true;for(const i of list){download(i);await new Promise(done=>setTimeout(done,700))}busy=false;setTimeout(()=>void load(),1500)}
+ const takeAll=()=>downloading('cad:many',async()=>{const list=takeable.slice(0,20);busy=true;for(const i of list){await download(i);await new Promise(done=>setTimeout(done,400))}busy=false;setTimeout(()=>void load(),1500)});
  function toBrochure(){brochurePicks.designs=chosenDesigns.map(i=>i.id);go('/pdf-maker?from=cad')}
 
  // ----- what can be done with one -----

@@ -12,6 +12,7 @@
  import { askPrintOptions } from '$lib/printoptions.svelte';
  import { instantOff } from '$lib/printroute';
  import { dateLabel, today, grams, signedGrams, money, owed, wageNote, workDetail, type Company, type ERPRecord } from '$lib/types';
+ import { withPDF } from '$lib/waiting.svelte';
  // An employee's account for a period: the balances, their work added up template by template, and every work and work payment with
  // the running balance. A work's line gives its figures in one line, without its products (on the work's own page). Works credit the
  // employee (owed to them, payable) and payments debit them, as on the employee's page.
@@ -33,7 +34,7 @@
   const options = how === 'instant' ? await askPrintOptions(company, `Statement · ${employee.name}`, 'employee') : undefined;
   if (options === null) return;
   busy = how; exportError = '';
-  try { const pdf = await import('$lib/pdf'); if (how === 'pdf') await pdf.exportEmployeeStatementPDF(employee, company, records, { from, to }); else if (how === 'instant') toast.success(await pdf.instantEmployeeStatement(employee, company, records, { from, to }, options)); else await pdf.printEmployeeStatementPDF(employee, company, records, { from, to }); }
+  try { await withPDF(`statement-${how}:${employee.id}`, async pdf => { if (how === 'pdf') await pdf.exportEmployeeStatementPDF(employee, company, records, { from, to }); else if (how === 'instant') toast.success(await pdf.instantEmployeeStatement(employee, company, records, { from, to }, options)); else await pdf.printEmployeeStatementPDF(employee, company, records, { from, to }); }); }
   catch (error) { exportError = (error as Error).message; }
   finally { busy = ''; }
  }

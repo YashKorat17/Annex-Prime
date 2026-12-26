@@ -52,6 +52,7 @@ pub async fn create_record(a: A, c: Ctx) -> Res {
     r.paid_paise = 0;
     r.converted_id.clear();
     r.comments.clear();
+    r.files.clear();
     r.pays.clear(); // a retail bill's payments come only through pay_retail
     r.balance = None;
     (r.igst, r.book_mg) = (false, 0);
@@ -763,6 +764,14 @@ pub async fn update_record(a: A, c: Ctx) -> Res {
                     input.opening_fine.clone(),
                     input.opening_amounts.clone(),
                 );
+                // Who they are to the business (customer, vendor or both; both is kept as blank, as a new one's is). An edit
+                // without it, from a page older than the choice, keeps it.
+                if raw_has(rawr, "partyType") {
+                    if !PARTY_TYPES.contains(&input.party_type.as_str()) {
+                        return Err(biz("Choose customer, vendor or both"));
+                    }
+                    r.party_type = if input.party_type == "both" { String::new() } else { input.party_type.clone() };
+                }
                 // Fine limits are per metal: an edit without them keeps them; the form sends every metal's.
                 if raw_has(rawr, "creditFineMg") {
                     r.credit_fine_mg = non_zero(&input.credit_fine_mg);
@@ -1442,6 +1451,8 @@ pub async fn convert_to_invoice(a: A, c: Ctx) -> Res {
         (result.kind, result.kind_type, result.status, result.customer_name) = ("invoices".into(), bill_type, "issued".into(), customer.name.clone());
         result.name.clear();
         result.comments.clear();
+        // The order keeps its photos and documents; the invoice made of it starts without any.
+        result.files.clear();
         // The bill is new: what the other business accepted was the order or estimate, not this.
         (result.aes_accept, result.aes_added, result.aes_remind) = (None, None, None);
         result.aes_conv.clear();

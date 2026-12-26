@@ -18,6 +18,7 @@
  import { payState, settledOf } from '$lib/algorithms';
  import { dateLabel, docFine, fineLabel, gstRows, grams, invoiceTypes, kindPath, lineStyle, money, paymentParts, processStatuses, taxLabel, type AesInvoice, type AesJob, type AesMatch, type ERPRecord } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
+ import { withPDF } from '$lib/waiting.svelte';
  // The Annex Ecosystem: invoices other businesses on AnnexOne billed to this one, one of them when id is set, those this one sent,
  // and businesses holding a customer's GSTIN, which get nothing until the seller confirms them. Processes: the product processes other
  // businesses make for this one, as their customer, which are finished and what each costs. The open tab is in the address, as in Settings.
@@ -57,7 +58,7 @@
  let subtotal=$derived(bill?.lines.reduce((s,l)=>s+l.amountPaise,0)??0);
  // Right-click a bill (long-press on a phone). One received is drawn as its seller printed it; Instant Print sends that PDF to
  // AnnexOne Desktop. One sent is your own record, with its own menu.
- async function receivedPDF(r:AesInvoice,how:'print'|'instant'|'pdf'){try{const pdf=await import('$lib/pdf');if(how==='pdf')await pdf.exportRecordPDF(r,r.from,[r.party],store.metal);else if(how==='print')await pdf.printRecordPDF(r,r.from,[r.party],store.metal);else toast.success(await instantPrint(store.company,r,()=>pdf.buildRecordPDF(r,r.from,[r.party],store.metal),undefined,undefined,()=>import('$lib/layoutvars').then(m=>m.documentVars(r,store.company))))}catch(e){toast.error((e as Error).message)}}
+ async function receivedPDF(r:AesInvoice,how:'print'|'instant'|'pdf'){try{await withPDF(`${how}:${r.id}`,async pdf=>{if(how==='pdf')await pdf.exportRecordPDF(r,r.from,[r.party],store.metal);else if(how==='print')await pdf.printRecordPDF(r,r.from,[r.party],store.metal);else toast.success(await instantPrint(store.company,r,()=>pdf.buildRecordPDF(r,r.from,[r.party],store.metal),undefined,undefined,()=>import('$lib/layoutvars').then(m=>m.documentVars(r,store.company))))})}catch(e){toast.error((e as Error).message)}}
  // Convert: a received invoice becomes one of this company's own, step by step (AesConvert).
  let converting=$state<AesInvoice|null>(null);let convertOpen=$state(false);
  const convert=(r:AesInvoice)=>{converting=r;convertOpen=true};
@@ -79,7 +80,7 @@
  let sentGroups=$derived(grouped(sent,r=>r.aesTo||r.customerId,r=>r.aesName||r.customerName,r=>r.customerName,r=>{const st=settledOf(r,store.records);return st?st.duePaise:Math.max(0,r.amountPaise-r.paidPaise)},r=>!r.aesAdded&&!r.aesConverted));
  let receivedAt=$derived(new Map(received.map((r,i)=>[r.id,i])));let sentAt=$derived(new Map(sent.map((r,i)=>[r.id,i])));
  // A received bill prints as the seller's own, with the seller's print settings and this company as its customer.
- async function makePDF(use:'exportRecordPDF'|'printRecordPDF'){if(!bill)return;pdfBusy=true;error='';try{const pdf=await import('$lib/pdf');await pdf[use](bill,bill.from,[bill.party],store.metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
+ async function makePDF(use:'exportRecordPDF'|'printRecordPDF'){if(!bill)return;pdfBusy=true;error='';try{const b=bill;await withPDF(`${use}:${b.id}`,pdf=>pdf[use](b,b.from,[b.party],store.metal))}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
 </script>
 <!-- One business's head: who it is, then its bills, payments, fine and what is still due, and what is not in the books yet. -->
 {#snippet groupHead(g:{name:string;sub:string;rows:unknown[];billed:number;paid:number;due:number;fine:number;todo:number},how:string)}

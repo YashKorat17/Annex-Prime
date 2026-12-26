@@ -38,9 +38,10 @@ const MOST: usize = 256 << 10;
 /// companies, API keys and the master console are left out, as their answers hold what must not be kept.
 const AREAS: [&str; 11] = ["records", "settlements", "melting", "labels", "contacts", "planner", "reminders", "aes", "ai", "brochures", "dies"];
 
-/// counts leaves out a bill's email too: it carries a file, which guard.rs hands on without reading it here.
+/// counts leaves out a bill's email and an order's photos and documents too: they carry a file, which guard.rs hands on
+/// without reading it here.
 fn counts(path: &str) -> bool {
-    !path.ends_with("/email") && path.strip_prefix("/api/").is_some_and(|p| AREAS.contains(&p.split('/').next().unwrap_or("")))
+    !path.ends_with("/email") && !path.ends_with("/files") && path.strip_prefix("/api/").is_some_and(|p| AREAS.contains(&p.split('/').next().unwrap_or("")))
 }
 
 /// key_of is a request's idempotency key when it has one that counts: 16 to 64 letters, digits, - or _.

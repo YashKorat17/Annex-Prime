@@ -12,6 +12,7 @@
  import { recordHref } from '$lib/rowmenu';
  import { askPrintOptions } from '$lib/printoptions.svelte';
  import { printDocument, instantPrint } from '$lib/printroute';
+ import { withPDF } from '$lib/waiting.svelte';
  // Settled data: one party's settlements, or those of all customers or employees. What each closed shows only here,
  // as PDFs: the period's statement, and each document on its own.
  let {store,type,party,writable}:{store:WorkspaceStore;type:Settlement['type'];party?:ERPRecord;writable:boolean}=$props();
@@ -23,8 +24,8 @@
  // Runs one step at a time; its error shows above the list.
  async function step(call:()=>Promise<void>){busy=true;error='';try{await call()}catch(e){error=(e as Error).message}finally{busy=false}}
  const show=(s:Settlement)=>step(async()=>{opened=await store.settled(s.id)});
- const statement=(s:Settlement)=>step(async()=>{const {exportSettlementPDF}=await import('$lib/pdf');const {party:who,docs}=await store.settled(s.id);await exportSettlementPDF(s,who,docs,store.company,store.metal)});
- const docPDF=(x:ERPRecord)=>step(async()=>{const {exportRecordPDF}=await import('$lib/pdf');await exportRecordPDF(x,store.company,[opened!.party,...opened!.docs],store.metal)});
+ const statement=(s:Settlement)=>step(async()=>{await withPDF(`settled:${s.id}`,async pdf=>{const {party:who,docs}=await store.settled(s.id);await pdf.exportSettlementPDF(s,who,docs,store.company,store.metal)})});
+ const docPDF=(x:ERPRecord)=>step(async()=>{await withPDF(`pdf:${x.id}`,pdf=>pdf.exportRecordPDF(x,store.company,[opened!.party,...opened!.docs],store.metal))});
  // Right-click a settlement (long-press on a phone): Open, Print, Instant Print, PDF, Undo. Print: this browser's dialog; Instant Print:
  // AnnexOne Desktop prints the same statement at once. A closed document's row prints that document.
  const settledPDF=async(s:Settlement)=>{const [{buildSettlementPDF},{party:who,docs}]=await Promise.all([import('$lib/pdf'),store.settled(s.id)]);return {who,build:()=>buildSettlementPDF(s,who,docs,store.company,store.metal)}};

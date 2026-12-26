@@ -19,6 +19,7 @@
  import { validEmail, validPhone, title } from '$lib/validate';
  import { readVcf, writeVcf } from '$lib/vcf';
  import { canRead, isSelfEmployee, type Contact, type ContactImport, type ContactInput, type ContactTidy } from '$lib/types';
+ import { downloading } from '$lib/waiting.svelte';
  // /contacts (Sales → Contacts, contacts.rs): everyone the company has a number for, in one list: its customers, its employees, the
  // buyers on its retail bills, and the contacts added here (a courier, a hallmarking centre), who are none of those. The first three
  // are read from their own records and changed there; only added contacts are changed here. A role sees the kinds it may read.
@@ -129,14 +130,14 @@
  let sendable = $derived(rows.filter(r => !r.known && (r.phones.length || r.email)));
  let sendList = $derived(sending ? sendable.map(r => ({ key: r.key, name: r.name, about: [r.business, place(r)].filter(Boolean).join(' · '), phone: r.phones[0] ?? r.email, kind: kindOf[r.from].label, tags: tagsOf(r) })) : []);
  function openSend() { const now = new Set(shown.map(r => r.key)); going = new Set(sendable.filter(r => now.has(r.key)).map(r => r.key)); sending = true; }
- function send() {
+ const send = () => downloading('contacts', async () => {
   const people = sendable.filter(r => going.has(r.key));
   if (!people.length) return;
   const text = writeVcf(people.map(r => ({ name: r.name, business: r.business, about: r.contact?.about, phones: r.phones, email: r.email, address: r.address, city: r.city, state: r.state, notes: r.contact?.notes, tags: tagsOf(r) })));
   const url = URL.createObjectURL(new Blob([text], { type: 'text/vcard;charset=utf-8' })), a = document.createElement('a');
   a.href = url; a.download = `${store.company.name.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'AnnexOne'} contacts.vcf`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   toast.success(people.length === 1 ? '1 contact exported' : `${people.length} contacts exported`); sending = false;
- }
+ });
  // A phone's contacts, from the .vcf file it shares: the file is read here, the server counts what it would bring, and only then,
  // once agreed to, is anything saved. Those not wanted are left out by taking off their tick; the counts are of the whole file.
  let picker = $state<HTMLInputElement>(); let reading = $state(false); let bringing = $state<{ file: string; contacts: ContactInput[]; counts: ContactImport } | null>(null);

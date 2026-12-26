@@ -218,6 +218,9 @@ fn limits(method: &Method, p: &str) -> (usize, Duration) {
         // A PDF sent by email may be up to MAX_SEND_PDF (record_more.rs); the small body cap would
         // turn a bill with photos away before its handler could read it.
         (super::record_more::MAX_SEND_PDF + (1 << 20), mins(5))
+    } else if p.starts_with("/api/records/") && p.ends_with("/files") && m(&Method::POST) {
+        // A photo or document of an order (orderfiles.rs), with a photo's small copy.
+        (super::orderfiles::MAX_ORDER_FILE + (1 << 20), mins(10))
     } else if p == "/api/contacts/import" {
         // A phone's whole address book (contacts.rs), without its photos.
         (8 << 20, mins(2))
@@ -384,6 +387,7 @@ fn gzip_ok(a: &A, p: &str, headers: &HeaderMap) -> bool {
         && !p.ends_with("/events")
         && !p.ends_with("/stream")
         && !p.ends_with("/file")
+        && !p.contains("/files/")
         && !p.contains("/images/")
         && !p.contains("/media/")
 }
@@ -583,6 +587,16 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
         }
     };
     secure(&a, &mut resp, &req_id);
+    // The browser takes a download by itself and tells the page nothing. One that names itself (?dl=) is answered with a
+    // cookie of that name, which the page can read: the status of the reply, so its button waits until the file begins.
+    if api && method == Method::GET {
+        if let Some(name) = query.split('&').find_map(|q| q.strip_prefix("dl=")).filter(|n| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit())) {
+            let safe = if a.cfg.secure_cookies { "; Secure" } else { "" };
+            if let Ok(v) = HeaderValue::from_str(&format!("annexprime_dl_{name}={}; Path=/; Max-Age=60; SameSite=Strict{safe}", resp.status().as_u16())) {
+                resp.headers_mut().append(header::SET_COOKIE, v);
+            }
+        }
+    }
     if !gz {
         resp.extensions_mut().insert(NoGzip);
     }

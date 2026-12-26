@@ -43,6 +43,7 @@ pub mod loops;
 pub mod mail;
 pub mod notify;
 pub mod once;
+pub mod orderfiles;
 pub mod pages;
 pub mod patterns;
 pub mod pins;

@@ -3,7 +3,7 @@ import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import { drawQr as drawQR, pdfCodeLook } from './codes';
 import { bagIn, type WeightUnit, wageNote, wageWeight, forPage, forPDF, logoOf, pageOfRecord, billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fineOf, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type CodeLook, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
-import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
+import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementLines, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
 import { byNeed, lowNeed, lowTree, needWords, type LowGroup, type LowRow } from './lowstock.ts';
 import { loadReorder, type ReorderItem, type ReorderPlan } from './ai.ts';
@@ -631,7 +631,8 @@ const statementCopies = (company: Company) => printOf(company).perPage === 2 ? [
 // A report (low stock, cost estimates) on the statements' sheet, once a sheet.
 const reportSheet = (company: Company): Company => { const sheet = statementSheet(company); return { ...sheet, print: { ...printOf(sheet), perPage: 1 } }; };
 
-/** A customer statement in two parts, invoices then payments, each with its totals, after the balances.
+/** A customer statement in two parts, invoices then payments, each with its totals, after the balances; or, detailed
+ * (range.detail), every entry in date order with its products, tax and payment rows and the running fine and amount.
  * `settled`: the period that settlement closed (see buildSettlementPDF). */
 async function drawCustomerStatementPDFPages(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts, settled?: Settlement) {
   company = statementSheet(forPage(company, 'statement'));
@@ -641,7 +642,7 @@ async function drawCustomerStatementPDFPages(customer: ERPRecord, company: Compa
   const fineShown = !isImitation(settingsOf(company), metal);
   const show = new Set(printOf(company).show);
   const period = settled ? `Up to the settlement of ${date(settled.date)}` : `${range.from ? date(range.from) : 'Beginning of records'} to ${range.to ? date(range.to) : 'Latest recorded activity'}`;
-  const document = await render(company, settled ? 'SETTLED STATEMENT' : 'CUSTOMER STATEMENT', settled?.code || customer.code, settled ? `Settled ${date(settled.date)}` : 'ACCOUNT ACTIVITY', demo, fonts, statementCopies(company), ({ table, top, f, gap, w, sign }) => {
+  const document = await render(company, settled ? 'SETTLED STATEMENT' : range.detail ? 'DETAILED STATEMENT' : 'CUSTOMER STATEMENT', settled?.code || customer.code, settled ? `Settled ${date(settled.date)}` : 'ACCOUNT ACTIVITY', demo, fonts, statementCopies(company), ({ table, top, f, gap, w, sign }) => {
     let y = table({ startY: top, head: [['CUSTOMER', 'STATEMENT PERIOD']], body: [[partyLines(customer, customer.name, show), `${period}\nCurrency: INR\nIssued invoices and completed payments`]], columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } } });
     y = table({ startY: y + gap(8), head: [['Opening balance', 'Invoices (net)', 'Payments (net)', 'Closing balance']],
       body: [[owedText(statement.openingPaise, amount), amount(invoices.debitPaise - invoices.creditPaise), amount(payments.creditPaise - payments.debitPaise), owedText(statement.closingPaise, amount)],
@@ -663,13 +664,44 @@ async function drawCustomerStatementPDFPages(customer: ERPRecord, company: Compa
         didParseCell: ({ section, row, cell }) => { if (section === 'body' && body.length && row.index === body.length) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } },
       });
     };
-    part('PART 1 - INVOICES', invoices, 'No issued invoices in the selected period.');
-    part('PART 2 - PAYMENTS', payments, 'No payments in the selected period.');
+    // Detailed: every entry in date order with what is in it, and the balance after it. A plus adds to what the customer owes.
+    const detailed = () => {
+      const unit = unitOf(settingsOf(company), metal);
+      // The tables here print figures without ₹, and the entry's own row stands out from the rows under it.
+      const plain = (text: string) => safeText(text).replaceAll('₹', '').replaceAll('×', 'x');
+      const signed = (paise: number) => paise ? `${paise > 0 ? '+' : '-'}${amount(Math.abs(paise))}` : '-';
+      const balance = (fineMg: number, paise: number) => fineShown ? `Fine ${owedText(fineMg, weight)}\n${owedText(paise, amount)}` : owedText(paise, amount);
+      // Without fine, the particulars take the room of the touch and fine columns.
+      const cut = <T,>(row: T[]) => fineShown ? row : row.filter((_, i) => i !== 2 && i !== 3);
+      const widths = cut([fineShown ? 45 : 84, 18, 21, 19, 24, 24, 25]);
+      const strong = new Set<number>(), body: string[][] = [];
+      const entry = (row: string[]) => { strong.add(body.length); body.push(cut(row)); };
+      entry([range.from ? `Opening balance\n${date(range.from)}` : 'Opening balance', '', '', '', '', '', balance(statement.openingFine, statement.openingPaise)]);
+      for (const e of statement.entries) {
+        entry([`${safeText(e.reference)}  ·  ${date(e.date)}\n${safeText(e.description)}`, '', '', signedWeight(e.fineMg), '', signed(e.debitPaise - e.creditPaise), balance(e.fineBalanceMg, e.balancePaise)]);
+        for (const l of statementLines(e, unit)) body.push(cut([`${plain(l.name)}${l.note ? `\n${plain(l.note)}` : ''}`, [l.weightMg ? weight(l.weightMg) : '', l.pieces ? `${l.pieces} pc` : ''].filter(Boolean).join('\n'), l.touch, l.fineMg ? signedWeight(l.fineMg) : '', plain(l.rate), l.paise ? signed(l.paise) : '', '']));
+      }
+      entry([`Closing balance${range.to ? `\n${date(range.to)}` : ''}`, '', '', signedWeight(statement.closingFine - statement.openingFine), '', signed(statement.closingPaise - statement.openingPaise), balance(statement.closingFine, statement.closingPaise)]);
+      y = table({ startY: y + gap(10), head: [cut(['Particulars', 'Net weight (g)', 'Touch + wstg', `Fine ${metal.toLowerCase()} (g)`, 'Rate (INR)', 'Amount (INR)', 'Balance'])], body,
+        columnStyles: Object.fromEntries(widths.map((mm, i) => [i, { cellWidth: w(mm), halign: i ? 'right' as const : 'left' as const }])),
+        styles: { fontSize: f(7.4), textColor: 70, cellPadding: { top: gap(1.7), right: 1.6, bottom: gap(1.7), left: 1.6 } },
+        didParseCell: ({ section, row, column, cell }) => {
+          if (section === 'head') { if (column.index) cell.styles.halign = 'right'; return; }
+          if (strong.has(row.index)) { cell.styles.fontStyle = 'bold'; cell.styles.textColor = 25; cell.styles.fillColor = 246; }
+          else if (!column.index) cell.styles.cellPadding = { top: gap(1.7), right: 1.6, bottom: gap(1.7), left: 5 };
+        },
+      });
+    };
+    if (range.detail) detailed();
+    else {
+      part('PART 1 - INVOICES', invoices, 'No issued invoices in the selected period.');
+      part('PART 2 - PAYMENTS', payments, 'No payments in the selected period.');
+    }
     y = table({ startY: y + gap(8), body: [[`Dr: payable by the customer; Cr: owed to the customer. Draft invoices and estimates are excluded. The opening balance includes the opening amount and everything before the start date. ${fineShown ? `Amounts and fine are for ${metal.toLowerCase()}.` : `Amounts are for ${metal.toLowerCase()}.`}`]],
       styles: { fontSize: f(8.5), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
     sign(y);
   });
-  return { document, filename: fileName(`Statement-${settled?.code || customer.code || customer.id}${range.from ? `-${range.from}` : ''}${range.to ? `-${range.to}` : ''}`) };
+  return { document, filename: fileName(`${range.detail ? 'Detailed-statement' : 'Statement'}-${settled?.code || customer.code || customer.id}${range.from ? `-${range.from}` : ''}${range.to ? `-${range.to}` : ''}`) };
 }
 
 export async function exportCustomerStatementPDF(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false) {

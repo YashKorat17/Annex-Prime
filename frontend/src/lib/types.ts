@@ -54,11 +54,15 @@ export interface ProductLabel { id: string; productId: string; rackId?: string; 
 export interface LabelBatch { id: string; productId: string; touchBps: number; name: string; rackId?: string; rackName?: string; notFinished?: boolean; labelCount: number; totalNetMg: number; by?: string; createdAt: string }
 export interface LabelRangeCount { pieces: number; netMg: number }
 export interface ProductLabelSummary { productId: string; total: LabelRangeCount; ranges: Record<string, LabelRangeCount> }
+/** A photo or document kept with an order; a photo is an image of the same ID (imageSrc). */
+export interface OrderFile { id: string; name: string; type: string; size: number; by?: string; at: string }
 export interface ERPRecord {
  id: string; kind: Kind; code: string; name: string; businessName: string; email: string; phones: string[]; address: string; city: string; state: string; gstin: string;
  // A customer's AnnexOne username; it or their GSTIN sends them their invoices, a GSTIN only to the company confirmed in aesOk.
  // aesTo and aesName: the company an invoice reached.
  username: string;
+ // An order's photos and documents (orderfiles.ts).
+ files?: OrderFile[];
  // Retail bills (their own table, kind retail): the payments taken on the bill. Its buyer is on the bill: name, businessName, phones, city.
  pays?: RetailPay[];
  // Customers: who they are to the business; blank is both (saved before). Sales take customers and both, purchases vendors and both.

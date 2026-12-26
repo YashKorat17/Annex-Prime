@@ -517,6 +517,18 @@ model! {
 }
 
 model! {
+    /// OrderFile is a photo or a document kept with an order; the file itself is the Image of the same ID (orderfiles.rs).
+    pub struct OrderFile {
+        id: String => "id" o, "id";
+        name: String => "name" o, "name";
+        mime: String => "type" o, "type";
+        size: i64 => "size" o, "size";
+        by: String => "by" o, "by";
+        at: Time => "at" o, "at";
+    }
+}
+
+model! {
     /// RackItem is product weight at one touch kept on a rack.
     pub struct RackItem {
         product_id: String => "pro_id" o, "productId";
@@ -666,6 +678,7 @@ model! {
         cut_fine_mg: i64 => "cut_fine" o, "cutFineMg" o;
         cut_paise: i64 => "cut_amt" o, "cutPaise" o;
         comments: Vec<Comment> => "cmts" o, "comments" o;
+        files: Vec<OrderFile> => "files" o, "files" o;
         pays: Vec<RetailPay> => "pays" o, "pays" o;
         converted_id: String => "conv_id" o, "convertedId" o;
         web_order_id: String => "web_ord" o, "webOrderId" o;

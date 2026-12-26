@@ -22,6 +22,7 @@
 
  import { recordMenu } from '$lib/rowmenu';
  import { normalize, money, grams, dateLabel, lowList, metalStock, isImitation, qtyLabel, settingsOf, reminderDue, reminderState, reminderWhen, type ERPRecord, type Company, type Metal, type Reminder } from '$lib/types';
+ import { withPDF } from '$lib/waiting.svelte';
  // records are those of the metal the app works in, plus customers (whose amount and fine shown are that metal's). reminders: Annex Reminder's,
  // for those who see finance (none for the rest).
  let {records, company, who, metal, reminders=[], canWrite=()=>false, liveRate=false, stamp=0, ready}: {records:ERPRecord[];company:Company;who:string;metal:Metal;reminders?:Reminder[];canWrite?:(kind:string)=>boolean;liveRate?:boolean;stamp?:number;ready?:()=>Promise<ERPRecord[]>}=$props();
@@ -49,7 +50,7 @@
  // Range groups and products at their minimum or less, the most urgent first.
  let low=$derived(lowList(company,products,metal));
  let due=$derived((reminders ?? []).filter(reminderDue));
- async function lowPDF(){try{const {exportLowStockPDF}=await import('$lib/pdf');await exportLowStockPDF(company,products,metal)}catch(e){toast.error((e as Error).message)}}
+ async function lowPDF(){try{await withPDF('low-stock',pdf=>pdf.exportLowStockPDF(company,products,metal))}catch(e){toast.error((e as Error).message)}}
  // An imitation metal has no fine: its cards show the stock products hold and what customers owe in it instead.
  let imit=$derived(isImitation(settingsOf(company),metal));
  let owedHere=$derived(ov?.customers?.owedPaise??0);

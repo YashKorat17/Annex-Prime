@@ -9,6 +9,7 @@
  import { latency, type Audit, type RequestLog } from '$lib/types';
  import { api } from '$lib/api';
  import TableMenu from './TableMenu.svelte';
+ import { downloading } from '$lib/waiting.svelte';
  let { canRead }: {canRead:boolean}=$props();
  let query=$state('');let selected=$state<Audit|null>(null);let open=$state(false);let page=$state(1);let busy=$state(false);let more=$state(false);let error=$state('');let remote=$state<Audit[]>([]);
  // Changes (the activity log) or Requests (every request with its latency, v1.72).
@@ -34,7 +35,7 @@
  async function show(event:Audit){selected=event;open=true;try{const {data}=await api<{data:Audit}>(`/audit/${event.id}`);if(selected?.id===event.id)selected=data}catch{/* the changed fields still show */}}
  // Right-click an entry (long-press on a phone) to open it or copy its record ID.
  const menu=(x:Audit)=>[{label:'View details',icon:Eye,run:()=>show(x)},!!x.recordId&&{label:'Copy record ID',icon:Copy,run:()=>navigator.clipboard.writeText(x.recordId).then(()=>toast.success('Copied'),()=>toast.error('Copying is blocked in this browser'))}];
- function exportCSV(){const rows=[['Time','User ID','Name','Email','Role','Action','Entity','Record ID','Details','IP','Latency (ms)','Changes'],...filtered.map(x=>[x.at,x.actorId||'',x.actor,x.actorEmail||'',x.actorRole||'',x.action,x.entity||'',x.recordId,x.detail,x.ip||'',String(x.ms??''),JSON.stringify(x.changes||[])])];const cell=(s:string)=>'"'+(/^[=+@\-\t\r]/.test(s)?"'":'')+s.replaceAll('"','""')+'"';const url=URL.createObjectURL(new Blob([String.fromCharCode(0xfeff)+rows.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='AnnexOne-activity-log.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+ const exportCSV=()=>downloading('activity-log',async()=>{const rows=[['Time','User ID','Name','Email','Role','Action','Entity','Record ID','Details','IP','Latency (ms)','Changes'],...filtered.map(x=>[x.at,x.actorId||'',x.actor,x.actorEmail||'',x.actorRole||'',x.action,x.entity||'',x.recordId,x.detail,x.ip||'',String(x.ms??''),JSON.stringify(x.changes||[])])];const cell=(s:string)=>'"'+(/^[=+@\-\t\r]/.test(s)?"'":'')+s.replaceAll('"','""')+'"';const url=URL.createObjectURL(new Blob([String.fromCharCode(0xfeff)+rows.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='AnnexOne-activity-log.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});
 </script>
 {#if !canRead}<p>Only the company owner and administrators can view the activity log.</p>{:else}
 <p class="label mb-4 max-w-3xl">Every change is saved with who made it, when, how long its request took, and which fields changed from what to what. The whole record before and after stays on the server and is not sent to the browser. Deleted records stay in the database, marked deleted. Requests lists every request to AnnexOne, reads too, with its latency; the last 90 days show here.</p>

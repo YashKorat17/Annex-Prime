@@ -35,6 +35,7 @@
  import ProcessJobs from './ProcessJobs.svelte';
  import ProductDies from './ProductDies.svelte';
  import OrderConvert from './OrderConvert.svelte';
+ import OrderFiles from './OrderFiles.svelte';
  import OrderSteps from './OrderSteps.svelte';
  import Owed from './Owed.svelte';
  import RackRefill, { type RackRefillInfo } from './RackRefill.svelte';
@@ -52,6 +53,7 @@
  import { go, route } from '$lib/router.svelte';
  import { downloadBarcode, downloadQr, printBarcodeLabels, printLabels, productLabel, printRackSheets, getLabelSize, touchCode } from '$lib/labels';
  import { canRead, categoryPrice, countsPieces, stockCost, bagWeight, blankRecord, normalize, invoiceSign, wageNote, wageWeight, unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, today, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, rangeTypeLabels, rangeTypeOf, weightRangeText, type Audit, type ERPRecord, type Company, type LabelBatch, type Metal, type ProductLabel, type ProductLabelSummary, type Stock, type WeightRange } from '$lib/types';
+ import { withPDF } from '$lib/waiting.svelte';
  type Action='issue'|'convert'|'stock'|'finish'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  // A product's page prints its QR code or barcode; Generate Barcode lives on its own page (/products/:id/generate-code).
@@ -237,11 +239,11 @@
  let convertOpen=$state(false);
  async function run(name:Action,body?:unknown){error='';try{await action(name,body);stockOpen=false;archiveOpen=false;if(name==='shift')shiftOpen=false}catch(e){error=(e as Error).message}}
  // The delivery slip of an invoice or retail bill (Settings → Printing → Delivery slip), in this browser's print dialog.
- async function deliverySlip(){pdfBusy=true;error='';try{const {printDeliverySlip}=await import('$lib/pdf');await printDeliverySlip(r,company,records)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
- async function downloadPDF(){pdfBusy=true;error='';try{const {exportRecordPDF}=await import('$lib/pdf');await exportRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
+ async function deliverySlip(){pdfBusy=true;error='';try{await withPDF(`delivery:${r.id}`,pdf=>pdf.printDeliverySlip(r,company,records))}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
+ async function downloadPDF(){pdfBusy=true;error='';try{await withPDF(`pdf:${r.id}`,pdf=>pdf.exportRecordPDF(r,company,records,metal))}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  // Documents print as their PDF, with the print settings (page size, copies, details, signature); customers and products print the page.
  // Print is always this browser's print dialog.
- async function printNow(){if(!printsPDF(r)){print();return}pdfBusy=true;error='';try{const {printRecordPDF}=await import('$lib/pdf');await printRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
+ async function printNow(){if(!printsPDF(r)){print();return}pdfBusy=true;error='';try{await withPDF(`print:${r.id}`,pdf=>pdf.printRecordPDF(r,company,records,metal))}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  // Instant Print: AnnexOne Desktop on the printing computer prints at once: the same PDF (a rack: its label), or a product's tag or
  // barcode (the two built-in labels, filled by the API from the product or one specific stock touch).
  let instantBusy=$state(false);
@@ -269,7 +271,7 @@
   window.addEventListener('annex:print',onGlobalPrint);
   return ()=>{window.removeEventListener('annex:instant-print',onGlobalInstant);window.removeEventListener('annex:print',onGlobalPrint)};
  });
- async function rackPDF(){pdfBusy=true;error='';try{const {exportRackSheetsPDF}=await import('$lib/pdf');await exportRackSheetsPDF([r],records,getLabelSize('rack'))}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
+ async function rackPDF(){pdfBusy=true;error='';try{await withPDF(`pdf:${r.id}`,pdf=>pdf.exportRackSheetsPDF([r],records,getLabelSize('rack')))}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  async function addComment(e:SubmitEvent){e.preventDefault();error='';try{await comment(r,commentText);commentText=''}catch(err){error=(err as Error).message}}
  // Adjust stock: Add or Remove, and a typed minus picks Remove (phones whose number keypad has no minus use the switch). The weight
  // and pieces count without their sign; the switch gives it. What the touch holds now and after shows as it is typed.
@@ -290,7 +292,7 @@
  let adjAt=$derived(imit?'':` at ${percent(adjTouchBps)}`);
  // The range groups this touch goes to: those of the product whose range holds it.
  // An order's slip for the party (pdf.ts buildOrderSlipPDF): printed here, or downloaded.
- async function slipNow(download:boolean){try{const pdf=await import('$lib/pdf');await (download?pdf.exportOrderSlipPDF:pdf.printOrderSlip)(r,company,records)}catch(e){toast.error((e as Error).message)}}
+ async function slipNow(download:boolean){try{await withPDF(`${download?'slip-pdf':'slip'}:${r.id}`,pdf=>(download?pdf.exportOrderSlipPDF:pdf.printOrderSlip)(r,company,records))}catch(e){toast.error((e as Error).message)}}
  let adjRanges=$derived(r.kind==='products'&&adjTouchBps?ownRanges.filter(v=>!v.range||inRange(v.range,adjTouchBps)).map(v=>v.path):[]);
  async function adjust(e:SubmitEvent){e.preventDefault();error='';const reason=String(new FormData(e.currentTarget as HTMLFormElement).get('reason')??'');
   if(!adjDelta&&!adjPcs){error=`Enter ${imit?'a weight or pieces':'a weight'} to ${adjOut?'remove':'add'}.`;return}
@@ -752,6 +754,7 @@
    </li>{/each}</ul></section>{/if}
   {#if r.balance}{@render balanceFacts()}{/if}
   {:else}<p class="label">{r.kind==='orders'?`Estimated amount ${money(r.amountPaise)}. This order was saved before orders had product lines.`:'No lines.'}</p>{/if}
+  {#if r.kind==='orders'&&(writable||r.files?.length)}<OrderFiles order={r} {store} {writable}/>{/if}
  {:else if r.direction==='check'}
   <div class="grid gap-3 sm:grid-cols-3">
    {@render stat('Physical stock',grams(r.weightMg),'Weighed',r.metal)}

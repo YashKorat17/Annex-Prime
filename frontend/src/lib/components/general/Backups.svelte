@@ -12,6 +12,7 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { rootLocked, rootState } from '$lib/root';
  import { bytes, kinds, type Backup } from '$lib/types';
+ import { takeFile } from '$lib/waiting.svelte';
  // Only the root account of AnnexOne (one per server, for good) reaches this page. A backup holds the whole database, every
  // company's, without the uploaded files, and goes to S3 when the server has its keys. Root also downloads the database and the
  // uploaded files, each as a zip of its own made on the spot, and uploads a downloaded one. Each backup in the list downloads,
@@ -38,7 +39,7 @@
  async function run(call:()=>Promise<{message:string}>){busy=true;try{toast.success((await call()).message);return true}catch(e){failed(e);return false}finally{busy=false}}
  // Right-click a backup (long-press on a phone): Download, Restore, Delete.
  // The browser takes the file by itself, so what the API would refuse is asked first.
- async function download(b:Backup){try{if(!(await rootState()).unlocked){locked=true;return}Object.assign(document.createElement('a'),{href:`/api/backups/${b.id}`,download:''}).click()}catch(e){failed(e)}}
+ async function download(b:Backup){try{if(!(await rootState()).unlocked){locked=true;return}await takeFile(`/api/backups/${b.id}`)}catch(e){failed(e)}}
  const menu=(b:Backup)=>[b.status==='ready'&&{label:'Download',icon:Download,run:()=>void download(b)},b.status==='ready'&&{label:'Restore',icon:RotateCcw,run:()=>{restoring=b;confirm=''}},b.status!=='running'&&{label:'Delete',icon:Trash2,danger:true,separator:true,run:()=>deleting=b}];
  async function refresh(){busy=true;try{await store.loadBackups()}catch(e){failed(e)}finally{busy=false}}
  async function upload(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];input.value='';if(!file)return;if(!file.name.toLowerCase().endsWith('.zip')){toast.error('Choose an AnnexOne backup .zip file.');return}await run(()=>store.uploadBackup(file))}

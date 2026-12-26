@@ -12,6 +12,7 @@
  import * as Collapsible from '$lib/components/ui/collapsible';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { blankMarginer, copyMarginer, costBook, grams, marginLineCost, marginQtyText, marginRateUnit, marginTotals, marginUnits, money, percent, uid, type ERPRecord, type MarginLine, type MarginUnit, type Marginer } from '$lib/types';
+ import { withPDF } from '$lib/waiting.svelte';
  // The product marginer: cost estimates of one product in versions, as in Annex Enterprise's cost estimator. Each version prices its
  // cost lines (by weight, or pieces × weight) in groups, adds material and other costs, and quotes a cash and a debit price with their
  // margins, each without and with GST. One version is primary. A version can start blank, as a copy of another, or as a copy from another product.
@@ -121,7 +122,7 @@
  async function pdf(which: 'one' | 'all') {
   const list = which === 'all' ? apiList : current ? [current] : [];
   exporting = which;
-  try { const { exportMarginerPDF } = await import('$lib/pdf'); await exportMarginerPDF(product, list, store.company); }
+  try { await withPDF(`estimate:${product.id}`, m => m.exportMarginerPDF(product, list, store.company)); }
   catch (e) { toast.error((e as Error).message); } finally { exporting = ''; }
  }
 

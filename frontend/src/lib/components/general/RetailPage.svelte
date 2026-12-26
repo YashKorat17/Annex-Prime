@@ -13,6 +13,7 @@
  import TableMenu from './TableMenu.svelte';
  import { recordMenu, confirmRemove } from '$lib/rowmenu';
  import { money, grams, dateLabel, isImitation, settingsOf, canWrite, today, type ERPRecord } from '$lib/types';
+ import { downloading, withPDF } from '$lib/waiting.svelte';
  // /retail (Sales → Retail invoices): walk-in counter sales, kept in their own table on the API (kind retail, codes RTL-…), apart from
  // customer invoices. A retail buyer is not part of the customer base: the bill holds the buyer's name, phone and city, and the Buyers tab
  // is made from the bills. A retail bill is paid at the counter or later, in part or in full; its payments stay on the bill.
@@ -118,7 +119,7 @@
  let foundBuyers = $derived(buyers.filter(b => words().every(w => `${b.name} ${b.phone} ${b.city} ${b.state}`.toLowerCase().includes(w))));
  const findBuyer = (b: Buyer) => { view = 'bills'; tab = 'all'; period = 'all'; q = b.phone || b.name; limit = 50; };
  // The bills shown, as a spreadsheet (CSV) for the accountant.
- function exportCsv() {
+ const exportCsv = () => downloading('csv:retail', async () => {
   // A name that starts like a formula is written as text, so opening the file runs nothing a buyer typed.
   const cell = (v: string | number) => { const s = (typeof v === 'string' && /^[=+@\-\t\r]/.test(v) ? "'" : '') + v; return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; };
   const rows = [['Bill', 'Date', 'Buyer', 'Phone', 'City', 'State', 'Items', 'Net weight (g)', 'Discount (₹)', 'Total (₹)', 'Paid (₹)', 'Due (₹)', 'Paid by', 'Status'],
@@ -127,11 +128,11 @@
   const a = Object.assign(document.createElement('a'), { href: url, download: `Retail-bills-${store.metal}-${range.from || 'start'}-to-${range.to || today()}.csv` });
   a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
   toast.success(`${shown.length} bill${shown.length === 1 ? '' : 's'} exported`);
- }
- let downloading = $state('');
+ });
+ let pdfOf = $state('');
  // Right-click a bill (long-press on a phone): View, Edit, Take payment, Print, Instant Print, PDF, Delete.
  const billMenu = (r: ERPRecord) => recordMenu(r, { company: store.company, records: store.records, metal: store.metal, writable, remove: confirmRemove(x => store.action(x, 'archive')) }, [writable && due(r) > 0 && { label: 'Take payment', icon: Banknote, href: `/retail/${r.id}?pay=1` }]);
- async function pdf(r: ERPRecord) { downloading = r.id; try { const { exportRecordPDF } = await import('$lib/pdf'); await exportRecordPDF(r, store.company, store.records, store.metal); } catch (e) { toast.error((e as Error).message); } finally { downloading = ''; } }
+ async function pdf(r: ERPRecord) { pdfOf = r.id; try { await withPDF(`pdf:${r.id}`, m => m.exportRecordPDF(r, store.company, store.records, store.metal)); } catch (e) { toast.error((e as Error).message); } finally { pdfOf = ''; } }
 </script>
 
 <div class="grid gap-4">
@@ -210,7 +211,7 @@
        {#if r.phones?.length}<Button size="icon-sm" variant="ghost" href={`tel:${r.phones[0].replace(/[^\d+]/g,'')}`} aria-label={`Call ${r.phones[0]}`} title={`Call ${r.phones.join(', ')}`}><Phone/></Button>{/if}
        <Button size="icon-sm" variant="ghost" href={`/retail/${r.id}`} aria-label={`Open ${r.code}`} title="Open"><Eye/></Button>
        <Button size="icon-sm" variant="ghost" href={`/retail/${r.id}?print=1`} aria-label={`Print ${r.code}`} title="Print"><Printer/></Button>
-       <Button size="icon-sm" variant="ghost" aria-label={`Download the PDF of ${r.code}`} title="Download PDF" disabled={downloading === r.id} onclick={() => pdf(r)}><FileDown/></Button>
+       <Button size="icon-sm" variant="ghost" aria-label={`Download the PDF of ${r.code}`} title="Download PDF" disabled={pdfOf === r.id} onclick={() => pdf(r)}><FileDown/></Button>
       </div></td>
      </tr>
     {:else}<tr><td colspan="8" class="label py-10 text-center">{bills.length ? (periodBills.length ? 'No retail bills match.' : `No retail bills in ${periodLabel}. Choose another period.`) : 'No retail bills yet.'}</td></tr>{/each}

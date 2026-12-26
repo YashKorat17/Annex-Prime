@@ -2193,7 +2193,7 @@ impl<S> Drop for OneGo<S> {
 
 /// opens_here: what a browser shows in the page. Anything else goes out as a download, so a page or script somebody
 /// uploaded never runs as a part of the app.
-fn opens_here(kind: &str) -> bool {
+pub fn opens_here(kind: &str) -> bool {
     // However the kind is written (IMAGE/SVG+XML, or with something after it), a picture that holds scripts is no picture.
     let kind = kind.to_ascii_lowercase();
     let runs = kind.contains("svg") || kind.contains("xml") || kind.contains("html");

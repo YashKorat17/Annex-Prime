@@ -303,6 +303,10 @@ pub async fn get_image(a: A, c: Ctx) -> Res {
         }
     }
     let Some(img) = img else { return Err(super::web::db_error(&crate::db::DbError::NoDocuments)) };
+    // A photo kept with an order is for who may read orders; its documents open only from the order itself (orderfiles.rs).
+    if img.used_for == "orders" && !(img.mime.starts_with("image/") && can_read(&c.actor().role, "orders")) {
+        return Err(super::web::db_error(&crate::db::DbError::NoDocuments));
+    }
     // A design's picture is as private as the design: it shows to who may see a file of Storage that carries it, to who
     // sent it up, whose file is not saved yet, and to who opens the dies once somebody put it on one of them (dies.rs).
     if img.used_for == "cad" && img.created_by != c.actor().id {

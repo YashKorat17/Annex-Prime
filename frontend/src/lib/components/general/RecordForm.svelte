@@ -27,6 +27,8 @@
  import BalanceChange from './BalanceChange.svelte';
  import FineActivity from '../commodities/FineActivity.svelte';
  import LineTable from './LineTable.svelte';
+ import OrderFiles from './OrderFiles.svelte';
+ import { sendWaiting } from '$lib/orderfiles';
  import StockShortages from './StockShortages.svelte';
  import PrintMenuButton from './PrintMenuButton.svelte';
  import ScaleBar from './ScaleBar.svelte';
@@ -43,7 +45,7 @@
  import { stockShortages, workShortages } from '$lib/stockcheck';
  import type { AfterSave } from '$lib/rowmenu';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness, store}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[],after?:AfterSave)=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>;store?:WorkspaceStore}=$props();
+ let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness, store}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[],after?:AfterSave)=>Promise<ERPRecord|undefined>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>;store?:WorkspaceStore}=$props();
  // The form is created fresh each time its page opens (or the metal changes), so it starts from a copy of the record.
  const start=(()=>({...blankRecord(kind),...$state.snapshot(initial)}) as ERPRecord)();
  // A customer's details, filled in when a business on AnnexOne is found by its username or GSTIN.
@@ -65,6 +67,8 @@
  // An imitation metal counted in pieces (General, Settings → Metal and weights): lines take pieces and a rate per piece, no weight or bags.
  const byPiece=(()=>imit&&countsPieces(settingsOf(company),(editing&&start.metal?start.metal:metal) as Metal))();
  let hasMetal=$derived(metalKinds.includes(kind));
+ // A new order's photos and documents wait here; they go up once the order is saved.
+ let orderFiles=$state.raw<File[]>([]);
  let isDocument=$derived(kind==='invoices'||kind==='retail'||kind==='estimates'||kind==='orders');
  let lines=$state<Line[]>(start.lines.map(l=>({...l,bags:[...l.bags]})));let stockRows=$state<{touch?:number;weight?:number;pieces?:number}[]>(start.id&&start.stocks.length?start.stocks.map(s=>({touch:s.touchBps/100,weight:toUnit(s.weightMg,wUnit),pieces:s.pieces||undefined})):[{}]);let images=$state<string[]>([...start.images]);
  // Saved product: the stock rows' difference from what it held when the form opened, as signed weights per touch.
@@ -1025,7 +1029,9 @@
    if(kind==='products'&&productCategory&&newCatColors[productCategory]&&store&&!store.categories.some(c=>c.toLowerCase()===productCategory.toLowerCase())){
     await store.saveCategories([...store.categories,productCategory],{...(store.company.categoryColors??{}),[productCategory]:newCatColors[productCategory]});
    }
-   await submit(r,after);
+   // Taken before the save, as the page has moved on once it is done.
+   const files=orderFiles,to=store,done=await submit(r,after);
+   if(done&&to&&files.length)void sendWaiting(to,done,files);
   }catch(err){formError=(err as Error).message}
  }
 </script>
@@ -1526,6 +1532,7 @@
      {#if lines.length}<div class="-mx-2 overflow-x-auto"><LineTable {lines} style={entry} unit={wUnit} marked={editIndex} warn saved={savedLine} bind:selected={picked} taxOf={(_,i)=>taxed[i]?.taxPaise??0}>{#snippet actions(i)}<Button type="button" variant="ghost" size="icon-sm" aria-label={`Edit ${lines[i].description}`} title="Edit this line" onclick={()=>editLine(i)}><Pencil/></Button><Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${lines[i].description}`} title="Remove this line" onclick={()=>removeLine(i)}><Trash2/></Button>{/snippet}</LineTable></div>{:else}<p class="label rounded-md border border-dashed px-3 py-6 text-center">No lines yet. Add a product above.</p>{/if}
      {#if issuing&&shortages.length}<StockShortages {shortages} unit={wUnit} imitation={imit} code={start.code} {store} onedit={editLine}/>{/if}
     </section>
+    {#if kind==='orders'}<div class="form-card"><OrderFiles order={editing?(records.find(x=>x.id===start.id)??start):undefined} {store} writable bind:waiting={orderFiles}/></div>{/if}
     <section class={['form-card',!extras.notes&&'hidden']}>{@render head(StickyNote,'Notes')}<Textarea name="notes" aria-label="Notes" maxlength={2000} rows={2} value={start.notes}/></section>
    </div>
    <aside class="form-card xl:sticky xl:top-20">{@render head(Wallet,'Summary')}

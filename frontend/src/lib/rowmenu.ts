@@ -8,6 +8,7 @@ import { go } from './router.svelte';
 import { downloadBarcode, downloadQr, getLabelSize, printRackSheets } from './labels';
 import { apiLabels, instantApiLabel, instantOff, instantProduct } from './printroute';
 import { askPrintOptions } from './printoptions.svelte';
+import { downloading } from './waiting.svelte';
 import { deleteLock, editLock, hasDeliverySlip, kindPath, printsPDF, type Company, type ERPRecord, type Metal } from './types';
 
 // One choice: it runs, or opens href. disabled: greyed out (a string says why, as its tooltip). separator: a line above it.
@@ -20,16 +21,16 @@ export type MenuList = (MenuChoice | false | null | undefined)[];
 export interface RecordMenu { company: Company; records: ERPRecord[]; metal: Metal; writable: boolean; remove?: (r: ERPRecord) => unknown; ready?: () => Promise<ERPRecord[]> }
 
 const fail = (e: unknown) => { toast.error((e as Error).message); };
+// A row's PDF, printed or downloaded: the loader shows from the press, while the lists it needs load too, and the same one asked for
+// again meanwhile is not made twice.
+const make = (key: string, r: ERPRecord, c: RecordMenu, run: (pdf: typeof import('./pdf'), records: ERPRecord[]) => Promise<unknown>) =>
+  downloading(`${key}:${r.id}`, async () => run(await import('./pdf'), c.ready ? await c.ready() : c.records), 'PDF').catch(fail);
 export const recordHref = (r: ERPRecord) => `/${kindPath(r.kind)}/${r.id}`;
 
 /** Print: a document's PDF, a rack's label, else the record's own page, in this browser's print dialog. */
 export async function printRow(r: ERPRecord, c: RecordMenu) {
-  if (c.ready) c = { ...c, records: await c.ready() };
-  try {
-    if (r.kind === 'racks') await printRackSheets([r], c.records);
-    else if (printsPDF(r)) await (await import('./pdf')).printRecordPDF(r, c.company, c.records, c.metal);
-    else go(`${recordHref(r)}?print=1`);
-  } catch (e) { fail(e); }
+  if (r.kind !== 'racks' && !printsPDF(r)) { go(`${recordHref(r)}?print=1`); return; }
+  await make('print', r, c, (pdf, records) => r.kind === 'racks' ? printRackSheets([r], records) : pdf.printRecordPDF(r, c.company, records, c.metal));
 }
 
 /** Instant Print on AnnexOne Desktop: a product's QR or barcode label, else the record's PDF (a rack: its label). A customer's
@@ -44,32 +45,21 @@ export async function instantRow(r: ERPRecord, c: RecordMenu, label: 'qr' | 'bar
   } catch (e) { fail(e); }
 }
 
-/** PDF: a document's PDF downloaded, a rack its label. */
-export async function pdfRow(r: ERPRecord, c: RecordMenu) {
-  if (c.ready) c = { ...c, records: await c.ready() };
-  try {
-    const pdf = await import('./pdf');
-    if (r.kind === 'racks') await pdf.exportRackSheetsPDF([r], c.records, getLabelSize('rack'));
-    else await pdf.exportRecordPDF(r, c.company, c.records, c.metal);
-  } catch (e) { fail(e); }
-}
+/** PDF: a document's PDF downloaded, a rack its label. detail: a customer's statement with what is in each bill and payment. */
+export const pdfRow = (r: ERPRecord, c: RecordMenu, detail = false) => make(detail ? 'detailed' : 'pdf', r, c, (pdf, records) =>
+  r.kind === 'racks' ? pdf.exportRackSheetsPDF([r], records, getLabelSize('rack'))
+    : detail ? pdf.exportCustomerStatementPDF(r, c.company, records, { detail }, c.metal)
+    : pdf.exportRecordPDF(r, c.company, records, c.metal));
 
 /** An order's slip: printed in this browser's print dialog, or downloaded. */
-export async function slipRow(r: ERPRecord, c: RecordMenu, download: boolean) {
-  if (c.ready) c = { ...c, records: await c.ready() };
-  try { const pdf = await import('./pdf'); await (download ? pdf.exportOrderSlipPDF : pdf.printOrderSlip)(r, c.company, c.records); } catch (e) { fail(e); }
-}
+export const slipRow = (r: ERPRecord, c: RecordMenu, download: boolean) => make(download ? 'slip-pdf' : 'slip', r, c, (pdf, records) => (download ? pdf.exportOrderSlipPDF : pdf.printOrderSlip)(r, c.company, records));
 
 /** An invoice's or retail bill's delivery slip (Settings → Printing → Delivery slip): printed in this browser's print dialog,
  * downloaded, or sent to AnnexOne Desktop. */
-export async function deliveryRow(r: ERPRecord, c: RecordMenu, how: 'print' | 'pdf' | 'instant' = 'print') {
-  if (c.ready) c = { ...c, records: await c.ready() };
-  try {
-    const pdf = await import('./pdf');
-    if (how === 'instant') toast.success(await pdf.instantDeliverySlip(r, c.company, c.records));
-    else await (how === 'pdf' ? pdf.exportDeliverySlipPDF : pdf.printDeliverySlip)(r, c.company, c.records);
-  } catch (e) { fail(e); }
-}
+export const deliveryRow = (r: ERPRecord, c: RecordMenu, how: 'print' | 'pdf' | 'instant' = 'print') => make(`delivery-${how}`, r, c, async (pdf, records) => {
+  if (how === 'instant') toast.success(await pdf.instantDeliverySlip(r, c.company, records));
+  else await (how === 'pdf' ? pdf.exportDeliverySlipPDF : pdf.printDeliverySlip)(r, c.company, records);
+});
 
 /** What Save & Print, Save & Instant Print, Save & PDF and Save & Delivery slip on an invoice or payment form do once it is saved. */
 export type AfterSave = 'print' | 'instant' | 'pdf' | 'slip';
@@ -101,6 +91,7 @@ export function recordMenu(r: ERPRecord, c: RecordMenu, extra: MenuList = []): M
       ? [{ label: 'Download QR code', icon: QrCode, run: () => downloadQr(r).catch(fail), separator: true }, { label: 'Download barcode', icon: Barcode, run: () => downloadBarcode(r).catch(fail) }, { label: 'Instant print QR code', icon: Zap, run: () => instantRow(r, c), disabled: instant }, { label: 'Instant print barcode', icon: Zap, run: () => instantRow(r, c, 'barcode'), disabled: instant }, { label: 'Generate Barcode', icon: Tag, href: `${recordHref(r)}/generate-code` }]
       : [{ label: r.kind === 'racks' ? 'Print label' : 'Print', icon: Printer, run: () => printRow(r, c), separator: true }, { label: 'Instant Print', icon: Zap, run: () => instantRow(r, c), disabled: instant }]),
     pdf && { label: r.kind === 'racks' ? 'Label PDF' : r.kind === 'customers' || r.kind === 'employees' ? 'Statement PDF' : 'Download PDF', icon: FileDown, run: () => pdfRow(r, c) },
+    r.kind === 'customers' && { label: 'Detailed statement PDF', icon: FileDown, run: () => pdfRow(r, c, true) },
     // The company's own labels for this kind (Label APIs), filled fresh from the record.
     ...apiLabels(r).map(l => ({ label: `Print ${l.name}`, icon: Tag, run: () => instantApiLabel(c.company, r, l).then(m => toast.success(m)).catch(fail), disabled: instant })),
     // An order's slip for the party: what to make or send, without prices, with each line's name for them and comment.

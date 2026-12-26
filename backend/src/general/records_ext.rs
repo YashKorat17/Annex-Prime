@@ -341,6 +341,11 @@ pub fn record_to_json(kind: &str, d: &Document, names: &NameMaps) -> Value {
         let imgs: Vec<String> = arr.iter().filter_map(Bson::as_str).map(String::from).collect();
         if !imgs.is_empty() { m.insert("images".into(), json!(imgs)); }
     }
+    // An order's photos and documents (orderfiles.rs).
+    if let Ok(arr) = d.get_array("files") {
+        let files: Vec<Value> = arr.iter().filter_map(Bson::as_document).filter_map(|f| crate::m::from_doc::<crate::mdl::OrderFile>(f.clone()).ok()).map(|f| json!(f)).collect();
+        if !files.is_empty() { m.insert("files".into(), json!(files)); }
+    }
     push_s(&mut m, "notes", "notes");
     push_s(&mut m, "status", "status");
     push_s(&mut m, "date", "date");

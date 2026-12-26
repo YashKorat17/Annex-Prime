@@ -24,6 +24,7 @@
  import { bagWeight, blankRecord, canWrite, hasFeature, isImitation, matchWeightRange, mgPer, percent, piecesOf, qtyLabel, rangeTypeLabels, rangeTypeOf, settingsOf, unitOf, toUnit, fromUnit, unitStep, grams, weightRangeText, type DeviceInput, type ERPRecord, type LabelBatch, type ProductLabel, type ProductLabelSummary, type RackQty, type RangeType, type WeightRange, type WeightUnit } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import type { ProductLabelSpec } from '$lib/pdf';
+ import { downloading, withPDF } from '$lib/waiting.svelte';
  // Generate Barcode: QR labels for products, optionally stored into a Box/Rack, with automatic Weight Range matching.
  //  - Store in Box: select an existing Rack/Box or create one inline, enter/read Rack/Box weight, and print/download Box/Rack labels.
  //  - With weight: gross comes from the scale (or typed / F9), less bag weight = net weight; automatically matches any product Weight Range.
@@ -496,7 +497,7 @@
  async function run(what: 'print' | 'pdf' | 'instant', list = rows) {
   if (!list.length) { toast.error('Add a label to the table first'); return; }
   busy = true;
-  try { if (what === 'instant') await instant(list); else { const { document, filename } = await build(list); if (what === 'pdf') document.save(filename); else { printInBrowser(document, filename); mark(list, 'yes'); } } }
+  try { if (what === 'instant') await instant(list); else await downloading(`labels-${what}`, async () => { const { document, filename } = await build(list); if (what === 'pdf') document.save(filename); else { printInBrowser(document, filename); mark(list, 'yes'); } }, 'PDF'); }
   catch (e) { toast.error((e as Error).message); } finally { busy = false; }
  }
 
@@ -518,7 +519,7 @@
   busy = true;
   try {
    if (what === 'instant') await instant(list);
-   else { const { document, filename } = await build(list); if (what === 'pdf') document.save(filename); else printInBrowser(document, filename); }
+   else await downloading(`group-${what}`, async () => { const { document, filename } = await build(list); if (what === 'pdf') document.save(filename); else printInBrowser(document, filename); }, 'PDF');
   } catch (e) { toast.error((e as Error).message); } finally { busy = false; }
  }
 
@@ -557,7 +558,7 @@
    if (what === 'barcode') await downloadBarcode(target);
    else if (what === 'qr') await downloadQr(target);
    else if (what === 'print') await printRackSheets([target], store.records, getLabelSize('rack'));
-   else if (what === 'pdf') { const { exportRackSheetsPDF } = await import('$lib/pdf'); await exportRackSheetsPDF([target], store.records, getLabelSize('rack')); }
+   else if (what === 'pdf') await withPDF(`pdf:${target.id}`, pdf => pdf.exportRackSheetsPDF([target], store.records, getLabelSize('rack')));
    else { const { instantPrintRecord } = await import('$lib/pdf'); toast.success(await instantPrintRecord(target, store.company, store.records, target.metal, getLabelSize('rack'))); }
   } catch (e) { toast.error((e as Error).message); } finally { busy = false; }
  }

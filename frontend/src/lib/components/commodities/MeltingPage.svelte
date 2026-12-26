@@ -271,6 +271,9 @@
   return map;
  });
 
+ // The weight after melting is compared with everything that went in, so without either of the two there is no difference to show.
+ let weighed = $derived(!!draft && draft.postMeltMg > 0 && liveCalc.totalInputMg > 0);
+
  // Summary tiles for list page
  let ungrouped = $derived(draft ? draft.planItems.filter(it => !it.groupId || !draft!.groups.some(g => g.id === it.groupId)) : []);
 
@@ -661,8 +664,8 @@
    </div>
    <div class="rounded-xl border bg-white p-3">
     <div class="label text-xs">Melting difference</div>
-    <div class={['mt-0.5 text-lg font-semibold tabular-nums', liveCalc.weightDiffMg < 0 ? 'text-red-700' : liveCalc.weightDiffMg > 0 ? 'text-emerald-700' : '']}>{draft.postMeltMg > 0 ? signedGrams(liveCalc.weightDiffMg) : '—'}</div>
-    <div class="label text-xs">{draft.postMeltMg > 0 ? `Loss ${percent(liveCalc.lossPctBps)}` : 'Enter post-melt wt'}</div>
+    <div class={['mt-0.5 text-lg font-semibold tabular-nums', liveCalc.weightDiffMg < 0 ? 'text-red-700' : liveCalc.weightDiffMg > 0 ? 'text-emerald-700' : '']}>{weighed ? signedGrams(liveCalc.weightDiffMg) : '—'}</div>
+    <div class="label text-xs">{weighed ? `${liveCalc.weightDiffMg > 0 ? 'Gain' : 'Loss'} ${percent(liveCalc.lossPctBps)}` : draft.postMeltMg > 0 ? 'Enter the input weight' : 'Enter post-melt wt'}</div>
    </div>
    <div class="rounded-xl border bg-white p-3">
     <div class="label text-xs">{store.metal} fine stock</div>
@@ -821,7 +824,7 @@
       </label>
       <div class="grid content-center gap-0.5 text-xs">
        <span class="text-muted-foreground">Weight difference</span>
-       <span class={['text-base font-semibold tabular-nums', liveCalc.weightDiffMg < 0 ? 'text-red-700' : liveCalc.weightDiffMg > 0 ? 'text-emerald-700' : '']}>{draft.postMeltMg > 0 ? `${signedGrams(liveCalc.weightDiffMg)} (${percent(liveCalc.lossPctBps)})` : '—'}</span>
+       <span class={['text-base font-semibold tabular-nums', liveCalc.weightDiffMg < 0 ? 'text-red-700' : liveCalc.weightDiffMg > 0 ? 'text-emerald-700' : '']}>{weighed ? `${signedGrams(liveCalc.weightDiffMg)} (${percent(liveCalc.lossPctBps)})` : '—'}</span>
       </div>
      </div>
 
@@ -986,7 +989,7 @@
        <Table.Cell class="text-right tabular-nums">{grams(b.calc.totalInputMg)}</Table.Cell>
        <Table.Cell class="text-right tabular-nums">{grams(b.calc.planTotalMg)}</Table.Cell>
        <Table.Cell class="text-right tabular-nums">{(b.calc.suggestion.fineNeededMg || b.calc.suggestion.minFineForTouchMg) > 0 ? grams(b.calc.suggestion.fineNeededMg || b.calc.suggestion.minFineForTouchMg) : '—'}</Table.Cell>
-       <Table.Cell class={['text-right tabular-nums font-medium', b.calc.weightDiffMg < 0 ? 'text-red-700' : b.calc.weightDiffMg > 0 ? 'text-emerald-700' : '']}>{b.postMeltMg > 0 ? signedGrams(b.calc.weightDiffMg) : '—'}</Table.Cell>
+       <Table.Cell class={['text-right tabular-nums font-medium', b.calc.weightDiffMg < 0 ? 'text-red-700' : b.calc.weightDiffMg > 0 ? 'text-emerald-700' : '']}>{b.postMeltMg > 0 && b.calc.totalInputMg > 0 ? signedGrams(b.calc.weightDiffMg) : '—'}</Table.Cell>
       </Table.Row>
      {/each}
      {#if !batches.length && !loading}

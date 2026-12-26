@@ -196,6 +196,14 @@ pub static COMMENT: [F; 4] = [
     F { b: "by", j: "by", t: T::Plain },
     F { b: "at", j: "at", t: T::Time },
 ];
+pub static ORDERFILE: [F; 6] = [
+    F { b: "id", j: "id", t: T::Plain },
+    F { b: "name", j: "name", t: T::Plain },
+    F { b: "type", j: "type", t: T::Plain },
+    F { b: "size", j: "size", t: T::Plain },
+    F { b: "by", j: "by", t: T::Plain },
+    F { b: "at", j: "at", t: T::Time },
+];
 pub static RETAILPAY: [F; 8] = [
     F { b: "id", j: "id", t: T::Plain },
     F { b: "date", j: "date", t: T::Plain },
@@ -260,7 +268,7 @@ pub static AESACCEPTANCE: [F; 6] = [
     F { b: "undo_n", j: "undoByName", t: T::Plain },
     F { b: "undo_at", j: "undoAt", t: T::Time },
 ];
-pub static RECORD: [F; 134] = [
+pub static RECORD: [F; 135] = [
     F { b: "_id", j: "id", t: T::Plain },
     F { b: "code", j: "code", t: T::Plain },
     F { b: "name", j: "name", t: T::Plain },
@@ -378,6 +386,7 @@ pub static RECORD: [F; 134] = [
     F { b: "cut_fine", j: "cutFineMg", t: T::Plain },
     F { b: "cut_amt", j: "cutPaise", t: T::Plain },
     F { b: "cmts", j: "comments", t: T::Arr(&COMMENT) },
+    F { b: "files", j: "files", t: T::Arr(&ORDERFILE) },
     F { b: "pays", j: "pays", t: T::Arr(&RETAILPAY) },
     F { b: "conv_id", j: "convertedId", t: T::Plain },
     F { b: "web_ord", j: "webOrderId", t: T::Plain },

@@ -7,7 +7,7 @@ use axum::http::Method;
 use super::guard::{G, OWN_RECORD, OWN_SETTLE};
 use crate::commodities::market;
 use super::web::{by_part, h, part, Routes};
-use super::{aes_pages, ai, apis, auth, backup, block, brochures, contact_tags, contacts, deepdive, dies, layers, root, site, files, ledger, live, mail, pins, plain, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
+use super::{aes_pages, ai, apis, auth, backup, block, brochures, contact_tags, contacts, deepdive, dies, layers, root, site, files, ledger, live, mail, orderfiles, pins, plain, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
 
 /// auth_limit is the sign-in page's limit: every call that tries a password, code or M-Pin counts on it.
 fn auth_limit() -> G {
@@ -86,6 +86,10 @@ pub fn router(a: &A) -> axum::Router {
     r.api(post.clone(), "/api/records/:kind/:id/pay", one(), h(record_ops::pay_retail));
     r.api(delete.clone(), "/api/records/:kind/:id/pay/:pid", one(), h(record_ops::unpay_retail));
     r.api(post.clone(), "/api/records/:kind/:id/comments", one(), h(ledger::add_comment));
+    // An order's photos and documents (orderfiles.rs): read by whoever reads orders, changed by whoever changes them.
+    r.api(post.clone(), "/api/records/:kind/:id/files", vec![G::Permit(""), G::Own(OWN_RECORD), G::Rate("order-file", 600, 3600)], h(orderfiles::add_order_file));
+    r.api(get.clone(), "/api/records/:kind/:id/files/:fid", one(), h(orderfiles::get_order_file));
+    r.api(delete.clone(), "/api/records/:kind/:id/files/:fid", one(), h(orderfiles::remove_order_file));
     r.api(get.clone(), "/api/records/:kind/:id/history", one(), h(record_more::record_history));
     r.api(put.clone(), "/api/records/:kind/:id/marginers", one(), h(record_more::save_marginers));
     r.api(post.clone(), "/api/records/:kind/:id/processes", one(), h(process::add_process));

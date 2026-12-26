@@ -50,6 +50,7 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { payState } from '$lib/algorithms';
  import { viewImages } from '$lib/imageview.svelte';
+ import { downloading, withPDF } from '$lib/waiting.svelte';
  // records are those of the metal the app works in (plus customers, expenses and work, which belong to none); a customer shows that metal's balance.
  let {kind, records, company, metal, writable, search, remove, removeMany, bulkEdit, store, settleable}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;writable:boolean;search:(q:string)=>Promise<ERPRecord[]>;remove:(r:ERPRecord)=>Promise<void>;removeMany:(rows:ERPRecord[])=>Promise<{message:string}>;bulkEdit:(edit:BulkEdit,kind:Kind)=>Promise<{message:string}>;store:WorkspaceStore;settleable:boolean}=$props();
  let label=$derived(kindLabels[kind].many.toLowerCase());
@@ -213,8 +214,8 @@
  let lined=$derived(['invoices','estimates','orders'].includes(kind));
  // Issued invoices and payments keep the party's balance and fine from just before and after they posted.
  let posted=$derived(kind==='invoices'||kind==='payments');
- async function rackPDF(){try{const {exportRackSheetsPDF}=await import('$lib/pdf');await exportRackSheetsPDF(picked,records,getLabelSize('rack'))}catch(e){toast.error((e as Error).message)}}
- async function exportCSV(){const list=server?await srvAll().catch(e=>{toast.error((e as Error).message);return null}):filtered;if(!list)return;const csv=[['Reference','Name','Status','Metal','Weight (g)','Amount (INR)','Date'],...list.map(x=>[x.code,x.name||x.customerName,statusOf(x),x.metal||metal,String((kind==='customers'||kind==='employees'?fineOf(x,metal):kind==='wages'?x.fineMg:weightOf(x))/1000),String((kind==='customers'||kind==='employees'?balance(x):kind==='products'?x.saleRatePaise:x.amountPaise)/100),x.date])];const cell=(v:string)=>'"'+(/^[=+@\-\t\r]/.test(v)?"'":'')+v.replaceAll('"','""')+'"';const url=URL.createObjectURL(new Blob([String.fromCharCode(0xfeff)+csv.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`AnnexOne-${kindPath(kind)}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+ async function rackPDF(){try{await withPDF('racks',pdf=>pdf.exportRackSheetsPDF(picked,records,getLabelSize('rack')))}catch(e){toast.error((e as Error).message)}}
+ const exportCSV=()=>downloading(`csv:${kind}`,async()=>{const list=server?await srvAll().catch(e=>{toast.error((e as Error).message);return null}):filtered;if(!list)return;const csv=[['Reference','Name','Status','Metal','Weight (g)','Amount (INR)','Date'],...list.map(x=>[x.code,x.name||x.customerName,statusOf(x),x.metal||metal,String((kind==='customers'||kind==='employees'?fineOf(x,metal):kind==='wages'?x.fineMg:weightOf(x))/1000),String((kind==='customers'||kind==='employees'?balance(x):kind==='products'?x.saleRatePaise:x.amountPaise)/100),x.date])];const cell=(v:string)=>'"'+(/^[=+@\-\t\r]/.test(v)?"'":'')+v.replaceAll('"','""')+'"';const url=URL.createObjectURL(new Blob([String.fromCharCode(0xfeff)+csv.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`AnnexOne-${kindPath(kind)}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});
  async function confirmDelete(){if(!deleting)return;deleteBusy=true;try{await remove(deleting);deleting=null}catch{/* the toast shows why */}finally{deleteBusy=false}}
  // Ticked racks that are still listed; deleted ones drop out of the ticks.
  // A server list keeps the rows of the pages seen, so a tick on another page still counts.

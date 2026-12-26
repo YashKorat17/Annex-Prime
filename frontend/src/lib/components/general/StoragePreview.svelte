@@ -11,6 +11,7 @@
  import { designCode, fileType, fileUrl, mainPicture, sizeText, stonesTotal, type StorageItem } from '$lib/storage';
  import { viewImages } from '$lib/imageview.svelte';
  import { bytes, dateLabel, grams, imageSrc } from '$lib/types';
+ import { downloading } from '$lib/waiting.svelte';
  // One file of Storage or of the CAD Designer opened: a photo, video, sound or PDF shows here, a CAD file in 3D (CadView.svelte), and a
  // design with its pictures, weight, size and stones. Who may change it chooses its main picture here. ontake downloads it; onfresh hands
  // on what the server says of it now.
@@ -31,7 +32,7 @@
   try { p = await mainPicture(p, id); onfresh(p); toast.success('This is the main picture now'); } catch (e) { toast.error((e as Error).message); } finally { choosing = false; }
  }
  // A design's PDF sheet: its pictures and details, made in the browser (designpdf.ts).
- async function sheet() { try { const { exportDesignPDF } = await import('$lib/designpdf'); await exportDesignPDF(p, business); } catch (e) { toast.error((e as Error).message); } }
+ async function sheet() { try { await downloading(`design:${p.id}`, async () => (await import('$lib/designpdf')).exportDesignPDF(p, business), 'PDF'); } catch (e) { toast.error((e as Error).message); } }
 </script>
 
 <!-- A design has its shape on the left and what is known of it beside it, both in view at once; on a phone, and for a file without

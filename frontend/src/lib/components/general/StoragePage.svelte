@@ -37,6 +37,7 @@
  import { Uploads, type UploadPlan } from '$lib/uploads.svelte';
  import { bytes, dateLabel, grams } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
+ import { downloading } from '$lib/waiting.svelte';
  // The company's files and folders, the CAD Designer's folder among them (CadDesigner.svelte shows it as designs): what a file is in
  // (category, weight, stones, pictures) shows on it. What a person may do comes with each item, so a button they may not use is
  // not there; the API checks every one of them again. The files stand in a list, as in a computer's own folders, or as tiles with their
@@ -134,7 +135,7 @@
  async function remove() { const d = deleting; if (d && await run(() => api(`/storage/${d.id}`, 'DELETE'))) deleting = null; }
  // A one-time download is used up once it starts, and a design is marked downloaded: the list says so a moment later.
  // A design's PDF sheet: its pictures and details, made in the browser (designpdf.ts).
- async function designPDF(item: StorageItem) { try { const { exportDesignPDF } = await import('$lib/designpdf'); await exportDesignPDF(item, store.company.name); } catch (e) { toast.error((e as Error).message); } }
+ async function designPDF(item: StorageItem) { try { await downloading(`design:${item.id}`, async () => (await import('$lib/designpdf')).exportDesignPDF(item, store.company.name), 'PDF'); } catch (e) { toast.error((e as Error).message); } }
  function take(item: StorageItem) { download(item); if (item.oneTime || item.specs) setTimeout(() => void load(), 1500); }
 
  // ----- what can be done with one -----
@@ -166,7 +167,7 @@
  ];
  const menu = (item: StorageItem) => picks.picked.has(item.id) && picks.chosen.length > 1 ? together() : actions(item);
  // Browsers start downloads one by one, so there is a moment between them.
- async function takeAll() { const list = chosenFiles.slice(0, 20); picks.busy = true; for (const i of list) { download(i); await new Promise(done => setTimeout(done, 700)); } picks.busy = false; setTimeout(() => void load(), 1500); }
+ const takeAll = () => downloading('storage:many', async () => { const list = chosenFiles.slice(0, 20); picks.busy = true; for (const i of list) { await download(i); await new Promise(done => setTimeout(done, 400)); } picks.busy = false; setTimeout(() => void load(), 1500); });
  // What a design is, in one line, for the files that carry details.
  const about = (item: StorageItem) => { const s = item.specs; return s ? [s.category, designCode(item), s.weightMg ? grams(s.weightMg) : '', sizeText(s), stonesTotal(s)].filter(Boolean).join(' · ') : ''; };
  // ----- dragging -----

@@ -1,6 +1,7 @@
-import { amountOf, docFine, fineOf, grams, invoiceSign, invoiceTypes, isCommission, oldestFirst, paymentParts, signedGrams, workLabel, workPieces, type Company, type ERPRecord } from './types.ts';
+import { amountOf, cutKgPaise, docFine, fineOf, grams, gstRows, invoiceSign, invoiceTypes, isCommission, moneyRate, oldestFirst, partsOf, paymentParts, percent, retailRate, signedGrams, unitRate, workLabel, workPieces, type Company, type ERPRecord, type Line, type WeightUnit } from './types.ts';
 
-export interface StatementRange { from?: string; to?: string }
+/** detail: the customer's statement lists what is in each bill and payment (statementLines), on the page and in its PDF. */
+export interface StatementRange { from?: string; to?: string; detail?: boolean }
 export interface StatementEntry {
   id: string;
   date: string;
@@ -13,6 +14,7 @@ export interface StatementEntry {
   /** Fine of the statement's metal moved by this entry and the running fine balance, in milligrams (positive = they owe us metal). */
   fineMg: number;
   fineBalanceMg: number;
+  record: ERPRecord;
 }
 export interface CustomerStatement {
   entries: StatementEntry[];
@@ -93,7 +95,7 @@ export function buildCustomerStatement(customerId: string, records: ERPRecord[],
     creditPaise += credit;
     entries.push({ id: record.id, date, reference: record.code, description,
       type: record.kind === 'invoices' ? 'invoice' : record.kind === 'works' ? 'work' : 'payment', debitPaise: debit, creditPaise: credit, balancePaise,
-      fineMg, fineBalanceMg: fine,
+      fineMg, fineBalanceMg: fine, record,
     });
   }
   return { entries, openingPaise, debitPaise, creditPaise, closingPaise: balancePaise, openingFine, closingFine: fine, from, to };
@@ -129,6 +131,51 @@ export function statementParts(s: CustomerStatement): { invoices: StatementPart;
     return { entries, debitPaise: sum('debitPaise'), creditPaise: sum('creditPaise'), fineMg: sum('fineMg') };
   };
   return { invoices: part('invoice'), payments: part('payment') };
+}
+
+/** One row of a detailed statement, under the entry it is part of: a product on a bill, the bill's discount or tax, a row of a
+ * payment, or the work a customer is charged for. Fine and money carry the entry's signs (plus: the customer owes more), so an
+ * entry's rows always add up to the entry. */
+export interface StatementLine { name: string; note: string; weightMg: number; pieces: number; touch: string; fineMg: number; rate: string; paise: number }
+
+// What a bill's line was charged at, as the bill itself reads.
+function lineRate(l: Line, unit: WeightUnit) {
+  if (l.rateType === 'piece') return `${l.pieces} pc × ${moneyRate(l.ratePaise, l.rateMilli)}`;
+  if (l.rateType === 'qty') return `${moneyRate(l.ratePaise, l.rateMilli)} / ${!l.netWeightMg && l.pieces ? 'pc' : 'g'}`;
+  if (l.rateType === 'retail') {
+    const labour = `${moneyRate(l.ratePaise, l.rateMilli)} / ${l.retailUnit ? 'pc' : 'g'}`;
+    return l.retailUnit === 'fixed' ? labour : `${moneyRate(retailRate(l))} / g + ${labour} labour`;
+  }
+  return l.ratePaise ? unitRate(l.ratePaise, unit) : '';
+}
+
+/** What is in an entry, row by row: the lines of a bill with its discount and tax, the rows of a payment, or a charged work.
+ * unit: how the metal's rates by weight read (Settings → Metals). The page and the PDF both draw these rows. */
+export function statementLines(entry: StatementEntry, unit: WeightUnit): StatementLine[] {
+  const r = entry.record, rows: StatementLine[] = [];
+  const add = (row: Partial<StatementLine>) => rows.push({ name: '', note: '', weightMg: 0, pieces: 0, touch: '', fineMg: 0, rate: '', paise: 0, ...row });
+  if (r.kind === 'works') add({ name: r.name || 'Process work', weightMg: r.netMg || r.weightMg, pieces: workPieces(r), paise: entry.debitPaise });
+  else if (r.kind === 'invoices') {
+    const sign = invoiceSign[r.type || 'sales'] ?? 1;
+    // A rate counted in pieces says how many itself.
+    for (const l of r.lines) add({ name: l.label || l.description, weightMg: l.netWeightMg || l.weightMg, pieces: l.rateType === 'piece' ? 0 : l.pieces, rate: lineRate(l, unit), paise: sign * l.amountPaise,
+      note: l.bagWeightMg ? `Gross ${grams(l.weightMg)} · bags ${grams(l.bagWeightMg)}` : '', touch: l.touchBps ? `${percent(l.touchBps)}${l.wastageBps ? ` + ${percent(l.wastageBps)}` : ''}` : '',
+      fineMg: l.metal === r.metal ? sign * l.fineMg : 0 });
+    if (r.discountPaise) add({ name: 'Discount', paise: -sign * r.discountPaise });
+    if (!r.noTax) for (const t of gstRows(r.lines, r.igst)) add({ name: t.label, paise: sign * t.paise });
+  } else {
+    const sign = r.direction === 'paid' ? -1 : 1;
+    for (const p of partsOf(r)) {
+      const metal = { weightMg: p.weightMg ?? 0, touch: p.weightMg && p.touchBps ? percent(p.touchBps) : '', fineMg: -sign * p.fineMg };
+      if (p.mode === 'cash') add({ name: p.method || 'Cash', paise: -sign * p.amountPaise });
+      else if (p.mode === 'fine') add({ name: `Fine ${r.metal.toLowerCase()}`, ...metal });
+      else add({ name: 'Fine cut', ...metal, rate: unitRate(cutKgPaise(p), unit), paise: sign * p.amountPaise });
+    }
+  }
+  // An old bill whose lines do not reach its total (it was rounded by hand) says so, rather than not adding up.
+  const restPaise = entry.debitPaise - entry.creditPaise - rows.reduce((t, x) => t + x.paise, 0), restFine = entry.fineMg - rows.reduce((t, x) => t + x.fineMg, 0);
+  if (restPaise || restFine) add({ name: 'Round off', paise: restPaise, fineMg: restFine });
+  return rows;
 }
 
 export interface MetalEntry { id: string; date: string; reference: string; name: string; source: string; inMg: number; outMg: number; balanceMg: number }

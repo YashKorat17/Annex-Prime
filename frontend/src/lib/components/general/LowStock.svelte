@@ -13,6 +13,7 @@
  import type { MenuList } from '$lib/rowmenu';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { canRead, hasFeature, dateLabel, grams, isImitation, settingsOf, stockChip, touchAsked, viewRange, type Company, type ERPRecord, type Metal, type Priority } from '$lib/types';
+ import { withPDF } from '$lib/waiting.svelte';
  // Products → Low stock: every product at its minimum or less, group by group as the range groups nest, then those under their own
  // minimum. Each row's priority comes from AnnexOne AI's demand forecast (what it sells a day at the touches the row counts, against
  // the time an order takes); a product never sold goes by how much of its minimum is missing. A row on an open purchase order is
@@ -54,8 +55,8 @@
  let made=$state<ReorderSent[]>([]);
  function done(sent:ReorderSent[]){made=[...sent,...made];chosen=[];void store.refresh().then(loadPlan).catch(()=>{})}
  async function orderOf(id:string){let o=store.records.find(r=>r.id===id);if(!o){await store.refresh();o=store.records.find(r=>r.id===id)}if(!o)throw new Error('The order is still on its way; try again in a moment');return o}
- async function slip(id:string,pdf:boolean){try{const o=await orderOf(id);const m=await import('$lib/pdf');await (pdf?m.exportOrderSlipPDF:m.printOrderSlip)(o,company,store.records)}catch(e){toast.error((e as Error).message)}}
- async function lowPDF(){try{const {exportLowStockPDF}=await import('$lib/pdf');await exportLowStockPDF(company,records,metal,planning?undefined:plan)}catch(e){toast.error((e as Error).message)}}
+ async function slip(id:string,pdf:boolean){try{await withPDF(`slip:${id}:${pdf}`,async m=>(pdf?m.exportOrderSlipPDF:m.printOrderSlip)(await orderOf(id),company,store.records))}catch(e){toast.error((e as Error).message)}}
+ async function lowPDF(){try{await withPDF('low-stock',pdf=>pdf.exportLowStockPDF(company,records,metal,planning?undefined:plan))}catch(e){toast.error((e as Error).message)}}
  const filters:[typeof show,string][]=[['all','All'],['todo','Not ordered'],['ordered','Ordered']];
 </script>
 {#snippet row(r:LowRow)}{const n=$derived(need(r))}<tr data-menu={at.get(r.key)}>

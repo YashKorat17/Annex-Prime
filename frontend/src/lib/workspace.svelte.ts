@@ -289,7 +289,9 @@ export class WorkspaceStore {
     if (turn !== this.turn) return;
     if (delta) {
      this.data = { records: merged(this.data.records, delta.changed, delta.gone), team: delta.team };
-     this.cursors = delta.cursors; this.firms = delta.firms; this.setCompany(delta.company);
+     // Beside them stay the cursors of lists that loaded while this catch-up ran (a form just opened): without theirs, those
+     // lists would never be asked what changed again, and a customer added elsewhere stayed out of the form until a reload.
+     this.cursors = { ...(this.cursors ?? {}), ...delta.cursors }; this.firms = delta.firms; this.setCompany(delta.company);
     } else {
      const known = this.knownAuth;
      this.knownAuth = null;
@@ -384,6 +386,9 @@ export class WorkspaceStore {
  // A retail bill (its own table) keeps its payments on itself, with no party to post to; one entered by mistake can be taken back.
  payRetail(bill: ERPRecord, p: Pick<ERPRecord,'date'|'parts'|'cash'|'returnPaise'>) { return this.quick<ERPRecord>(api(`/records/retail/${bill.id}/pay`, 'POST', { date: p.date, parts: p.parts, cash: p.cash ?? [], returnPaise: p.returnPaise ?? 0 }), r => this.put(r)); }
  unpayRetail(bill: ERPRecord, payId: string) { return this.quick<ERPRecord>(api(`/records/retail/${bill.id}/pay/${payId}`, 'DELETE'), r => this.put(r)); }
+ // An order's photos and documents (orderfiles.ts makes a photo small before it goes up): each answers with the whole order.
+ addOrderFile(id: string, form: FormData) { return this.quick<ERPRecord>(api(`/records/orders/${id}/files`, 'POST', form), r => this.put(r)); }
+ removeOrderFile(id: string, file: string) { return this.quick<ERPRecord>(api(`/records/orders/${id}/files/${file}`, 'DELETE'), r => this.put(r)); }
  comment(record: ERPRecord, text: string) { return this.after(api(`/records/${record.kind}/${record.id}/comments`, 'POST', { text })); }
  // Settling closes a party's account, so everything reloads. Settled data loads when its tab opens: settled documents are in no list, only under their settlement.
  settle(party: ERPRecord) { return this.after(api(`/records/${party.kind}/${party.id}/settle`, 'POST')); }

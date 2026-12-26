@@ -10,6 +10,7 @@
  import { dieLabelLines, dieLabelSize, dieLabelSizes, dieLabelStart, dieLabelText, type DieLabelLook } from '$lib/dielabels';
  import type { Die } from '$lib/dies';
  import { printInBrowser } from '$lib/printroute';
+ import { downloading } from '$lib/waiting.svelte';
  // QR codes to stick on dies (lib/dielabelpdf.ts draws them). Each holds the die's own code: scanned on the Dies or the Scanner page, it
  // opens the die with its CAD files and products. How they print stays on this device.
  let {dies,onclose}:{dies:Die[];onclose:()=>void}=$props();
@@ -20,7 +21,7 @@
  let size=$derived(dieLabelSize(look.size));let tall=$derived(size.h>size.w);let first=$derived(dies[0]);
  let copies=$derived(Math.min(50,Math.max(1,Math.round(Number(look.copies))||1)));
  async function make(print:boolean){busy=true;
-  try{const {buildDieLabels}=await import('$lib/dielabelpdf');const {document:doc,filename}=await buildDieLabels(dies,{...look,copies});if(print)printInBrowser(doc,filename);else doc.save(filename)}
+  try{await downloading('die-labels',async()=>{const {buildDieLabels}=await import('$lib/dielabelpdf');const {document:doc,filename}=await buildDieLabels(dies,{...look,copies});if(print)printInBrowser(doc,filename);else doc.save(filename)},'PDF')}
   catch(e){toast.error((e as Error).message)}finally{busy=false}}
 </script>
 

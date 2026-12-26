@@ -5,6 +5,18 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.07', date: '2026-12-26',
+  changes: [
+   'Customer statement: it now shows every bill, payment and other entry with what is in it: each product with its weight, touch, fine, rate and amount, the tax, how it was paid, and the balance after it. Gold and silver lead with the fine. Choose Detailed or Summary over it; the page, the print and the PDF follow your choice.',
+   'Customers: right-click a customer, or press and hold on a phone, for Detailed statement PDF.',
+   'Downloads: every button that makes or fetches a file, PDF or statement shows a loader from the press until the file is ready, and a second press meanwhile does nothing.',
+   'Orders: keep photos and documents with an order, on its page or while you write it: the design a customer sent, a signed slip, a measurement. Choose them, take a photo with the phone, or drag them in. Photos, PDF, Word, Excel, PowerPoint and text files, up to 25 MB each and 20 an order. Only people who can see orders can open them.',
+   'Customers: changing a customer to Vendor, Customer or Both is now saved. Before, the change was lost.',
+   'Melting: the weight difference (the weight after melting less everything that went in) now says Gain when the weight went up, where it said Loss, and shows a dash until both weights are entered, not a zero.',
+   'Orders: a customer added a moment ago now always shows in the order’s customer list, also when they were added on another device or while the app was still opening.',
+  ],
+ },
+ {
   version: '2.06', date: '2026-12-26',
   changes: [
    'Behind the scenes: the parts AnnexOne is built from are updated to their newest versions, for safety and speed. Nothing moves or works differently.',
