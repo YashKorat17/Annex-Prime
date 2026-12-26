@@ -5,6 +5,12 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.06', date: '2026-12-26',
+  changes: [
+   'Behind the scenes: the parts AnnexOne is built from are updated to their newest versions, for safety and speed. Nothing moves or works differently.',
+  ],
+ },
+ {
   version: '2.05', date: '2026-12-26',
   changes: [
    'CAD Designer and Storage: both pages are new to look at. The folder you are in is the heading, with the way back over it. Uploading and new folders are under one button, Add. Show the files as tiles or as a list, and sort them by name, date, size, weight or cost. Each page remembers how you like it.',

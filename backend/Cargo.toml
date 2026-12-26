@@ -34,7 +34,7 @@ hmac = "0.13"
 http = "1"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls", "hostname"] }
 multer = "3"
-mimalloc = { version = "0.1", default-features = false }
+mimalloc = { version = "3.7", default-features = false }
 # MongoDB is reached on compose's private network by name, so the driver goes without SRV lookups (dns-resolver);
 # bson-3 puts it on the same bson as the rest of the server. It cannot build without TLS: rustls-tls brings aws-lc,
 # a C library, which the image's build stage compiles (with linux-headers, see the Dockerfile).
