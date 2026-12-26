@@ -27,15 +27,21 @@
  let picked=$state<Pick>('month');let from=$state(`${today().slice(0,8)}01`);let to=$state(today());
  let earned=$state<Earned|null>(null);let expected=$state<Expected|null>(null);
  let loading=$state(false);let failed=$state('');let failedAhead=$state('');let asked=0;
- async function load(){const n=++asked;loading=true;try{const d=await loadEarned(store.metal,from,to);if(n===asked){earned=d;failed=''}}catch(e){if(n===asked)failed=(e as Error).message}finally{if(n===asked)loading=false}}
+ // quietly: nobody asked for it, so nothing on the page moves unless the figures that come are other ones than those shown.
+ let shownText='';
+ async function load(quietly=false){const n=++asked;if(!quietly)loading=true;
+  try{const d=await loadEarned(store.metal,from,to);if(n===asked){const text=JSON.stringify(d);if(text!==shownText){shownText=text;earned=d}failed=''}}
+  catch(e){if(n===asked&&(!quietly||loading))failed=(e as Error).message}finally{if(n===asked)loading=false}}
  async function loadAhead(){failedAhead='';try{expected=await loadExpected(store.metal)}catch(e){failedAhead=(e as Error).message}}
  onMount(()=>{void load();void loadAhead()});
  function pick(key:Pick){const f=earned?.frames.find(x=>x.key===key);if(!f)return;picked=key;from=f.from;to=f.to;void load()}
  function between(e:SubmitEvent){e.preventDefault();if(from>to)[from,to]=[to,from];picked='custom';void load()}
- // Another tab, device or person saved something: the figures load again a moment later, once for a burst of changes. A new day
- // moves the times along with it.
- let seen=untrack(()=>JSON.stringify(store.changes));let timer:ReturnType<typeof setTimeout>|undefined;
- $effect(()=>{const now=JSON.stringify(store.changes);if(now===seen)return;seen=now;clearTimeout(timer);timer=setTimeout(()=>void load(),1500)});
+ // The figures load again only when the books changed: another tab, device or person saved a bill, a payment or stock, once for a
+ // burst of changes. No clock does it, and no other live update either (a printer that comes online, a notice, an upload), which up to
+ // v2.01 each loaded the page again. all: the live updates were cut off for a while, so what was missed is looked for quietly.
+ const books=['records','settlements','melting','aes','all'];const bookChanges=()=>books.map(x=>store.changes[x]??0).join();
+ let seen=untrack(bookChanges);let timer:ReturnType<typeof setTimeout>|undefined;
+ $effect(()=>{const now=bookChanges();if(now===seen)return;seen=now;clearTimeout(timer);timer=setTimeout(()=>void load(true),1500)});
  onDestroy(()=>clearTimeout(timer));
 
  let imit=$derived(earned?.imitation??false);

@@ -5,6 +5,13 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.03', date: '2026-12-26',
+  changes: [
+   'Invoice and payment PDFs: the party balance now reads from top to bottom: Before, what this invoice or payment added or removed, and After with its date and time, for the fine and the amount. The Live fine line is gone: on a PDF made right after saving it could show the fine from before.',
+   'Statistics: the page no longer refreshes by itself every now and then. The figures change only when a bill, a payment or stock was saved, or when you open or refresh the page.',
+  ],
+ },
+ {
   version: '2.02', date: '2026-12-26',
   changes: [
    'CAD Designer and Storage: your team now sees only the files and folders you give them. Until now everybody whose role opened Storage saw every design that was not private. Open “Who can see all designs”, or “Who can see it” on one design or folder, and name the people. Until you do, only you see them.',

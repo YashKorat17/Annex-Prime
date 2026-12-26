@@ -314,31 +314,39 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
     // Weight lines, fine and the labour rate by weight are in the metal's unit (Settings → Metals): g and ₹ a gram, or kg and ₹ a kg.
     const unit = unitOf(settingsOf(company), record.metal);
     const wu = (mg: number) => weightIn(mg, unit);
-    // The party's balance (in the document's metal) and fine just before and after an issued invoice or a payment posted, plus the party's live fine with date and time.
+    // The party's balance in the document's metal, one under the other: before this document, what it added or removed, and
+    // after it with the date and time it was posted. All three are what the server saved on the document as it posted it. Up
+    // to v2.01 a "Live fine" row read the party from the lists in memory, which still hold the party as it was before a bill
+    // just saved, so a PDF made right after a save printed the before fine as the live one.
     const balanceTable = (r: ERPRecord, startY: number) => {
       if (!show.has('balance')) return startY;
-      const liveFineMg = customer ? fineOf(customer, r.metal) : (r.balance?.afterFineMg ?? 0);
-      const liveAt = dateTime(new Date().toISOString());
+      const right = (content: string) => ({ content, styles: { halign: 'right' as const } });
+      const fineHead = `FINE ${r.metal.toUpperCase()} (${unit})`;
       if (!r.balance) {
+        // A draft has posted nothing, so the party's closing fine as it stands now is all there is to say.
         if ((r.kind === 'invoices' || r.kind === 'payments') && customer && !imitation) {
-          return table({ startY: startY + gap(5), head: [['LIVE FINE', 'CURRENT']], pageBreak: 'avoid',
-            body: [[`Live fine ${r.metal.toLowerCase()} (${unit}) · ${liveAt}`, owedText(liveFineMg, wu)]],
+          return table({ startY: startY + gap(5), head: [['PARTY BALANCE', right(fineHead)]], pageBreak: 'avoid',
+            body: [[`Closing fine · ${dateTime(new Date().toISOString())}`, owedText(fineOf(customer, r.metal), wu)]],
             columnStyles: { 0: { cellWidth: w(126) }, 1: { cellWidth: w(50), halign: 'right' } } });
         }
         return startY;
       }
-      // The amount and the fine before this document and after it, side by side, and the live fine now with its date and
-      // time. v1.76 left the before out; v1.89 prints it again, so the paper shows what the document itself changed.
-      const savedAt = dateTime(r.balance.at);
-      return table({ startY: startY + gap(5), head: [[savedAt ? `PARTY BALANCE (${savedAt})` : 'PARTY BALANCE', { content: 'BEFORE', styles: { halign: 'right' as const } }, { content: 'AFTER', styles: { halign: 'right' as const } }]], pageBreak: 'avoid',
+      const b = r.balance, savedAt = dateTime(b.at);
+      // Added makes the balance larger on the side it was on (Dr or Cr), so the words read right for a supplier's Cr too.
+      const moved = (before: number, after: number, format: (n: number) => string) => {
+        const by = (after - before) * (Math.sign(before) || Math.sign(after));
+        return by > 0 ? `Added ${format(by)}` : by < 0 ? `Removed ${format(-by)}` : 'No change';
+      };
+      // Fine stands first, as it is what gold and silver are counted in; an imitation metal has the amount alone.
+      const rows = (fine: string, money: string) => imitation ? [money] : [fine, money];
+      return table({ startY: startY + gap(5), head: [['PARTY BALANCE', ...rows(fineHead, 'AMOUNT (INR)').map(right)]], pageBreak: 'avoid',
         body: [
-          ['Amount (INR)', owedText(r.balance.beforePaise, amount), owedText(r.balance.afterPaise, amount)],
-          ...(imitation ? [] : [
-            [`Fine ${r.metal.toLowerCase()} (${unit})`, owedText(r.balance.beforeFineMg, wu), owedText(r.balance.afterFineMg, wu)],
-            [{ content: `Live fine ${r.metal.toLowerCase()} (${unit}) · ${liveAt}`, colSpan: 2, styles: { fontStyle: 'bold' as const } }, { content: owedText(liveFineMg, wu), styles: { fontStyle: 'bold' as const } }],
-          ]),
+          ['Before', ...rows(owedText(b.beforeFineMg, wu), owedText(b.beforePaise, amount))],
+          [r.kind === 'payments' ? 'This payment' : 'This invoice', ...rows(moved(b.beforeFineMg, b.afterFineMg, wu), moved(b.beforePaise, b.afterPaise, amount))],
+          [savedAt ? `After · ${savedAt}` : 'After', ...rows(owedText(b.afterFineMg, wu), owedText(b.afterPaise, amount))],
         ],
-        columnStyles: { 0: { cellWidth: w(80) }, 1: { cellWidth: w(48), halign: 'right' }, 2: { cellWidth: w(48), halign: 'right' } } });
+        didParseCell: ({ section, row, cell }) => { if (section === 'body' && row.index === 2) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 247; } },
+        columnStyles: { 0: { cellWidth: w(80) }, 1: { cellWidth: w(imitation ? 96 : 48), halign: 'right' }, 2: { cellWidth: w(48), halign: 'right' } } });
     };
     if (record.kind === 'invoices' || record.kind === 'retail' || record.kind === 'estimates' || (record.kind === 'orders' && record.lines?.length)) {
       // Bag details and HSN codes print only when chosen; the description takes their room.
