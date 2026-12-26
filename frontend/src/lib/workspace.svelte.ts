@@ -5,7 +5,7 @@ import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
 import { setCodeLook } from './codes';
 import type { LogoFit } from './logofit';
-import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, setFineSteps, type AesInvoice, type Contact, type ContactImport, type ContactInput, type ContactTag, type GSTSetup, type Marginer, type EmployeeCost, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type TaggedContact, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
+import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, setFineSteps, type AesInvoice, type Contact, type ContactImport, type ContactInput, type ContactTag, type ContactTidy, type GSTSetup, type Marginer, type EmployeeCost, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type TaggedContact, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
 const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
@@ -535,6 +535,8 @@ export class WorkspaceStore {
  // importContacts takes in the people of a .vcf file (vcf.ts); check only counts them. A customer can get a new number by it, so
  // the records are asked for again too.
  async importContacts(contacts: ContactInput[], check: boolean) { const reply = await api<Reply<ContactImport>>('/contacts/import', 'POST', { contacts, check }); if (!check) { quiet(this.refresh()); await this.loadContacts(); } return reply; }
+ // tidyContacts writes every number one way and makes one of the contacts that share a number; check only counts them.
+ async tidyContacts(check: boolean) { const reply = await api<Reply<ContactTidy>>('/contacts/tidy', 'POST', { check }); if (!check) await this.loadContacts(); return reply; }
  async deleteContact(c: Contact) { const was = this.contacts; const reply = await this.ahead(() => { this.contacts = was.filter(x => x.id !== c.id); }, () => this.loadContacts(), () => { this.contacts = was; }, () => api<Reply>(`/contacts/${c.id}`, 'DELETE')); await this.loadContacts(); return reply; }
  // Problem reports to AnnexOne (care.rs): the Report a problem button on Customer care, and their answers.
  async loadProblems() { this.opened.add('problems'); this.problems = (await api<Reply<Problem[]>>('/problems?limit=200')).data; }

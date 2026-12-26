@@ -1,8 +1,8 @@
-import { drawMesh, type CadTone } from './caddraw';
+import { cadAngles, drawAngles, type CadTone } from './caddraw';
 import type { CadAnswer, CadJob } from './cadworker';
 import type { Shape } from './cadmesh';
 import { fileUrl, type StorageItem } from './storage';
-export { cadTones, type CadTone } from './caddraw';
+export { cadAngles, cadTones, type CadTone } from './caddraw';
 // CAD files in the browser: the shape of one for the 3D viewer (CadView.svelte), and a picture of one for the lists, the dies and the
 // brochures. All the work is the browser's own, the server only hands the file over. cadworker.ts reads STL, OBJ, Rhino's 3DM and the
 // STEP family beside the page; the kinds three.js reads (cadloaders.ts) are read in the page.
@@ -15,11 +15,13 @@ const maxBytes = (small ? 80 : 300) << 20;
 const kindOf = (name: string) => /\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase() ?? '';
 /** Whether a file is one that opens in 3D here, by its name. */
 export const isCad = (name: string) => { const k = kindOf(name); return byWorker.includes(k) || byPage.includes(k); };
-/** Why a file's shape cannot be read here; '' when it can. */
-const problem = (name: string, size: number) => !isCad(name) ? 'This kind of file opens only in the program that made it. Save it as STL, OBJ, 3DM or STEP too, or add a picture to it in the CAD Designer.'
- : size > maxBytes ? `This file is too large to open ${small ? 'on this device; try a computer' : 'here'}. Add a picture to it in the CAD Designer.` : '';
-/** Why a design's file cannot be drawn here; '' when it can. */
-export const cadProblem = (i: StorageItem) => problem(i.name, i.size) || (!i.canDownload || i.oneTime ? 'You may see this design, but not its file. Ask for a picture of it.' : '');
+/** A file over this is not opened in 3D by itself: the viewer says its size and opens it when told to (CadView.svelte). */
+export const viewLimit = 100 << 20;
+/** Why a file's shape cannot be read here at all; '' when it can. */
+const unread = (name: string) => isCad(name) ? '' : 'This kind of file opens only in the program that made it. Save it as STL, OBJ, 3DM or STEP too, or add a picture to it in the CAD Designer.';
+const closed = (i: CadSource) => !(i instanceof File) && (!i.canDownload || i.oneTime) ? 'You may see this design, but not its file. Ask for a picture of it.' : '';
+/** Why a file's picture cannot be drawn here; '' when it can. */
+export const cadProblem = (i: CadSource) => unread(i.name) || (i.size > maxBytes ? `This file is too large to draw ${small ? 'on this device; try a computer' : 'here'}. Add a picture to it in the CAD Designer.` : '') || closed(i);
 
 // ----- the worker -----
 // One worker reads the files one after another, as a large one fills much of the memory. It goes once nothing is asked of it for a
@@ -63,20 +65,24 @@ async function bytesOf(from: CadSource, gone?: (percent: number) => void): Promi
  for (let r = await reader.read(); !r.done; r = await reader.read()) { parts.push(r.value); n += r.value.length; gone(Math.min(100, Math.round(n * 100 / Math.max(1, from.size)))); }
  return new Blob(parts).arrayBuffer();
 }
-function check(from: CadSource) { const why = from instanceof File ? problem(from.name, from.size) : cadProblem(from); if (why) throw new Error(why); }
+const check = (why: string) => { if (why) throw new Error(why); };
 
-/** The shape of a CAD file, for the 3D viewer. gone hears how much of it has come, in percent. */
+/** The shape of a CAD file, for the 3D viewer, whatever its size: the viewer asked about a large one. gone hears how much of it has come,
+ * in percent. */
 export async function cadShape(from: CadSource, gone?: (percent: number) => void): Promise<Shape> {
- check(from);
+ check(unread(from.name) || closed(from));
  const kind = kindOf(from.name), data = await bytesOf(from, gone);
  if (byPage.includes(kind)) return (await import('./cadloaders')).readShape(kind, data);
  return (await inLine(() => ask({ kind, data }))).shape!;
 }
-/** A picture of a CAD file, as a square JPEG. Of one in Storage, reading it this way does not count as downloading it. */
-export async function cadImage(from: CadSource, tone: CadTone, size = 1200): Promise<Blob> {
- check(from);
+/** The pictures of a CAD file from its first so many angles (cadAngles), as square JPEGs: the file is fetched and read once for all of
+ * them. Of one in Storage, reading it this way does not count as downloading it. */
+export async function cadImages(from: CadSource, tone: CadTone, angles = cadAngles.length, size = 1200): Promise<Blob[]> {
+ check(cadProblem(from));
  const kind = kindOf(from.name), data = await bytesOf(from);
- if (byPage.includes(kind)) return drawMesh((await (await import('./cadloaders')).readShape(kind, data)).tri, tone, size);
- const got = await inLine(() => ask({ kind, data, tone, size }));
- return got.blob ?? drawMesh(got.shape!.tri, tone, size);
+ if (byPage.includes(kind)) return drawAngles((await (await import('./cadloaders')).readShape(kind, data)).tri, tone, size, angles);
+ const got = await inLine(() => ask({ kind, data, tone, size, angles }));
+ return got.blobs ?? drawAngles(got.shape!.tri, tone, size, angles);
 }
+/** One picture of a CAD file, turned a little, the way the lists show it. */
+export const cadImage = async (from: CadSource, tone: CadTone): Promise<Blob> => (await cadImages(from, tone, 1))[0];

@@ -14,7 +14,7 @@
  let busy=$state(false);
  async function setHidden(hide:boolean){const d=uploads.done;if(!d||d.hide===hide||busy)return;busy=true;
   // The API takes 200 items a request.
-  try{for(let i=0;i<d.ids.length;i+=200)await api<Reply>('/storage/access','PUT',{ids:d.ids.slice(i,i+200),private:hide});uploads.done={...d,hide};toast.success(hide?'Private now: only you and the people you name see them':'Public now: your team sees them');onchanged()}
+  try{for(let i=0;i<d.ids.length;i+=200)await api<Reply>('/storage/access','PUT',{ids:d.ids.slice(i,i+200),private:hide});uploads.done={...d,hide};toast.success(hide?'Private now: only you and the people you name see them':'Public now: the people you gave the folder to see them');onchanged()}
   catch(e){toast.error((e as Error).message)}finally{busy=false}}
 </script>
 

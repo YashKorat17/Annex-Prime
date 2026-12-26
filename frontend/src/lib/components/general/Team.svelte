@@ -74,7 +74,7 @@
   </tbody></Table.Root></TableMenu>
  </Tabs.Content>
  <Tabs.Content value="roles" class="mt-3 grid gap-3">
-  <p class="label">A role of your own opens only what you tick: a CAD designer who uploads to Storage, a Wax Department that sees and downloads there, a cashier with retail bills. Give it to a member under Members.</p>
+  <p class="label">A role of your own opens only what you tick: a CAD designer with the CAD Designer alone, a cashier with retail bills. Files and designs are given to a person by name, in Storage and the CAD Designer. Give it to a member under Members.</p>
   {#if roles.length}<div class="grid gap-3 md:grid-cols-2">{#each roles as r (r.id)}
    <div class="grid content-start gap-2 rounded-lg border bg-white p-4">
     <div class="flex items-start justify-between gap-2"><div class="min-w-0"><p class="truncate font-medium" translate="no">{r.name}</p><p class="label">{members(r)===1?'1 member':`${members(r)} members`}</p></div>
@@ -107,7 +107,7 @@
    <label class="grid gap-1.5"><span class="label">What it is for (optional)</span><Input bind:value={role.about} maxlength={200}/></label></div>
   {#each groups as g (g)}{#if offered(g).length}<section class="grid gap-1"><h3 class="label font-medium tracking-wide uppercase">{g}</h3>
    {#each offered(g) as a (a.key)}<div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b py-2 last:border-0"><div class="min-w-0 flex-1 basis-56"><p class="font-medium">{a.label}</p><p class="label">{a.about}</p></div>
-    <ToggleGroup.Root type="single" variant="outline" size="sm" value={levelOf(role.perms,a.key)||'-'} onValueChange={v=>setLevel(a.key,(v==='-'?'':v||levelOf(role.perms,a.key)) as RoleLevel)} aria-label={a.label}><ToggleGroup.Item value="-">Closed</ToggleGroup.Item><ToggleGroup.Item value="r">Look</ToggleGroup.Item>{#if !a.readOnly}<ToggleGroup.Item value="w">Change</ToggleGroup.Item>{/if}</ToggleGroup.Root></div>{/each}
+    <ToggleGroup.Root type="single" variant="outline" size="sm" value={(a.readOnly&&levelOf(role.perms,a.key)?'r':levelOf(role.perms,a.key))||'-'} onValueChange={v=>setLevel(a.key,(v==='-'?'':v||levelOf(role.perms,a.key)) as RoleLevel)} aria-label={a.label}><ToggleGroup.Item value="-">Closed</ToggleGroup.Item><ToggleGroup.Item value="r">Look</ToggleGroup.Item>{#if !a.readOnly}<ToggleGroup.Item value="w">Change</ToggleGroup.Item>{/if}</ToggleGroup.Root></div>{/each}
   </section>{/if}{/each}
   <Button type="submit" disabled={busy||!role.perms.length}>{role.id?'Save role':'Create role'}</Button>
  </form>{/if}</Dialog.Content></Dialog.Root>

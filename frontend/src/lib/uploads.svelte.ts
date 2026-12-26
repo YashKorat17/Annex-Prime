@@ -1,6 +1,6 @@
 import { toast } from 'svelte-sonner';
 import { api, type Reply } from './api';
-import { cadImage, cadProblem, isCad, type CadSource } from './cadimage';
+import { cadImages, cadProblem, isCad, type CadSource } from './cadimage';
 import type { Dropped } from './dropfiles';
 import { uploadFile, type StorageItem, type StorageList, type UploadTo } from './storage';
 import { bytes } from './types';
@@ -9,19 +9,26 @@ type Room = Pick<StorageList, 'usedBytes' | 'limitBytes' | 'unlimited'>;
 /** What the upload window was told (UploadFiles.svelte): the files with their own folders, the folder they go in, who sees them and, for
  * designs, the category. closed: that folder is private already, and what is in it with it. */
 export interface UploadPlan { files: Dropped[]; folder: string; closed: boolean; hide: boolean; category?: string }
+/** The most pictures a design has (clean_specs in storage.rs). */
+export const mostPictures = 12;
 /** The store's part in keeping a drawn picture. */
 export interface Keeper { addImage(file: File, use: 'cad'): Promise<string> }
 
-/** Whether a design's shape can be drawn as its picture: it has none yet, and the person may change it. */
-export const undrawn = (d: StorageItem) => d.type === 'file' && !!d.canChange && !d.specs?.images?.length && !cadProblem(d);
-/** Draws a design's picture in the browser and keeps it on the design, before those it has: the dies show the same one, by its ID. from is
- * the file just sent up, so it is not fetched again. */
-export async function keepPicture(store: Keeper, d: StorageItem, from: CadSource = d): Promise<StorageItem> {
- const blob = await cadImage(from, /silver/i.test(`${d.specs?.category ?? ''} ${d.name}`) ? 'silver' : 'gold');
- const id = await store.addImage(new File([blob], `${d.name.replace(/\.[a-z0-9]{2,5}$/i, '')}.jpg`, { type: 'image/jpeg' }), 'cad');
- // Somebody may have written its details while it was drawn: the picture is added to them as they are now.
- const s = (await api<Reply<StorageItem>>(`/storage/${d.id}`)).data.specs;
- return (await api<Reply<StorageItem>>(`/storage/${d.id}`, 'PATCH', { specs: { ...s, images: [id, ...(s?.images ?? [])].slice(0, 12) } })).data;
+/** Whether a design's shape can be drawn as its pictures: the person may change it and read its file. */
+export const drawable = (d: StorageItem) => d.type === 'file' && !!d.canChange && !cadProblem(d);
+/** One that has no picture yet. */
+export const undrawn = (d: StorageItem) => !d.specs?.images?.length && drawable(d);
+/** Draws a design in the browser from four angles (cadAngles in caddraw.ts) and keeps the pictures on it: the dies show the same ones, by
+ * their IDs. They go after those it has, so the main picture stays the one it was. from is the file just sent up, so it is not fetched
+ * again; in the place of an older file its pictures come first, as those of the old one show another shape. */
+export async function keepPictures(store: Keeper, d: StorageItem, from: CadSource = d): Promise<StorageItem> {
+ const fresh = from instanceof File, room = fresh ? mostPictures : mostPictures - (d.specs?.images?.length ?? 0);
+ if (room <= 0) throw new Error(`It has ${mostPictures} pictures already. Take one off first.`);
+ const blobs = await cadImages(from, /silver/i.test(`${d.specs?.category ?? ''} ${d.name}`) ? 'silver' : 'gold'), name = d.name.replace(/\.[a-z0-9]{2,5}$/i, '');
+ const ids = await Promise.all(blobs.slice(0, room).map((b, n) => store.addImage(new File([b], `${name} ${n + 1}.jpg`, { type: 'image/jpeg' }), 'cad')));
+ // Somebody may have written its details while it was drawn: the pictures are added to them as they are now.
+ const s = (await api<Reply<StorageItem>>(`/storage/${d.id}`)).data.specs, had = s?.images ?? [];
+ return (await api<Reply<StorageItem>>(`/storage/${d.id}`, 'PATCH', { specs: { ...s, images: (fresh ? [...ids, ...had] : [...had, ...ids]).slice(0, mostPictures) } })).data;
 }
 
 export class Uploads {
@@ -100,18 +107,26 @@ export class Uploads {
   const tops = new Set(plan.files.map(f => f.path.split('/')[0]));
   return { good, folder: tops.size === 1 && !tops.has('') ? (await place([...tops][0])).id : plan.folder };
  }
- /** Draws the pictures of designs one after another, in the browser alone. One that cannot be drawn is left without; why is said once. */
- async draw(store: Keeper, list: { item: StorageItem; file?: File }[]): Promise<number> {
-  const todo = list.filter(({ item }) => item.canChange && isCad(item.name) && !cadProblem(item));
-  if (!todo.length || this.drawing) return 0;
-  this.drawing = { done: 0, total: todo.length };
+ // What is drawn waits here for what was asked for before it.
+ private line: Promise<unknown> = Promise.resolve();
+ /** Draws the pictures of designs one after another, in the browser alone; what is asked for while others are drawn comes after them. One
+  * that cannot be drawn is left without; why is said once. Answers how many have their pictures. */
+ draw(store: Keeper, list: { item: StorageItem; file?: File }[]): Promise<number> {
+  const todo = list.filter(({ item }) => item.canChange && isCad(item.name));
+  if (!todo.length) return Promise.resolve(0);
+  this.drawing = { done: this.drawing?.done ?? 0, total: (this.drawing?.total ?? 0) + todo.length };
+  const mine = this.line.then(() => this.drawEach(store, todo));
+  this.line = mine;
+  return mine;
+ }
+ private async drawEach(store: Keeper, todo: { item: StorageItem; file?: File }[]): Promise<number> {
   let n = 0; const bad: string[] = [];
   for (const { item, file } of todo) {
-   try { await keepPicture(store, item, file ?? item); n++; } catch (e) { bad.push(`${item.name}: ${(e as Error).message}`); }
-   this.drawing = { done: this.drawing.done + 1, total: todo.length };
+   try { await keepPictures(store, item, file ?? item); n++; } catch (e) { bad.push(`${item.name}: ${(e as Error).message}`); }
+   const d = this.drawing;
+   this.drawing = d && d.done + 1 < d.total ? { done: d.done + 1, total: d.total } : null;
   }
-  this.drawing = null;
-  if (bad.length) toast.warning(bad.length > 1 ? `${bad.length} files have no picture. ${bad[0]}` : `No picture. ${bad[0]}`);
+  if (bad.length) toast.warning(bad.length > 1 ? `${bad.length} files were not drawn. ${bad[0]}` : `Not drawn. ${bad[0]}`);
   return n;
  }
 }

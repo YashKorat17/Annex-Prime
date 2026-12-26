@@ -4,14 +4,13 @@
 //! without reading every item again, and a file's folders are at hand to say who sees it. storage.rs puts every change
 //! here as it saves it; it leaves RAM when nobody uses it for a while (ram.rs).
 //!
-//! A person's role says what they may do in Storage: see it, download from it, add to it and change it. The owner (and
-//! AnnexOne's root account) says more, item by item: a private file or folder is seen by them alone and by the people
-//! they name on it, and a name on any item decides what that person may do with it, whatever their role opens: see it,
-//! download it, download it once, or change it, for good or until a time. What is nearest to a file decides: the file's
-//! own names first, then its folder's, up to Home.
+//! The owner (and AnnexOne's root account) sees everything. Everybody else sees only what they were given (since v2.02):
+//! a file or folder that names them, and what is in such a folder. The name says what they may do there: see it, download
+//! it, download it once, or change it, for good or until a time. What is nearest to a file decides: the file's own names
+//! first, then its folder's, up to Home. A private item stops that way up: who is named on a folder above it does not
+//! see it. A person's role says only whether they may add things of their own at Home; it opens no file by itself.
 //!
-//! One folder at Home is the CAD Designer's (cad): a role that opens CAD designs and no Storage sees that folder and
-//! what is in it, and nothing else.
+//! One folder at Home is the CAD Designer's (cad), where the company's designs are.
 
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -24,7 +23,6 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use super::handlers::AppState;
-use super::roles;
 use crate::auth::{can_read, can_write};
 use crate::kv::Op;
 use crate::ops::{set_opt_i64, set_opt_str};
@@ -67,7 +65,7 @@ impl Level {
 }
 
 /// Grant is one person named on an item. used is when a one-time download was taken; until is when what they were given
-/// ends: from then on the item is closed to them, whatever their role opens, until the owner names them anew.
+/// ends: from then on the item is closed to them, whatever a folder above it gives, until the owner names them anew.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Grant {
     pub user: String,
@@ -229,33 +227,18 @@ impl Grant {
     }
 }
 
-/// Who is the person asking, with what their role opens in Storage, and in the CAD designs' folder where that is all it
-/// opens. boss: the company's owner or AnnexOne's root account, who see private items and say who else does.
+/// Who is the person asking. write: their role adds files and folders at Home. boss: the company's owner or AnnexOne's
+/// root account, who see every item and say who else does.
 #[derive(Clone, Debug)]
 pub struct Who {
     pub id: String,
-    pub see: bool,
-    /// Their role downloads what it sees.
-    pub load: bool,
     pub write: bool,
-    pub cad_see: bool,
-    pub cad_write: bool,
     pub boss: bool,
 }
 
 impl Who {
     pub fn new(id: &str, role: &str, root: bool) -> Who {
-        let see = can_read(role, "storage");
-        let designs = roles::level(role, "designs").unwrap_or(0);
-        Who {
-            id: id.to_string(),
-            see,
-            load: roles::level(role, "downloads").is_none_or(|n| n > 0),
-            write: see && can_write(role, "storage"),
-            cad_see: designs > 0,
-            cad_write: designs > 1,
-            boss: root || role == "owner",
-        }
+        Who { id: id.to_string(), write: can_read(role, "storage") && can_write(role, "storage"), boss: root || role == "owner" }
     }
 }
 
@@ -479,29 +462,21 @@ impl Shelf {
         std::iter::successors(Some(it), |x| if x.parent_id.is_empty() { None } else { self.get(&x.parent_id).map(|p| p.as_ref()) }).take(self.items.len() + 1)
     }
 
-    /// can says what a person may do with an item: the nearest thing said about them, or about it being private, decides;
-    /// with nothing said, their role does.
+    /// can says what a person may do with an item: the nearest item naming them, itself or a folder holding it, decides. A
+    /// private one ends the search, and with nobody naming them they do not see it.
     pub fn can(&self, it: &StorageItem, who: &Who) -> Can {
         if who.boss {
             return Can::ALL;
         }
-        let mut cad = false;
         for x in self.trail(it) {
-            cad |= x.cad;
             if let Some(g) = x.access.iter().find(|g| g.user == who.id) {
                 return g.can();
             }
             if x.private {
-                return Can::default();
-            }
-            // Its folder is gone from the shelf (deleted while this was being deleted with it), and with it whether it was
-            // private: only the owner sees it.
-            if !x.parent_id.is_empty() && self.get(&x.parent_id).is_none() {
-                return Can::default();
+                break;
             }
         }
-        let see = who.see || (cad && who.cad_see);
-        Can { see, load: see && who.load, once: false, write: who.write || (cad && who.cad_write) }
+        Can::default()
     }
 
     /// cad is the folder of the CAD designs, once there is one.
@@ -549,7 +524,7 @@ pub async fn shelf_of(state: &AppState, tid: &str) -> anyhow::Result<Arc<Shelf>>
     Ok(s)
 }
 
-/// adds is whether a person adds or changes anything in Storage, by their role or by being named on an item.
+/// adds is whether a person adds or changes anything in Storage: at Home by their role, or by being named on an item.
 pub async fn adds(state: &AppState, tid: &str, who: &Who) -> bool {
     who.write || who.boss || shelf_of(state, tid).await.is_ok_and(|s| s.all().any(|x| s.can(x, who).write))
 }

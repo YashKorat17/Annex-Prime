@@ -16,6 +16,9 @@ export const patterns = {
 };
 const full = (p: string) => new RegExp(`^(?:${p})$`);
 export const validPhone = (p: string) => { const digits = p.replace(/\D/g, '').length; return full(patterns.phone).test(p) && digits >= 7 && digits <= 15; };
+/** An Indian mobile number as its ten digits, without the +91, 0091, 91 or 0 before them; any other stays as it was typed (bare in the
+ * server's contacts.rs, which does the same as it saves). */
+export const bareNumber = (p: string) => { const d = p.replace(/\D/g, ''), n = /^(?:0{0,2}91|0)?([6-9]\d{9})$/.exec(d)?.[1]; return n && (!p.trim().startsWith('+') || d.length === 12) ? n : p.trim(); };
 export const validGSTIN = (s: string) => !s || full(patterns.gstin).test(s);
 // The domains Yahoo and Microsoft give addresses at, by country, each named (backend general/auth.rs): anybody can register a
 // domain that only begins with a provider's name.

@@ -24,7 +24,8 @@ use crate::model;
 use crate::mdl::User;
 
 /// AREAS are what a custom role can open, in the order the app lists them (frontend lib/roles.ts names them).
-/// designs is the CAD Designer's folder in Storage alone, for who opens no other files (shelf.rs).
+/// Files open to who is named on them, whatever the role (shelf.rs): storage:w adds files at Home, designs puts the CAD
+/// Designer in the menu, and downloads asks for nothing since v2.02 but is on roles saved before.
 pub const AREAS: [&str; 21] = [
     "overview", "customers", "products", "racks", "dies", "invoices", "retail", "estimates", "orders", "payments", "commodities", "expenses",
     "employees", "works", "wages", "planner", "statistics", "storage", "designs", "downloads", "printing",

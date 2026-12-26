@@ -9,29 +9,33 @@
  import { Input } from '$lib/components/ui/input';
  import { NativeSelect } from '$lib/components/ui/native-select';
  import { api, type Reply } from '$lib/api';
- import { levelOf, type Role } from '$lib/roles';
- import { levels, spans, type AccessLevel, type StorageItem } from '$lib/storage';
- import { canWrite, roleLabel, type User } from '$lib/types';
+ import type { Role } from '$lib/roles';
+ import { ended, levels, spans, type AccessLevel, type StorageItem } from '$lib/storage';
+ import { roleLabel, type User } from '$lib/types';
  import { patterns, title } from '$lib/validate';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Who works with the CAD designs, and a sign-in for one more: somebody who uploads, or only sees or downloads, every design or the folders
- // chosen here alone. A new person is a member of the team (Team) with a ready role that opens nothing else of the business; folders are
- // given by name (Who can see it), which only the owner does.
- let {store,folders,canManage,onclose,onsaved}:{store:WorkspaceStore;folders:StorageItem[];canManage:boolean;onclose:()=>void;onsaved:()=>void}=$props();
+ // chosen here alone. A new person is a member of the team (Team) with a ready role that opens nothing else of the business. What they see
+ // is given by name, which only the owner does (canManage): on home, the CAD Designer's own folder, for every design, or on single folders.
+ // all is everything in that folder, with who is named on each.
+ let {store,all,home,canManage,onclose,onsaved}:{store:WorkspaceStore;all:StorageItem[];home?:StorageItem;canManage:boolean;onclose:()=>void;onsaved:()=>void}=$props();
+ let folders=$derived(all.filter(i=>i.type==='folder'&&(!home||i.parentId===home.id)));
  let team=$state<User[]>([]);let loading=$state(true);let busy=$state(false);let tab=$state('people');
  async function load(){try{team=(await api<Reply<User[]>>('/team?limit=200')).data.filter(u=>u.active)}catch(e){toast.error((e as Error).message)}finally{loading=false}}
  onMount(load);
- const named=(u:User)=>folders.filter(f=>f.access?.some(g=>g.user===u.id)).length;
+ // What a person was given, as the owner sees it; nobody else is told who is named where.
+ const everyDesign:Record<AccessLevel,string>={edit:'Uploads and changes every design',load:'Sees and downloads every design',once:'Sees every design',see:'Sees every design, no downloads'};
+ const some=(n:number,one:string)=>n?`${n} ${n===1?one:`${one}s`}`:'';
  function reach(u:User){
   if(u.role==='owner')return 'Everything';
-  const own=u.role.includes('{')?u.role.split('{')[1].replace('}','').split(','):null,n=named(u);
-  const all=own?[levelOf(own,'storage'),levelOf(own,'designs')].sort().at(-1):canWrite(u.role,'storage')||['accountant','staff'].includes(u.role)?'w':'r';
-  const role=all==='w'?'Uploads and changes designs':all==='r'?own&&!levelOf(own,'downloads')?'Sees designs, no downloads':'Sees and downloads designs':'';
-  return [role,n?`${n} ${n===1?'folder':'folders'} by name`:''].filter(Boolean).join(' · ')||'Nothing yet';
+  if(!canManage)return '';
+  const on=(i?:StorageItem)=>i?.access?.find(g=>g.user===u.id&&!ended(g.until)),whole=on(home),named=all.filter(on);
+  const few=[some(named.filter(i=>i.type==='folder').length,'folder'),some(named.filter(i=>i.type==='file').length,'design')].filter(Boolean).join(', ');
+  return [whole?everyDesign[whole.level]:'',few&&`${few} by name`].filter(Boolean).join(' · ')||'Nothing yet';
  }
  // ----- one more person -----
  type What='edit'|'load'|'see'|'folders';
- // The ready roles: what each opens, under the name it has in Team → Roles.
+ // The ready roles, under the names they have in Team → Roles: each opens the CAD Designer and nothing else of the business.
  const ready:Record<What,{label:string;role:string;about:string;perms:string[]}>={
   edit:{label:'Upload designs, and see them all',role:'CAD Designer',about:'Uploads and changes CAD designs; opens nothing else',perms:['designs:w','downloads:r']},
   load:{label:'See and download every design',role:'CAD Viewer',about:'Sees and downloads CAD designs; opens nothing else',perms:['designs:r','downloads:r']},
@@ -55,15 +59,14 @@
    void store.refresh().catch(()=>{/* the next live update brings the team */});
    made={name:user.name,username,password:f.password};
    form={...form,name:'',email:'',username:'',password:'',picked:[]};
-   if(f.what==='folders')for(const id of f.picked){const on=folders.find(x=>x.id===id);if(!on)continue;
-    const people=[...(on.access??[]).map(g=>({user:g.user,level:g.level,until:g.until})),{user:user.id,level:f.level,minutes:Number(f.minutes)||undefined}];
-    await api(`/storage/${id}/access`,'PUT',{private:!!on.private,people}).catch(err=>{throw new Error(`${user.name} was added, but ${on.name} could not be given: ${(err as Error).message}`)})}
+   const ids=f.what==='folders'?f.picked:home?[home.id]:[];
+   if(canManage&&ids.length)await api('/storage/access','PUT',{ids,people:[f.what==='folders'?{user:user.id,level:f.level,minutes:Number(f.minutes)||undefined}:{user:user.id,level:f.what}]}).catch(err=>{throw new Error(`${user.name} was added, but the designs could not be given: ${(err as Error).message}`)});
    toast.success(`${user.name} can sign in now`);onsaved()}
   catch(err){toast.error((err as Error).message)}finally{busy=false;void load()}}
  async function copy(){if(!made)return;try{await navigator.clipboard.writeText(`${location.origin}/login\nUsername: ${made.username}\nPassword: ${made.password}`);toast.success('Sign-in details copied')}catch{toast.error('Could not copy the details')}}
 </script>
 
-<Dialog.Root bind:open={()=>true,v=>{if(!v&&!busy)onclose()}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-xl"><Dialog.Header><Dialog.Title>People of the CAD Designer</Dialog.Title><Dialog.Description>Who uploads designs and who sees them. Passwords, roles and switching a person off are under <a class="underline" href="/team">Team</a>.</Dialog.Description></Dialog.Header>
+<Dialog.Root bind:open={()=>true,v=>{if(!v&&!busy)onclose()}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-xl"><Dialog.Header><Dialog.Title>People of the CAD Designer</Dialog.Title><Dialog.Description>Everybody but the owner sees only the designs and folders they were given. Passwords, roles and switching a person off are under <a class="underline" href="/team">Team</a>.</Dialog.Description></Dialog.Header>
  <Tabs.Root bind:value={tab}>
   <Tabs.List class="w-full"><Tabs.Trigger value="people">People</Tabs.Trigger><Tabs.Trigger value="add">Add a person</Tabs.Trigger></Tabs.List>
   <Tabs.Content value="people" class="mt-3">
@@ -84,6 +87,7 @@
      <label class="grid gap-1.5"><span class="label">In those folders they may</span><NativeSelect class="w-full" bind:value={form.level}>{#each levels.filter(l=>l[0]!=='once') as [v,t] (v)}<option value={v}>{t}</option>{/each}</NativeSelect></label>
      <label class="grid gap-1.5"><span class="label">For</span><NativeSelect class="w-full" bind:value={form.minutes}>{#each spans as [n,t] (n)}<option value={String(n)}>{t}</option>{/each}</NativeSelect></label>
     {/if}
+    {#if !canManage}<p class="label text-sm sm:col-span-2">They see no design until the owner gives them some.</p>{/if}
     <Button type="submit" class="sm:col-span-2" disabled={busy||(form.what==='folders'&&!folders.length)}><UserPlus data-icon="inline-start"/>{busy?'Adding…':'Add person'}</Button>
    </form>
   </Tabs.Content>

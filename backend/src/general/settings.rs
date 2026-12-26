@@ -3004,7 +3004,7 @@ pub async fn list_audit(State(state): State<Arc<AppState>>, headers: HeaderMap, 
     let files: Vec<String> = slice.iter().filter(|d| gstr(d, "entity") == "storage").map(|d| gstr(d, "rec_id")).collect();
     let hidden = crate::general::storage::hidden_from(&state, tid, &actor.user_id, &actor.role, actor.root, &files).await;
     for m in data.iter_mut().filter_map(Value::as_object_mut).filter(|m| m.get("entity") == Some(&json!("storage")) && m.get("recordId").and_then(Value::as_str).is_some_and(|id| hidden.iter().any(|h| h == id))) {
-        m.insert("detail".into(), json!("A private file"));
+        m.insert("detail".into(), json!("A file that is not open to you"));
         m.remove("changes");
     }
     // A product's stock history says who changed it; where from and with what is for who runs the team.
@@ -3026,7 +3026,7 @@ pub async fn get_audit(State(state): State<Arc<AppState>>, headers: HeaderMap, A
     };
     if gstr(&doc, "tid") != actor.tenant_id || is_master_audit(&doc) { return fail_resp(404, "Record not found"); }
     if gstr(&doc, "entity") == "storage" && !crate::general::storage::hidden_from(&state, &actor.tenant_id, &actor.user_id, &actor.role, actor.root, &[gstr(&doc, "rec_id")]).await.is_empty() {
-        return fail_resp(403, "This file is private to others");
+        return fail_resp(403, "This file is not open to you");
     }
     ok_val(StatusCode::OK, &gstr(&doc, "action"), audit_to_json(&doc, true))
 }

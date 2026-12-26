@@ -27,7 +27,7 @@
  function picked(e:Event&{currentTarget:HTMLInputElement}){const input=e.currentTarget;add(chosen(input.files));input.value=''}
 </script>
 
-<Dialog.Root bind:open={()=>true,v=>{if(!v)onclose()}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-xl"><Dialog.Header><Dialog.Title>Upload files</Dialog.Title><Dialog.Description>{cad?'CAD files, pictures or any other, up to 2 GB each. A 3D file gets its picture by itself.':'Any files, up to 2 GB each.'}</Dialog.Description></Dialog.Header>
+<Dialog.Root bind:open={()=>true,v=>{if(!v)onclose()}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-xl"><Dialog.Header><Dialog.Title>Upload files</Dialog.Title><Dialog.Description>{cad?'CAD files, pictures or any other, up to 2 GB each. A 3D file gets its pictures by itself.':'Any files, up to 2 GB each.'}</Dialog.Description></Dialog.Header>
  <div class="grid gap-4">
   <div {@attach droparea(add,on=>over=on)} class={['grid justify-items-center gap-3 rounded-lg border-2 border-dashed px-4 py-7 text-center',over&&'border-foreground bg-muted']}>
    <Upload class="text-muted-foreground size-7"/><p class="font-medium">Drop files or folders here</p>

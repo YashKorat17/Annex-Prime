@@ -12,10 +12,12 @@
  import DieLabels from './DieLabels.svelte';
  import QrScanner from './QrScanner.svelte';
  import StoragePreview from './StoragePreview.svelte';
+ import TableMenu from './TableMenu.svelte';
  import { api, type Reply } from '$lib/api';
  import { designPictures, readDieCode, type Die, type OpenDie } from '$lib/dies';
  import { viewImages } from '$lib/imageview.svelte';
  import { go, route } from '$lib/router.svelte';
+ import type { MenuList } from '$lib/rowmenu';
  import { designCode, download, readDesignCode, sizeText, stonesTotal, type CadHome, type Counted, type StorageItem } from '$lib/storage';
  import { bytes, grams, imageSrc, qtyLabel, piecesOf, stockTotal } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
@@ -57,6 +59,10 @@
  const many=(n:number,one:string)=>`${n} ${n===1?one:`${one}s`}`;
  // The form starts from the die as the server has it, with its designs.
  function edit(){if(shown){form={die:shown.die,designs:shown.designs};shown=null}}
+ // From the list the die is read first, as only the open one comes with its designs.
+ async function editFrom(d:Die){try{const r=(await api<Reply<OpenDie>>(`/dies/${encodeURIComponent(d.code)}`)).data;form={die:r.die,designs:r.designs}}catch(e){toast.error((e as Error).message)}}
+ // A die's right-click menu (a long press on a phone): what its window does.
+ const menu=(d:Die):MenuList=>[{label:'Open',icon:Eye,run:()=>openCode(d.code)},writable&&{label:'Edit',icon:Pencil,run:()=>editFrom(d)},{label:'QR code',icon:QrCode,run:()=>labelling=[d]},writable&&{label:'Delete',icon:Trash2,danger:true,separator:true,run:()=>deleting=d}];
  async function saved(d:Die){form=null;await load();await openCode(d.code)}
  async function remove(){const d=deleting;if(!d)return;busy=true;try{toast.success((await api<Reply>(`/dies/${d.id}`,'DELETE')).message);deleting=null;shown=null;await load()}catch(e){toast.error((e as Error).message)}finally{busy=false}}
 </script>
@@ -81,12 +87,12 @@
  {:else if !found.length}<div class="grid justify-items-center gap-2 rounded-lg border border-dashed px-4 py-14 text-center"><Stamp class="text-muted-foreground size-8"/><p class="font-medium">{dies.length?'No die matches':'No dies yet'}</p>
   {#if !dies.length}<p class="label max-w-md">Each die gets a code of its own. Link its CAD files and the products it makes, stick its QR code on it, and a scan shows them all.</p>{#if writable}<Button size="sm" class="mt-1" onclick={()=>form={die:null,designs:[]}}><Plus data-icon="inline-start"/>Add a die</Button>{/if}{/if}</div>
  {:else}
-  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">{#each found.slice(0,limit) as d (d.id)}
-   <button type="button" class="hover:border-foreground flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-lg border bg-white text-left" aria-label={`Open ${d.code} ${d.name}`} onclick={()=>void openCode(d.code)}>
+  <TableMenu rows={found} {menu} class="grid grid-cols-2 gap-3 lg:grid-cols-4">{#each found.slice(0,limit) as d,i (d.id)}
+   <button type="button" data-menu={i} class="hover:border-foreground flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-lg border bg-white text-left" aria-label={`Open ${d.code} ${d.name}`} onclick={()=>void openCode(d.code)}>
     {#if d.images?.length}<img src={imageSrc(d.images[0],true)} alt="" loading="lazy" decoding="async" class="bg-muted aspect-square w-full object-cover"/>{:else}<span class="bg-muted text-muted-foreground grid aspect-square w-full place-items-center"><Stamp class="size-9"/></span>{/if}
     <span class="grid w-full gap-1 p-2.5"><span class="truncate font-medium" translate="no">{d.name}</span><span class="label truncate" translate="no"><span class="font-mono text-xs">{d.code}</span>{#if d.category} · {d.category}{/if}</span>
      <span class="flex flex-wrap gap-1 empty:hidden">{#if d.designIds?.length}<Badge variant="outline"><FileBox/>{d.designIds.length} CAD</Badge>{/if}{#if d.productIds?.length}<Badge variant="outline"><Package/>{many(d.productIds.length,'product')}</Badge>{/if}</span></span>
-   </button>{/each}</div>
+   </button>{/each}</TableMenu>
   {#if found.length>limit}<Button variant="outline" class="justify-self-center" onclick={()=>limit+=60}>Show more ({found.length-limit})</Button>{/if}
  {/if}
 </div>
@@ -106,7 +112,7 @@
   <div class="flex flex-wrap justify-end gap-2">{#if writable}<Button variant="ghost" class="text-destructive mr-auto" onclick={()=>deleting=d}><Trash2 data-icon="inline-start"/>Delete</Button>{/if}<Button variant="outline" onclick={()=>{labelling=[d];shown=null}}><QrCode data-icon="inline-start"/>QR code</Button>{#if writable}<Button onclick={edit}><Pencil data-icon="inline-start"/>Edit</Button>{/if}</div>
  </div></Dialog.Content></Dialog.Root>{/if}
 
-{#if preview}<StoragePreview item={preview} business={store.company.name} ontake={download} onclose={()=>preview=null}/>{/if}
+{#if preview}<StoragePreview item={preview} business={store.company.name} ontake={download} onfresh={it=>{if(shown)shown={...shown,designs:shown.designs.map(x=>x.id===it.id?it:x)}}} onclose={()=>preview=null}/>{/if}
 {#if form}<DieForm {store} die={form.die} designs={form.designs} categories={counted} onclose={()=>form=null} onsaved={d=>void saved(d)}/>{/if}
 {#if labelling}<DieLabels dies={labelling} onclose={()=>labelling=null}/>{/if}
 

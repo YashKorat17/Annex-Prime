@@ -5,6 +5,21 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.02', date: '2026-12-26',
+  changes: [
+   'CAD Designer and Storage: your team now sees only the files and folders you give them. Until now everybody whose role opened Storage saw every design that was not private. Open “Who can see all designs”, or “Who can see it” on one design or folder, and name the people. Until you do, only you see them.',
+   'CAD Designer: a CAD file now gets four pictures, turned, from the front, from the side and from the top. For the designs you already have, choose Draw 4 pictures in a design’s menu, or tick several and press Draw pictures.',
+   'CAD Designer and Dies: choose the main picture. Press the star on a picture and it shows first everywhere, in the lists, on the die and in brochures.',
+   'CAD Designer: drag designs and folders onto a folder to move them there. Tick several with Ctrl or Shift and a click and drag them together, or use Move to a folder, on a phone too.',
+   'CAD Designer and Dies: a right click on a design, a folder or a die, or a long press on a phone, opens a menu with all you can do with it. With several designs ticked, the menu works on all of them.',
+   'CAD files over 100 MB do not open in 3D by themselves any more, as they can fill the memory of a phone. View says how large the file is, and Open anyway opens it.',
+   'CAD files uploaded while the pictures of others were still being drawn stayed without a picture. They now wait their turn and get theirs. When a file cannot be drawn, the app says why.',
+   'Contacts: a mobile number is saved as its ten digits, without the +91 or 0 before it, and a number you already have on a contact or a customer is not added a second time.',
+   'Contacts: Tidy numbers does the same for the contacts you already have. It first shows how many numbers it would change and how many duplicates it would remove, and when you agree, contacts with the same number become one with all their details and tags.',
+   'Contacts: only the AnnexOne root account can export a .vcf file now.',
+  ],
+ },
+ {
   version: '2.01', date: '2026-12-26',
   changes: [
    'Contacts: Export .vcf. Tick the contacts you want, search them or narrow them by kind or tag, and save them as a file that a phone, Google Contacts or Outlook takes in. When you upload a .vcf file you can now also choose which of its contacts come in.',

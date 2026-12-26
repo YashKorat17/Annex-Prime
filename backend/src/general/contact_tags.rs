@@ -206,3 +206,20 @@ pub async fn forget(a: &A, tid: &str, contact: &str) -> Result<(), DbError> {
     a.db.collection("tagged_contacts").delete_one(doc! {"_id": key(tid, &format!("added:{contact}")), "tid": tid}).await?;
     Ok(())
 }
+
+/// join gives the tags of a contact that is going to the one it becomes part of, beside those that one has.
+pub async fn join(a: &A, tid: &str, from: &str, to: &str) -> Result<(), DbError> {
+    let col = a.db.collection("tagged_contacts");
+    let who = format!("added:{to}");
+    let read = |who: String| col.find_one_as::<Tagged>(doc! {"_id": key(tid, &who), "tid": tid}, FindOpts::new());
+    let Some(old) = read(format!("added:{from}")).await? else { return Ok(()) };
+    let mut r = read(who.clone()).await?.unwrap_or_else(|| Tagged { id: key(tid, &who), tenant_id: tid.to_string(), who, ..Default::default() });
+    for t in old.tag_ids {
+        if r.tag_ids.len() < MAX_ON_ONE && !r.tag_ids.contains(&t) {
+            r.tag_ids.push(t);
+        }
+    }
+    r.updated_at = now();
+    col.replace_one(doc! {"_id": &r.id, "tid": tid}, to_doc(&r), true).await?;
+    forget(a, tid, from).await
+}

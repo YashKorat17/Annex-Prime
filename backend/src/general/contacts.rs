@@ -5,6 +5,10 @@
 //!
 //! A phone's contacts come in from a .vcf file (import_contacts): the page reads the file and sends the people in it.
 //! Somebody the company has already is brought up to date with what is new, a second number above all; the others are added.
+//!
+//! One number is one entry (v2.02): an Indian mobile number is kept as its ten digits, whatever was typed before them
+//! (bare), and a number somebody in the list has is not added again (one_only). tidy_contacts does both to the contacts
+//! from before.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -14,7 +18,7 @@ use serde_json::json;
 
 use super::ledger::ch;
 use super::store::{find_records, index_records, live_scope, records_by_id, save_record};
-use super::util::{new_id, now, phone_key, short_text, title_words};
+use super::util::{digits_of, new_id, now, phone_key, phone_keys, short_text, title_words};
 use super::web::{biz, done, fail, ok, Ctx, Res, E};
 use super::{audit, contact_tags, live, A};
 use crate::db::FindOpts;
@@ -64,8 +68,28 @@ struct ContactIn {
     notes: String,
 }
 
+/// bare is an Indian mobile number as its ten digits alone, without the +91, 0091, 91 or 0 before them and without the
+/// spaces in it, so one number is always written one way. Any other number, a landline or one abroad, stays as typed.
+fn bare(p: &str) -> String {
+    let d = digits_of(p);
+    let before = match d.len() {
+        10 => "",
+        11 => "0",
+        12 => "91",
+        13 => "091",
+        14 => "0091",
+        _ => return p.to_string(),
+    };
+    // After a + comes a country, and only 91 is India: +98 7654 3210 is none of its numbers.
+    let abroad = p.trim_start().starts_with('+') && before != "91";
+    match d.strip_prefix(before) {
+        Some(n) if !abroad && matches!(n.as_bytes().first(), Some(b'6'..=b'9')) => n.to_string(),
+        _ => p.to_string(),
+    }
+}
+
 /// clean checks what was typed and tidies it as records are: names capitalised, one space between words, each number
-/// once. A contact needs a way to be reached: a phone number or an email.
+/// once and bare. A contact needs a way to be reached: a phone number or an email.
 fn clean(i: &ContactIn) -> Result<Contact, E> {
     let name = title_words(&i.name);
     if !(2..=120).contains(&name.chars().count()) {
@@ -77,7 +101,7 @@ fn clean(i: &ContactIn) -> Result<Contact, E> {
             return Err(biz(format!("{} is not a phone number", short_text(&p, 30))));
         }
         if !phones.iter().any(|x| phone_key(x) == phone_key(&p)) {
-            phones.push(p);
+            phones.push(bare(&p));
         }
     }
     if phones.len() > MAX_PHONES {
@@ -123,6 +147,28 @@ pub async fn list_contacts(a: A, c: Ctx) -> Res {
     ok(200, &format!("{} contacts", rows.len()), &rows)
 }
 
+/// one_only refuses a number that is somebody's already, a contact's or a customer's, so nobody is in the list twice. The
+/// numbers the contact had before are its own.
+async fn one_only(a: &A, tid: &str, r: &Contact, before: Option<&Contact>) -> Result<(), E> {
+    let had = before.map(|b| phone_keys(&b.phones)).unwrap_or_default();
+    let new: Vec<String> = phone_keys(&r.phones).into_iter().filter(|k| !had.contains(k)).collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    let fields = || FindOpts::new().projection(doc! {"name": 1, "phones": 1});
+    let taken = |phones: &[String]| phones.iter().find(|p| new.contains(&phone_key(p))).cloned();
+    let others: Vec<Contact> = a.db.collection("contacts").find_as(doc! {"tid": tid, "_id": {"$ne": &r.id}}, fields().limit(MAX_CONTACTS)).await?;
+    if let Some((x, p)) = others.iter().find_map(|x| taken(&x.phones).map(|p| (x, p))) {
+        return Err(biz(format!("{} has the number {p} already; change that contact instead", x.name)));
+    }
+    let mut scope = live_scope(tid);
+    scope.insert("phk", doc! {"$in": &new});
+    if let Some(x) = find_records(a, "customers", scope, fields().limit(1)).await?.first() {
+        return Err(biz(format!("{} is a customer with the number {} already", x.name, taken(&x.phones).unwrap_or_default())));
+    }
+    Ok(())
+}
+
 /// save_contact: POST /api/contacts {name, businessName, about, phones, email, address, city, state, notes} adds a
 /// contact, PATCH /api/contacts/:id changes one.
 pub async fn save_contact(a: A, c: Ctx) -> Res {
@@ -143,6 +189,7 @@ pub async fn save_contact(a: A, c: Ctx) -> Res {
     r.tenant_id = c.tenant().to_string();
     r.created_at = before.as_ref().map(|b| b.created_at).unwrap_or(t);
     r.updated_at = t;
+    one_only(&a, c.tenant(), &r, before.as_ref()).await?;
     let action = if before.is_some() { "updated contact" } else { "created contact" };
     let (ar, cr, rr, br) = (&a, &c, &r, &before);
     audit::tx(&a, || async move {
@@ -217,6 +264,18 @@ fn joined(a: &Contact, b: &Contact) -> usize {
     a.phones.len() + b.phones.iter().filter(|p| !a.phones.iter().any(|x| phone_key(x) == phone_key(p))).count()
 }
 
+/// note adds a line to a contact's notes, unless they say it already or have no room for it. True when it did.
+fn note(r: &mut Contact, x: &str) -> bool {
+    if x.is_empty() || r.notes.contains(x) || r.notes.chars().count() + x.chars().count() >= MAX_NOTES {
+        return false;
+    }
+    if !r.notes.is_empty() {
+        r.notes.push('\n');
+    }
+    r.notes.push_str(x);
+    true
+}
+
 /// merge brings what new knows and r does not into r: each number r lacks, and what r has blank. What r says already
 /// stays as it is. An email other than r's, or a number past the most a contact has, goes into the notes, so no way to
 /// reach the person is lost. True when r changed.
@@ -254,13 +313,7 @@ fn merge(r: &mut Contact, new: &Contact) -> bool {
         left.push(new.email.clone());
     }
     for x in left {
-        if !r.notes.contains(&x) && r.notes.chars().count() + x.chars().count() < MAX_NOTES {
-            if !r.notes.is_empty() {
-                r.notes.push('\n');
-            }
-            r.notes.push_str(&x);
-            changed = true;
-        }
+        changed |= note(r, &x);
     }
     changed
 }
@@ -426,4 +479,114 @@ pub async fn import_contacts(a: A, c: Ctx) -> Res {
         live::changed(&a, tid, "records", "");
     }
     ok(200, &format!("{created} contacts added, {updated} brought up to date"), &counts)
+}
+
+// ---------- one number, one entry ----------
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct TidyIn {
+    /// only count what would change; nothing is saved
+    check: bool,
+}
+
+/// absorb makes one contact of two that share a number: r keeps its own words, gets the numbers and details it lacks, and
+/// what the other said differently, its name too, goes into the notes.
+fn absorb(r: &mut Contact, other: &Contact) {
+    merge(r, other);
+    let kept = [&r.name, &r.business_name, &r.about, &r.address, &r.city, &r.state, &r.notes].map(|s| s.to_lowercase());
+    let said = [&other.name, &other.business_name, &other.about, &other.address, &other.city, &other.state, &other.notes];
+    for (x, _) in said.into_iter().zip(kept).filter(|(x, k)| x.to_lowercase() != *k) {
+        note(r, x);
+    }
+}
+
+/// tidy_contacts: POST /api/contacts/tidy {check} goes through the contacts added here: every Indian mobile number becomes
+/// its ten digits, and contacts that share a number become one, the oldest, with the numbers, details and tags of all of
+/// them. The activity log keeps a copy of each one taken away. Customers and employees are left to their own pages. check
+/// only counts, for the page to ask before anything is saved.
+pub async fn tidy_contacts(a: A, c: Ctx) -> Res {
+    let input: TidyIn = c.bind("Send what to do as JSON")?;
+    let tid = c.tenant();
+    // Nobody adds a contact, or runs this a second time, in between.
+    let _lock = a.lock_tenant(tid).await;
+    let have: Vec<Contact> = a.db.collection("contacts").find_as(doc! {"tid": tid}, FindOpts::new().sort(doc! {"c_at": 1, "_id": 1}).limit(MAX_CONTACTS)).await?;
+    let mut people = have.clone();
+    // How many numbers are written anew or were on one contact twice, and whose they are.
+    let mut numbers = 0usize;
+    let mut touched: BTreeSet<usize> = BTreeSet::new();
+    for (n, r) in people.iter_mut().enumerate() {
+        let mut phones: Vec<String> = Vec::new();
+        for p in &r.phones {
+            let b = bare(p);
+            let twice = phones.iter().any(|x| phone_key(x) == phone_key(&b));
+            if twice || b != *p {
+                numbers += 1;
+                touched.insert(n);
+            }
+            if !twice {
+                phones.push(b);
+            }
+        }
+        r.phones = phones;
+    }
+    // into is the contact each becomes part of: itself, or an older one that has one of its numbers. A contact with the
+    // numbers of two others brings all three together.
+    let mut into: Vec<usize> = (0..people.len()).collect();
+    let root = |into: &[usize], mut n: usize| {
+        while into[n] != n {
+            n = into[n];
+        }
+        n
+    };
+    let mut held: HashMap<String, usize> = HashMap::new();
+    for (n, r) in people.iter().enumerate() {
+        for k in phone_keys(&r.phones) {
+            let (x, y) = (root(&into, *held.entry(k).or_insert(n)), root(&into, n));
+            into[x.max(y)] = x.min(y);
+        }
+    }
+    let gone: Vec<(usize, usize)> = (0..people.len()).map(|n| (n, root(&into, n))).filter(|(n, to)| n != to).collect();
+    let counts = json!({ "numbers": numbers, "contacts": gone.len() });
+    if input.check {
+        return ok(200, "Checked", &counts);
+    }
+
+    let joined: BTreeSet<usize> = gone.iter().map(|(_, to)| *to).collect();
+    for &(n, to) in &gone {
+        let other = people[n].clone();
+        absorb(&mut people[to], &other);
+        touched.remove(&n);
+    }
+    touched.extend(&joined);
+    let t = now();
+    for &n in &touched {
+        people[n].updated_at = t;
+    }
+    let (ar, cr, hr, pr, tr, gr, jr) = (&a, &c, &have, &people, &touched, &gone, &joined);
+    audit::tx(&a, || async move {
+        let (a, c, tid) = (ar, cr, cr.tenant());
+        let col = a.db.collection("contacts");
+        for &n in tr {
+            col.replace_one(doc! {"_id": &pr[n].id, "tid": tid}, to_doc(&pr[n]), false).await?;
+        }
+        for &n in jr {
+            audit::change(a, c, "updated contact", "contacts", &pr[n].id, &pr[n].name, Some(&audit::snap(&hr[n])), Some(&audit::snap(&pr[n]))).await?;
+        }
+        for &(n, to) in gr {
+            let (r, to) = (&hr[n], &pr[to]);
+            col.delete_one(doc! {"_id": &r.id, "tid": tid}).await?;
+            contact_tags::join(a, tid, &r.id, &to.id).await?;
+            audit::change(a, c, "deleted contact", "contacts", &r.id, &format!("{}: the same number as {}", r.name, to.name), Some(&audit::snap(r)), None).await?;
+        }
+        if numbers > 0 {
+            // One line for all of them, as for an import.
+            let names: Vec<&str> = tr.iter().take(200).map(|n| pr[*n].name.as_str()).collect();
+            audit::change(a, c, "tidied contacts' numbers", "contacts", "", &format!("{numbers} numbers"), None, Some(&json!({ "count": numbers, "names": names }))).await?;
+        }
+        Ok::<_, E>(())
+    })
+    .await?;
+    let many = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    ok(200, &format!("{} tidied, {} removed", many(numbers, "number"), many(gone.len(), "duplicate contact")), &counts)
 }

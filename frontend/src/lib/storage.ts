@@ -39,6 +39,12 @@ export const designCost = (it: StorageItem, categories: Counted[]) => {
  const name = it.specs?.category?.trim().toLowerCase(), price = name ? categories.find(c => c.name.toLowerCase() === name)?.pricePaise ?? 0 : 0;
  return Math.round((it.specs?.weightMg ?? 0) * price / 1000);
 };
+/** Makes one of a design's pictures its main one: the first, which the lists, the dies and the brochures show. The rest keep their order, and
+ * the details stay as they are now, whoever changed them meanwhile. */
+export async function mainPicture(it: StorageItem, id: string): Promise<StorageItem> {
+ const s = (await api<Reply<StorageItem>>(`/storage/${it.id}`)).data.specs;
+ return (await api<Reply<StorageItem>>(`/storage/${it.id}`, 'PATCH', { specs: { ...s, images: [id, ...(s?.images ?? []).filter(x => x !== id)] } })).data;
+}
 export const stonesTotal = (s?: Specs) => { const pcs = (s?.stones ?? []).reduce((n, r) => n + (r.pieces ?? 0), 0), ct = (s?.stones ?? []).reduce((n, r) => n + (r.caratMilli ?? 0), 0); return pcs ? `${pcs} ${pcs === 1 ? 'stone' : 'stones'}${ct ? ` · ${ct / 1000} ct` : ''}` : ''; };
 // A file's address. Shown in the page it carries the file's version, so the browser keeps what it got until the file changes.
 // view: for the 3D viewer, which only looks at the file.

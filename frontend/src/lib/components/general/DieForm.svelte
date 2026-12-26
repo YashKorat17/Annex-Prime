@@ -7,6 +7,7 @@
  import { Input } from '$lib/components/ui/input';
  import CadCategoryPicker from './CadCategoryPicker.svelte';
  import Combobox from './Combobox.svelte';
+ import PictureTiles from './PictureTiles.svelte';
  import { api, type Reply } from '$lib/api';
  import { designName, designPictures, type Die, type DieInput } from '$lib/dies';
  import { designCode, type Counted, type StorageItem, type StorageList } from '$lib/storage';
@@ -73,7 +74,7 @@
   </div>
 
   <div class="grid gap-2"><div class="flex flex-wrap items-center justify-between gap-2"><span class="label">Photos ({form.images.length} of {most})</span><Button type="button" size="sm" variant="outline" aria-expanded={picking} onclick={()=>picking=!picking}><Images data-icon="inline-start"/>{picking?'Close CAD file images':'Import from CAD file images'}</Button></div>
-   {#if form.images.length}<div class="flex flex-wrap gap-2">{#each form.images as id,i (id)}<div class="relative size-20 overflow-hidden rounded-md border"><img src={imageSrc(id,true)} alt="" loading="lazy" decoding="async" class="size-full object-cover"/><button type="button" class="absolute top-0.5 right-0.5 grid size-6 place-items-center rounded-full bg-black/70 text-white" aria-label="Remove this photo" onclick={()=>form.images.splice(i,1)}><X class="size-3.5"/></button></div>{/each}</div>{/if}
+   {#if form.images.length}<PictureTiles pictures={form.images.map(id=>({key:id,src:imageSrc(id,true)}))} onmain={i=>form.images=[form.images[i],...form.images.filter((_,n)=>n!==i)]} onremove={i=>form.images.splice(i,1)}/>{/if}
    {#if picking}<div class="grid gap-2 rounded-lg border p-2.5">
     <div class="grid gap-2 sm:grid-cols-[1fr_14rem]"><label class="relative min-w-0"><Search class="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" type="search" placeholder="Search a CAD file" aria-label="Search the CAD file images" bind:value={q} oninput={()=>limit=48} onkeydown={e=>{if(e.key==='Enter')e.preventDefault()}}/></label>
      <CadCategoryPicker categories={pictureCategories} bind:value={pictureCategory} placeholder="All categories" of={['picture','pictures']} onchange={()=>limit=48}/></div>

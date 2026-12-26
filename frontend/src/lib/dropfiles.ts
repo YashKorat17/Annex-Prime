@@ -38,3 +38,24 @@ export const droparea = (take: (files: Dropped[]) => void, over: (on: boolean) =
  node.addEventListener('dragenter', drag); node.addEventListener('dragover', drag); node.addEventListener('dragleave', leave); node.addEventListener('drop', drop);
  return () => { node.removeEventListener('dragenter', drag); node.removeEventListener('dragover', drag); node.removeEventListener('dragleave', leave); node.removeEventListener('drop', drop); if (!--areas) guard(false); };
 };
+
+// ----- the page's own tiles -----
+// Files and folders already on the page are dragged onto a folder of it to move them. They travel under a type of their own, so an area
+// for new files leaves them alone. The page keeps which they are; the browser only carries that there are some.
+const tiles = 'application/x-annex-items';
+/** Starts dragging tiles; label is what the hand is seen carrying ("3 items"). */
+export function carryTiles(e: DragEvent, label: string) {
+ if (!e.dataTransfer) return;
+ e.dataTransfer.setData(tiles, '1'); e.dataTransfer.effectAllowed = 'move';
+ const tag = Object.assign(document.createElement('div'), { textContent: label, className: 'fixed -top-24 left-0 max-w-64 truncate rounded-full bg-black px-3 py-1.5 text-sm font-medium text-white' });
+ document.body.append(tag); e.dataTransfer.setDragImage(tag, 14, 14); setTimeout(() => tag.remove());
+}
+/** {@attach tilearea(may, take, over)}: the page's tiles can be let go on the element while may says so; over hears whether some are held above it. */
+export const tilearea = (may: () => boolean, take: () => void, over: (on: boolean) => void) => (node: HTMLElement) => {
+ const holds = (e: DragEvent) => !!e.dataTransfer?.types.includes(tiles) && may();
+ const drag = (e: DragEvent) => { if (!holds(e)) return; e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'; over(true); };
+ const leave = (e: DragEvent) => { if (!node.contains(e.relatedTarget as Node | null)) over(false); };
+ const drop = (e: DragEvent) => { over(false); if (!holds(e)) return; e.preventDefault(); take(); };
+ node.addEventListener('dragenter', drag); node.addEventListener('dragover', drag); node.addEventListener('dragleave', leave); node.addEventListener('drop', drop);
+ return () => { node.removeEventListener('dragenter', drag); node.removeEventListener('dragover', drag); node.removeEventListener('dragleave', leave); node.removeEventListener('drop', drop); };
+};

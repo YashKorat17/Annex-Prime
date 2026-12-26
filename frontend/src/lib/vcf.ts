@@ -1,4 +1,4 @@
-import { validEmail, validPhone } from './validate';
+import { bareNumber, validEmail, validPhone } from './validate';
 import type { ContactInput } from './types';
 // The people in a .vcf file (vCard 2.1, 3.0 and 4.0), as phones, Google, Outlook and WhatsApp write them, and a file of the company's
 // contacts for a phone to take in (writeVcf). The file is read in the browser, so its photos and birthdays never leave the phone; the
@@ -56,7 +56,7 @@ export function readVcf(text: string): VcfFile {
 function person(card: Map<string, string[]>): ContactInput | null {
  const first = (key: string) => card.get(key)?.find(v => v.trim()) ?? '';
  const seen = new Set<string>(), phones: string[] = [];
- for (const p of (card.get('TEL') ?? []).map(number)) { const last = p.replace(/\D/g, '').slice(-10); if (validPhone(p) && !seen.has(last)) { seen.add(last); phones.push(p); } }
+ for (const p of (card.get('TEL') ?? []).map(number)) { const last = p.replace(/\D/g, '').slice(-10); if (validPhone(p) && !seen.has(last)) { seen.add(last); phones.push(bareNumber(p)); } }
  // A contact has one email, of a provider AnnexOne takes; the others are kept in its notes.
  const emails = [...new Set((card.get('EMAIL') ?? []).map(e => plain(e).replace(/^mailto:/i, '').toLowerCase()).filter(Boolean))], email = emails.find(validEmail) ?? '';
  if (!phones.length && !email) return null;

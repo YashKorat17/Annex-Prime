@@ -1,30 +1,34 @@
 <script lang="ts">
- import { onDestroy, onMount, untrack } from 'svelte';
- import { Maximize, Orbit, RotateCcw } from '@lucide/svelte';
+ import { onDestroy, onMount, tick, untrack } from 'svelte';
+ import { Box, Maximize, Orbit, RotateCcw } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
- import { cadShape, cadTones, type CadTone } from '$lib/cadimage';
+ import { cadShape, cadTones, viewLimit, type CadTone } from '$lib/cadimage';
  import type { CadScene } from '$lib/cadscene';
  import type { StorageItem } from '$lib/storage';
+ import { bytes } from '$lib/types';
  // A CAD file in 3D, to turn and look at closely, in the metal one chooses. The browser reads and draws it (cadimage.ts, cadscene.ts); what
- // it does not read says why.
+ // it does not read says why. A file over 100 MB (viewLimit) waits for a click, as it takes long to come and much of the device's memory.
  let {item}:{item:StorageItem}=$props();
  let box=$state<HTMLDivElement|null>(null);let frame=$state<HTMLDivElement|null>(null);let scene:CadScene|undefined;let gone=false;
  let percent=$state(0);let failed=$state('');let note=$state('');let size=$state('');let ready=$state(false);let spinning=$state(false);
  let tone=$state<CadTone>(untrack(()=>/silver/i.test(`${item.specs?.category??''} ${item.name}`)?'silver':'gold'));
- onMount(async()=>{
+ let waits=$state(untrack(()=>item.size>viewLimit));
+ async function open(){waits=false;await tick();
   try{const [shape,{CadScene}]=await Promise.all([cadShape(item,n=>percent=n),import('$lib/cadscene')]);
    if(gone||!box)return;
    // Failing here, the browser has no graphics card to draw with, or it is switched off.
    try{scene=new CadScene(box,shape.tri,tone)}catch(e){throw e instanceof Error&&/no shape/.test(e.message)?e:new Error('This browser cannot show 3D. Try Chrome, Edge or Safari, up to date.')}
    note=shape.note??'';if(shape.mm)size=`${scene.size.map(n=>+n.toFixed(2)).join(' × ')} mm`;ready=true}
-  catch(e){if(!gone)failed=(e as Error).message}});
+  catch(e){if(!gone)failed=(e as Error).message}}
+ onMount(()=>{if(!waits)void open()});
  onDestroy(()=>{gone=true;scene?.close()});
  function paint(t:CadTone){tone=t;scene?.tone(t)}
  function spin(){spinning=!spinning;scene?.spin(spinning)}
  const whole=()=>void(document.fullscreenElement?document.exitFullscreen():frame?.requestFullscreen());
 </script>
 
-{#if failed}<p class="label rounded-md border border-dashed px-4 py-8 text-center">{failed}</p>
+{#if waits}<div class="grid justify-items-center gap-2 rounded-md border border-dashed px-4 py-8 text-center"><Box class="text-muted-foreground size-8"/><p class="font-medium">This file is {bytes(item.size)}</p><p class="label max-w-md text-sm">Files over 100 MB do not open in 3D by themselves. It can take a while and much of this device’s memory; on a phone it may close the page.</p><Button variant="outline" onclick={()=>void open()}>Open anyway</Button></div>
+{:else if failed}<p class="label rounded-md border border-dashed px-4 py-8 text-center">{failed}</p>
 {:else}<div bind:this={frame} class="relative overflow-hidden rounded-md border bg-linear-to-b from-white to-neutral-200 [&:fullscreen]:rounded-none">
  <div bind:this={box} class="h-[55vh] min-h-64 w-full cursor-grab active:cursor-grabbing in-[:fullscreen]:h-dvh" role="img" aria-label={`${item.name} in 3D`}></div>
  {#if !ready}<p class="label pointer-events-none absolute inset-0 grid place-items-center" role="status">{percent<100?`Opening in 3D… ${percent}%`:'Reading the shape…'}</p>

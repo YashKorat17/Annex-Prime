@@ -2,9 +2,10 @@
  import { Globe, Lock } from '@lucide/svelte';
  import * as RadioGroup from '$lib/components/ui/radio-group';
  // Whether what is being uploaded is private or public, chosen before it goes up, so it is never open for a moment. closed: the folder it
- // goes in is private, which decides for all in it. boss: the owner, who sees every file anyway.
+ // goes in is private, which decides for all in it. boss: the owner, who sees every file anyway; nobody else sees one they were not given,
+ // by its folder or by itself, so public means open to who has the folder.
  let {hide=$bindable(false),closed=false,boss=false,disabled=false}:{hide?:boolean;closed?:boolean;boss?:boolean;disabled?:boolean}=$props();
- let offers=$derived([['public','Public','Your team sees it, as their roles allow',Globe],['private','Private',boss?'Only you, and the people you name on it':'Only you and the owner',Lock]] as const);
+ let offers=$derived([['public','Public',boss?'You, and the people you gave its folder to':'The owner, and the people who have its folder',Globe],['private','Private',boss?'Only you, and the people you name on it':'Only you and the owner',Lock]] as const);
 </script>
 
 <div class="grid gap-1.5"><span class="label">Who sees it</span>

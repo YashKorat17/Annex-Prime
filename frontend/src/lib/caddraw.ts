@@ -7,6 +7,12 @@ export const cadTones: Record<CadTone, { label: string; rgb: [number, number, nu
  gold: { label: 'Gold', rgb: [226, 172, 66] }, silver: { label: 'Silver', rgb: [188, 192, 198] }, rose: { label: 'Rose gold', rgb: [221, 150, 122] },
 };
 
+/** The sides a piece is drawn from, as radians around it from its front and up from level ground. The first is the way the 3D viewer opens
+ * and the picture the lists show; from straight above there would be no telling which way is up, so the last stops a little short of it. */
+export const cadAngles: { label: string; turn: number; lift: number }[] = [
+ { label: 'Turned', turn: 0.5, lift: 0.42 }, { label: 'Front', turn: 0, lift: 0 }, { label: 'Side', turn: Math.PI / 2, lift: 0 }, { label: 'Top', turn: 0, lift: 1.4 },
+];
+
 const breathe = () => new Promise<void>(done => setTimeout(done));
 const sheet = (side: number) => typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(side, side) : Object.assign(document.createElement('canvas'), { width: side, height: side });
 const pen = (canvas: OffscreenCanvas | HTMLCanvasElement) => {
@@ -20,8 +26,8 @@ const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const unit = (a: V3): V3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 
-/** How a piece stands: where its box starts and ends, which side of it is the front, and what is up. */
-export function standing(tri: Float32Array) {
+/** How a piece stands: where its box starts and ends, which side of it is the front, and what is up. eye points to who looks at it. */
+export function standing(tri: Float32Array, { turn, lift } = cadAngles[0]) {
  const lo: V3 = [Infinity, Infinity, Infinity], hi: V3 = [-Infinity, -Infinity, -Infinity];
  for (let i = 0; i < tri.length; i++) { const v = tri[i], k = i % 3; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
  const ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
@@ -30,14 +36,14 @@ export function standing(tri: Float32Array) {
  // little above, a piece shows its face. Between two alike the front (Y) is taken, the way CAD programs stand a ring.
  const thin = Math.min(...ext) * 1.05, axis = ext[1] <= thin ? 1 : ext[2] <= thin ? 2 : 0;
  const front: V3 = axis === 1 ? [0, -1, 0] : axis === 2 ? [0, 0, 1] : [1, 0, 0], above: V3 = axis === 2 ? [0, 1, 0] : [0, 0, 1];
- const side = cross(above, front), turn = 0.5, lift = 0.42;
+ const side = cross(above, front);
  const eye = unit([0, 1, 2].map(k => Math.cos(lift) * (Math.cos(turn) * front[k] + Math.sin(turn) * side[k]) + Math.sin(lift) * above[k]) as V3);
  return { lo, hi, ext: ext as V3, above, eye };
 }
 
-/** Draws triangles as a square JPEG, size pixels a side. */
-export async function drawMesh(tri: Float32Array, tone: CadTone, size: number): Promise<Blob> {
- const { above, eye } = standing(tri);
+/** Draws triangles as a square JPEG, size pixels a side, seen from one of cadAngles. */
+export async function drawMesh(tri: Float32Array, tone: CadTone, size: number, angle = cadAngles[0]): Promise<Blob> {
+ const { above, eye } = standing(tri, angle);
  const right = unit(cross(above, eye)), up = cross(eye, right);
  // Every corner as the page sees it: across, down and towards the eye; then scaled to fill the square but for a margin.
  const n = tri.length / 3, seen = new Float32Array(tri.length);
@@ -83,4 +89,11 @@ export async function drawMesh(tri: Float32Array, tone: CadTone, size: number): 
  const blob = 'convertToBlob' in small ? await small.convertToBlob({ type: 'image/jpeg', quality: 0.92 }) : await new Promise<Blob | null>(done => small.toBlob(done, 'image/jpeg', 0.92));
  if (!blob) throw new Error('This browser could not draw the picture.');
  return blob;
+}
+
+/** Draws the same triangles from the first so many of cadAngles, one picture after another. */
+export async function drawAngles(tri: Float32Array, tone: CadTone, size: number, angles: number): Promise<Blob[]> {
+ const out: Blob[] = [];
+ for (const angle of cadAngles.slice(0, angles)) out.push(await drawMesh(tri, tone, size, angle));
+ return out;
 }

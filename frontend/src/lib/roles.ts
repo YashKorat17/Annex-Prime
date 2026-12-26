@@ -4,6 +4,8 @@ import { canRead } from './types';
 export type RoleLevel = '' | 'r' | 'w';
 export interface Role { id: string; name: string; about?: string; perms: string[] }
 export interface Area { key: string; label: string; about: string; group: string; readOnly?: boolean }
+// A role opens no file by itself: the owner names people on files and folders (StorageAccess.svelte), and says there whether they download
+// or change them. Roles saved before v2.02 may also hold downloads, which asks for nothing any more.
 export const areas: Area[] = [
  { key: 'customers', label: 'Customers', about: 'Customers, suppliers, balances, contacts and customer care', group: 'Sales' },
  { key: 'invoices', label: 'Invoices', about: 'Sales, purchases, returns and Annex Ecosystem', group: 'Sales' },
@@ -22,9 +24,8 @@ export const areas: Area[] = [
  { key: 'overview', label: 'Overview', about: 'The home page: the business’s totals', group: 'Business', readOnly: true },
  { key: 'statistics', label: 'Statistics', about: 'Sales, profit, demand and customers', group: 'Business', readOnly: true },
  { key: 'planner', label: 'Planner', about: 'Plans with milestones', group: 'Business' },
- { key: 'storage', label: 'Storage', about: 'Every file and folder, CAD designs too; change uploads and edits them', group: 'Business' },
- { key: 'designs', label: 'CAD designs', about: 'The CAD Designer page and its folder alone, for who opens no other files; change uploads and edits designs', group: 'Business' },
- { key: 'downloads', label: 'Download files', about: 'Take the files and designs that are shown; closed, they are only seen', group: 'Business', readOnly: true },
+ { key: 'storage', label: 'Storage', about: 'The Storage page, with the files and folders you give them there; change also adds their own at Home', group: 'Business' },
+ { key: 'designs', label: 'CAD designs', about: 'The CAD Designer in their menu, with the designs and folders you give them there', group: 'Business', readOnly: true },
  { key: 'printing', label: 'Printing', about: 'AnnexOne Desktop, its printers and label APIs', group: 'Business' },
 ];
 // What a form cannot do without: ticking one opens these to look at (they can be closed again).
@@ -38,5 +39,5 @@ export const pageArea = (href: string) => pageAreas[href] ?? (areas.some(a => '/
 /** Whether a role opens a page. */
 export const pageOpensFor = (role: string, href: string) => { const area = pageArea(href); return !area || canRead(role, area); };
 export const levelOf = (perms: string[], key: string) => (perms.find(p => p.startsWith(key + ':'))?.slice(key.length + 1) ?? '') as RoleLevel;
-/** "Storage, Products (look)": what a role opens, in words. */
-export const permsText = (perms: string[]) => areas.map(a => ({ a, v: levelOf(perms, a.key) })).filter(x => x.v).map(({ a, v }) => a.label + (v === 'r' && !a.readOnly ? ' (look)' : '')).join(', ');
+/** "Storage, Products (look)": what a role opens, in words. One that opens no page has only the files given to it by name. */
+export const permsText = (perms: string[]) => areas.map(a => ({ a, v: levelOf(perms, a.key) })).filter(x => x.v).map(({ a, v }) => a.label + (v === 'r' && !a.readOnly ? ' (look)' : '')).join(', ') || 'Only what is given by name';

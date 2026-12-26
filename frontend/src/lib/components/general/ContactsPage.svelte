@@ -1,6 +1,6 @@
 <script lang="ts">
  import { onMount } from 'svelte';
- import { BookUser, Download, HardHat, Mail, MapPin, MessageCircle, Pencil, Phone, Plus, Search, Store, Tag, Tags, Trash2, Upload, Users } from '@lucide/svelte';
+ import { BookUser, Download, Eraser, HardHat, Mail, MapPin, MessageCircle, Pencil, Phone, Plus, Search, Store, Tag, Tags, Trash2, Upload, Users } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
  import * as Table from '$lib/components/ui/table';
@@ -18,7 +18,7 @@
  import { retailBuyers } from '$lib/retailbuyers';
  import { validEmail, validPhone, title } from '$lib/validate';
  import { readVcf, writeVcf } from '$lib/vcf';
- import { canRead, isSelfEmployee, type Contact, type ContactImport, type ContactInput } from '$lib/types';
+ import { canRead, isSelfEmployee, type Contact, type ContactImport, type ContactInput, type ContactTidy } from '$lib/types';
  // /contacts (Sales → Contacts, contacts.rs): everyone the company has a number for, in one list: its customers, its employees, the
  // buyers on its retail bills, and the contacts added here (a courier, a hallmarking centre), who are none of those. The first three
  // are read from their own records and changed there; only added contacts are changed here. A role sees the kinds it may read.
@@ -30,18 +30,19 @@
 
  type From = 'customers' | 'employees' | 'retail' | 'added';
  // who names the person for their tags: where they are from, and their ID there.
- // known: a retail buyer whose number is a customer's or an added contact's is that person, so All lists them once.
+ // known: a retail buyer whose number is a customer's or an added contact's is that person, and so is an added contact whose number is a
+ // customer's or an employee's: All lists each once.
  type Row = { key: string; who: string; from: From; name: string; business: string; about: string; phones: string[]; email: string; address: string; city: string; state: string; href?: string; contact?: Contact; known?: boolean };
  const last10 = (p: string) => p.replace(/\D/g, '').slice(-10);
  let rows = $derived.by(() => {
-  const out: Row[] = [], known = new Set(store.contacts.flatMap(c => (c.phones ?? []).map(last10)));
+  const out: Row[] = [], known = new Set(store.contacts.flatMap(c => (c.phones ?? []).map(last10))), onRecord = new Set<string>();
   for (const r of store.records) {
    if (r.is_delete) continue;
-   if (r.kind === 'customers') { for (const p of r.phones ?? []) known.add(last10(p)); out.push({ key: r.id, who: `customers:${r.id}`, from: 'customers', name: r.name, business: r.businessName ?? '', about: r.code ?? '', phones: r.phones ?? [], email: r.email ?? '', address: r.address ?? '', city: r.city ?? '', state: r.state ?? '', href: `/customers/${r.id}` }); }
-   else if (r.kind === 'employees' && !isSelfEmployee(r)) out.push({ key: r.id, who: `employees:${r.id}`, from: 'employees', name: r.name, business: r.businessName ?? '', about: r.code ?? '', phones: r.phones ?? [], email: r.email ?? '', address: r.address ?? '', city: r.city ?? '', state: r.state ?? '', href: `/employees/${r.id}` });
+   if (r.kind === 'customers') { for (const p of r.phones ?? []) { known.add(last10(p)); onRecord.add(last10(p)); } out.push({ key: r.id, who: `customers:${r.id}`, from: 'customers', name: r.name, business: r.businessName ?? '', about: r.code ?? '', phones: r.phones ?? [], email: r.email ?? '', address: r.address ?? '', city: r.city ?? '', state: r.state ?? '', href: `/customers/${r.id}` }); }
+   else if (r.kind === 'employees' && !isSelfEmployee(r)) { for (const p of r.phones ?? []) onRecord.add(last10(p)); out.push({ key: r.id, who: `employees:${r.id}`, from: 'employees', name: r.name, business: r.businessName ?? '', about: r.code ?? '', phones: r.phones ?? [], email: r.email ?? '', address: r.address ?? '', city: r.city ?? '', state: r.state ?? '', href: `/employees/${r.id}` }); }
   }
   for (const b of retailBuyers(store.records)) out.push({ key: `retail:${b.key}`, who: `retail:${b.key}`, from: 'retail', name: b.name, business: b.businessName, about: `${b.bills} bill${b.bills === 1 ? '' : 's'}`, phones: b.phones, email: '', address: '', city: b.city, state: b.state, known: b.phones.some(p => known.has(last10(p))) });
-  for (const c of store.contacts) out.push({ key: c.id, who: `added:${c.id}`, from: 'added', name: c.name, business: c.businessName ?? '', about: c.about ?? '', phones: c.phones ?? [], email: c.email ?? '', address: c.address ?? '', city: c.city ?? '', state: c.state ?? '', contact: c });
+  for (const c of store.contacts) out.push({ key: c.id, who: `added:${c.id}`, from: 'added', name: c.name, business: c.businessName ?? '', about: c.about ?? '', phones: c.phones ?? [], email: c.email ?? '', address: c.address ?? '', city: c.city ?? '', state: c.state ?? '', contact: c, known: (c.phones ?? []).some(p => onRecord.has(last10(p))) });
   return out.sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
  });
 
@@ -121,8 +122,8 @@
   }
   catch (err) { error = (err as Error).message; } finally { busy = false; }
  }
- // Going out: the people ticked, as a .vcf file a phone, Google or Outlook takes in. It is written here and nothing is sent anywhere. The
- // list opens with those the page shows ticked, so a search or a tab can be exported as it is, and anybody can be ticked or left out.
+ // Going out: the people ticked, as a .vcf file a phone, Google or Outlook takes in, which only the root account makes. It is written here
+ // and nothing is sent anywhere. The list opens with those the page shows ticked, so a search or a tab can be exported as it is, and anybody can be ticked or left out.
  let sending = $state(false); let going = $state.raw(new Set<string>());
  // Someone without a number or an email has nothing to put in a phone, and a retail buyer who is a customer too goes out once.
  let sendable = $derived(rows.filter(r => !r.known && (r.phones.length || r.email)));
@@ -160,6 +161,10 @@
   busy = true;
   try { toast.success((await store.importContacts(chosenOnes, false)).message); bringing = null; tab = 'all'; } catch (err) { toast.error((err as Error).message); } finally { busy = false; }
  }
+ // Numbers from before, written with +91 or 0, and people in the list twice: counted first, and put right once agreed to.
+ let tidying = $state.raw<ContactTidy | null>(null);
+ async function checkNumbers() { busy = true; try { tidying = (await store.tidyContacts(true)).data; } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
+ async function tidyNumbers() { busy = true; try { toast.success((await store.tidyContacts(false)).message); tidying = null; } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
  let removing = $state<Contact | null>(null);
  async function remove() { if (!removing) return; const gone = removing; busy = true; removing = null; try { toast.success((await store.deleteContact(gone)).message); } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
 </script>
@@ -177,7 +182,7 @@
 <div class="grid gap-4">
  <div class="flex flex-wrap items-start justify-between gap-3">
   <div><h2 class="flex items-center gap-2 text-xl font-semibold"><BookUser class="size-5"/>Contacts</h2><p class="label">Everyone you have a number for: customers, employees, retail buyers and the contacts you add here, such as a courier or a hallmarking centre.</p></div>
-  <div class="flex flex-wrap gap-2">{#if writable || store.contactTags.length}<Button variant="outline" onclick={() => tagsOpen = true}><Tags data-icon="inline-start"/>Tags</Button>{/if}{#if sendable.length}<Button variant="outline" title="Choose contacts and save them as a file for a phone" onclick={openSend}><Download data-icon="inline-start"/>Export .vcf</Button>{/if}{#if writable}<input class="sr-only" type="file" tabindex="-1" aria-hidden="true" accept=".vcf,text/vcard,text/x-vcard" bind:this={picker} onchange={pickVcf}/><Button variant="outline" disabled={reading} title="Bring in the contacts of a phone" onclick={() => picker?.click()}><Upload data-icon="inline-start"/>{reading ? 'Reading…' : 'Upload .vcf'}</Button><Button onclick={() => openForm()}><Plus data-icon="inline-start"/>Add contact</Button>{/if}</div>
+  <div class="flex flex-wrap gap-2">{#if writable || store.contactTags.length}<Button variant="outline" onclick={() => tagsOpen = true}><Tags data-icon="inline-start"/>Tags</Button>{/if}{#if store.root && sendable.length}<Button variant="outline" title="Choose contacts and save them as a file for a phone" onclick={openSend}><Download data-icon="inline-start"/>Export .vcf</Button>{/if}{#if writable && store.contacts.length}<Button variant="outline" disabled={busy} title="Take +91 and 0 off the numbers, and duplicates out of the list" onclick={checkNumbers}><Eraser data-icon="inline-start"/>Tidy numbers</Button>{/if}{#if writable}<input class="sr-only" type="file" tabindex="-1" aria-hidden="true" accept=".vcf,text/vcard,text/x-vcard" bind:this={picker} onchange={pickVcf}/><Button variant="outline" disabled={reading} title="Bring in the contacts of a phone" onclick={() => picker?.click()}><Upload data-icon="inline-start"/>{reading ? 'Reading…' : 'Upload .vcf'}</Button><Button onclick={() => openForm()}><Plus data-icon="inline-start"/>Add contact</Button>{/if}</div>
  </div>
  {#if loadError}<p class="text-destructive rounded-lg border px-3 py-2 text-sm" role="alert">The contacts added here did not load: {loadError}</p>{/if}
 
@@ -221,7 +226,7 @@
   <div class="grid gap-3 sm:grid-cols-2">
    <label class="field"><span class="label">Name</span><Input required minlength={2} maxlength={120} autocomplete="off" bind:value={form.name} oninput={title} placeholder="Ramesh Patel"/></label>
    <label class="field"><span class="label">What they are (optional)</span><Input maxlength={60} bind:value={form.about} placeholder="Courier, hallmarking centre…"/></label>
-   <label class="field"><span class="label">Phone (more than one: a comma between)</span><Input type="tel" inputmode="tel" maxlength={240} autocomplete="off" bind:value={form.phones} placeholder="+91 98765 43210"/></label>
+   <label class="field"><span class="label">Phone (more than one: a comma between)</span><Input type="tel" inputmode="tel" maxlength={240} autocomplete="off" bind:value={form.phones} placeholder="98765 43210"/></label>
    <label class="field"><span class="label">Email (optional)</span><Input type="email" maxlength={254} autocomplete="off" bind:value={form.email}/></label>
    <label class="field sm:col-span-2"><span class="label">Business (optional)</span><Input maxlength={160} bind:value={form.businessName} oninput={title}/></label>
    <label class="field sm:col-span-2"><span class="label">Address (optional)</span><Input maxlength={300} bind:value={form.address}/></label>
@@ -238,6 +243,15 @@
 <Dialog.Root open={!!removing} onOpenChange={o => { if (!o) removing = null; }}><Dialog.Content class="sm:max-w-md">
  <Dialog.Header><Dialog.Title>Delete {removing?.name}?</Dialog.Title><Dialog.Description>The contact leaves the list. The activity log keeps a copy.</Dialog.Description></Dialog.Header>
  <div class="flex justify-end gap-2"><Button variant="ghost" onclick={() => removing = null}>Keep</Button><Button variant="destructive" disabled={busy} onclick={remove}>{busy ? 'Deleting…' : 'Delete'}</Button></div>
+</Dialog.Content></Dialog.Root>
+
+<Dialog.Root open={!!tidying} onOpenChange={o => { if (!o && !busy) tidying = null; }}><Dialog.Content class="sm:max-w-md">
+ <Dialog.Header><Dialog.Title>Tidy numbers</Dialog.Title><Dialog.Description>{tidying && tidying.numbers + tidying.contacts ? 'The contacts added here are put right. Customers and employees are not changed.' : 'Every number is written one way, and nobody is in the list twice.'}</Dialog.Description></Dialog.Header>
+ {#if tidying}{const n = $derived(tidying)}{#if n.numbers + n.contacts}<dl class="grid divide-y rounded-lg border text-sm">
+   {#each [['Numbers to write without +91, 0 or spaces', n.numbers], ['Duplicate contacts to remove', n.contacts]] as [label, count] (label)}<div class="flex items-center justify-between gap-3 px-3 py-2"><dt>{label}</dt><dd class="font-semibold tabular-nums">{count}</dd></div>{/each}
+  </dl>
+  {#if n.contacts}<p class="label">Of the contacts with the same number the oldest stays, with the numbers, details and tags of the others. The activity log keeps a copy of those removed.</p>{/if}{/if}
+  <div class="flex justify-end gap-2"><Button variant="ghost" disabled={busy} onclick={() => tidying = null}>{n.numbers + n.contacts ? 'Cancel' : 'Close'}</Button>{#if n.numbers + n.contacts}<Button disabled={busy} onclick={tidyNumbers}>{busy ? 'Saving…' : 'Tidy now'}</Button>{/if}</div>{/if}
 </Dialog.Content></Dialog.Root>
 
 <Dialog.Root open={!!bringing} onOpenChange={o => { if (!o && !busy) bringing = null; }}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg">

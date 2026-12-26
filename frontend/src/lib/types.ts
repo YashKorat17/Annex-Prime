@@ -1449,3 +1449,5 @@ export interface TaggedContact { who: string; tagIds: string[]; updatedAt: strin
 export type ContactInput = Pick<Contact,'name'|'businessName'|'about'|'phones'|'email'|'address'|'city'|'state'|'notes'>;
 // What a phone's .vcf file brings: people added, people brought up to date, people with nothing new, and those left out.
 export interface ContactImport { created: number; updated: number; same: number; skipped: number }
+// What tidying the contacts changes: numbers written without +91 or 0, and contacts that become part of one with the same number.
+export interface ContactTidy { numbers: number; contacts: number }

@@ -32,7 +32,7 @@
   catch(e){toast.error((e as Error).message)}finally{busy=false}}
 </script>
 
-<Dialog.Root bind:open={()=>true,v=>{if(!v)onclose()}}><Dialog.Content class="flex max-h-[92vh] flex-col gap-4 sm:max-w-lg"><Dialog.Header><Dialog.Title>Access to {items.length} {items.length===1?'item':'items'}</Dialog.Title><Dialog.Description>{tab==='give'?'The people you tick get this on every one of them. Whoever is named on them already stays.':'The people you tick lose their name on every one of them. Their role still opens what it opens.'}</Dialog.Description></Dialog.Header>
+<Dialog.Root bind:open={()=>true,v=>{if(!v)onclose()}}><Dialog.Content class="flex max-h-[92vh] flex-col gap-4 sm:max-w-lg"><Dialog.Header><Dialog.Title>Access to {items.length} {items.length===1?'item':'items'}</Dialog.Title><Dialog.Description>{tab==='give'?'The people you tick get this on every one of them. Whoever is named on them already stays.':'The people you tick lose their name on every one of them. What is in a folder they still have stays open to them.'}</Dialog.Description></Dialog.Header>
  <Tabs.Root value={tab} onValueChange={v=>{tab=v as typeof tab;chosen=[]}}><Tabs.List class="w-full"><Tabs.Trigger value="give" class="flex-1">Give access</Tabs.Trigger><Tabs.Trigger value="take" class="flex-1" disabled={!named.size}>Take access off</Tabs.Trigger></Tabs.List></Tabs.Root>
  <div class="-mx-1 grid min-h-0 gap-4 overflow-y-auto px-1">
   {#if team.length>8}<label class="relative"><Search class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" type="search" placeholder="Search a person or role" aria-label="Search people" bind:value={q}/></label>{/if}
@@ -43,7 +43,7 @@
     <label class="grid gap-1.5"><span class="label">For how long</span><NativeSelect class="w-full" bind:value={minutes}>{#each spans as [n,t] (n)}<option value={String(n)}>{n?`For ${t}`:t}</option>{/each}</NativeSelect></label>
    </div>
    <SettingToggle bind:checked={hide} hint="Only you and the people named on each one see it. Links to them stop working.">Also make them private</SettingToggle>
-   {#if minutes!=='0'}<p class="label text-sm">Once the time is over, they close to those people, even if their role opens them.</p>{/if}{/if}
+   {#if minutes!=='0'}<p class="label text-sm">Once the time is over, they close to those people, even if they have the folder above.</p>{/if}{/if}
  </div>
  <div class="flex justify-end gap-2 border-t pt-3"><Button variant="outline" onclick={onclose}>Cancel</Button><Button disabled={busy||!chosen.length} onclick={()=>void save()}>{#if tab==='give'}<UserRoundCheck data-icon="inline-start"/>Give access{:else}<UserRoundX data-icon="inline-start"/>Take access off{/if}{chosen.length?` (${chosen.length})`:''}</Button></div>
 </Dialog.Content></Dialog.Root>

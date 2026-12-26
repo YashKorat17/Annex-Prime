@@ -107,6 +107,8 @@ pub fn router(a: &A) -> axum::Router {
     r.api(post.clone(), "/api/contacts", vec![G::Permit("customers")], h(contacts::save_contact));
     // The people of a phone's .vcf file, joined to those the company has.
     r.api(post.clone(), "/api/contacts/import", vec![G::Permit("customers"), G::Rate("contacts-import", 20, 600)], h(contacts::import_contacts));
+    // Each number written one way, and nobody in the list twice.
+    r.api(post.clone(), "/api/contacts/tidy", vec![G::Permit("customers"), G::Rate("contacts-import", 20, 600)], h(contacts::tidy_contacts));
     r.api(patch.clone(), "/api/contacts/:id", vec![G::Permit("customers")], h(contacts::save_contact));
     r.api(delete.clone(), "/api/contacts/:id", vec![G::Permit("customers")], h(contacts::delete_contact));
     // The tags on the people the Contacts page lists (contact_tags.rs).

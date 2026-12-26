@@ -256,8 +256,8 @@ pub struct FileQuery {
     pub view: Option<String>,
 }
 
-/// auth_storage is the person asking, with what their role opens in Storage. A custom role without Storage still gets
-/// in: it sees the files its person is named on, and nothing else.
+/// auth_storage is the person asking. Any role gets in: a person sees the files and folders they are named on, and the
+/// owner every one.
 async fn auth_storage(state: &AppState, method: &Method, headers: &HeaderMap, limit_name: &str, limit: i64, window: i64) -> Result<(AuthedActor, Who), Response> {
     let actor = authenticate_actor(headers, &state.db, &state.redis, &state.auth).await?;
     enforce_csrf(method, headers, &actor)?;
@@ -406,11 +406,14 @@ async fn alter(state: &AppState, tid: &str, id: &str, mut f: impl FnMut(&mut Doc
     Ok(Some((old, new)))
 }
 
-/// hide makes a new item private as it is saved, so nobody sees it in between. Its maker, who may not be the owner, is
-/// named on it: they go on seeing and changing what they added. Opening it to others is the owner's, as for any item.
-fn hide(d: &mut Document, actor: &AuthedActor, who: &Who) {
-    d.insert("priv", true);
-    if !who.boss {
+/// settle says who sees a new item as it is saved, so it is never open for a moment to who should not see it. A private
+/// one follows no folder, and neither does one at Home, so its maker, when not the owner, is named on it: they go on
+/// seeing and changing what they added. Opening it to others is the owner's, as for any item.
+fn settle(d: &mut Document, actor: &AuthedActor, who: &Who, parent: &str, private: bool) {
+    if private {
+        d.insert("priv", true);
+    }
+    if !who.boss && (private || parent.is_empty()) {
         d.insert("acc", grants_doc(&[Grant { user: actor.user_id.clone(), level: Level::Edit, used: None, until: None }]));
     }
 }
@@ -554,9 +557,7 @@ async fn create_folder_inner(state: &AppState, actor: &AuthedActor, who: &Who, b
         "c_by": &actor.user_id, "c_by_name": &actor.name, "c_at": now, "u_at": now,
     };
     set_opt_str(&mut d, "parent", &parent_id);
-    if body.private {
-        hide(&mut d, actor, who);
-    }
+    settle(&mut d, actor, who, &parent_id, body.private);
     let it = add_item(state, tid, &d).await?;
     state.redis.publish_changed(tid, "storage", tab, false);
     spawn_audit(&state.db, actor, "created folder", "storage", &it.id, &it.name, "POST", "/api/storage/folders", None::<&StorageItem>, Some(&it));
@@ -645,8 +646,8 @@ pub fn cad_category_named(shelf: &Shelf, name: &str) -> Option<String> {
     saved.chain(used).find(|c| !c.is_empty() && c.to_lowercase() == want).cloned()
 }
 
-/// GET /api/storage/cad — the CAD Designer page: its folder (made when somebody who may add to it first opens the page), its
-/// categories, and what the person may do there.
+/// GET /api/storage/cad — the CAD Designer page: its folder (made when the owner first opens the page), its categories, and
+/// what the person may do there.
 pub async fn cad_home(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (actor, who) = match auth_storage(&state, &Method::GET, &headers, "api", 600, 60).await {
         Ok(a) => a,
@@ -659,7 +660,7 @@ pub async fn cad_home(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
 }
 
 async fn cad_home_inner(state: &AppState, actor: &AuthedActor, who: &Who) -> Result<serde_json::Value, AppErr> {
-    if who.boss || who.write || who.cad_write {
+    if who.boss {
         cad_folder(state, actor).await?;
     }
     let shelf = shelf_of(state, &actor.tenant_id).await?;
@@ -856,9 +857,7 @@ async fn save_file(state: &AppState, actor: &AuthedActor, who: &Who, tab: &str, 
     if shelf.get(&f.parent).is_some_and(|p| shelf.trail(p).any(|x| x.cad)) {
         d.insert("spec", Specs { code: free_code(&shelf, &f.id), ..Default::default() }.to_doc());
     }
-    if f.private {
-        hide(&mut d, actor, who);
-    }
+    settle(&mut d, actor, who, &f.parent, f.private);
     let it = add_item(state, tid, &d).await?;
     state.redis.publish_changed(tid, "storage", tab, false);
     spawn_audit(&state.db, actor, "uploaded file", "storage", &it.id, &it.name, "POST", path, None::<&StorageItem>, Some(&it));
@@ -1448,8 +1447,12 @@ async fn update_storage_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
             return Err(AppErr::Bad("Cannot move a folder into itself or a folder inside it".into()));
         }
         deep(&shelf, pid, levels(&shelf, &it))?;
-        // Moved into a folder where they were given more, it would open to them further than it was given.
+        // Moved into a folder where they were given more, it would open to them further than it was given. Moved Home it
+        // would leave their sight, unless it names them itself: a person sees what they were given and no more.
         let there = shelf.can(&StorageItem { parent_id: pid.to_string(), ..it.as_ref().clone() }, who);
+        if !there.see {
+            return Err(AppErr::Forbidden("You would not see it there any more, so the owner has to move it".into()));
+        }
         if (there.load && !can.load) || (there.write && !can.write) || (can.once && !there.once) {
             return Err(AppErr::Forbidden("You may do more in that folder than with this file, so someone who manages it has to move it".into()));
         }
@@ -1971,15 +1974,15 @@ impl Opened {
     }
 }
 
-/// hidden_from is which of these items a person may not see: private to others by themselves or by a folder. The activity
-/// log names no such file to them (settings.rs).
+/// hidden_from is which of these items a person may not see, as they were not given them. The activity log names no such
+/// file to them (settings.rs).
 pub async fn hidden_from(state: &AppState, tid: &str, user_id: &str, role: &str, root: bool, ids: &[String]) -> Vec<String> {
     let who = Who::new(user_id, role, root);
     if who.boss || ids.is_empty() {
         return Vec::new();
     }
     let Ok(shelf) = shelf_of(state, tid).await else { return ids.to_vec() };
-    ids.iter().filter(|id| shelf.get(id).is_some_and(|x| shelf.closed(x) && !shelf.can(x, &who).see)).cloned().collect()
+    ids.iter().filter(|id| shelf.get(id).is_some_and(|x| !shelf.can(x, &who).see)).cloned().collect()
 }
 
 /// maker_of is what a link's maker may do in the company now. Err: they are no longer of it.

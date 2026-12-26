@@ -10,9 +10,9 @@
  import { api, type Reply } from '$lib/api';
  import { ended, levels, spans, type AccessLevel, type StorageItem } from '$lib/storage';
  import { dateLabel, roleLabel, whenLabel, type User } from '$lib/types';
- // Who sees and takes one file or folder, said by the owner: private keeps it from everybody not named here, and a name decides what
- // that person may do with it, whatever their role opens. Files inside a folder follow it unless they say otherwise themselves.
- // What a person is given may end by itself: from then on the item is closed to them, whatever their role opens.
+ // Who sees and takes one file or folder, said by the owner: besides them only the people named on it, or on a folder holding it, and the
+ // name says what they may do there. Private takes the folders above out of it: who is named here alone counts. Files inside a folder
+ // follow it unless they say otherwise themselves. What a person is given may end by itself: from then on the item is closed to them.
  let {item,onclose,onsaved}:{item:StorageItem;onclose:()=>void;onsaved:()=>void}=$props();
  // span: how long from saving on, in minutes ('0' no end), or 'kept' for the end it has already.
  type Row={user:string;level:AccessLevel;used?:string;again?:boolean;until?:string;span:string};
@@ -32,20 +32,20 @@
    toast.success(r.message);onsaved();onclose()}catch(e){toast.error((e as Error).message)}finally{busy=false}}
 </script>
 
-<Dialog.Root bind:open={()=>true,v=>{if(!v)onclose()}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title class="break-words">Who can see <span translate="no">{item.name}</span></Dialog.Title><Dialog.Description>People see files by their role (Team → Roles). Here you decide for this {item.type==='folder'?'folder and what is in it':'file'} alone.</Dialog.Description></Dialog.Header>
+<Dialog.Root bind:open={()=>true,v=>{if(!v)onclose()}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title class="break-words">Who can see <span translate="no">{item.name}</span></Dialog.Title><Dialog.Description>{item.type==='folder'?'Your team sees this folder, and what is in it, only if you name them here or on a folder above it.':'Your team sees this file only if you name them here or on its folder.'}</Dialog.Description></Dialog.Header>
  <div class="grid gap-4">
-  <SettingToggle bind:checked={hidden} hint="Only you, the owner, and the people named below see it.">Private</SettingToggle>
+  <SettingToggle bind:checked={hidden} hint="Only you and the people named below see it, whoever has the folder above. Links to it stop working.">Private</SettingToggle>
   <div class="grid gap-2"><span class="label">People</span>
    {#each people as p,i (p.user)}<div class="flex flex-wrap items-center gap-2 rounded-md border p-2"><span class="min-w-0 flex-1 basis-32 truncate font-medium" translate="no">{name(p.user)}</span>
     {#if p.used&&p.level==='once'&&!p.again}<Badge variant="outline">Taken {dateLabel(p.used)}</Badge><Button size="sm" variant="ghost" onclick={()=>p.again=true}><RotateCcw data-icon="inline-start"/>Give again</Button>{/if}
     <NativeSelect class="w-44" aria-label={`What ${name(p.user)} may do`} bind:value={p.level}>{#each offered as [v,t] (v)}<option value={v}>{t}</option>{/each}</NativeSelect>
     <NativeSelect class="w-44" aria-label={`How long ${name(p.user)} has it`} bind:value={p.span}>{#if p.until}<option value="kept">{ended(p.until)?'Ended':'Until'} {whenLabel(p.until)}</option>{/if}{#each spans as [n,t] (n)}<option value={String(n)}>{n?`For ${t}`:t}</option>{/each}</NativeSelect>
     <Button size="icon-sm" variant="ghost" aria-label={`Remove ${name(p.user)}`} onclick={()=>people.splice(i,1)}><X/></Button></div>
-   {:else}<p class="label rounded-md border border-dashed px-3 py-4 text-center">{hidden?'Nobody else sees it.':'Nobody is named: everyone sees it as their role allows.'}</p>{/each}
+   {:else}<p class="label rounded-md border border-dashed px-3 py-4 text-center">{hidden?'Nobody else sees it.':item.parentId?'Nobody is named here: whoever was given its folder sees it.':'Nobody is named: only you see it.'}</p>{/each}
    {#if rest.length}<NativeSelect aria-label="Add a person" value="" onchange={e=>{const el=e.currentTarget as HTMLSelectElement;if(el.value)people.push({user:el.value,level:'load',span:'0'});el.value=''}}><option value="">Add a person…</option>{#each rest as u (u.id)}<option value={u.id}>{u.name} · {roleLabel(u.role)}</option>{/each}</NativeSelect>
    {:else if failed}<p class="label">The team did not load, so nothing can be saved here. Close this and open it again.</p>
    {:else if !loading&&!team.length}<p class="label">Add people under Team first.</p>{/if}
   </div>
-  {#if people.some(p=>p.span!=='0')}<p class="label">Once the time is over, this {item.type==='folder'?'folder':'file'} closes to that person, even if their role opens it. Take their name off to go back to their role.</p>{/if}
+  {#if people.some(p=>p.span!=='0')}<p class="label">Once the time is over, this {item.type==='folder'?'folder':'file'} closes to that person, even if they have the folder above it.</p>{/if}
   <div class="flex justify-end gap-2"><Button variant="outline" onclick={onclose}>Cancel</Button><Button disabled={busy||loading||failed} onclick={save}>Save access</Button></div>
  </div></Dialog.Content></Dialog.Root>
