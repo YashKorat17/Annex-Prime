@@ -1,4 +1,5 @@
 import { api, sendFile, sendPart, type Reply } from './api';
+import { imageSrc } from './types';
 // Storage: the company's files and folders (backend general/storage.rs, shelf.rs). A file may carry details (a CAD design's code,
 // category, weight, size X, Y and Z in micrometres, each optional, stones, pictures); what a person may do with each item comes with it.
 export interface Stone { shape?: string; size?: string; pieces?: number; caratMilli?: number }
@@ -27,6 +28,13 @@ export const shareUrl = (token: string) => `${location.origin}/share/${token}`;
 /** What shows on an item: how many links to it work now. */
 export const openLinks = (it: StorageItem) => (it.shareToken ? 1 : 0) + (it.links ?? []).filter(l => !ended(l.until)).length;
 export const levels: [AccessLevel, string][] = [['see', 'See only'], ['load', 'See and download'], ['once', 'Download once'], ['edit', 'Upload and change']];
+/** What a file is, by the end of its name ("STL"), and '' for a folder or a name without one. */
+export const fileType = (it: StorageItem) => it.type === 'file' ? /[^.]\.([a-z0-9]{1,6})$/i.exec(it.name)?.[1].toUpperCase() ?? '' : '';
+/** Its name as the lists show it, without that end: the type stands beside it. */
+export const shortName = (it: StorageItem) => { const t = fileType(it); return t ? it.name.slice(0, -t.length - 1) : it.name; };
+/** The small picture of a file: a design's main one, or a photo's own copy where the person may have the photo. '' without one. */
+export const tilePicture = (it: StorageItem) => it.specs?.images?.length ? imageSrc(it.specs.images[0], true)
+ : it.mime?.startsWith('image/') && it.hasThumb && it.canDownload && !it.oneTime ? fileUrl(it, { inline: true, quality: 'low' }) : '';
 // A design's size in mm: the X, Y and Z that were given ("X 12.5 × Z 3.2 mm"), else ''.
 export const sizeText = (s?: Specs) => { const given = ([['X', s?.xUm], ['Y', s?.yUm], ['Z', s?.zUm]] as const).filter(([, v]) => v).map(([k, v]) => `${k} ${+((v ?? 0) / 1000).toFixed(3)}`); return given.length ? `${given.join(' × ')} mm` : ''; };
 /** A design's own ID, printed on its die as a QR code: the code it was given, or for a file without details the one its record's ID makes

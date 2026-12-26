@@ -1,20 +1,28 @@
 <script lang="ts">
  import { untrack } from 'svelte';
- import { BookImage, CheckCheck, ChevronRight, Download, DraftingCompass, Ellipsis, Eye, FileBox, FileText, Folder, FolderInput, FolderOpen, FolderPlus, Gem, Link as LinkIcon, ListChecks, Lock, Pencil, RefreshCw, RotateCcw, Search, Stamp, Star, Tags, Trash2, Upload, UserRoundCheck, Users, WandSparkles, X } from '@lucide/svelte';
+ import { ArrowLeft, BookImage, CheckCheck, ChevronDown, ChevronRight, CloudDownload, Download, DraftingCompass, Eye, FileText, Folder, FolderInput, FolderOpen, FolderPlus, Gem, Link as LinkIcon, ListChecks, Pencil, Plus, RefreshCw, RotateCcw, Search, Stamp, Star, Tags, Trash2, Upload, UserRoundCheck, Users, WandSparkles, X } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
- import { Badge } from '$lib/components/ui/badge';
- import { Button } from '$lib/components/ui/button';
+ import { Button, buttonVariants } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
  import * as Dialog from '$lib/components/ui/dialog';
  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
+ import * as Empty from '$lib/components/ui/empty';
  import { Input } from '$lib/components/ui/input';
  import { Skeleton } from '$lib/components/ui/skeleton';
- import * as Tabs from '$lib/components/ui/tabs';
+ import { Toggle } from '$lib/components/ui/toggle';
  import CadCategories from './CadCategories.svelte';
  import CadCategoryPicker from './CadCategoryPicker.svelte';
  import CadGive from './CadGive.svelte';
  import CadPeople from './CadPeople.svelte';
+ import CategoryChips from './CategoryChips.svelte';
+ import DropHint from './DropHint.svelte';
+ import FileGlyph from './FileGlyph.svelte';
+ import FileMarks from './FileMarks.svelte';
+ import FileViewMenu from './FileViewMenu.svelte';
+ import FolderCard from './FolderCard.svelte';
+ import ItemMenu from './ItemMenu.svelte';
  import MoveTo from './MoveTo.svelte';
+ import PickBar from './PickBar.svelte';
  import StorageAccess from './StorageAccess.svelte';
  import StorageDetails from './StorageDetails.svelte';
  import StoragePreview from './StoragePreview.svelte';
@@ -24,11 +32,13 @@
  import UploadFiles from './UploadFiles.svelte';
  import { api, type Reply } from '$lib/api';
  import { brochurePicks } from '$lib/brochurepicks';
- import { carryTiles, droparea, tilearea, type Dropped } from '$lib/dropfiles';
+ import { droparea, tilearea, type Dropped } from '$lib/dropfiles';
+ import { FilePicks, many as count } from '$lib/filepicks.svelte';
+ import { byName, FileView, largest } from '$lib/fileview.svelte';
  import { go, route } from '$lib/router.svelte';
- import type { MenuChoice, MenuList } from '$lib/rowmenu';
- import { designCode, designCost, download, fileUrl, openLinks, readDesignCode, sizeText, stonesTotal, type CadHome, type StorageItem, type StorageList } from '$lib/storage';
- import { bytes, canWrite, dateLabel, grams, imageSrc, money } from '$lib/types';
+ import type { MenuList } from '$lib/rowmenu';
+ import { designCode, designCost, download, fileType, readDesignCode, shortName, sizeText, stonesTotal, tilePicture, type CadHome, type StorageItem, type StorageList } from '$lib/storage';
+ import { bytes, canWrite, dateLabel, grams, money } from '$lib/types';
  import { drawable, undrawn, Uploads, type UploadPlan } from '$lib/uploads.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // The CAD Designer: the company's jewellery designs, seen as designs. They are files of Storage, in a folder of its own (/storage shows
@@ -36,9 +46,9 @@
  // weight, size, category and pictures of a design are the file's details. What a person may do comes with each item from the API, which
  // checks it again. Every design has an ID of its own (CAD-…), to find it by. The dies made from the designs are the Dies page's, with their
  // own codes and QR stickers (DiesPage.svelte): a new die starts from a design here. Several designs can be ticked at once, to give
- // people access to them, sort them, move them or delete them: with Select, or with Ctrl or Shift and a click as in a computer's own
- // folders. What is on the page is dragged onto a folder, or onto the way up to it, to move it there; files and folders from the computer
- // can be dropped anywhere on the page, or on a folder in it. The browser draws the pictures of a 3D file as it goes up
+ // people access to them, sort them, move them or delete them: by the box on each, or with Ctrl or Shift and a click as in a computer's own
+ // folders (filepicks.svelte.ts). What is on the page is dragged onto a folder, or onto the way up to it, to move it there; files and
+ // folders from the computer can be dropped anywhere on the page, or on a folder in it, which takes them at once. The browser draws the pictures of a 3D file as it goes up
  // (uploads.svelte.ts), and the dies show those same pictures.
  let {store}:{store:WorkspaceStore}=$props();
  let home=$state<CadHome>({folderId:'',designs:0,categories:[],canEdit:false,canManage:false,canTeam:false});
@@ -58,7 +68,19 @@
  // The way from the CAD Designer's folder down to this one; and this folder itself, for the owner to say who sees it.
  let trail=$derived.by(()=>{const at=data.breadcrumbs.findIndex(b=>b.cad);return data.breadcrumbs.slice(at+1)});
  let current=$derived(anywhere?undefined:data.breadcrumbs.at(-1));
- let folders=$derived(data.items.filter(i=>i.type==='folder'));let designs=$derived(data.items.filter(i=>i.type==='file'));
+ // The order they stand in, chosen on this device. The downloaded ones come as they were taken, the last first.
+ const orders=[['name','Name'],['new','Newest first'],['weight','Heaviest first'],['cost','Highest cost first']] as const;
+ const view=new FileView('cad','tiles',orders);let priceable=$derived(home.categories.some(c=>c.pricePaise));
+ let sorts=$derived(orders.filter(([k])=>k!=='cost'||priceable));
+ const since=(i:StorageItem)=>new Date(i.createdAt).getTime();
+ function inOrder(list:StorageItem[]){if(taken)return list;
+  return list.toSorted(view.sort==='new'?largest(since):view.sort==='weight'?largest(i=>i.specs?.weightMg??0):view.sort==='cost'&&priceable?largest(i=>designCost(i,home.categories)):byName)}
+ let folders=$derived(inOrder(data.items.filter(i=>i.type==='folder')));let designs=$derived(inOrder(data.items.filter(i=>i.type==='file')));
+ // Many folders over the designs would push them off the screen: the first few show, the rest when asked for.
+ const few=8;let allFolders=$state(false);let shownFolders=$derived(allFolders||!designs.length||folders.length<=few?folders:folders.slice(0,few));
+ // Categories are a row of buttons while they can be found that way; more of them than this are a searchable box.
+ let categories=$derived(home.canEdit?home.categories:home.categories.filter(c=>c.count));let chips=$derived(categories.length<=12);
+ let title=$derived(!anywhere?trail.at(-1)?.name??'All designs':q.trim()?'Search results':category||'Downloaded');
 
  // ----- the list -----
  let asked=0;
@@ -67,8 +89,7 @@
   try{
    const [h,r]=await Promise.all([api<Reply<CadHome>>('/storage/cad'),api<Reply<StorageList>>(`/storage?${p}`)]);
    if(n===asked){home=h.data;data=r.data;failed='';
-    // What is ticked goes on with what the server says of it now.
-    if(picked.size){const m=new Map(picked);for(const i of r.data.items)if(m.has(i.id))m.set(i.id,i);picked=m}}
+    picks.refresh(r.data.items)}
   }catch(e){if(n!==asked)return;
    // The folder went away, or was closed to this person: back to the top.
    if(folder&&(e as {status?:number}).status===404){folder='';return}
@@ -76,7 +97,7 @@
   finally{if(n===asked)loading=false}}
  // Another person or tab changed a design: the list reads again. Typing in the search waits a moment.
  $effect(()=>{void store.changes.storage;void folder;void category;void taken;const t=setTimeout(()=>untrack(()=>void load()),q?250:0);return()=>clearTimeout(t)});
- $effect(()=>{void folder;void category;void taken;void q;limit=60});
+ $effect(()=>{void folder;void category;void taken;void q;limit=60;allFolders=false});
  function openFolder(id:string){q='';category='';taken='';folder=id}
  async function run(call:()=>Promise<unknown>){busy=true;try{const r=await call() as Reply;toast.success(r?.message||'Saved');await load();return true}catch(e){toast.error((e as Error).message);return false}finally{busy=false}}
  async function makeFolder(e:SubmitEvent){e.preventDefault();if(await run(()=>api('/storage/folders','POST',{parentId:here,name:folderName.trim()}))){folderName='';folderOpen=false}}
@@ -88,12 +109,20 @@
  // Everything in the CAD Designer's own folder, and that folder, with who is named on each, whatever is open or searched for now.
  async function openPeople(){busy=true;try{const r=(await api<Reply<StorageList>>('/storage?parent=cad&within=cad&state=all')).data;people={all:r.items,home:r.breadcrumbs.at(-1)}}catch(e){toast.error((e as Error).message)}finally{busy=false}}
  // sending: the files dropped or chosen and the folder they were dropped on, for the upload window to ask the rest.
- let sending=$state.raw<{files:Dropped[];folder:string}|null>(null);let over=$state(false);let overFolder=$state('');
+ let sending=$state.raw<{files:Dropped[];folder:string}|null>(null);let over=$state(false);
  let homeClosed=$derived(!!data.breadcrumbs.find(b=>b.cad)?.private);
  const drop=(files:Dropped[],to=here)=>{if(!uploads.now&&!sending&&!detailing)sending={files,folder:to}};
- // The files go up while the page can be used, then the page goes to where they are and their pictures are drawn.
- async function upload(plan:UploadPlan){sending=null;const {good,folder:to}=await uploads.carry(plan,data);if(!good.length){void load();return}
-  goTo(to);if(await uploads.draw(store,good))void load()}
+ // Files let go on a folder, or inside an open one, have their place already: they go up at once, public unless the folder is private, and
+ // the owner can still make them private in the bar that shows them (UploadBar). At the top, and in a search, the window asks where to.
+ let openTo=$derived(!anywhere&&trail.length&&data.canAdd?trail.at(-1):undefined);
+ function dropInto(files:Dropped[],to:StorageItem){picks.over=null;if(anywhere){drop(files,to.id);return}
+  if(uploads.now||busy){toast.error('Other files are on their way up. Drop these once they are there.');return}
+  void upload({files,folder:to.id,closed:!!to.private||data.breadcrumbs.some(b=>b.private),hide:false},true)}
+ const dropped=(files:Dropped[])=>{if(openTo)dropInto(files,openTo);else if(mayAdd)drop(files)};
+ // The files go up while the page can be used, then the page goes to where they are and their pictures are drawn. stay: they were
+ // dropped on a folder, and the page stays where it is, for the next ones.
+ async function upload(plan:UploadPlan,stay=false){sending=null;const {good,folder:to}=await uploads.carry(plan,data);if(!good.length||stay)void load();else goTo(to);
+  if(good.length)if(await uploads.draw(store,good))void load()}
  function goTo(id:string){const want=id===home.folderId?'':id;if(anywhere||want!==folder)openFolder(want);void load()}
  async function replaceFile(e:Event&{currentTarget:HTMLInputElement}){const files=[...(e.currentTarget.files??[])],on=replacing;e.currentTarget.value='';replacing=null;
   if(!files.length||!on)return;busy=true;const good=await uploads.send(files,{replace:on.id},data);busy=false;await load();if(await uploads.draw(store,good))void load()}
@@ -102,43 +131,20 @@
  // Drawing one that has pictures already adds the new ones after them.
  async function drawThese(list:StorageItem[]){if(await uploads.draw(store,list.filter(drawable).map(item=>({item}))))void load()}
  // ----- several at once -----
- const most=500;
- let picking=$state(false);let picked=$state.raw<Map<string,StorageItem>>(new Map());
  let giving=$state.raw<StorageItem[]|null>(null);let clearing=$state(false);let into=$state('');
  let mayDies=$derived(canWrite(store.user?.role??'','dies'));
- let chosen=$derived([...picked.values()]);let chosenDesigns=$derived(chosen.filter(i=>i.type==='file'));
- let mayChange=$derived(!!chosen.length&&chosen.every(i=>i.canChange));let takeable=$derived(chosenDesigns.filter(i=>i.canDownload));
- let allShown=$derived(data.items.length>0&&data.items.every(i=>picked.has(i.id)));
- function pick(item:StorageItem){const m=new Map(picked);if(!m.delete(item.id)){if(m.size>=most){toast.error(`Choose up to ${most} at a time`);return}m.set(item.id,item)}picked=m}
  // The tiles in the order they are seen, for a range of them and for the right-click menu.
- let order=$derived([...folders,...designs.slice(0,limit)]);let last='';
+ let order=$derived([...shownFolders,...designs.slice(0,limit)]);
  const open=(item:StorageItem)=>{if(item.type==='folder')openFolder(item.id);else preview=item};
- // A click opens a tile, or ticks it while ticking. With Ctrl (⌘) it ticks at any time, with Shift every tile from the last one ticked.
- function tap(e:MouseEvent,item:StorageItem){
-  const add=e.ctrlKey||e.metaKey,at=order.findIndex(i=>i.id===item.id),from=e.shiftKey?order.findIndex(i=>i.id===last):-1;
-  if(!add&&!e.shiftKey&&(!picking||item.type==='folder')){open(item);return}
-  picking=true;last=item.id;
-  if(from<0){pick(item);return}
-  const m=new Map(picked);for(const i of order.slice(Math.min(from,at),Math.max(from,at)+1))if(m.size<most)m.set(i.id,i);picked=m}
- function pickAll(){const m=new Map(picked);for(const i of data.items){if(allShown)m.delete(i.id);else if(m.size<most)m.set(i.id,i)}picked=m}
- function stopPicking(){picking=false;picked=new Map();last=''}
- // One request for each, four at a time: one that is refused says why, and the rest go on. When deleting, what is gone already (a design
- // in a folder deleted with it) counts as done.
- async function each(list:StorageItem[],call:(i:StorageItem)=>Promise<unknown>,did:(n:number)=>string,deletes=false){busy=true;let n=0,why='';const left=[...list],done=new Set<string>();
-  await Promise.all(Array.from({length:4},async()=>{for(let i=left.shift();i;i=left.shift()){try{await call(i);n++;done.add(i.id)}catch(e){if(deletes&&(e as {status?:number}).status===404){n++;done.add(i.id)}else why=(e as Error).message}}}));
-  busy=false;if(n)toast.success(did(n));if(why)toast.error(`${list.length-n} of ${list.length} could not: ${why}`);return done}
- const many=(n:number,one='design')=>`${n} ${n===1?one:`${one}s`}`;
- async function sortInto(name:string){await each(chosenDesigns,i=>api(`/storage/${i.id}`,'PATCH',{specs:{...i.specs,category:name}}),n=>`${many(n)} in ${name}`);await load()}
- async function removeAll(){const gone=await each(chosen,i=>api(`/storage/${i.id}`,'DELETE'),n=>`${many(n,'item')} deleted`,true);clearing=false;picked=new Map([...picked].filter(([id])=>!gone.has(id)));await load()}
- // ----- moving -----
- // dragged: what is being dragged on the page: the tile taken hold of, or all that is ticked when it is one of those. A finger drags the
- // page itself, so on a phone "Move to a folder" does it.
- let dragged=$state.raw<StorageItem[]>([]);const mouse=matchMedia('(pointer: fine)').matches;
- function lift(e:DragEvent,item:StorageItem){dragged=picked.has(item.id)?chosen.filter(i=>i.canChange):[item];carryTiles(e,dragged.length>1?many(dragged.length,'item'):item.name)}
- const lands=(to:string,mayAdd:boolean)=>mayAdd&&!!to&&!dragged.some(i=>i.id===to)&&dragged.some(i=>(i.parentId??'')!==to);
- async function move(list:StorageItem[],to:string){dragged=[];moving=null;const going=list.filter(i=>i.canChange&&i.id!==to&&(i.parentId??'')!==to);if(!going.length||busy)return;
-  const gone=await each(going,i=>api(`/storage/${i.id}`,'PATCH',{parentId:to}),n=>`${many(n,'item')} moved`);picked=new Map([...picked].filter(([id])=>!gone.has(id)));await load()}
- const hold=(id:string)=>(on:boolean)=>{if(on)overFolder=id;else if(overFolder===id)overFolder=''};
+ const picks=new FilePicks(()=>order,open,()=>load());
+ let chosen=$derived(picks.chosen);let chosenDesigns=$derived(chosen.filter(i=>i.type==='file'));
+ let working=$derived(busy||picks.busy);let mayChange=$derived(!!chosen.length&&chosen.every(i=>i.canChange));let takeable=$derived(chosenDesigns.filter(i=>i.canDownload));
+ const many=(n:number,one='design')=>count(n,one);
+ const sortInto=(name:string)=>picks.each(chosenDesigns,i=>api(`/storage/${i.id}`,'PATCH',{specs:{...i.specs,category:name}}),n=>`${many(n)} in ${name}`,{keep:true});
+ async function removeAll(){await picks.remove(chosen);clearing=false}
+ const mouse=matchMedia('(pointer: fine)').matches;
+ // For a folder on the page, or one on the way up to it: what is held over it, and what is let go on it.
+ const target=(id:string,name:string,mayGo:boolean)=>tilearea(()=>picks.lands(id,mayGo&&!!id),()=>void picks.move(picks.dragged,id,name),picks.hold(id,name));
 
  // Browsers start downloads one by one, so there is a moment between them.
  async function takeAll(){const list=takeable.slice(0,20);busy=true;for(const i of list){download(i);await new Promise(done=>setTimeout(done,700))}busy=false;setTimeout(()=>void load(),1500)}
@@ -146,11 +152,11 @@
 
  // ----- what can be done with one -----
  // A tile's "…" menu and its right-click menu (a long press on a phone) hold the same choices. Right-clicking one of several that are
- // ticked offers what the bar above does with all of them.
+ // ticked offers what the bar (PickBar.svelte) does with all of them.
  function actions(item:StorageItem):MenuList{const file=item.type==='file',mine=!!item.canChange;return [
   {label:'Open',icon:file?Eye:FolderOpen,run:()=>open(item)},
   file&&item.canDownload&&{label:item.oneTime?'Download once':'Download',icon:Download,run:()=>take(item)},
-  {label:picked.has(item.id)?'Untick':'Select',icon:ListChecks,run:()=>{picking=true;last=item.id;pick(item)}},
+  {label:picks.picked.has(item.id)?'Untick':'Select',icon:ListChecks,run:()=>picks.pick(item)},
   file&&mine&&{label:'Stones and details',icon:Gem,run:()=>detailing=item,separator:true},
   file&&mine&&(item.specs?.images?.length??0)>1&&{label:'Choose the main picture',icon:Star,run:()=>preview=item},
   drawable(item)&&{label:'Draw 4 pictures',icon:WandSparkles,run:()=>drawThese([item])},
@@ -169,9 +175,9 @@
   chosenDesigns.some(drawable)&&{label:'Draw 4 pictures of each',icon:WandSparkles,run:()=>drawThese(chosenDesigns)},
   !!takeable.length&&{label:'Download',icon:Download,run:takeAll},
   !!chosenDesigns.length&&{label:'PDF brochure',icon:BookImage,run:toBrochure},
-  {label:'Untick all',icon:X,run:stopPicking,separator:true},
+  {label:'Untick all',icon:X,run:()=>picks.stop(),separator:true},
   mayChange&&{label:`Delete ${many(chosen.length,'item')}`,icon:Trash2,danger:true,run:()=>clearing=true}];
- const menu=(item:StorageItem)=>picked.has(item.id)&&chosen.length>1?together():actions(item);
+ const menu=(item:StorageItem)=>picks.picked.has(item.id)&&chosen.length>1?together():actions(item);
 
  // ----- what they cost -----
  // A design costs its finished weight at its category's price a gram (Categories); one without either is not in the total.
@@ -185,106 +191,131 @@
  // Stickers printed for dies before v1.98 hold the design's ID: one that no die is linked to comes here as /cad?design=CAD-…
  $effect(()=>{const code=readDesignCode(route.query.get('design')??'');if(code)untrack(()=>{go('/cad',true);void openCode(code)})});
 
- const kind=(name:string)=>{const at=name.lastIndexOf('.');return at>0&&name.length-at<=6?name.slice(at+1).toUpperCase():'FILE'};
- const picture=(i:StorageItem)=>i.specs?.images?.length?imageSrc(i.specs.images[0],true):i.mime?.startsWith('image/')&&i.hasThumb&&i.canDownload&&!i.oneTime?fileUrl(i,{inline:true,quality:'low'}):'';
- const heads=(n:number)=>`${n} ${n===1?'person':'people'}`;
+ // A step of the way up while things are dragged: black once they are held over it, as the folders are.
+ const crumb=(id:string)=>picks.over?.id===id?'bg-black text-white hover:bg-black hover:text-white':picks.dragged.length?'border-foreground border-dashed':'text-muted-foreground';
+ const carried=(i:StorageItem)=>picks.dragged.some(d=>d.id===i.id);
+ // The list's column of boxes to tick: there for a mouse at any time, for a finger once Select is pressed.
+ const box=$derived(['w-9 p-0',!picks.on&&'pointer-coarse:hidden']);
+ const tiles='grid grid-cols-2 gap-2.5 sm:grid-cols-[repeat(auto-fill,minmax(13.5rem,1fr))] sm:gap-3';
+
+ // ----- what can be done with the page -----
+ // Buttons at the top on a computer; on a phone they are in one "…" menu, so the designs start higher on the screen.
+ let tools=$derived<{label:string;icon:typeof Users;run:()=>unknown}[]>([
+  ...(home.canManage&&current&&!anywhere?[{label:trail.length?'Who can see this folder':'Who can see all designs',icon:UserRoundCheck,run:()=>allowing=current??null}]:[]),
+  ...(home.canTeam?[{label:'People',icon:Users,run:openPeople}]:[]),
+  ...(home.canEdit?[{label:'Categories',icon:Tags,run:()=>sorting=true}]:[]),
+  ...(home.designs?[{label:'PDF brochure',icon:BookImage,run:()=>go('/pdf-maker?from=cad')}]:[])]);
 </script>
 
-{#snippet marks(item:StorageItem)}{#if item.private}<Badge variant="outline"><Lock/>Private</Badge>{/if}{#if openLinks(item)}<Badge variant="outline"><LinkIcon/>{openLinks(item)}</Badge>{/if}{#if item.access?.length}<Badge variant="outline"><Users/>{heads(item.access.length)}</Badge>{/if}{#if item.oneTime}<Badge variant="secondary">Download once</Badge>{/if}{/snippet}
+{#snippet add(Icon:typeof Users,label:string,what:string,run:()=>unknown)}<DropdownMenu.Item class="justify-start gap-3 py-2" onSelect={()=>void run()}><Icon class="text-muted-foreground"/><span class="grid"><span class="font-medium">{label}</span><span class="label">{what}</span></span></DropdownMenu.Item>{/snippet}
+{#snippet thumb(item:StorageItem,style:string)}{const pic=$derived(tilePicture(item))}{#if pic}<img src={pic} alt="" draggable={false} loading="lazy" decoding="async" class={`bg-muted object-cover ${style}`}/>{:else}<span class={`bg-muted text-muted-foreground grid place-items-center ${style}`}><FileGlyph {item} class="size-2/5 max-h-10 max-w-10"/></span>{/if}{/snippet}
 
-{#snippet more(item:StorageItem,style:string)}<DropdownMenu.Root>
- <DropdownMenu.Trigger class={`grid size-8 shrink-0 place-items-center rounded-md pointer-coarse:size-10 ${style}`} aria-label={`More for ${item.name}`}><Ellipsis class="size-4"/></DropdownMenu.Trigger>
- <DropdownMenu.Content align="end" class="min-w-52">{#each actions(item).filter((c):c is MenuChoice=>!!c) as c,i (i)}{#if c.separator&&i}<DropdownMenu.Separator/>{/if}<DropdownMenu.Item class="justify-start" variant={c.danger?'destructive':'default'} onSelect={()=>void c.run?.()}>{#if c.icon}<c.icon/>{/if}{c.label}</DropdownMenu.Item>{/each}</DropdownMenu.Content>
-</DropdownMenu.Root>{/snippet}
-
-<div class="relative grid gap-4" {@attach droparea(files=>{if(mayAdd)drop(files)},on=>over=on&&mayAdd)}>
- {#if over}<div class="border-foreground pointer-events-none fixed inset-4 z-40 grid place-items-center rounded-xl border-2 border-dashed bg-white/85"><p class="flex items-center gap-2 text-lg font-medium"><Upload class="size-6"/>Drop to upload{#if trail.length&&!anywhere} into <span translate="no">{trail.at(-1)?.name}</span>{/if}</p></div>{/if}
- <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-white p-4">
-  <div class="flex min-w-0 items-center gap-3"><span class="grid size-10 shrink-0 place-items-center rounded-lg bg-black text-white"><DraftingCompass class="size-5"/></span><div class="min-w-0"><h2 class="text-lg font-semibold">CAD Designer</h2><p class="label">{[`${home.designs} ${home.designs===1?'design':'designs'}`,`${bytes(data.usedBytes)} of ${data.unlimited?'unlimited':bytes(data.limitBytes)} Storage used`].filter(Boolean).join(' · ')}</p></div></div>
-  <div class="flex flex-wrap gap-2">
-   {#if home.designs}<Button variant="outline" size="sm" href="/pdf-maker?from=cad"><BookImage data-icon="inline-start"/>PDF brochure</Button>{/if}
-   {#if home.canTeam}<Button variant="outline" size="sm" disabled={busy} onclick={openPeople}><Users data-icon="inline-start"/>People</Button>{/if}
-   {#if home.canEdit}<Button variant="outline" size="sm" onclick={()=>sorting=true}><Tags data-icon="inline-start"/>Categories</Button>{/if}
-   {#if mayAdd}<Button variant="outline" size="sm" disabled={busy} onclick={()=>{folderName='';folderOpen=true}}><FolderPlus data-icon="inline-start"/>New folder</Button>
-    <Button variant="outline" size="sm" disabled={busy} onclick={()=>drop([])}><Upload data-icon="inline-start"/>Upload files</Button>
-    <Button size="sm" disabled={busy} onclick={()=>detailing='new'}><Gem data-icon="inline-start"/>Upload a design</Button>{/if}
+<div class="relative" {@attach droparea(dropped,on=>over=on&&(!!openTo||mayAdd))}>
+ <DropHint {picks} files={over} into={openTo?.name}/>
+ <div class="grid gap-4">
+ <!-- Where one is: the folder's own name, with the way back up over it, each step of which takes what is dragged onto it. -->
+ <div class="grid gap-1">
+  {#if trail.length&&!anywhere}<nav class="-ml-2.5 flex min-w-0 flex-wrap items-center" aria-label="Folders above this one">
+   <Button {@attach target(home.folderId,'All designs',home.canEdit)} variant="ghost" size="sm" class={crumb(home.folderId)} onclick={()=>openFolder('')}><ArrowLeft data-icon="inline-start"/>All designs</Button>
+   {#each trail.slice(0,-1) as b (b.id)}<ChevronRight class="text-muted-foreground size-4 shrink-0"/><Button {@attach target(b.id,b.name,!!b.canChange)} variant="ghost" size="sm" class={['max-w-48',crumb(b.id)]} onclick={()=>openFolder(b.id)}><span class="truncate" translate="no">{b.name}</span></Button>{/each}
+  </nav>{/if}
+  <div class="flex items-start justify-between gap-3">
+   <div class="grid min-w-0 gap-1"><h2 class="truncate text-xl font-semibold tracking-tight" translate={!anywhere&&trail.length||title===category?'no':undefined}>{title}</h2>
+    <div class="flex min-h-5 flex-wrap items-center gap-1.5">
+     {#if anywhere}<span class="label">Looking in every folder</span><Button variant="link" size="xs" class="h-auto px-0 underline" onclick={()=>openFolder(folder)}>Show the folders</Button>
+     {:else}{#if !trail.length}<span class="label">{many(home.designs)}</span>{/if}{#if current&&home.canManage}<FileMarks item={current}/>{/if}{/if}
+    </div></div>
+   <div class="flex shrink-0 items-center gap-2">
+    {#each tools as t (t.label)}<Button variant="outline" class="max-xl:hidden" disabled={busy} onclick={()=>void t.run()}><t.icon data-icon="inline-start"/>{t.label}</Button>{/each}
+    {#if tools.length}<div class="xl:hidden"><ItemMenu name={title} class="border size-9 pointer-coarse:size-10 hover:bg-muted" choices={()=>tools}/></div>{/if}
+    {#if mayAdd}<DropdownMenu.Root><DropdownMenu.Trigger class={buttonVariants()} disabled={busy}><Plus data-icon="inline-start"/>Add<ChevronDown data-icon="inline-end"/></DropdownMenu.Trigger>
+     <DropdownMenu.Content align="end" class="w-72">{@render add(Gem,'Upload a design','One file, with its stones, weight and pictures',()=>detailing='new')}{@render add(Upload,'Upload files','Several files at once, or whole folders',()=>drop([]))}<DropdownMenu.Separator/>{@render add(FolderPlus,'New folder','For a customer, a collection or a designer',()=>{folderName='';folderOpen=true})}</DropdownMenu.Content></DropdownMenu.Root>{/if}
+   </div>
   </div>
   <input bind:this={replaceInput} type="file" class="hidden" aria-hidden="true" tabindex="-1" onchange={replaceFile}/>
  </div>
 
  <UploadBar {uploads} canManage={home.canManage} onchanged={()=>void load()}/>
 
- <div class="grid gap-2">
-  <div class="flex flex-wrap items-center gap-2">
-   <label class="relative min-w-0 flex-1 basis-56"><Search class="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" type="search" placeholder="Search by name, ID, category or stone" aria-label="Search the designs" bind:value={q} onkeydown={e=>{const code=e.key==='Enter'?readDesignCode(q):'';if(code){q='';void openCode(code)}}}/></label>
-   {#if home.categories.length}<div class="min-w-0 flex-1 basis-48 sm:max-w-64"><CadCategoryPicker categories={home.canEdit?home.categories:home.categories.filter(c=>c.count)} bind:value={category} placeholder="All categories"/></div>{/if}
-   <Tabs.Root bind:value={taken}><Tabs.List><Tabs.Trigger value="">All</Tabs.Trigger><Tabs.Trigger value="done">Downloaded</Tabs.Trigger></Tabs.List></Tabs.Root>
-   {#if data.items.length||picking}<Button variant={picking?'default':'outline'} aria-pressed={picking} onclick={()=>picking?stopPicking():picking=true}><ListChecks data-icon="inline-start"/>{picking?'Done':'Select'}</Button>{/if}
+ <div class="grid gap-3">
+  <div class="flex items-center gap-2">
+   <label class="relative min-w-0 flex-1"><Search class="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" type="search" placeholder="Search by name, ID, category or stone" aria-label="Search the designs" bind:value={q} onkeydown={e=>{const code=e.key==='Enter'?readDesignCode(q):'';if(code){q='';void openCode(code)}}}/></label>
+   <FileViewMenu {view} {sorts} fixed={taken?'Last downloaded first':''}/>
+   {#if data.items.length||picks.on}<Button variant={picks.on?'default':'outline'} class="max-sm:size-10 max-sm:px-0" aria-pressed={picks.on} aria-label={picks.on?'Stop selecting':'Select'} title={picks.on?'Stop selecting':'Select several'} onclick={()=>picks.on?picks.stop():picks.mode=true}><ListChecks/><span class="max-sm:hidden">{picks.on?'Done':'Select'}</span></Button>{/if}
+  </div>
+  <div class="flex items-center gap-2">
+   {#if categories.length&&chips}<CategoryChips {categories} bind:value={category}/>{:else if categories.length}<div class="min-w-0 flex-1 sm:max-w-72"><CadCategoryPicker {categories} bind:value={category} placeholder="All categories"/></div>{/if}
+   <Toggle variant="outline" size="sm" class={['ml-auto shrink-0 rounded-full px-3 aria-pressed:border-black aria-pressed:bg-black aria-pressed:text-white pointer-coarse:h-9',!categories.length&&'ml-0']} aria-label="Downloaded" title="Only what somebody has downloaded" bind:pressed={()=>taken==='done',v=>taken=v?'done':''}><CloudDownload/><span class="max-sm:hidden">Downloaded</span></Toggle>
   </div>
  </div>
 
- {#if anywhere||trail.length||(current&&home.canManage)}<div class="flex min-w-0 flex-wrap items-center gap-1 text-sm">
-  {#if anywhere}<span class="label">Looking in every folder</span><Button variant="ghost" size="sm" onclick={()=>openFolder(folder)}>Show the folders</Button>
-  {:else}
-   <Button {@attach tilearea(()=>lands(home.folderId,home.canEdit),()=>void move(dragged,home.folderId),hold(home.folderId))} variant="ghost" size="sm" class={overFolder&&overFolder===home.folderId?'ring-foreground ring-1':''} onclick={()=>openFolder('')}>All designs</Button>
-   {#each trail as b (b.id)}<ChevronRight class="text-muted-foreground size-4 shrink-0"/><Button {@attach tilearea(()=>lands(b.id,!!b.canChange),()=>void move(dragged,b.id),hold(b.id))} variant="ghost" size="sm" class={['max-w-48',overFolder===b.id&&'ring-foreground ring-1']} onclick={()=>openFolder(b.id)}><span class="truncate" translate="no">{b.name}</span></Button>{/each}
-   {#if current&&home.canManage}<span class="ml-auto flex flex-wrap items-center gap-1.5">{@render marks(current)}<Button variant="outline" size="sm" onclick={()=>allowing=current??null}><UserRoundCheck data-icon="inline-start"/>Who can see {trail.length?'this folder':'all designs'}</Button></span>{/if}
-  {/if}
- </div>{/if}
-
- {#if shownCost&&!picking}<p class="flex flex-wrap items-baseline gap-x-2 text-sm"><span class="label">Total cost{category?'':' of the designs shown'}{#if category} of <span translate="no">{category}</span>{/if}</span><span class="font-semibold tabular-nums">{money(shownCost)}</span><span class="label">{grams(weightOf(designs))}{priced<designs.length?` · ${designs.length-priced} without a weight or a price`:''}</span></p>{/if}
-
- {#if bare.length&&!picking&&!uploads.drawing}<div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm"><span class="label">{bare.length} {bare.length===1?'CAD file has':'CAD files have'} no picture</span><Button size="sm" variant="outline" onclick={()=>void drawThese(bare)}><WandSparkles data-icon="inline-start"/>{bare.length===1?'Draw it':'Draw them'}</Button></div>{/if}
-
- {#if picking}<div class="sticky top-[calc(var(--header-h,3.5rem)+0.5rem)] z-10 grid gap-2 rounded-lg border bg-white p-2.5 shadow-md">
-  <div class="flex flex-wrap items-center gap-x-3 gap-y-1"><span class="font-medium tabular-nums">{chosen.length} selected</span>{#if weightOf(chosenDesigns)}<span class="label text-sm tabular-nums">{grams(weightOf(chosenDesigns))}</span>{/if}{#if costOf(chosenDesigns)}<span class="text-sm font-semibold tabular-nums">{money(costOf(chosenDesigns))}</span>{/if}
-   <Button size="sm" variant="ghost" class="ml-auto" disabled={!data.items.length} onclick={pickAll}><CheckCheck data-icon="inline-start"/>{allShown?'Untick all':'Tick all'}</Button><Button size="icon-sm" variant="ghost" aria-label="Stop selecting" onclick={stopPicking}><X/></Button></div>
-  <div class="no-scrollbar -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5 *:shrink-0">
-   {#if home.canManage}<Button size="sm" disabled={busy||!chosen.length} onclick={()=>giving=chosen}><UserRoundCheck data-icon="inline-start"/>Give access</Button>{/if}
-   {#if home.canEdit&&home.categories.length&&chosenDesigns.length&&mayChange}<div class="w-52"><CadCategoryPicker categories={home.categories} bind:value={into} label="Put them in a category" placeholder="Put in a category…" onchange={name=>{queueMicrotask(()=>into='');if(name)void sortInto(name)}}/></div>{/if}
-   <Button size="sm" variant="outline" disabled={busy||!mayChange} onclick={()=>moving=chosen}><FolderInput data-icon="inline-start"/>Move to a folder</Button>
-   {#if chosenDesigns.some(drawable)}<Button size="sm" variant="outline" disabled={busy} title="Four pictures of each, from four angles" onclick={()=>void drawThese(chosenDesigns)}><WandSparkles data-icon="inline-start"/>Draw pictures</Button>{/if}
-   <Button size="sm" variant="outline" disabled={busy||!chosenDesigns.length} onclick={toBrochure}><BookImage data-icon="inline-start"/>PDF brochure</Button>
-   <Button size="sm" variant="outline" disabled={busy||!takeable.length} title={takeable.length>20?'The first 20 of them':undefined} onclick={()=>void takeAll()}><Download data-icon="inline-start"/>Download{takeable.length>20?' 20':''}</Button>
-   <Button size="sm" variant="outline" disabled={busy||!mayChange} onclick={()=>clearing=true}><Trash2 data-icon="inline-start"/>Delete</Button>
-  </div>
- </div>{/if}
-
  {#if failed}<div class="grid justify-items-center gap-2 rounded-lg border py-10 text-center"><p>{failed}</p><Button size="sm" variant="outline" onclick={()=>void load()}>Try again</Button></div>
- {:else if loading}<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">{#each Array(8) as _,i (i)}<Skeleton class="aspect-square rounded-lg"/>{/each}</div>
+ {:else if loading}<div class={tiles}>{#each Array(8) as _,i (i)}<div class="grid gap-2"><Skeleton class="aspect-square rounded-lg"/><Skeleton class="h-4 w-2/3"/><Skeleton class="h-3 w-1/2"/></div>{/each}</div>
  {:else if !data.items.length}
-  <div class="grid justify-items-center gap-2 rounded-lg border border-dashed px-4 py-14 text-center"><DraftingCompass class="text-muted-foreground size-8"/>
-   <p class="font-medium">{anywhere?'No design matches':folder?'This folder is empty':mayAdd?'No designs yet':'No designs are open to you yet'}</p>
-   {#if !anywhere}<p class="label max-w-md">{mayAdd?'Drop your 3DM, STL, STEP or any other files here, or whole folders of them. Folders keep the designs of a customer or a collection together, each open to whom you choose.':'Ask the owner to give you a folder or a design. Other files given to you are in Storage.'}</p>{/if}
-   {#if !anywhere&&mayAdd}<Button size="sm" class="mt-1" onclick={()=>detailing='new'}><Gem data-icon="inline-start"/>Upload a design</Button>{:else if !anywhere&&!folder}<Button size="sm" variant="outline" class="mt-1" href="/storage">Open Storage</Button>{/if}</div>
+  <Empty.Root class="border py-14"><Empty.Header class="max-w-md"><Empty.Media variant="icon"><DraftingCompass/></Empty.Media>
+   <Empty.Title>{anywhere?'No design matches':folder?'This folder is empty':mayAdd?'No designs yet':'No designs are open to you yet'}</Empty.Title>
+   {#if !anywhere}<Empty.Description>{mayAdd?'Drop your 3DM, STL, STEP or any other files here, or whole folders of them. Folders keep the designs of a customer or a collection together, each open to whom you choose.':'Ask the owner to give you a folder or a design. Other files given to you are in Storage.'}</Empty.Description>{/if}</Empty.Header>
+   {#if anywhere}<Button size="sm" variant="outline" onclick={()=>openFolder(folder)}>Show the folders</Button>{:else if mayAdd}<Button size="sm" onclick={()=>detailing='new'}><Gem data-icon="inline-start"/>Upload a design</Button>{:else if !folder}<Button size="sm" variant="outline" href="/storage">Open Storage</Button>{/if}</Empty.Root>
  {:else}
   <!-- Shift with a click ticks a range; without this the browser would mark the words between as text. -->
-  <TableMenu rows={order} {menu}><div class="grid gap-4" role="presentation" onmousedown={e=>{if(e.shiftKey)e.preventDefault()}} ondragend={()=>{dragged=[];overFolder=''}}>
-  {#if folders.length}<div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{#each folders as f,n (f.id)}<div data-menu={n} role="group" aria-label={f.name} draggable={mouse&&!!f.canChange} ondragstart={e=>lift(e,f)} {@attach droparea(files=>{if(f.canChange)drop(files,f.id)},on=>hold(f.id)(on&&!!f.canChange))} {@attach tilearea(()=>lands(f.id,!!f.canChange),()=>void move(dragged,f.id),hold(f.id))} class={['flex min-w-0 items-center gap-1 rounded-lg border bg-white pr-1.5',(picked.has(f.id)||overFolder===f.id)&&'border-foreground ring-1 ring-foreground']}>
-   {#if picking}<label class="grid min-h-14 shrink-0 cursor-pointer place-items-center pl-3"><Checkbox checked={picked.has(f.id)} onCheckedChange={()=>pick(f)} aria-label={`Select ${f.name}`}/></label>{/if}
-   <button type="button" class="hover:bg-muted flex min-h-14 min-w-0 flex-1 items-center gap-2.5 rounded-l-lg px-3 py-2 text-left" onclick={e=>tap(e,f)}><Folder class="size-5 shrink-0"/><span class="min-w-0"><span class="block truncate font-medium" translate="no">{f.name}</span><span class="mt-0.5 flex flex-wrap gap-1 empty:hidden">{@render marks(f)}</span></span></button>{#if !picking}{@render more(f,'hover:bg-muted')}{/if}</div>{/each}</div>{/if}
-  {#if designs.length}<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-   {#each designs.slice(0,limit) as item,n (item.id)}{const s=$derived(item.specs)}{const pic=$derived(picture(item))}{const cost=$derived(designCost(item,home.categories))}{const on=$derived(picked.has(item.id))}
-    <article data-menu={folders.length+n} draggable={mouse&&!!item.canChange} ondragstart={e=>lift(e,item)} class={['flex min-w-0 flex-col overflow-hidden rounded-lg border bg-white',on&&'border-foreground ring-1 ring-foreground']}>
-     <div class="relative">
-      <button type="button" class="block w-full cursor-pointer" aria-label={picking?`${on?'Untick':'Tick'} ${item.name}`:`Open ${item.name}`} aria-pressed={picking?on:undefined} onclick={e=>tap(e,item)}>{#if pic}<img src={pic} alt="" draggable={false} loading="lazy" decoding="async" class="aspect-square w-full bg-muted object-cover"/>{:else}<span class="grid aspect-square w-full place-content-center justify-items-center gap-1.5 bg-muted text-muted-foreground"><FileBox class="size-9"/><span class="text-xs font-medium" translate="no">{kind(item.name)}</span></span>{/if}</button>
-      <div class="pointer-events-none absolute top-2 left-2 flex flex-wrap gap-1">{#if item.downloadedAt}<Badge variant="secondary" title={`${item.downloadedBy} · ${dateLabel(item.downloadedAt)}`}>Downloaded</Badge>{/if}</div>
-      {#if picking}<span class="pointer-events-none absolute top-2 right-2 grid place-items-center rounded bg-white p-0.5 shadow-sm"><Checkbox checked={on} tabindex={-1} aria-hidden="true"/></span>{:else}<div class="absolute top-1.5 right-1.5">{@render more(item,'bg-white/90 text-black shadow-sm hover:bg-white')}</div>{/if}
+  <TableMenu rows={order} {menu}><div class="grid gap-5" role="presentation" onmousedown={e=>{if(e.shiftKey)e.preventDefault()}} ondragend={()=>picks.drop()}>
+  {#if folders.length}<section class="grid gap-2" aria-label="Folders"><div class="grid grid-cols-2 gap-2 sm:grid-cols-[repeat(auto-fill,minmax(13.5rem,1fr))] sm:gap-3">{#each shownFolders as f,n (f.id)}<FolderCard folder={f} {picks} choices={()=>menu(f)} free={picks.lands(f.id,!!f.canChange)} data-menu={n} draggable={mouse&&!!f.canChange} ondragstart={e=>picks.lift(e,f)} {@attach droparea(files=>{if(f.canChange)dropInto(files,f)},on=>picks.hold(f.id,f.name)(on&&!!f.canChange))} {@attach target(f.id,f.name,!!f.canChange)}/>{/each}</div>
+   {#if shownFolders.length<folders.length}<Button variant="ghost" size="sm" class="justify-self-start" onclick={()=>allFolders=true}><ChevronDown data-icon="inline-start"/>Show all {folders.length} folders</Button>{/if}</section>{/if}
+  {#if designs.length}<section class="grid gap-2.5" aria-label="Designs">
+   <!-- The totals are of the designs right below: their finished weight, and what they cost at their categories' prices. -->
+   <div class="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 text-sm"><h3 class="font-medium">{many(designs.length)}</h3>
+    {#if !picks.on}{#if weightOf(designs)}<span class="text-muted-foreground tabular-nums">{grams(weightOf(designs))}</span>{/if}{#if shownCost}<span class="font-semibold tabular-nums" title="Each design's weight at its category's price a gram">{money(shownCost)}</span>{#if priced<designs.length}<span class="label">{designs.length-priced} without a weight or a price</span>{/if}{/if}
+     {#if bare.length&&!uploads.drawing}<Button size="sm" variant="outline" class="ml-auto" onclick={()=>void drawThese(bare)}><WandSparkles data-icon="inline-start"/>{bare.length===1?'Draw the missing picture':`Draw ${bare.length} missing pictures`}</Button>{/if}{/if}</div>
+
+   {#if view.layout==='tiles'}<div class={tiles}>
+   {#each designs.slice(0,limit) as item,n (item.id)}{const s=$derived(item.specs)}{const cost=$derived(designCost(item,home.categories))}{const on=$derived(picks.picked.has(item.id))}{const size=$derived(sizeText(s))}
+    <article data-menu={shownFolders.length+n} draggable={mouse&&!!item.canChange} ondragstart={e=>picks.lift(e,item)} class={['group/tile flex min-w-0 flex-col overflow-hidden rounded-lg border bg-white transition hover:shadow-md',on&&'border-foreground ring-1 ring-foreground',carried(item)&&'opacity-40']}>
+     <div class="relative border-b">
+      <button type="button" class="block w-full cursor-pointer" aria-label={picks.on?`${on?'Untick':'Tick'} ${item.name}`:`Open ${item.name}`} aria-pressed={picks.on?on:undefined} onclick={e=>picks.tap(e,item)}>{@render thumb(item,'aspect-square w-full')}</button>
+      <label class={['absolute top-2 left-2 cursor-pointer place-items-center rounded bg-white p-1.5 shadow-sm',picks.on?'grid':'hidden pointer-fine:group-hover/tile:grid pointer-fine:group-focus-within/tile:grid']}><Checkbox checked={on} onCheckedChange={()=>picks.pick(item)} aria-label={`Select ${item.name}`}/></label>
+      <div class="pointer-events-none absolute bottom-2 left-2 flex max-w-[calc(100%-1rem)] flex-wrap items-center gap-1 *:pointer-events-auto">{#if fileType(item)}<span class="text-muted-foreground rounded bg-white/85 px-1.5 py-0.5 text-[11px] font-medium" translate="no">{fileType(item)}</span>{/if}<FileMarks {item} short/></div>
+      <div class="absolute top-1.5 right-1.5"><ItemMenu name={item.name} class="bg-white/90 text-black shadow-sm hover:bg-white" choices={()=>menu(item)}/></div>
      </div>
-     <div class="flex min-w-0 flex-1 flex-col gap-1 p-2.5">
-      <button type="button" class="block max-w-full truncate text-left font-medium hover:underline" title={item.name} translate="no" onclick={e=>tap(e,item)}>{item.name}</button>
-      <p class="label truncate" translate="no"><span class="font-mono text-xs">{designCode(item)}</span>{#if s?.category} · {s.category}{/if}</p>
-      {#if s?.stones?.length}<p class="flex min-w-0 items-center gap-1 text-sm"><Gem class="size-3.5 shrink-0"/><span class="truncate">{stonesTotal(s)}</span></p>{/if}
-      {#if s?.weightMg||sizeText(s)}<p class="label truncate">{[s?.weightMg?grams(s.weightMg):'',sizeText(s)].filter(Boolean).join(' · ')}</p>{/if}
-      {#if cost}<p class="truncate text-sm font-medium tabular-nums" title="Its weight at the category's price a gram">{money(cost)}</p>{/if}
-      <div class="flex flex-wrap gap-1 empty:hidden">{@render marks(item)}</div>
-      <div class="mt-auto flex gap-1.5"><Button variant="outline" size="sm" class="min-w-0 flex-1" onclick={()=>preview=item}><Eye data-icon="inline-start"/>View</Button>{#if item.canDownload}<Button variant="outline" size="sm" class="min-w-0 sm:flex-1" aria-label={`Download ${item.name}`} title={bytes(item.size)} onclick={()=>take(item)}><Download data-icon="inline-start"/><span class="hidden sm:inline">Download</span></Button>{/if}</div>
+     <div class="flex min-w-0 flex-1 flex-col gap-0.5 p-3">
+      <button type="button" class="block max-w-full truncate text-left font-medium hover:underline" title={item.name} translate="no" onclick={e=>picks.tap(e,item)}>{shortName(item)}</button>
+      <p class="label truncate" translate="no">{#if s?.category}{s.category}{' · '}{/if}<span class="font-mono">{designCode(item)}</span></p>
+      {#if s?.weightMg||s?.stones?.length}<p class="mt-1 flex min-w-0 items-center gap-x-2.5 tabular-nums">{#if s.weightMg}<span class="shrink-0">{grams(s.weightMg)}</span>{/if}{#if s.stones?.length}<span class="text-muted-foreground flex min-w-0 items-center gap-1" title={stonesTotal(s)}><Gem class="size-3.5 shrink-0"/><span class="truncate">{stonesTotal(s)}</span></span>{/if}</p>{/if}
+      {#if size}<p class="label truncate" title={size}>{size}</p>{/if}
+      <div class="mt-auto flex min-h-9 items-end justify-between gap-2 pt-1">{#if cost}<span class="truncate py-1 text-base font-semibold tabular-nums" title="Its weight at the category's price a gram">{money(cost)}</span>{:else}<span class="label py-1.5">{bytes(item.size)}</span>{/if}{#if item.canDownload}<Button variant="ghost" size="icon-sm" class="-mr-1.5 -mb-1" aria-label={`Download ${item.name}`} title={`Download · ${bytes(item.size)}`} onclick={()=>take(item)}><Download/></Button>{/if}</div>
      </div>
     </article>{/each}
-  </div>
-  {#if designs.length>limit}<Button variant="outline" class="justify-self-center" onclick={()=>limit+=60}>Show more ({designs.length-limit})</Button>{/if}{/if}
+   </div>
+   {:else}<div class="overflow-hidden rounded-lg border bg-white"><table class="w-full text-left">
+    <thead class="label max-md:hidden"><tr class="border-b"><th class={box}><span class="sr-only">Select</span></th><th class="py-2 pr-3 pl-2 font-medium">Design</th><th class="px-3 py-2 font-medium max-lg:hidden">Stones</th><th class="px-3 py-2 font-medium max-xl:hidden">Size</th><th class="px-3 py-2 text-right font-medium">Weight</th>{#if priceable}<th class="px-3 py-2 text-right font-medium">Cost</th>{/if}<th class="w-px"><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody>{#each designs.slice(0,limit) as item,n (item.id)}{const s=$derived(item.specs)}{const cost=$derived(designCost(item,home.categories))}{const on=$derived(picks.picked.has(item.id))}
+     <tr data-menu={shownFolders.length+n} draggable={mouse&&!!item.canChange} ondragstart={e=>picks.lift(e,item)} class={['hover:bg-muted/50 border-b last:border-0',on&&'bg-muted',carried(item)&&'opacity-40']}>
+      <td class={box}><label class="grid w-10 cursor-pointer place-items-center py-4 pl-2"><Checkbox checked={on} onCheckedChange={()=>picks.pick(item)} aria-label={`Select ${item.name}`}/></label></td>
+      <td class="w-full max-w-0 p-0"><button type="button" class="flex w-full min-w-0 items-center gap-3 py-2 pr-2 pl-2 text-left" title={item.name} onclick={e=>picks.tap(e,item)}>{@render thumb(item,'size-12 shrink-0 rounded-md border')}
+       <span class="min-w-0 flex-1"><span class="flex min-w-0 items-center gap-1.5"><span class="truncate font-medium" translate="no">{shortName(item)}</span><span class="flex shrink-0 gap-1 empty:hidden max-sm:hidden"><FileMarks {item}/></span></span>
+        <span class="label block truncate" translate="no">{#if s?.category}{s.category}{' · '}{/if}<span class="font-mono">{designCode(item)}</span>{#if fileType(item)}{' · '}{fileType(item)}{/if}</span>
+        <span class="block truncate tabular-nums md:hidden">{[s?.weightMg?grams(s.weightMg):'',cost?money(cost):''].filter(Boolean).join(' · ')}</span></span></button></td>
+      <td class="text-muted-foreground px-3 whitespace-nowrap max-lg:hidden">{stonesTotal(s)||'—'}</td><td class="text-muted-foreground px-3 whitespace-nowrap max-xl:hidden">{sizeText(s)||'—'}</td>
+      <td class="px-3 text-right whitespace-nowrap tabular-nums max-md:hidden">{s?.weightMg?grams(s.weightMg):'—'}</td>{#if priceable}<td class="px-3 text-right font-medium whitespace-nowrap tabular-nums max-md:hidden">{cost?money(cost):'—'}</td>{/if}
+      <td class="w-px pr-2"><div class="flex items-center justify-end">{#if item.canDownload}<Button variant="ghost" size="icon-sm" class="max-sm:hidden" aria-label={`Download ${item.name}`} title={`Download · ${bytes(item.size)}`} onclick={()=>take(item)}><Download/></Button>{/if}<ItemMenu name={item.name} choices={()=>menu(item)}/></div></td>
+     </tr>{/each}</tbody></table></div>{/if}
+   {#if designs.length>limit}<Button variant="outline" class="justify-self-center" onclick={()=>limit+=60}>Show more ({designs.length-limit})</Button>{/if}
+  </section>{/if}
   </div></TableMenu>
  {/if}
+
+ {#if !loading&&!failed}<p class="label">{bytes(data.usedBytes)} of {data.unlimited?'unlimited':bytes(data.limitBytes)} Storage used · <a class="underline underline-offset-2" href="/storage">Open Storage</a></p>{/if}
+ </div>
+
+ <PickBar {picks} items={data.items}>
+  {#snippet facts()}{#if weightOf(chosenDesigns)}<span class="label text-sm tabular-nums">{grams(weightOf(chosenDesigns))}</span>{/if}{#if costOf(chosenDesigns)}<span class="text-sm font-semibold tabular-nums">{money(costOf(chosenDesigns))}</span>{/if}{/snippet}
+  {#if home.canManage}<Button size="sm" disabled={working} onclick={()=>giving=chosen}><UserRoundCheck data-icon="inline-start"/>Give access</Button>{/if}
+  {#if home.canEdit&&home.categories.length&&chosenDesigns.length&&mayChange}<div class="w-52"><CadCategoryPicker categories={home.categories} bind:value={into} label="Put them in a category" placeholder="Put in a category…" onchange={name=>{queueMicrotask(()=>into='');if(name)void sortInto(name)}}/></div>{/if}
+  <Button size="sm" variant="outline" disabled={working||!mayChange} onclick={()=>moving=chosen}><FolderInput data-icon="inline-start"/>Move to a folder</Button>
+  {#if chosenDesigns.some(drawable)}<Button size="sm" variant="outline" disabled={working} title="Four pictures of each, from four angles" onclick={()=>void drawThese(chosenDesigns)}><WandSparkles data-icon="inline-start"/>Draw pictures</Button>{/if}
+  <Button size="sm" variant="outline" disabled={working||!chosenDesigns.length} onclick={toBrochure}><BookImage data-icon="inline-start"/>PDF brochure</Button>
+  <Button size="sm" variant="outline" disabled={working||!takeable.length} title={takeable.length>20?'The first 20 of them':undefined} onclick={()=>void takeAll()}><Download data-icon="inline-start"/>Download{takeable.length>20?' 20':''}</Button>
+  <Button size="sm" variant="outline" class="text-destructive" disabled={working||!mayChange} onclick={()=>clearing=true}><Trash2 data-icon="inline-start"/>Delete</Button>
+ </PickBar>
 </div>
 
 {#if detailing}<StorageDetails {store} cad item={detailing==='new'?null:detailing} parentId={here} home={home.folderId} {homeClosed} boss={home.canManage} {category} categories={home.categories} onclose={()=>detailing=null} onsaved={to=>{if(to===undefined)void load();else goTo(to)}}/>{/if}
@@ -294,7 +325,7 @@
 {#if preview}<StoragePreview item={preview} business={store.company.name} ontake={take} onfresh={it=>data={...data,items:data.items.map(x=>x.id===it.id?it:x)}} onclose={()=>preview=null}/>{/if}
 {#if giving}<CadGive items={giving} onclose={()=>giving=null} onsaved={()=>void load()}/>{/if}
 {#if sorting}<CadCategories categories={home.categories} onclose={()=>sorting=false} onsaved={list=>{home.categories=list;if(category&&!list.some(c=>c.name===category))category='';void load()}}/>{/if}
-{#if moving}<MoveTo items={moving} home={home.canEdit?home.folderId:''} {homeClosed} onclose={()=>moving=null} onmove={to=>void move(moving??[],to)}/>{/if}
+{#if moving}<MoveTo items={moving} home={home.canEdit?home.folderId:''} {homeClosed} onclose={()=>moving=null} onmove={(to,name)=>{const list=moving??[];moving=null;void picks.move(list,to,name)}}/>{/if}
 {#if people}<CadPeople {store} all={people.all} home={people.home} canManage={home.canManage} onclose={()=>people=null} onsaved={()=>void openPeople()}/>{/if}
 
 <Dialog.Root bind:open={folderOpen}><Dialog.Content class="sm:max-w-sm"><Dialog.Header><Dialog.Title>New folder</Dialog.Title><Dialog.Description>For a customer, a collection or a designer. The owner says who sees it.</Dialog.Description></Dialog.Header>

@@ -5,6 +5,19 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.05', date: '2026-12-26',
+  changes: [
+   'CAD Designer and Storage: both pages are new to look at. The folder you are in is the heading, with the way back over it. Uploading and new folders are under one button, Add. Show the files as tiles or as a list, and sort them by name, date, size, weight or cost. Each page remembers how you like it.',
+   'CAD Designer and Storage: tick several without pressing Select first. Move the mouse over a file or folder and use its box, or click with Ctrl or Shift. On a phone, press Select.',
+   'CAD Designer and Storage: drag all you ticked onto a folder and it moves there at once, also onto a step of the way back over the page. In Storage this is new, with giving access to, downloading and deleting several together.',
+   'CAD Designer and Storage: while you drag, the folders that can take it get a dashed line, the one you are over turns black, and a line at the foot of the page says what will happen when you let go.',
+   'CAD Designer and Storage: files dragged from your computer onto a folder, or onto the page inside a folder, go up at once, with no window to fill in. They are public unless the folder is private; the owner can change that in the bar that shows them. At the top, where no folder is open, the window still asks where to.',
+   'CAD Designer: the total weight and cost of the designs shown is over them, with how many have no weight or price yet, and the total of the ones you ticked is in the bar at the foot.',
+   'A design opens with its picture or 3D shape on one side and its weight, stones, cost and buttons on the other.',
+   'Storage: a line shows how full it is, and turns red when it is nearly full.',
+  ],
+ },
+ {
   version: '2.03', date: '2026-12-26',
   changes: [
    'Invoice and payment PDFs: the party balance now reads from top to bottom: Before, what this invoice or payment added or removed, and After with its date and time, for the fine and the amount. The Live fine line is gone: on a PDF made right after saving it could show the fine from before.',
