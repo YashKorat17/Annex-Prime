@@ -392,9 +392,9 @@ export class WorkspaceStore {
  undoSettlement(s: Settlement) { return this.after(api(`/settlements/${s.id}`, 'DELETE')); }
  search(q: string, kind?: Kind) { return searchRecords(q, kind); }
  // Uploads one photo (product or CAD design), signature or logo; the API stores it under uploads/<company>/<use>/ and returns its ID.
- async addImage(file: File, use: 'products' | 'signatures' | 'logos' | 'cad' | 'dies' = 'products') {
-  // Photos of products, designs and dies also go up small: lists show that copy (?size=thumb).
-  const photo = use === 'products' || use === 'cad' || use === 'dies', { full, thumb } = await prepareImage(file, photo, photo ? 'image/webp' : 'image/jpeg');
+ async addImage(file: File, use: 'products' | 'signatures' | 'logos' | 'cad' = 'products') {
+  // Photos of products and designs also go up small: lists show that copy (?size=thumb). A die shows its designs' pictures, by their IDs.
+  const photo = use === 'products' || use === 'cad', { full, thumb } = await prepareImage(file, photo, photo ? 'image/webp' : 'image/jpeg');
   const ext = (b: Blob) => b.type === 'image/webp' ? '.webp' : '.jpg';
   const form = new FormData(); form.append('use', use); form.append('file', full, file.name.replace(/\.[^.]*$/, '') + ext(full));
   if (thumb) form.append('thumb', thumb, `thumb${ext(thumb)}`);

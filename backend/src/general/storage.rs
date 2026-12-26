@@ -143,9 +143,13 @@ pub struct ListQuery {
 pub struct FolderBody {
     pub parent_id: Option<String>,
     pub name: String,
+    /// Private from its first moment (hide).
+    #[serde(default)]
+    pub private: bool,
 }
 
-/// StartUploadBody: replace names the file this one takes the place of.
+/// StartUploadBody: replace names the file this one takes the place of. private keeps a new file private from its first
+/// moment (hide).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartUploadBody {
@@ -154,6 +158,8 @@ pub struct StartUploadBody {
     pub parent_id: Option<String>,
     pub size: i64,
     pub replace: Option<String>,
+    #[serde(default)]
+    pub private: bool,
 }
 
 #[derive(Deserialize)]
@@ -246,6 +252,8 @@ pub struct FileQuery {
     pub chunk: Option<i64>,
     pub item: Option<String>,
     pub v: Option<String>,
+    /// 1: a CAD file opened in the app's 3D viewer, or read to draw its picture.
+    pub view: Option<String>,
 }
 
 /// auth_storage is the person asking, with what their role opens in Storage. A custom role without Storage still gets
@@ -398,6 +406,15 @@ async fn alter(state: &AppState, tid: &str, id: &str, mut f: impl FnMut(&mut Doc
     Ok(Some((old, new)))
 }
 
+/// hide makes a new item private as it is saved, so nobody sees it in between. Its maker, who may not be the owner, is
+/// named on it: they go on seeing and changing what they added. Opening it to others is the owner's, as for any item.
+fn hide(d: &mut Document, actor: &AuthedActor, who: &Who) {
+    d.insert("priv", true);
+    if !who.boss {
+        d.insert("acc", grants_doc(&[Grant { user: actor.user_id.clone(), level: Level::Edit, used: None, until: None }]));
+    }
+}
+
 /// drop_files removes files of a company from the disk.
 async fn drop_files(state: &AppState, tid: &str, paths: impl IntoIterator<Item = &String>) {
     for rel in paths {
@@ -407,8 +424,9 @@ async fn drop_files(state: &AppState, tid: &str, paths: impl IntoIterator<Item =
     }
 }
 
-/// GET /api/storage?parent=&within=&q=&category=&state=new|done|all — a folder, or what is searched for in all of them
-/// (state=all: everything in them, for the PDF Maker's list of designs). "cad" as a folder is the CAD Designer's.
+/// GET /api/storage?parent=&within=&q=&category=&state=new|done|all|folders — a folder, or what is searched for in all of them
+/// (state=all: everything in them, for the PDF Maker's list of designs; folders: only those, to choose where an upload goes).
+/// "cad" as a folder is the CAD Designer's.
 pub async fn list_storage(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<ListQuery>) -> Response {
     let (actor, who) = match auth_storage(&state, &Method::GET, &headers, "api", 600, 60).await {
         Ok(a) => a,
@@ -424,7 +442,7 @@ async fn list_storage_inner(state: &AppState, tid: &str, who: &Who, q: ListQuery
     let needle = q.q.unwrap_or_default().trim().to_lowercase();
     let category = q.category.unwrap_or_default().trim().to_lowercase();
     let want = q.state.unwrap_or_default();
-    let anywhere = !needle.is_empty() || !category.is_empty() || matches!(want.as_str(), "new" | "done" | "all");
+    let anywhere = !needle.is_empty() || !category.is_empty() || matches!(want.as_str(), "new" | "done" | "all" | "folders");
     let (shelf, limit) = tokio::join!(shelf_of(state, tid), limit_of(state, tid));
     let (shelf, limit) = (shelf?, limit?);
     let cad = shelf.cad().map(|f| f.id.clone()).unwrap_or_else(|| "cad".into());
@@ -464,6 +482,7 @@ async fn list_storage_inner(state: &AppState, tid: &str, who: &Who, q: ListQuery
                 && match want.as_str() {
                     "new" => spec.is_some() && it.downloaded_at.is_none(),
                     "done" => it.downloaded_at.is_some(),
+                    "folders" => it.kind == "folder",
                     _ => true,
                 }
         } else if top {
@@ -535,6 +554,9 @@ async fn create_folder_inner(state: &AppState, actor: &AuthedActor, who: &Who, b
         "c_by": &actor.user_id, "c_by_name": &actor.name, "c_at": now, "u_at": now,
     };
     set_opt_str(&mut d, "parent", &parent_id);
+    if body.private {
+        hide(&mut d, actor, who);
+    }
     let it = add_item(state, tid, &d).await?;
     state.redis.publish_changed(tid, "storage", tab, false);
     spawn_audit(&state.db, actor, "created folder", "storage", &it.id, &it.name, "POST", "/api/storage/folders", None::<&StorageItem>, Some(&it));
@@ -752,6 +774,7 @@ struct Arrived {
     rel: String,
     parent: String,
     replace: String,
+    private: bool,
     thumb: Option<(Vec<u8>, &'static str)>,
     at: DateTime<Utc>,
 }
@@ -832,6 +855,9 @@ async fn save_file(state: &AppState, actor: &AuthedActor, who: &Who, tab: &str, 
     // A file put among the CAD designs is one: it has its code, and is new until somebody takes it.
     if shelf.get(&f.parent).is_some_and(|p| shelf.trail(p).any(|x| x.cad)) {
         d.insert("spec", Specs { code: free_code(&shelf, &f.id), ..Default::default() }.to_doc());
+    }
+    if f.private {
+        hide(&mut d, actor, who);
     }
     let it = add_item(state, tid, &d).await?;
     state.redis.publish_changed(tid, "storage", tab, false);
@@ -957,8 +983,8 @@ fn unpacked_badly() -> AppErr {
     AppErr::Bad("The file arrived damaged; send it again".into())
 }
 
-/// POST /api/storage/files (multipart form: parentId, optional gz=1 (the file comes packed with gzip), optional thumb, file;
-/// parentId and gz before the file, which is refused at once when the person may not add to that folder)
+/// POST /api/storage/files (multipart form: parentId, optional gz=1 (the file comes packed with gzip), optional private=1,
+/// optional thumb, file; parentId and gz before the file, which is refused at once when the person may not add to that folder)
 pub async fn upload_storage_file(State(state): State<Arc<AppState>>, headers: HeaderMap, mut mp: Multipart) -> Response {
     let (actor, who) = match auth_storage(&state, &Method::POST, &headers, "api", 600, 60).await {
         Ok(a) => a,
@@ -986,7 +1012,7 @@ async fn upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, hea
     if super::files::disk_full(&state.cfg.upload_dir, MAX_SINGLE_UPLOAD as i64) {
         return Err(AppErr::TooLarge(super::files::NO_ROOM.into()));
     }
-    let mut f = Arrived { id: new_uuid(), name: String::new(), mime: String::new(), size: 0, rel: String::new(), parent: String::new(), replace: String::new(), thumb: None, at: Utc::now() };
+    let mut f = Arrived { id: new_uuid(), name: String::new(), mime: String::new(), size: 0, rel: String::new(), parent: String::new(), replace: String::new(), private: false, thumb: None, at: Utc::now() };
     let disk = |e: std::io::Error| AppErr::Internal(e.into());
     let mut gz = false;
     let mut unkept = Unkept(None);
@@ -995,6 +1021,7 @@ async fn upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, hea
             match field.name().unwrap_or("") {
                 "parentId" => f.parent = form_text(&mut field).await?,
                 "gz" => gz = form_text(&mut field).await? == "1",
+                "private" => f.private = form_text(&mut field).await? == "1",
                 "thumb" => f.thumb = read_thumb(&mut field).await,
                 "file" if f.rel.is_empty() => {
                     place(&shelf, who, &f.parent)?;
@@ -1151,6 +1178,9 @@ async fn start_upload_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
     };
     set_opt_str(&mut d, "parent", &parent_id);
     set_opt_str(&mut d, "rep", &replace);
+    if body.private {
+        d.insert("priv", true);
+    }
     if let Err(e) = state.db.insert_doc(&state.db.files_db, "storage_uploads", &id, &d).await {
         let _ = tokio::fs::remove_file(&full).await;
         return Err(e.into());
@@ -1289,6 +1319,7 @@ async fn finish_upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &W
         rel,
         parent: d.get_str("parent").unwrap_or_default().into(),
         replace: d.get_str("rep").unwrap_or_default().into(),
+        private: d.get_bool("priv").unwrap_or(false),
         thumb,
         at,
     };
@@ -1794,9 +1825,10 @@ async fn share_inner(state: &AppState, actor: &AuthedActor, who: &Who, id: &str,
 }
 
 /// Want is how a file is asked for: shown in the page or downloaded, which copy of it, and whether the browser may keep
-/// what it gets (an address that changes with the file).
+/// what it gets (an address that changes with the file). view: for the app's 3D viewer, which is showing it too.
 struct Want {
     inline: bool,
+    view: bool,
     quality: String,
     chunk: Option<i64>,
     keep: bool,
@@ -1804,7 +1836,8 @@ struct Want {
 
 impl Want {
     fn of(q: FileQuery) -> Want {
-        Want { inline: q.inline.as_deref() == Some("1"), quality: q.quality.or(q.size).unwrap_or_default(), chunk: q.chunk, keep: q.v.is_some() }
+        let view = q.view.as_deref() == Some("1");
+        Want { inline: view || q.inline.as_deref() == Some("1"), view, quality: q.quality.or(q.size).unwrap_or_default(), chunk: q.chunk, keep: q.v.is_some() }
     }
 }
 
@@ -1898,18 +1931,20 @@ async fn download_inner(state: &Arc<AppState>, method: &Method, headers: &Header
     }
     let resp = serve_storage_file(state, headers, &it, &want, back).await;
     if taking && resp.status().is_success() {
-        // Taken by somebody who adds no files here: the file leaves the new ones.
-        if !can.write && it.downloaded_at.is_none() {
+        // Looked at in 3D, a design is not yet taken to be made: the log says who opened it, and it is not marked downloaded.
+        let looked = want.view && !once;
+        // Taken by somebody who adds no files here: the file is marked downloaded.
+        if !can.write && !looked && it.downloaded_at.is_none() {
             alter(state, tid, id, |d| {
                 d.extend(doc! {"dl_at": bson_now_ms(), "dl_by": &actor.name});
                 true
             })
             .await?;
         }
-        if once || !can.write {
+        if once || (!can.write && !looked) {
             state.redis.publish_changed(tid, "storage", "", false);
         }
-        spawn_audit(&state.db, actor, "downloaded file", "storage", id, &it.name, "GET", &format!("/api/storage/{id}/file"), None::<&StorageItem>, None::<&StorageItem>);
+        spawn_audit(&state.db, actor, if looked { "opened file in 3D" } else { "downloaded file" }, "storage", id, &it.name, "GET", &format!("/api/storage/{id}/file"), None::<&StorageItem>, None::<&StorageItem>);
     }
     Ok(resp)
 }
@@ -2097,7 +2132,7 @@ pub fn may_give(shelf: &Shelf, who: &Who, id: &str) -> bool {
 
 /// send_picture shows a picture file in the page, its small copy when small is asked for and it has one.
 pub async fn send_picture(state: &AppState, headers: &HeaderMap, it: &StorageItem, small: bool) -> Response {
-    let want = Want { inline: true, quality: if small { "low".into() } else { String::new() }, chunk: None, keep: false };
+    let want = Want { inline: true, view: false, quality: if small { "low".into() } else { String::new() }, chunk: None, keep: false };
     serve_storage_file(state, headers, it, &want, None).await
 }
 
@@ -2256,10 +2291,11 @@ async fn serve_storage_file(state: &AppState, headers: &HeaderMap, item: &Storag
             }
         }
     }
-    // A whole download that gzip makes smaller goes out packed, and the browser unpacks it as it saves it. It then has no
+    // A whole download that gzip makes smaller goes out packed, and the browser unpacks it as it saves it; so does a mesh on
+    // its way to the 3D viewer. It then has no
     // tag and takes no ranges: a piece of the packed bytes would not continue the file.
     let zips = asked(ACCEPT_ENCODING).split(',').any(|e| e.trim().split(';').next() == Some("gzip"));
-    if back.is_none() && !want.inline && zips && asked(RANGE).is_empty() && PACK_SIZES.contains(&total) && !ctype.starts_with("video/") && !ctype.starts_with("image/") && packs(&mut f).await {
+    if back.is_none() && (!want.inline || want.view) && zips && asked(RANGE).is_empty() && PACK_SIZES.contains(&total) && !ctype.starts_with("video/") && !ctype.starts_with("image/") && packs(&mut f).await {
         h.remove(ETAG);
         h.remove(ACCEPT_RANGES);
         *resp.body_mut() = Body::from_stream(ReaderStream::with_capacity(f, DISK_BUF));

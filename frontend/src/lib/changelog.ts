@@ -5,6 +5,20 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.01', date: '2026-12-26',
+  changes: [
+   'Contacts: Export .vcf. Tick the contacts you want, search them or narrow them by kind or tag, and save them as a file that a phone, Google Contacts or Outlook takes in. When you upload a .vcf file you can now also choose which of its contacts come in.',
+   'CAD Designer and Storage: drag files, or whole folders with folders inside them, onto the page or onto a folder in it. The upload window asks which folder they go in, and the page opens that folder when they are up.',
+   'CAD Designer and Storage: choose Private or Public as you upload, for one design or for many files. After the upload the choice still shows above the list, to change with one press.',
+   'CAD files get their picture by themselves. A 3DM, STL, OBJ or STEP file is drawn as it is uploaded, on your own device. For the files you already have, one button draws all the pictures that are missing.',
+   'View shows a CAD file in 3D: turn it, zoom, change the metal, see its size and go full screen. It opens 3DM, STL, OBJ, STEP, PLY, 3MF, AMF, GLB, GLTF, FBX, DAE and 3DS files. A file only its own program can open, such as JewelCAD or ZBrush, says so.',
+   'Videos start sooner. The player picks the copy that suits your connection and screen, and moves to a lighter one when it has to wait, without losing the place.',
+   'Dies: the page to add a die asks for the name first, then the rest. Products are listed under their categories, and one category can be chosen.',
+   'Dies: photos now come from the CAD file images, which are the pictures you uploaded in the CAD Designer or that were drawn from the file. A die and its CAD file show the same picture, kept once. The photos your dies already have stay.',
+   'CAD files: the New tags are gone. A design somebody has taken still says Downloaded.',
+  ],
+ },
+ {
   version: '2.00', date: '2026-12-25',
   changes: [
    'Contacts: Upload .vcf brings in the contacts of a phone. Export or share your contacts from the phone as a .vcf file and choose it here. AnnexOne first shows how many are new, how many you already have and how many have no number, and adds them when you agree.',

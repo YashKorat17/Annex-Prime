@@ -10,7 +10,9 @@
  // `code`: Enter on text that is a product's label code (a barcode scanner types it) hands it over first; true: it was one, and the box clears.
  // db: the option is a product saved in the company's products. A picker that also takes typed names (bills and works) marks these with
  // an icon, in the list and in the box once picked, so a name that is only typed is told apart: it has none.
- type Option = { value: string; label: string; hint?: string; text: string; exact?: string[]; searchOnly?: boolean; db?: boolean };
+ // group: the heading an option stands under (a product's category). The options come sorted by it; in a search the group of the closest
+ // match goes first. A grouped list shows more at once, as it is read by its headings.
+ type Option = { value: string; label: string; hint?: string; text: string; exact?: string[]; searchOnly?: boolean; db?: boolean; group?: string };
  // `shape`: how a free text is kept (a product typed on a bill: each word's first letter capital), so "Use …" shows it as it is saved.
  // `rank`: how much an option is wanted (a product: how often it was searched for and picked, then how often billed);
  // among equally close matches, and in the list before anything is typed, the most wanted go first.
@@ -20,15 +22,17 @@
  // Only the newest search's answer counts; an older, slower one is ignored.
  let asked=0;
  $effect(()=>{const q=query.trim(),ask=!!q&&!!search;ranked=[];pending=ask;if(!ask)return;const n=++asked;const t=setTimeout(()=>search!(q).then(ids=>{if(n===asked)ranked=ids}).catch(()=>{}).finally(()=>{if(n===asked)pending=false}),150);return()=>clearTimeout(t)});
+ let grouped=$derived(options.some(o=>o.group));let most=$derived(grouped?200:50);
  // The closest match goes first: an exact code or QR, then the name itself, names that start with the text, names with
  // a word starting with each typed word, then any holding every typed word; the API's spelling-tolerant finds follow,
  // best first. Within each step the most wanted come first (rank), then the shorter name, which is the closer one.
- let shown=$derived.by(()=>{const q=query.trim().toLowerCase();const want=(o:Option)=>rank?.(o.value)??0;
-  if(!q){const base=options.filter(o=>!o.searchOnly);return rank?base.toSorted((a,b)=>want(b)-want(a)).slice(0,50):base.slice(0,50)}
+ let nearest=$derived.by(()=>{const q=query.trim().toLowerCase();const want=(o:Option)=>rank?.(o.value)??0;
+  if(!q){const base=options.filter(o=>!o.searchOnly);return rank?base.toSorted((a,b)=>want(b)-want(a)).slice(0,most):base.slice(0,most)}
   const words=q.split(/\s+/),found=new Map(ranked.map((id,i)=>[id,i]));
   const step=(o:Option)=>{if(o.exact?.some(x=>x.toLowerCase()===q))return 0;const name=o.label.toLowerCase();if(name===q)return 1;if(name.startsWith(q))return 2;
    const parts=name.split(/[\s·,/-]+/);if(words.every(w=>parts.some(p=>p.startsWith(w))))return 3;if(words.every(w=>o.text.toLowerCase().includes(w)))return 4;return found.has(o.value)?5:-1};
-  return options.map(o=>({o,s:step(o)})).filter(x=>x.s>=0).sort((a,b)=>a.s-b.s||(a.s===5?found.get(a.o.value)!-found.get(b.o.value)!:want(b.o)-want(a.o)||a.o.label.length-b.o.label.length)).slice(0,50).map(x=>x.o)});
+  return options.map(o=>({o,s:step(o)})).filter(x=>x.s>=0).sort((a,b)=>a.s-b.s||(a.s===5?found.get(a.o.value)!-found.get(b.o.value)!:want(b.o)-want(a.o)||a.o.label.length-b.o.label.length)).slice(0,most).map(x=>x.o)});
+ let shown=$derived.by(()=>{if(!grouped)return nearest;const by=new Map<string,Option[]>();for(const o of nearest){const g=by.get(o.group??'');if(g)g.push(o);else by.set(o.group??'',[o])}return [...by.values()].flat()});
  let selected=$derived(options.find(o=>o.value===value));
  // The icon in the box goes while another name is being typed over the picked product.
  let inDb=$derived(!!selected?.db&&!query);
@@ -108,7 +112,8 @@
      <kbd class="rounded border bg-white px-1.5 py-0.5 text-[10px] font-mono shadow-2xs">Shift+↵</kbd>
     </Combobox.Item>
    {/if}
-   {#each shown as o (o.value)}
+   {#each shown as o,i (o.value)}
+    {#if grouped&&o.group!==shown[i-1]?.group}<p class="text-muted-foreground px-2 pt-2 pb-1 text-xs font-medium" translate="no">{o.group}</p>{/if}
     <Combobox.Item value={o.value} label={o.label} class="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 data-highlighted:bg-muted">
      {#snippet children({selected})}<Check class={['size-4 shrink-0',!selected&&'invisible']}/><span class="min-w-0 flex-1"><span class="block truncate">{o.label}</span>{#if o.hint}<span class="label block truncate">{o.hint}</span>{/if}</span>{#if o.db}{@render dbIcon('shrink-0')}{/if}{/snippet}
     </Combobox.Item>

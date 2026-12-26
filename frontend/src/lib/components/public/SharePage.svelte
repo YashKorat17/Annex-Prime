@@ -62,7 +62,7 @@
    {:else if item.mime?.startsWith('image/')}
     <img src={fileUrl(undefined, true)} alt={item.name} class="max-h-[75vh] w-full rounded-lg border object-contain bg-muted/30"/>
    {:else if item.mime?.startsWith('video/')}
-    <video src={fileUrl(undefined, true)} controls class="max-h-[75vh] w-full rounded-lg bg-black"><track kind="captions"/></video>
+    <video src={fileUrl(undefined, true)} controls playsinline preload="metadata" class="max-h-[75vh] w-full rounded-lg bg-black"><track kind="captions"/></video>
    {:else if item.mime?.startsWith('audio/')}
     <audio src={fileUrl(undefined, true)} controls class="w-full"></audio>
    {/if}

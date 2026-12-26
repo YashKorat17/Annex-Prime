@@ -1,120 +1,31 @@
 <script lang="ts">
- import { onDestroy, onMount } from 'svelte';
  import { Download, FileText } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import * as Dialog from '$lib/components/ui/dialog';
- import { api, type Reply } from '$lib/api';
+ import CadView from './CadView.svelte';
+ import VideoPlayer from './VideoPlayer.svelte';
+ import { isCad } from '$lib/cadimage';
  import { designCode, fileUrl, sizeText, stonesTotal, type StorageItem } from '$lib/storage';
  import { viewImages } from '$lib/imageview.svelte';
  import { bytes, dateLabel, grams, imageSrc } from '$lib/types';
- // One file of Storage or of the CAD Designer opened: a photo, video, sound or PDF shows here (a video in the quality the line carries), and a
+ // One file of Storage or of the CAD Designer opened: a photo, video, sound or PDF shows here, a CAD file in 3D (CadView.svelte), and a
  // design with its pictures, weight, size and stones. ontake downloads it; onfresh hands on what the server says of it now.
  let {item,business,ontake,onfresh=()=>{},onclose}:{item:StorageItem;business:string;ontake:(item:StorageItem)=>void;onfresh?:(item:StorageItem)=>void;onclose:()=>void}=$props();
- type VideoQuality = 'original'|'medium'|'low';
  // svelte-ignore state_referenced_locally
  let p = $state(item);
  let s = $derived(p.specs);
- let shut = false;
- let videoQuality = $state<VideoQuality>('original');
- let videoChunk = $state<number>(512 * 1024);
- let probingSpeed = $state(false);
- let measuredMbps = $state<number | null>(null);
  let imageQuality = $state<'original'|'low'>('original');
- onMount(() => void start(p));
- onDestroy(() => shut = true);
  const isImage = (m?: string) => !!m?.startsWith('image/');
  const isVideo = (m?: string) => !!m?.startsWith('video/');
  const isAudio = (m?: string) => !!m?.startsWith('audio/');
  const isPdf = (m?: string) => m === 'application/pdf';
  // A design's PDF sheet: its pictures and details, made in the browser (designpdf.ts).
  async function sheet() { try { const { exportDesignPDF } = await import('$lib/designpdf'); await exportDesignPDF(p, business); } catch (e) { toast.error((e as Error).message); } }
-
- function pickBySpeed(item: StorageItem, mbps: number): { quality: VideoQuality; chunk: number } {
-  const q = item.qualities ?? ['original'];
-  const conn = (navigator as unknown as { connection?: { saveData?: boolean } }).connection;
-  let want: VideoQuality = 'original';
-  let chunk = 2 * 1024 * 1024;
-  if (conn?.saveData || mbps < 2) {
-   want = 'low';
-   chunk = 256 * 1024;
-  } else if (mbps < 6 || (item.size > 150 * 1024 * 1024 && mbps < 10)) {
-   want = 'medium';
-   chunk = 768 * 1024;
-  }
-  if (want === 'low' && q.includes('low')) return { quality: 'low', chunk };
-  if ((want === 'low' || want === 'medium') && q.includes('medium')) return { quality: 'medium', chunk };
-  return { quality: 'original', chunk };
- }
-
- function detectConnectionQuality(item: StorageItem): VideoQuality {
-  const q = item.qualities ?? ['original'];
-  const conn = (navigator as unknown as { connection?: { effectiveType?: string; downlink?: number; saveData?: boolean } }).connection;
-  let want: VideoQuality = 'original';
-  if (conn?.saveData || conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g' || (conn?.downlink !== undefined && conn.downlink < 1.5)) want = 'low';
-  else if (conn?.effectiveType === '3g' || (conn?.downlink !== undefined && conn.downlink < 5)) want = 'medium';
-  if (want === 'low' && q.includes('low')) return 'low';
-  if ((want === 'low' || want === 'medium') && q.includes('medium')) return 'medium';
-  return 'original';
- }
-
- async function start(item: StorageItem) {
-  // What may not be downloaded does not open either; its details still show.
-  if (!isVideo(item.mime) || !item.canDownload || item.oneTime) return;
-  videoQuality = detectConnectionQuality(item);
-  videoChunk = videoQuality === 'low' ? 256 * 1024 : videoQuality === 'medium' ? 768 * 1024 : 2 * 1024 * 1024;
-  probingSpeed = true;
-  let current = item;
-  try {
-   const res = await api<Reply<StorageItem>>(`/storage/${item.id}`);
-   if (shut) return;
-   current = res.data;
-   p = current;
-   onfresh(current);
-  } catch { /* keep existing item */ }
-  // Load an initial 256 KB chunk to measure real internet speed before streaming the rest.
-  try {
-   const q = current.qualities ?? ['original'];
-   const probeQuality: VideoQuality = q.includes('low') ? 'low' : q.includes('medium') ? 'medium' : 'original';
-   const t0 = performance.now();
-   const r = await fetch(fileUrl(current, { inline: true, quality: probeQuality }), { headers: { Range: 'bytes=0-262143' }, credentials: 'same-origin', cache: 'no-store' });
-   if (r.ok || r.status === 206) {
-    const buf = await r.arrayBuffer();
-    const sec = Math.max(0.01, (performance.now() - t0) / 1000);
-    const mbps = (buf.byteLength * 8) / (sec * 1_000_000);
-    if (!shut) {
-     measuredMbps = Number(mbps.toFixed(1));
-     const picked = pickBySpeed(current, mbps);
-     videoQuality = picked.quality;
-     videoChunk = picked.chunk;
-    }
-   }
-  } catch { /* fall back to navigator.connection */ }
-  if (!shut) probingSpeed = false;
-  // If 720p/360p copies are still transcoding in the background, refresh qualities while open.
-  if ((current.qualities?.length ?? 1) < 3) {
-   const poll = async () => {
-    for (let i = 0; i < 20; i++) {
-     await new Promise(r => setTimeout(r, 3000));
-     if (shut) return;
-     try {
-      const r = await api<Reply<StorageItem>>(`/storage/${current.id}`);
-      if (shut) return;
-      if ((r.data.qualities?.length ?? 1) > (p.qualities?.length ?? 1)) {
-       p = r.data;
-       onfresh(r.data);
-       if ((r.data.qualities?.length ?? 1) >= 3) return;
-      }
-     } catch { return; }
-    }
-   };
-   void poll();
-  }
- }
 </script>
 
 <Dialog.Root bind:open={() => true, v => { if (!v) onclose(); }}>
- <Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
+ <Dialog.Content class="max-h-[94vh] overflow-y-auto sm:max-w-4xl">
   <Dialog.Header>
    <Dialog.Title class="break-words" translate="no">{p.name}</Dialog.Title>
    <Dialog.Description>{bytes(p.size)} · {p.mime || 'File'}</Dialog.Description>
@@ -134,25 +45,15 @@
      </div>
     {/if}
    {:else if isVideo(p.mime)}
-    {#if probingSpeed}
-     <div class="flex h-48 items-center justify-center rounded-md bg-black/90 text-sm text-white/80">Loading initial chunk &amp; checking internet speed…</div>
-    {:else}
-     {#key `${videoQuality}:${videoChunk}`}
-      <video src={fileUrl(p, { inline: true, quality: videoQuality, chunk: videoChunk })} controls class="max-h-[70vh] w-full rounded-md bg-black"><track kind="captions"/></video>
-     {/key}
-    {/if}
-    <div class="flex flex-wrap items-center gap-1.5 text-xs">
-     <span class="label">Quality (auto by internet{measuredMbps !== null ? ` · ${measuredMbps} Mbps` : ''}):</span>
-     {#each (p.qualities ?? ['original']) as q (q)}
-      <Button size="sm" variant={videoQuality === q ? 'default' : 'outline'} class="capitalize" onclick={() => videoQuality = q as VideoQuality}>{q}</Button>
-     {/each}
-    </div>
+    <VideoPlayer item={p} onfresh={it => { p = it; onfresh(it); }}/>
    {:else if isAudio(p.mime)}
     <audio src={fileUrl(p, { inline: true })} controls class="w-full"></audio>
    {:else if isPdf(p.mime)}
     <iframe src={fileUrl(p, { inline: true })} title={p.name} class="h-[70vh] w-full rounded-md border"></iframe>
-   {:else if !s}
-    <p class="label py-8 text-center">Preview is not available for this file type.</p>
+   {:else if isCad(p.name)}
+    <CadView item={p}/>
+   {:else if !s?.images?.length}
+    <p class="label rounded-md border border-dashed px-4 py-8 text-center">This kind of file does not show here; download it to open it. A design saved as STL, OBJ, 3DM or STEP shows in 3D.</p>
    {/if}
    {#if s}
     <div class="grid gap-3 rounded-md border p-3 text-sm">

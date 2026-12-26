@@ -1,6 +1,6 @@
 <script lang="ts">
  import { onMount } from 'svelte';
- import { BookUser, HardHat, Mail, MapPin, MessageCircle, Pencil, Phone, Plus, Search, Store, Tag, Tags, Trash2, Upload, Users } from '@lucide/svelte';
+ import { BookUser, Download, HardHat, Mail, MapPin, MessageCircle, Pencil, Phone, Plus, Search, Store, Tag, Tags, Trash2, Upload, Users } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
  import * as Table from '$lib/components/ui/table';
@@ -9,6 +9,7 @@
  import { badgeVariants } from '$lib/components/ui/badge';
  import { Input } from '$lib/components/ui/input';
  import { Textarea } from '$lib/components/ui/textarea';
+ import ContactsChoose from './ContactsChoose.svelte';
  import ContactTagPicker from './ContactTagPicker.svelte';
  import ContactTags from './ContactTags.svelte';
  import StatePicker from './StatePicker.svelte';
@@ -16,7 +17,7 @@
  import { contactIndex } from '$lib/contactsearch';
  import { retailBuyers } from '$lib/retailbuyers';
  import { validEmail, validPhone, title } from '$lib/validate';
- import { readVcf } from '$lib/vcf';
+ import { readVcf, writeVcf } from '$lib/vcf';
  import { canRead, isSelfEmployee, type Contact, type ContactImport, type ContactInput } from '$lib/types';
  // /contacts (Sales → Contacts, contacts.rs): everyone the company has a number for, in one list: its customers, its employees, the
  // buyers on its retail bills, and the contacts added here (a courier, a hallmarking centre), who are none of those. The first three
@@ -120,9 +121,26 @@
   }
   catch (err) { error = (err as Error).message; } finally { busy = false; }
  }
+ // Going out: the people ticked, as a .vcf file a phone, Google or Outlook takes in. It is written here and nothing is sent anywhere. The
+ // list opens with those the page shows ticked, so a search or a tab can be exported as it is, and anybody can be ticked or left out.
+ let sending = $state(false); let going = $state.raw(new Set<string>());
+ // Someone without a number or an email has nothing to put in a phone, and a retail buyer who is a customer too goes out once.
+ let sendable = $derived(rows.filter(r => !r.known && (r.phones.length || r.email)));
+ let sendList = $derived(sending ? sendable.map(r => ({ key: r.key, name: r.name, about: [r.business, place(r)].filter(Boolean).join(' · '), phone: r.phones[0] ?? r.email, kind: kindOf[r.from].label, tags: tagsOf(r) })) : []);
+ function openSend() { const now = new Set(shown.map(r => r.key)); going = new Set(sendable.filter(r => now.has(r.key)).map(r => r.key)); sending = true; }
+ function send() {
+  const people = sendable.filter(r => going.has(r.key));
+  if (!people.length) return;
+  const text = writeVcf(people.map(r => ({ name: r.name, business: r.business, about: r.contact?.about, phones: r.phones, email: r.email, address: r.address, city: r.city, state: r.state, notes: r.contact?.notes, tags: tagsOf(r) })));
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/vcard;charset=utf-8' })), a = document.createElement('a');
+  a.href = url; a.download = `${store.company.name.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'AnnexOne'} contacts.vcf`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast.success(people.length === 1 ? '1 contact exported' : `${people.length} contacts exported`); sending = false;
+ }
  // A phone's contacts, from the .vcf file it shares: the file is read here, the server counts what it would bring, and only then,
- // once agreed to, is anything saved.
+ // once agreed to, is anything saved. Those not wanted are left out by taking off their tick; the counts are of the whole file.
  let picker = $state<HTMLInputElement>(); let reading = $state(false); let bringing = $state<{ file: string; contacts: ContactInput[]; counts: ContactImport } | null>(null);
+ let coming = $state.raw(new Set<string>()); let choosing = $state(false);
+ let comingList = $derived(bringing?.contacts.map((c, i) => ({ key: String(i), name: c.name, about: [c.businessName, c.city].filter(Boolean).join(' · '), phone: c.phones?.[0] ?? c.email ?? '' })) ?? []);
  async function pickVcf(e: Event & { currentTarget: HTMLInputElement }) {
   const input = e.currentTarget, file = input.files?.[0];
   if (!file) return;
@@ -132,13 +150,15 @@
    const { contacts, unusable } = readVcf(await file.text());
    if (!contacts.length) throw new Error(unusable ? 'Nobody in this file has a phone number or an email.' : 'This file has no contacts in it. Choose a .vcf file.');
    const { data } = await store.importContacts(contacts, true);
+   coming = new Set(contacts.map((_, i) => String(i))); choosing = false;
    bringing = { file: file.name, contacts, counts: { ...data, skipped: data.skipped + unusable } };
   } catch (err) { toast.error((err as Error).message); } finally { reading = false; input.value = ''; }
  }
  async function bring() {
-  if (!bringing) return;
+  const chosenOnes = bringing?.contacts.filter((_, i) => coming.has(String(i))) ?? [];
+  if (!chosenOnes.length) return;
   busy = true;
-  try { toast.success((await store.importContacts(bringing.contacts, false)).message); bringing = null; tab = 'all'; } catch (err) { toast.error((err as Error).message); } finally { busy = false; }
+  try { toast.success((await store.importContacts(chosenOnes, false)).message); bringing = null; tab = 'all'; } catch (err) { toast.error((err as Error).message); } finally { busy = false; }
  }
  let removing = $state<Contact | null>(null);
  async function remove() { if (!removing) return; const gone = removing; busy = true; removing = null; try { toast.success((await store.deleteContact(gone)).message); } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
@@ -157,7 +177,7 @@
 <div class="grid gap-4">
  <div class="flex flex-wrap items-start justify-between gap-3">
   <div><h2 class="flex items-center gap-2 text-xl font-semibold"><BookUser class="size-5"/>Contacts</h2><p class="label">Everyone you have a number for: customers, employees, retail buyers and the contacts you add here, such as a courier or a hallmarking centre.</p></div>
-  <div class="flex flex-wrap gap-2">{#if writable || store.contactTags.length}<Button variant="outline" onclick={() => tagsOpen = true}><Tags data-icon="inline-start"/>Tags</Button>{/if}{#if writable}<input class="sr-only" type="file" tabindex="-1" aria-hidden="true" accept=".vcf,text/vcard,text/x-vcard" bind:this={picker} onchange={pickVcf}/><Button variant="outline" disabled={reading} title="Bring in the contacts of a phone" onclick={() => picker?.click()}><Upload data-icon="inline-start"/>{reading ? 'Reading…' : 'Upload .vcf'}</Button><Button onclick={() => openForm()}><Plus data-icon="inline-start"/>Add contact</Button>{/if}</div>
+  <div class="flex flex-wrap gap-2">{#if writable || store.contactTags.length}<Button variant="outline" onclick={() => tagsOpen = true}><Tags data-icon="inline-start"/>Tags</Button>{/if}{#if sendable.length}<Button variant="outline" title="Choose contacts and save them as a file for a phone" onclick={openSend}><Download data-icon="inline-start"/>Export .vcf</Button>{/if}{#if writable}<input class="sr-only" type="file" tabindex="-1" aria-hidden="true" accept=".vcf,text/vcard,text/x-vcard" bind:this={picker} onchange={pickVcf}/><Button variant="outline" disabled={reading} title="Bring in the contacts of a phone" onclick={() => picker?.click()}><Upload data-icon="inline-start"/>{reading ? 'Reading…' : 'Upload .vcf'}</Button><Button onclick={() => openForm()}><Plus data-icon="inline-start"/>Add contact</Button>{/if}</div>
  </div>
  {#if loadError}<p class="text-destructive rounded-lg border px-3 py-2 text-sm" role="alert">The contacts added here did not load: {loadError}</p>{/if}
 
@@ -220,15 +240,22 @@
  <div class="flex justify-end gap-2"><Button variant="ghost" onclick={() => removing = null}>Keep</Button><Button variant="destructive" disabled={busy} onclick={remove}>{busy ? 'Deleting…' : 'Delete'}</Button></div>
 </Dialog.Content></Dialog.Root>
 
-<Dialog.Root open={!!bringing} onOpenChange={o => { if (!o && !busy) bringing = null; }}><Dialog.Content class="sm:max-w-md">
+<Dialog.Root open={!!bringing} onOpenChange={o => { if (!o && !busy) bringing = null; }}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg">
  <Dialog.Header><Dialog.Title>Add the contacts of this file?</Dialog.Title><Dialog.Description class="break-all" translate="no">{bringing?.file}</Dialog.Description></Dialog.Header>
  {#if bringing}{const n = $derived(bringing.counts)}
   <dl class="grid divide-y rounded-lg border text-sm">
    {#each [['New contacts', n.created, ''], ['Already here, new number or details added', n.updated, ''], ['Already here, nothing new', n.same, ''], ['Left out: no phone number or email', n.skipped, 'text-muted-foreground']] as [label, count, tone] (label)}{#if count || label === 'New contacts'}<div class={['flex items-center justify-between gap-3 px-3 py-2', tone]}><dt>{label}</dt><dd class="font-semibold tabular-nums">{count}</dd></div>{/if}{/each}
   </dl>
   <p class="label">Someone you already have is not added twice: a second number is added to the same person.</p>
-  <div class="flex justify-end gap-2"><Button variant="ghost" disabled={busy} onclick={() => bringing = null}>{n.created + n.updated ? 'Cancel' : 'Close'}</Button>{#if n.created + n.updated}<Button disabled={busy} onclick={bring}>{busy ? 'Saving…' : 'Add to Contacts'}</Button>{/if}</div>
+  {#if n.created + n.updated}{#if choosing}<ContactsChoose people={comingList} bind:value={coming}/>{:else}<Button variant="outline" size="sm" class="justify-self-start" onclick={() => choosing = true}>Choose which contacts</Button>{/if}{/if}
+  <div class="flex justify-end gap-2"><Button variant="ghost" disabled={busy} onclick={() => bringing = null}>{n.created + n.updated ? 'Cancel' : 'Close'}</Button>{#if n.created + n.updated}<Button disabled={busy || !coming.size} onclick={bring}>{busy ? 'Saving…' : coming.size < bringing.contacts.length ? `Add ${coming.size} to Contacts` : 'Add to Contacts'}</Button>{/if}</div>
  {/if}
+</Dialog.Content></Dialog.Root>
+
+<Dialog.Root bind:open={sending}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg">
+ <Dialog.Header><Dialog.Title>Export contacts</Dialog.Title><Dialog.Description>Tick who goes in the .vcf file. Open it on a phone, or in Google Contacts or Outlook, to add them there.</Dialog.Description></Dialog.Header>
+ <ContactsChoose people={sendList} bind:value={going}/>
+ <div class="flex justify-end gap-2"><Button variant="ghost" onclick={() => sending = false}>Cancel</Button><Button disabled={!going.size} onclick={send}><Download data-icon="inline-start"/>{going.size === 1 ? 'Export 1 contact' : `Export ${going.size} contacts`}</Button></div>
 </Dialog.Content></Dialog.Root>
 
 <Dialog.Root open={!!tagging} onOpenChange={o => { if (!o) tagging = null; }}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-md">

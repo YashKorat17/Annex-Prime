@@ -4,7 +4,8 @@
  import Combobox from './Combobox.svelte';
  import type { Counted } from '$lib/storage';
  // A searchable box of the CAD Designer's own categories and no others: what a design or a die is in, or which of them a list shows.
- // Categories are made, renamed and removed in the CAD Designer (CadCategories.svelte). of names what count counts.
+ // Categories are made, renamed and removed in the CAD Designer (CadCategories.svelte). of names what count counts. The die form narrows
+ // products by their own categories with the same box, and the choice of contacts for a .vcf file its people by their tags.
  let {categories,value=$bindable(''),label='Category',placeholder='Choose a CAD category',of=['design','designs'],onchange}:{categories:Counted[];value?:string;label?:string;placeholder?:string;of?:[string,string];onchange?:(name:string)=>void}=$props();
  let options=$derived(categories.map(c=>({value:c.name,label:c.name,hint:`${c.count} ${c.count===1?of[0]:of[1]}`,text:c.name})));
 </script>

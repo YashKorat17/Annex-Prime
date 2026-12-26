@@ -23,7 +23,7 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // PDF Maker: a brochure of the business's products and CAD designs with their photos and facts (lib/brochure.ts draws it). Products come
  // in by category, by range group or one by one, designs from the CAD Designer. A design without a picture gets one drawn from its own
- // STL or OBJ file (lib/cadimage.ts), which can be kept as its picture. Each one's words and photos can be changed for the brochure
+ // 3D file (lib/cadimage.ts), which can be kept as its picture. Each one's words and photos can be changed for the brochure
  // alone (BrochureEdit.svelte), and the brochure comes in four styles. What is in the brochure and how it looks stays on this device.
  let {store}:{store:WorkspaceStore}=$props();
  let company=$derived(store.company);let metal=$derived(store.metal);
@@ -260,7 +260,7 @@
      {:else if !designsReady}<p class="label px-3 py-8 text-center">Loading…</p>
      {:else if !designs.length}<div class="grid justify-items-center gap-2 rounded-md border border-dashed px-3 py-8 text-center"><DraftingCompass class="size-7 text-muted-foreground"/><p class="label">No designs yet. Upload them in the CAD Designer.</p><Button size="sm" variant="outline" href="/cad">Open CAD Designer</Button></div>
      {:else}
-      <p class="label text-sm">A design without a picture gets one drawn from its STL or OBJ file.</p>
+      <p class="label text-sm">A design without a picture gets one drawn from its own 3D file.</p>
       <div class="flex flex-wrap gap-2"><label class="relative min-w-40 flex-1"><Search class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"/><Input class="pl-8" type="search" placeholder="Search name, code or category" aria-label="Search the designs" bind:value={designQuery}/></label>
        {#if designCategories.length}<NativeSelect class="w-auto" aria-label="Category" bind:value={designCategory}><option value="">All categories</option>{#each designCategories as c (c)}<option value={c}>{c}</option>{/each}</NativeSelect>{/if}</div>
       <ul class="grid max-h-96 gap-0.5 overflow-y-auto rounded-md border p-1.5">{#each foundDesigns.slice(0,designLimit) as d (d.id)}<li class="flex min-w-0 items-center gap-2.5 rounded px-1.5 py-1">{@render thumb(designThumb(d))}<span class="min-w-0 flex-1" translate="no"><span class="block truncate text-sm font-medium">{d.name}</span><span class="label block truncate text-xs">{[d.specs?.code,d.specs?.category].filter(Boolean).join(' · ')}</span></span>{@render addButton({kind:'design',id:d.id,groups:[]},d.name)}</li>{:else}<li class="label px-2 py-6 text-center">No design matches</li>{/each}

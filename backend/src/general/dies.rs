@@ -182,18 +182,13 @@ pub async fn open_die(a: A, c: Ctx) -> Res {
     ok(200, &die.name, &json!({"die": die, "designs": designs}))
 }
 
-/// check_photos refuses a new photo that is not the company's, or that the person may not show to everyone who opens the dies.
+/// check_photos refuses a new photo that is not a picture of one of the company's CAD files, or that the person may not show to
+/// everyone who opens the dies. Dies and CAD files share one set of pictures; photos sent up for dies before v2.01 stay on theirs.
 async fn check_photos(a: &A, c: &Ctx, see: &Sight, new: &[&String]) -> Result<(), E> {
     let (files, ids): (Vec<&str>, Vec<&str>) = new.iter().map(|i| i.as_str()).partition(|i| i.starts_with("file-"));
     let held: Vec<Image> = if ids.is_empty() { Vec::new() } else { a.files.collection("images").find_as(doc! {"_id": {"$in": &ids}, "tid": c.tenant()}, FindOpts::new()).await? };
     let on_design = |id: &str| see.shelf.all().any(|x| x.specs.as_ref().is_some_and(|s| s.images.iter().any(|i| i == id)) && see.gives(x));
-    let good = ids.iter().all(|id| {
-        held.iter().find(|x| x.id == *id).is_some_and(|x| match x.used_for.as_str() {
-            "dies" | "products" => true,
-            "cad" => x.created_by == c.actor().id || on_design(id),
-            _ => false,
-        })
-    }) && files.iter().filter_map(|f| f.strip_prefix("file-")).all(|f| {
+    let good = ids.iter().all(|id| held.iter().any(|x| x.id == *id) && on_design(id)) && files.iter().filter_map(|f| f.strip_prefix("file-")).all(|f| {
         cad_design(&see.shelf, f).is_some_and(|x| {
             let can = see.shelf.can(x, &see.who);
             is_picture(x) && see.gives(x) && can.load && !can.once
@@ -202,7 +197,7 @@ async fn check_photos(a: &A, c: &Ctx, see: &Sight, new: &[&String]) -> Result<()
     if good {
         Ok(())
     } else {
-        Err(biz("A photo is missing, or is a private design's; take it off or choose another"))
+        Err(biz("Choose the photos from the CAD files' pictures; one here is missing, or is a private design's"))
     }
 }
 

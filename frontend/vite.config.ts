@@ -52,11 +52,22 @@ const brotliCopies = (): Plugin => ({
   },
 })
 
+// The STEP reader (occt-import-js) asks for these modules of Node's where it runs in Node, and never in a browser: they are
+// empty here, so the build has nothing to warn of.
+const noNode = (): Plugin => ({
+  name: 'annex-no-node',
+  enforce: 'pre',
+  resolveId: (id, importer) => (/^(fs|path|crypto)$/.test(id) && importer?.includes('occt-import-js') ? '\0annex-no-node' : undefined),
+  load: (id) => (id === '\0annex-no-node' ? 'export default {}' : undefined),
+})
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [tailwindcss(), svelte(), masterPage(), brotliCopies()],
   define: { __APP_VERSION__: JSON.stringify(version) },
   resolve: { alias: { $lib: fileURLToPath(new URL('./src/lib', import.meta.url)) } },
+  // The worker that reads CAD files loads its readers when a file needs them, which takes modules.
+  worker: { format: 'es', plugins: () => [noNode()] },
   // The project's one .env is in the root; only DOMAIN (shops' own web addresses, <slug>.DOMAIN) reaches the browser.
   envDir: fileURLToPath(new URL('..', import.meta.url)),
   envPrefix: ['VITE_', 'DOMAIN'],

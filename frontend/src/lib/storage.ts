@@ -41,11 +41,12 @@ export const designCost = (it: StorageItem, categories: Counted[]) => {
 };
 export const stonesTotal = (s?: Specs) => { const pcs = (s?.stones ?? []).reduce((n, r) => n + (r.pieces ?? 0), 0), ct = (s?.stones ?? []).reduce((n, r) => n + (r.caratMilli ?? 0), 0); return pcs ? `${pcs} ${pcs === 1 ? 'stone' : 'stones'}${ct ? ` · ${ct / 1000} ct` : ''}` : ''; };
 // A file's address. Shown in the page it carries the file's version, so the browser keeps what it got until the file changes.
-export function fileUrl(item: StorageItem, o: { inline?: boolean; quality?: string; chunk?: number } = {}) {
+// view: for the 3D viewer, which only looks at the file.
+export function fileUrl(item: StorageItem, o: { inline?: boolean; quality?: string; view?: boolean } = {}) {
  const p = new URLSearchParams();
  if (o.inline) { p.set('inline', '1'); p.set('v', String(new Date(item.updatedAt).getTime())); }
  if (o.quality && o.quality !== 'original') p.set('quality', o.quality);
- if (o.chunk) p.set('chunk', String(o.chunk));
+ if (o.view) p.set('view', '1');
  return `/api/storage/${item.id}/file${p.size ? `?${p}` : ''}`;
 }
 // A download goes through the browser itself: it starts at once, shows its own progress and writes to the disk as it comes. (Read
@@ -82,20 +83,23 @@ const pause = (ms: number) => new Promise(done => setTimeout(done, ms));
 const failedStatus = (e: unknown) => (e as { status?: number }).status ?? 0;
 // A dropped connection, a busy server or a slow one is worth another try; a refusal is not.
 const again = (e: unknown) => { const s = failedStatus(e); return !s || s >= 500 || s === 408 || s === 429; };
-/** Uploads one file; progress hears the bytes gone so far. replace is the file it takes the place of. */
-export async function uploadFile(file: File, to: { parentId?: string; replace?: string }, progress: (loaded: number) => void): Promise<StorageItem> {
+/** Where a file goes: a folder, or the place of another file (replace); hide keeps a new one private from its first moment. */
+export interface UploadTo { parentId?: string; replace?: string; hide?: boolean }
+/** Uploads one file; progress hears the bytes gone so far. */
+export async function uploadFile(file: File, to: UploadTo, progress: (loaded: number) => void): Promise<StorageItem> {
  const thumb = file.type.startsWith('image/') ? await smallCopy(file) : null;
  const pack = await shrinks(file);
  const form = new FormData();
  if (thumb) form.append('thumb', thumb, 'thumb.jpg');
  if (file.size <= partBytes && !to.replace) {
   form.append('parentId', to.parentId ?? '');
+  if (to.hide) form.append('private', '1');
   // gz goes before the file: the server unpacks it as it comes.
   if (pack) { form.append('gz', '1'); form.append('file', new Blob([await packed(file)], { type: file.type }), file.name); }
   else form.append('file', file);
   return (await lane(() => sendFile<Reply<StorageItem>>('/storage/files', form, p => progress(Math.round(file.size * p / 100))))).data;
  }
- const { id, chunk } = (await api<Reply<{ id: string; chunk: number }>>('/storage/uploads', 'POST', { name: file.name, size: file.size, mime: file.type, parentId: to.parentId ?? '', replace: to.replace ?? '' })).data;
+ const { id, chunk } = (await api<Reply<{ id: string; chunk: number }>>('/storage/uploads', 'POST', { name: file.name, size: file.size, mime: file.type, parentId: to.parentId ?? '', replace: to.replace ?? '', private: !!to.hide })).data;
  const gone = new Map<number, number>();
  const told = (at: number, n: number) => { gone.set(at, n); progress([...gone.values()].reduce((a, b) => a + b, 0)); };
  let stopped = false;

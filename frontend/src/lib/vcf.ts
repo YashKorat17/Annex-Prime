@@ -1,7 +1,8 @@
 import { validEmail, validPhone } from './validate';
 import type { ContactInput } from './types';
-// The people in a .vcf file (vCard 2.1, 3.0 and 4.0), as phones, Google, Outlook and WhatsApp write them. The file is read in the
-// browser, so its photos and birthdays never leave the phone; the server (contacts.rs) merges what this returns.
+// The people in a .vcf file (vCard 2.1, 3.0 and 4.0), as phones, Google, Outlook and WhatsApp write them, and a file of the company's
+// contacts for a phone to take in (writeVcf). The file is read in the browser, so its photos and birthdays never leave the phone; the
+// server (contacts.rs) merges what this returns.
 
 // A long line goes on in the next one, which then begins with a space; in a quoted-printable value (2.1) the line ends in "=".
 function lines(text: string) {
@@ -69,4 +70,25 @@ function person(card: Map<string, string[]>): ContactInput | null {
   name: cut(plain(first('FN')) || [before, given, middle, last, after].filter(Boolean).join(' ') || org, 120), businessName: cut(org, 160), about: cut(plain(first('TITLE')), 60), phones: phones.slice(0, 10), email,
   address: cut([box, extra, street, pin, country && !/^india$/i.test(country) ? country : ''].filter(Boolean).join(', '), 300), city: cut(city, 80), state: cut(state, 80), notes: [plain(first('NOTE')), ...emails.filter(e => e !== email)].filter(Boolean).join('\n').slice(0, 1000),
  };
+}
+
+/** The people going out: what a phone's address book keeps of one. */
+export interface VcfPerson { name: string; business?: string; about?: string; phones: string[]; email?: string; address?: string; city?: string; state?: string; notes?: string; tags?: string[] }
+const safe = (s = '') => s.trim().replace(/\\/g, '\\\\').replace(/\r\n|\r|\n/g, '\\n').replace(/([,;])/g, '\\$1');
+/** writeVcf is a .vcf file of the people (vCard 3.0, which Android, iPhone, Google and Outlook all take in). */
+export function writeVcf(people: VcfPerson[]): string {
+ return people.map(p => {
+  // Phones sort by N, whose first part is the surname: the name's last word, as readVcf puts it together again.
+  const words = p.name.trim().split(/\s+/), last = words.length > 1 ? words.pop()! : '';
+  const out = ['BEGIN:VCARD', 'VERSION:3.0', `N:${safe(last)};${safe(words.join(' '))};;;`, `FN:${safe(p.name)}`];
+  if (p.business?.trim()) out.push(`ORG:${safe(p.business)}`);
+  if (p.about?.trim()) out.push(`TITLE:${safe(p.about)}`);
+  // A number kept without its country is an Indian one, and a phone abroad or WhatsApp needs the +91 to reach it.
+  p.phones.forEach((n, i) => { const d = n.replace(/\D/g, ''); out.push(`TEL;TYPE=CELL${i ? '' : ',PREF'}:${n.trim().startsWith('+') || d.length !== 10 ? n.replace(/[^\d+]/g, '') : `+91${d}`}`); });
+  if (p.email?.trim()) out.push(`EMAIL;TYPE=INTERNET:${safe(p.email)}`);
+  if (p.address?.trim() || p.city?.trim() || p.state?.trim()) out.push(`ADR;TYPE=WORK:;;${safe(p.address)};${safe(p.city)};${safe(p.state)};;`);
+  if (p.notes?.trim()) out.push(`NOTE:${safe(p.notes)}`);
+  if (p.tags?.length) out.push(`CATEGORIES:${p.tags.map(safe).join(',')}`);
+  return [...out, 'END:VCARD', ''].join('\r\n');
+ }).join('');
 }

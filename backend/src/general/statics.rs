@@ -156,6 +156,12 @@ async fn page(a: &A, method: &Method, p: &str, headers: &HeaderMap) -> Response 
         base.insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
     }
     let clean = clean_path(p);
+    // The worker that reads CAD files (frontend cadworker.ts) runs the Rhino and STEP readers, whose bindings write small
+    // functions of their own as they start. They may do so in that worker alone, which in turn reaches nothing: no page,
+    // no request, no storage of the app's; the page hands it a file and gets a shape or a picture back.
+    if clean.starts_with("/assets/cadworker-") {
+        base.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; script-src 'self' 'unsafe-eval'"));
+    }
     // Only plain names inside the folder are files.
     let mut plain = !p.contains(['\\', ':', '\0']) && !clean.contains("/.");
     // The master console's address serves its own page, and the app's address never serves that page.

@@ -15,9 +15,11 @@
  import StoragePreview from './StoragePreview.svelte';
  import StorageShare from './StorageShare.svelte';
  import UploadBar from './UploadBar.svelte';
+ import UploadFiles from './UploadFiles.svelte';
  import { api, type Reply } from '$lib/api';
+ import { droparea, type Dropped } from '$lib/dropfiles';
  import { download, fileUrl, openLinks, sizeText, stonesTotal, type StorageItem, type StorageList } from '$lib/storage';
- import { Uploads } from '$lib/uploads.svelte';
+ import { Uploads, type UploadPlan } from '$lib/uploads.svelte';
  import { viewImages } from '$lib/imageview.svelte';
  import { bytes, dateLabel, grams, imageSrc } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
@@ -28,8 +30,8 @@
  let parentId = $state('');
  let q = $state('');
  let category = $state('');
- // '' every file, new: with details and not yet taken by anybody who only downloads, done: taken.
- let taken = $state<''|'new'|'done'>('');
+ // '' every file, done: those somebody who only downloads has taken.
+ let taken = $state<''|'done'>('');
  let data = $state<StorageList>({ items: [], breadcrumbs: [], usedBytes: 0, limitBytes: 200 << 20, unlimited: false, categories: [], waiting: 0, canAdd: false, canManage: false });
  let loading = $state(true);
  let failed = $state('');
@@ -43,7 +45,6 @@
  let detailing = $state<StorageItem | 'new' | null>(null);
  let allowing = $state<StorageItem | null>(null);
  let preview = $state<StorageItem | null>(null);
- let fileInput = $state<HTMLInputElement | null>(null);
  let replaceInput = $state<HTMLInputElement | null>(null);
  let replacing: StorageItem | null = null;
 
@@ -88,26 +89,42 @@
   if (r && await run(() => api(`/storage/${r.id}`, 'PATCH', { name: renameText.trim() }))) renaming = null;
  }
  async function remove() { const d = deleting; if (d && await run(() => api(`/storage/${d.id}`, 'DELETE'))) deleting = null; }
- // A one-time download is used up once it starts, and a new design counts as taken: the list says so a moment later.
+ // A one-time download is used up once it starts, and a design is marked downloaded: the list says so a moment later.
  // A design's PDF sheet: its pictures and details, made in the browser (designpdf.ts).
  async function designPDF(item: StorageItem) { try { const { exportDesignPDF } = await import('$lib/designpdf'); await exportDesignPDF(item, store.company.name); } catch (e) { toast.error((e as Error).message); } }
  function take(item: StorageItem) { download(item); if (item.oneTime || item.specs) setTimeout(() => void load(), 1500); }
 
  // ----- uploads -----
  const uploads = new Uploads();
- async function uploadFiles(e: Event & { currentTarget: HTMLInputElement }) {
+ // sending: the files dropped or chosen and the folder they were dropped on, for the upload window to ask the rest.
+ let sending = $state.raw<{ files: Dropped[]; folder: string } | null>(null);
+ let over = $state(false);
+ let overFolder = $state('');
+ const here = $derived(anywhere ? '' : parentId);
+ function drop(files: Dropped[], to = here) { if (!uploads.now && !sending && !detailing) sending = { files, folder: to }; }
+ // The files go up while the page can be used, then the page goes to where they are. A CAD design among them has its picture drawn.
+ async function upload(plan: UploadPlan) {
+  sending = null;
+  const { good, folder } = await uploads.carry(plan, data);
+  if (good.length) goTo(folder); else void load();
+  if (await uploads.draw(store, good.filter(g => g.item.specs))) void load();
+ }
+ function goTo(id: string) { if (anywhere || id !== parentId) openFolder(id); void load(); }
+ async function replaceFile(e: Event & { currentTarget: HTMLInputElement }) {
   const files = [...(e.currentTarget.files ?? [])], on = replacing;
   e.currentTarget.value = ''; replacing = null;
-  if (!files.length) return;
+  if (!files.length || !on) return;
   busy = true;
-  await uploads.send(files, { parentId: anywhere ? '' : parentId, replace: on?.id }, data);
+  const good = await uploads.send(files, { replace: on.id }, data);
   busy = false;
   await load();
+  if (await uploads.draw(store, good.filter(g => g.item.specs))) void load();
  }
 
 </script>
 
-<div class="grid gap-4">
+<div class="relative grid gap-4" {@attach droparea(files => { if (data.canAdd) drop(files); }, on => over = on && data.canAdd)}>
+ {#if over}<div class="border-foreground pointer-events-none fixed inset-4 z-40 grid place-items-center rounded-xl border-2 border-dashed bg-white/85"><p class="flex items-center gap-2 text-lg font-medium"><Upload class="size-6"/>Drop to upload</p></div>{/if}
  <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-4">
   <div class="flex items-center gap-3">
    <span class="grid size-10 place-items-center rounded-lg bg-black text-white"><HardDrive class="size-5"/></span>
@@ -119,14 +136,13 @@
   {#if data.canAdd}<div class="flex flex-wrap items-center gap-2">
    <Button variant="outline" size="sm" disabled={busy} onclick={() => { folderName = ''; folderOpen = true; }}><FolderPlus data-icon="inline-start"/>New folder</Button>
    <Button variant="outline" size="sm" disabled={busy} onclick={() => detailing = 'new'}><FilePlus2 data-icon="inline-start"/>Upload with details</Button>
-   <Button size="sm" disabled={busy} onclick={() => fileInput?.click()}><Upload data-icon="inline-start"/>Upload files</Button>
+   <Button size="sm" disabled={busy} onclick={() => drop([])}><Upload data-icon="inline-start"/>Upload files</Button>
   </div>{/if}
-  <input bind:this={fileInput} type="file" multiple class="hidden" aria-hidden="true" tabindex="-1" onchange={uploadFiles}/>
-  <input bind:this={replaceInput} type="file" class="hidden" aria-hidden="true" tabindex="-1" onchange={uploadFiles}/>
+  <input bind:this={replaceInput} type="file" class="hidden" aria-hidden="true" tabindex="-1" onchange={replaceFile}/>
   {#if !data.unlimited}<Progress value={pct} class="w-full"/>{/if}
  </div>
 
- <UploadBar {uploads}/>
+ <UploadBar {uploads} canManage={data.canManage} onchanged={() => void load()}/>
 
  <div class="flex flex-wrap items-center justify-between gap-2">
   <div class="flex min-w-0 flex-wrap items-center gap-1 text-sm">
@@ -138,7 +154,7 @@
   </div>
   <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto">
    {#if data.categories.length || taken}
-    <Tabs.Root bind:value={taken}><Tabs.List><Tabs.Trigger value="">All</Tabs.Trigger><Tabs.Trigger value="new">New{#if data.waiting}<Badge class="ml-1.5">{data.waiting}</Badge>{/if}</Tabs.Trigger><Tabs.Trigger value="done">Downloaded</Tabs.Trigger></Tabs.List></Tabs.Root>
+    <Tabs.Root bind:value={taken}><Tabs.List><Tabs.Trigger value="">All</Tabs.Trigger><Tabs.Trigger value="done">Downloaded</Tabs.Trigger></Tabs.List></Tabs.Root>
    {/if}
    {#if data.categories.length}
     <NativeSelect class="w-40" aria-label="Category" bind:value={category}><option value="">Every category</option>{#each data.categories as c (c.name)}<option value={c.name}>{c.name} ({c.count})</option>{/each}</NativeSelect>
@@ -157,14 +173,14 @@
  {:else if !data.items.length}
   <div class="grid justify-items-center gap-2 rounded-lg border border-dashed px-4 py-14 text-center">
    <HardDrive class="text-muted-foreground size-8"/>
-   <p class="font-medium">{anywhere ? taken === 'new' && !q && !category ? 'Nothing new' : 'Nothing matches' : 'No files or folders here yet'}</p>
-   {#if !anywhere}<p class="label">{data.canAdd ? 'Upload files, photos, videos or CAD designs, or create a folder to organize them.' : 'What is shared with you shows here.'}</p>{/if}
+   <p class="font-medium">{anywhere ? 'Nothing matches' : 'No files or folders here yet'}</p>
+   {#if !anywhere}<p class="label">{data.canAdd ? 'Drop files or folders here, or use Upload files.' : 'What is shared with you shows here.'}</p>{/if}
   </div>
  {:else}
   <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
    {#each data.items as item (item.id)}
     {const s = $derived(item.specs)}
-    <article class="flex min-w-0 flex-col gap-3 rounded-lg border p-3">
+    <article {@attach droparea(files => { if (item.type === 'folder' && item.canChange) drop(files, item.id); else if (data.canAdd) drop(files); }, on => { if (on && item.type === 'folder' && item.canChange) overFolder = item.id; else if (overFolder === item.id) overFolder = ''; })} class={['flex min-w-0 flex-col gap-3 rounded-lg border p-3', overFolder === item.id && 'border-foreground ring-1 ring-foreground']}>
      {#if s?.images?.length}<button type="button" class="relative block overflow-hidden rounded-md border" aria-label={`Pictures of ${item.name}`} onclick={() => viewImages(s.images!, 0, item.name)}><img src={imageSrc(s.images[0], true)} alt="" loading="lazy" decoding="async" class="aspect-[4/3] w-full object-cover"/>{#if s.images.length > 1}<Badge variant="secondary" class="absolute right-2 bottom-2">{s.images.length} pictures</Badge>{/if}</button>{/if}
      <div class="flex items-start gap-2.5">
       {#if item.type === 'folder'}
@@ -181,7 +197,7 @@
        <button type="button" class="block max-w-full truncate text-left font-medium hover:underline" title={item.name} translate="no" onclick={() => { if (item.type === 'folder') openFolder(item.id); else preview = item; }}>{item.name}</button>
        <p class="label truncate">{item.type === 'folder' ? 'Folder' : bytes(item.size)} · {dateLabel(item.updatedAt)}{item.createdByName ? ` · ${item.createdByName}` : ''}</p>
        {#if s}<p class="label truncate">{[s.code, s.category, s.weightMg ? grams(s.weightMg) : '', sizeText(s), stonesTotal(s)].filter(Boolean).join(' · ')}</p>{/if}
-       <div class="mt-1 flex flex-wrap gap-1 empty:hidden">{#if s}<Badge variant={item.downloadedAt ? 'outline' : 'default'} title={item.downloadedAt ? `${item.downloadedBy} · ${dateLabel(item.downloadedAt)}` : undefined}>{item.downloadedAt ? 'Downloaded' : 'New'}</Badge>{/if}{#if item.private}<Badge variant="outline"><Lock/>Private</Badge>{/if}{#if openLinks(item)}<Badge variant="outline">{openLinks(item)} {openLinks(item) === 1 ? 'link' : 'links'}</Badge>{/if}{#if item.access?.length}<Badge variant="outline">{item.access.length} {item.access.length === 1 ? 'person' : 'people'}</Badge>{/if}{#if item.oneTime}<Badge variant="secondary">Download once</Badge>{/if}</div>
+       <div class="mt-1 flex flex-wrap gap-1 empty:hidden">{#if item.downloadedAt}<Badge variant="outline" title={`${item.downloadedBy} · ${dateLabel(item.downloadedAt)}`}>Downloaded</Badge>{/if}{#if item.private}<Badge variant="outline"><Lock/>Private</Badge>{/if}{#if openLinks(item)}<Badge variant="outline">{openLinks(item)} {openLinks(item) === 1 ? 'link' : 'links'}</Badge>{/if}{#if item.access?.length}<Badge variant="outline">{item.access.length} {item.access.length === 1 ? 'person' : 'people'}</Badge>{/if}{#if item.oneTime}<Badge variant="secondary">Download once</Badge>{/if}</div>
       </div>
       {#if item.canChange || data.canManage}<DropdownMenu.Root>
        <DropdownMenu.Trigger class="hover:bg-muted -mt-1 -mr-1 grid size-8 shrink-0 place-items-center rounded-md pointer-coarse:size-11" aria-label={`More for ${item.name}`}><Ellipsis class="size-4"/></DropdownMenu.Trigger>
@@ -191,7 +207,7 @@
          {#if item.type === 'file'}<DropdownMenu.Item class="justify-start" onSelect={() => detailing = item}><Tags/>Details</DropdownMenu.Item>
           {#if s}<DropdownMenu.Item class="justify-start" onSelect={() => designPDF(item)}><FileText/>PDF of pictures and details</DropdownMenu.Item>{/if}
           <DropdownMenu.Item class="justify-start" onSelect={() => { replacing = item; replaceInput?.click(); }}><RefreshCw/>Put a new file in its place</DropdownMenu.Item>{/if}
-         {#if s && item.downloadedAt}<DropdownMenu.Item class="justify-start" onSelect={() => run(() => api(`/storage/${item.id}`, 'PATCH', { fresh: true }))}><RotateCcw/>Back to new</DropdownMenu.Item>{/if}
+         {#if s && item.downloadedAt}<DropdownMenu.Item class="justify-start" onSelect={() => run(() => api(`/storage/${item.id}`, 'PATCH', { fresh: true }))}><RotateCcw/>Take off “Downloaded”</DropdownMenu.Item>{/if}
          {#if item.canDownload && !item.oneTime}<DropdownMenu.Item class="justify-start" onSelect={() => sharing = item}><Share2/>Links</DropdownMenu.Item>{/if}
          <DropdownMenu.Item class="justify-start" onSelect={() => { renaming = item; renameText = item.name; }}><Pencil/>Rename</DropdownMenu.Item>
          {#if !item.cad}<DropdownMenu.Separator/>
@@ -202,7 +218,7 @@
      </div>
      {#if item.type === 'file'}<div class="mt-auto flex gap-1.5 border-t pt-2">
       <Button variant="ghost" size="sm" class="flex-1" onclick={() => preview = item}><Eye data-icon="inline-start"/>Open</Button>
-      {#if item.canDownload}<Button variant={s && !item.downloadedAt && !item.canChange ? 'default' : 'outline'} size="sm" class="flex-1" onclick={() => take(item)}><Download data-icon="inline-start"/>Download</Button>{/if}
+      {#if item.canDownload}<Button variant="outline" size="sm" class="flex-1" onclick={() => take(item)}><Download data-icon="inline-start"/>Download</Button>{/if}
      </div>{/if}
     </article>
    {/each}
@@ -210,7 +226,8 @@
  {/if}
 </div>
 
-{#if detailing}<StorageDetails {store} item={detailing === 'new' ? null : detailing} parentId={anywhere ? '' : parentId} categories={data.categories} onclose={() => detailing = null} onsaved={() => void load()}/>{/if}
+{#if detailing}<StorageDetails {store} item={detailing === 'new' ? null : detailing} parentId={here} boss={data.canManage} categories={data.categories} onclose={() => detailing = null} onsaved={to => { if (to === undefined) void load(); else goTo(to); }}/>{/if}
+{#if sending}<UploadFiles files={sending.files} folder={sending.folder} boss={data.canManage} onclose={() => sending = null} onsend={plan => void upload(plan)}/>{/if}
 {#if sharing}<StorageShare item={sharing} onclose={() => sharing = null} onsaved={() => void load()}/>{/if}
 {#if preview}<StoragePreview item={preview} business={store.company.name} ontake={take} onfresh={it => data = { ...data, items: data.items.map(x => x.id === it.id ? it : x) }} onclose={() => preview = null}/>{/if}
 {#if allowing}<StorageAccess item={allowing} onclose={() => allowing = null} onsaved={() => void load()}/>{/if}
