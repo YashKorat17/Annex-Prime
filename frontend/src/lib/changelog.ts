@@ -5,6 +5,14 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.08', date: '2026-12-27',
+  changes: [
+   'Customers: a customer now shows only the credit limit (the most they may owe you) and a vendor only the debit limit (the most you may owe them), on their page and in the form. Someone set to Both keeps the two. The form changes as you choose the type.',
+   'Customers: the warnings on bills and payments, and the over limit mark in the list, follow the type too. A limit saved for the other side is kept but not used, and comes back if you change the type to Both.',
+   'Customers saved without a type count as Both. Open Edit and choose Customer or Vendor to see one limit only.',
+  ],
+ },
+ {
   version: '2.07', date: '2026-12-26',
   changes: [
    'Customer statement: it now shows every bill, payment and other entry with what is in it: each product with its weight, touch, fine, rate and amount, the tax, how it was paid, and the balance after it. Gold and silver lead with the fine. Choose Detailed or Summary over it; the page, the print and the PDF follow your choice.',

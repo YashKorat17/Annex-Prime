@@ -1179,10 +1179,14 @@ export function gstRows(lines: Line[], igst: boolean) {
 export const bagsLabel = (l: Line) => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} · ${bagWeight(l.bagWeightMg)}` : '—';
 // Balances are positive when the party owes us: receivable; negative when we owe them: payable.
 // A customer's limits in one metal: the amount limits (₹, shared by every metal) and that metal's fine limits; 0 is none.
-export const limitsOf = (c: Pick<ERPRecord,'creditLimitPaise'|'debitLimitPaise'|'creditFineMg'|'debitFineMg'>, metal: string) => ({ creditPaise: c.creditLimitPaise || 0, debitPaise: c.debitLimitPaise || 0, creditFineMg: c.creditFineMg?.[metal] ?? 0, debitFineMg: c.debitFineMg?.[metal] ?? 0 });
+// A customer has credit limits only (what they may owe you) and a vendor debit limits only (what you may owe them); both has the two.
+// A limit saved before the type was changed stays stored but counts for nothing. Matches the API's over_limit (pages.rs).
+export const limitsOf = (c: Pick<ERPRecord,'partyType'|'creditLimitPaise'|'debitLimitPaise'|'creditFineMg'|'debitFineMg'>, metal: string) => { const credit = plays(c, 'customer'), debit = plays(c, 'vendor'); return { creditPaise: credit && c.creditLimitPaise || 0, debitPaise: debit && c.debitLimitPaise || 0, creditFineMg: credit && c.creditFineMg?.[metal] || 0, debitFineMg: debit && c.debitFineMg?.[metal] || 0 }; };
+// The heading of a party's limits, by its type.
+export const limitsTitle = (r: Pick<ERPRecord,'partyType'>) => ({ customer: 'Credit limit', vendor: 'Debit limit', both: 'Credit and debit limits' })[partyTypeOf(r)];
 export type LimitBreach = '' | 'credit' | 'debit' | 'credit fine' | 'debit fine';
 // The limit a balance passes, if any. A positive balance is owed to you (credit), a negative one you owe (debit).
-export function limitBreach(c: Pick<ERPRecord,'creditLimitPaise'|'debitLimitPaise'|'creditFineMg'|'debitFineMg'>, metal: string, paise: number, fineMg: number): LimitBreach {
+export function limitBreach(c: Pick<ERPRecord,'partyType'|'creditLimitPaise'|'debitLimitPaise'|'creditFineMg'|'debitFineMg'>, metal: string, paise: number, fineMg: number): LimitBreach {
  const l = limitsOf(c, metal);
  if (l.creditPaise > 0 && paise > l.creditPaise) return 'credit';
  if (l.debitPaise > 0 && -paise > l.debitPaise) return 'debit';

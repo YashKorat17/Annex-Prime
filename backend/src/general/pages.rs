@@ -302,12 +302,16 @@ fn stock_total(d: &Document) -> i64 {
     d.get_array("stk").map(|a| a.iter().filter_map(Bson::as_document).map(|s| gi64(s, "wt")).sum()).unwrap_or(0)
 }
 
-/// types.ts limitBreach: a customer past a credit or debit limit, in money or in this metal's fine.
+/// types.ts limitBreach: a customer past a credit or debit limit, in money or in this metal's fine. As there, a customer's
+/// credit limits count and a vendor's debit limits; blank is both, which has the two.
 fn over_limit(c: &Document, metal: &str) -> bool {
     let (paise, fine) = (settle::amount_of(c, metal), settle::fine_of(c, metal));
     let per = |k: &str| c.get_document(k).ok().map(|m| gi64(m, metal)).unwrap_or(0);
     let (cr, dr, crf, drf) = (gi64(c, "cr_lim"), gi64(c, "dr_lim"), per("cr_fine"), per("dr_fine"));
-    (cr > 0 && paise > cr) || (dr > 0 && -paise > dr) || (crf > 0 && fine > crf) || (drf > 0 && -fine > drf)
+    let kind = gstr(c, "p_type");
+    let credit = kind != "vendor" && ((cr > 0 && paise > cr) || (crf > 0 && fine > crf));
+    let debit = kind != "customer" && ((dr > 0 && -paise > dr) || (drf > 0 && -fine > drf));
+    credit || debit
 }
 
 /// GET /api/page/{kind}: one page of a list, as the list page of the app shows it (Records.svelte).

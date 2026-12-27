@@ -39,7 +39,7 @@
  import { buildMetalStatement } from '$lib/statement';
  import { findLabel, type Scan } from '$lib/scan';
  import { viewImages } from '$lib/imageview.svelte';
- import { categoryPrice, bagWeight, wageWeight, limitsOf, limitBreach, blankRecord, normalize, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type ProductLabel, type ProductLabelSummary, type RangeType, type Stock, rangeTypeLabels, rangeTypeOf, matchWeightRange, canWrite, weightRangeText, hasFeature, canLiveRate, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee } from '$lib/types';
+ import { categoryPrice, bagWeight, wageWeight, limitsOf, limitsTitle, limitBreach, blankRecord, normalize, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type ProductLabel, type ProductLabelSummary, type RangeType, type Stock, rangeTypeLabels, rangeTypeOf, matchWeightRange, canWrite, weightRangeText, hasFeature, canLiveRate, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import { gstOf, industryOf, lineSlab, slabLabel, taxFree } from '$lib/industry';
  import { stockShortages, workShortages } from '$lib/stockcheck';
@@ -1170,21 +1170,22 @@
 
    <section class="form-card border-border/80 shadow-xs">
     <div class="form-card-head flex items-center justify-between pb-1">
-     <h3><ShieldCheck class="text-primary size-4"/>Credit & Debit limits</h3>
+     <h3><ShieldCheck class="text-primary size-4"/>{limitsTitle({partyType})}</h3>
      <span class="rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">Risk Guard</span>
     </div>
     <p class="text-muted-foreground text-xs -mt-1">Blank or 0 is no limit. Bills warn as soon as they would pass one; they can still be saved. {imit?'':`Fine limits are ${recordMetal.toLowerCase()}'s own; the amount limits cover every metal.`}</p>
-    <div class="grid gap-3 pt-1 sm:grid-cols-2">
-     <div class="grid gap-3 rounded-md border border-emerald-600/25 bg-emerald-500/5 p-3">
+    <!-- A customer has credit limits, a vendor debit limits, both the two. A side not shown is not sent, so what is saved there stays. -->
+    <div class={['grid gap-3 pt-1',partyType==='both'&&'sm:grid-cols-2']}>
+     {#if partyType!=='vendor'}<div class="grid gap-3 rounded-md border border-emerald-600/25 bg-emerald-500/5 p-3">
       <span class="text-xs font-semibold tracking-wide text-emerald-800 uppercase dark:text-emerald-200">Credit · they may owe you</span>
       <label class="field"><span class="label">Credit limit (₹)</span><Input name="creditLimitPaise" type="number" min="0" step="0.01" value={start.creditLimitPaise?start.creditLimitPaise/100:undefined} placeholder="No limit"/></label>
       {#if !imit}<label class="field"><span class="label">Credit fine {recordMetal.toLowerCase()} ({wUnit})</span><Input name="creditFineMg" type="number" min="0" step={unitStep(wUnit)} value={start.creditFineMg?.[recordMetal]?toUnit(start.creditFineMg[recordMetal],wUnit):undefined} placeholder="No limit"/></label>{/if}
-     </div>
-     <div class="grid gap-3 rounded-md border border-amber-600/25 bg-amber-500/5 p-3">
-      <span class="text-xs font-semibold tracking-wide text-amber-800 uppercase dark:text-amber-200">Debit · you may hold for them</span>
+     </div>{/if}
+     {#if partyType!=='customer'}<div class="grid gap-3 rounded-md border border-amber-600/25 bg-amber-500/5 p-3">
+      <span class="text-xs font-semibold tracking-wide text-amber-800 uppercase dark:text-amber-200">Debit · you may owe them</span>
       <label class="field"><span class="label">Debit limit (₹)</span><Input name="debitLimitPaise" type="number" min="0" step="0.01" value={start.debitLimitPaise?start.debitLimitPaise/100:undefined} placeholder="No limit"/></label>
       {#if !imit}<label class="field"><span class="label">Debit fine {recordMetal.toLowerCase()} ({wUnit})</span><Input name="debitFineMg" type="number" min="0" step={unitStep(wUnit)} value={start.debitFineMg?.[recordMetal]?toUnit(start.debitFineMg[recordMetal],wUnit):undefined} placeholder="No limit"/></label>{/if}
-     </div>
+     </div>{/if}
     </div>
    </section>
 
