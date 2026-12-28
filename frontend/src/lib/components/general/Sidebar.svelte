@@ -29,8 +29,8 @@
 {/snippet}
 <svelte:window onkeydown={e=>{if(open&&e.key==='Escape')close()}}/>
 <!-- Phones and tablets (below lg): a drawer over the page, opened from the header or the tab bar's Menu. -->
-{#if open}<button class="no-print fixed inset-0 z-30 bg-black/30 lg:hidden" aria-label="Close menu" onclick={close}></button>{/if}
-<aside class={cn('no-print fixed inset-y-0 left-0 z-40 flex flex-col border-r bg-white transition-[transform,width] duration-200 lg:translate-x-0',collapsed?'lg:w-16':'lg:w-64','w-72 max-w-[85vw] pt-(--safe-top) pb-(--safe-bottom) pl-[env(safe-area-inset-left)] lg:pt-(--titlebar-h) lg:pb-0 lg:pl-0',open?'translate-x-0 shadow-xl lg:shadow-none':'-translate-x-full')} aria-label="Sidebar">
+{#if open}<button class="come no-print fixed inset-0 z-30 bg-black/30 lg:hidden" aria-label="Close menu" onclick={close}></button>{/if}
+<aside class={cn('no-print fixed inset-y-0 left-0 z-40 flex flex-col border-r bg-white transition-[translate,transform,width] duration-300 ease-(--ease-sheet) lg:translate-x-0',collapsed?'lg:w-16':'lg:w-64','w-72 max-w-[85vw] pt-(--safe-top) pb-(--safe-bottom) pl-[env(safe-area-inset-left)] lg:pt-(--titlebar-h) lg:pb-0 lg:pl-0',open?'translate-x-0 shadow-xl lg:shadow-none':'-translate-x-full')} aria-label="Sidebar">
  <div class="flex h-14 shrink-0 items-center gap-2.5 border-b px-4">
   <img src="/brand.svg" alt="" class="size-7 shrink-0"/>
   <span class={cn('text-base font-semibold',collapsed&&'lg:hidden')}>AnnexOne</span><span class={cn('label tabular-nums',collapsed&&'lg:hidden')} title="Version">v{appVersion}</span>

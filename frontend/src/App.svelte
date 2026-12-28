@@ -28,6 +28,9 @@
  import { celebrate, success } from '$lib/success.svelte';
  import { printAsk } from '$lib/printoptions.svelte';
  import PageSkeleton from '$lib/components/general/PageSkeleton.svelte';
+ import { bootDone } from '$lib/boot';
+ import { calm } from '$lib/flight';
+ import { softPhotos } from '$lib/photos';
  import { imageView } from '$lib/imageview.svelte';
  import { pageOpensFor } from '$lib/roles';
  import { firstPage } from '$lib/menu';
@@ -86,6 +89,11 @@
  function start(){startError='';if(hasSessionHint()||isWorkspacePath(route.path))ready=false;store.init().catch(e=>startError=(e as Error).message).finally(()=>ready=true)}
  // Someone at the sign-in page is about to need the workspace's frame and Overview: they load while the password is typed.
  $effect(()=>{if(!ready||store.user||!authMode)return;const t=setTimeout(()=>{void SidebarView.preload();void NoticesView.preload();void DashboardView.preload()},400);return()=>clearTimeout(t)});
+ // The viewer stays once it was used, so a photo has time to go back into its thumbnail.
+ let viewEver=$state(false);$effect(()=>{if(imageView.current)viewEver=true});
+ $effect(()=>softPhotos());
+ // The page's outline (boot.ts) stands until the workspace, or the page to sign in, is drawn in its place.
+ $effect(()=>{if(ready&&(!store.user||SidebarView.current))void tick().then(bootDone)});
  let menu=$state(false);let collapsed=$state(false);
  // The account menu at the top right; it closes on a press outside (see outside.ts), so a tap on its items works on iPads too.
  let account=$state<HTMLDetailsElement>();
@@ -140,7 +148,10 @@
  let pageEl=$state<HTMLElement>();
  let shownPath=route.path;
  // A page come back to stands there at once, as it was left.
- $effect(()=>{const path=route.path;if(path===shownPath)return;shownPath=path;if(!route.back&&!matchMedia('(prefers-reduced-motion: reduce)').matches)untrack(()=>pageEl)?.animate([{opacity:0.25},{opacity:1}],{duration:180,easing:'ease-out'})});
+ $effect(()=>{const path=route.path;if(path===shownPath)return;shownPath=path;if(!route.back&&!matchMedia('(prefers-reduced-motion: reduce)').matches)untrack(()=>pageEl)?.animate([{opacity:0},{opacity:1}],{duration:260,easing:'cubic-bezier(0.16, 1, 0.3, 1)'})});
+ // What was waited for fades in over its grey outline the same way.
+ $effect(()=>{if(!pageReady)return;return()=>{waited=true}});let waited=false;
+ $effect(()=>{if(pageReady&&waited){waited=false;if(!route.back&&!calm())untrack(()=>pageEl)?.animate([{opacity:0.3},{opacity:1}],{duration:260,easing:'ease-out'})}});
  let record=$derived('id' in view&&view.id?store.records.find(x=>x.id===view.id&&x.kind===view.kind):undefined);
  // The list a record's page goes back to: Retail invoices (/retail) are a table of their own.
  let listHome=$derived('kind' in view?{label:kindLabels[view.kind].many,href:`/${kindPath(view.kind)}`}:{label:'',href:'/'});
@@ -280,8 +291,8 @@
 <!-- A statement's Instant Print asks its page here first (askPrintOptions). -->
 {#if printAsk.current&&PrintOptionsView.current}{const C=$derived(PrintOptionsView.current)}<C/>{/if}
 <!-- A product's photos full screen, from any thumbnail (viewImages). -->
-{#if imageView.current&&ImageViewerView.current}{const C=$derived(ImageViewerView.current)}<C/>{/if}
-{#if !ready}<div class="grid min-h-dvh place-items-center"><div class="flex items-center gap-2.5"><img src="/brand.svg" alt="" class="size-7 animate-pulse"/><span class="label">Loading AnnexOne…</span></div></div>
+{#if viewEver&&ImageViewerView.current}{const C=$derived(ImageViewerView.current)}<C/>{/if}
+{#if !ready}<div class="grid min-h-dvh place-items-center"><div class="flex items-center gap-2.5" role="status"><img src="/brand.svg" alt="" class="size-7 animate-pulse"/><span class="label">Loading AnnexOne…</span></div></div>
 {:else if !user&&startError&&!authMode&&!sitePage}<div class="grid min-h-dvh place-items-center p-4"><div class="grid max-w-sm justify-items-center gap-3 text-center"><img src="/brand.svg" alt="" class="size-7"/><p class="font-medium">AnnexOne could not open</p><p class="label">{startError}</p><div class="flex gap-2"><Button onclick={start}>Try again</Button><Button variant="outline" href="/login">Sign in</Button></div></div></div>
 {:else if !user}
  {#if authMode}{const C=$derived(AuthPageView.current)}{#if C}<C mode={authMode} authenticate={async auth=>{startError='';await store.authenticate(auth);toast.success(auth.message||`Signed in to ${auth.company.name}`)}}/>{/if}
@@ -290,7 +301,7 @@
 {:else}
 {#if SidebarView.current}{const C=$derived(SidebarView.current)}<C {user} company={store.company} firms={store.firms} choose={chooseFirm} collapsed={narrowSide} open={menu} close={()=>menu=false} {logout}/>{/if}
 <!-- Phones and tablets (below lg): the sidebar is a drawer, a tab bar sits at the bottom and lists add with a round button. -->
-<div class={['flex min-h-dvh flex-col transition-[padding] duration-200',narrowSide?'lg:pl-16':'lg:pl-64']}>
+<div class={['flex min-h-dvh flex-col transition-[padding] duration-300 ease-(--ease-sheet)',narrowSide?'lg:pl-16':'lg:pl-64']}>
  <header class="no-print sticky top-0 z-20 flex h-(--header-h) items-center gap-1.5 border-b bg-white/95 px-2 pt-(--safe-top) backdrop-blur sm:gap-2 sm:px-4 lg:px-6">
   <Button variant="ghost" size="icon" class="lg:hidden" aria-label="Open menu" onclick={()=>menu=true}><Menu/></Button>
   <Button variant="ghost" size="icon" class="hidden lg:inline-flex" aria-label={narrowSide?'Expand sidebar':'Collapse sidebar'} onclick={toggleSidebar}><PanelLeft/></Button>

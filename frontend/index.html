@@ -22,6 +22,12 @@
   </head>
   <body>
     <div id="app"></div>
+    <!-- The outline of the page from the first paint until there is something to show (theme.js picks which, app.css draws it,
+         lib/boot.ts takes it away): the workspace's for someone signed in, a link's for its visitors, nothing elsewhere. -->
+    <div id="boot" aria-hidden="true">
+      <div class="boot-app"><aside><b></b><i></i><i></i><i></i><i></i><i></i><i></i></aside><section><header><b></b></header><div class="boot-tiles"><u></u><u></u><u></u><u></u></div><u class="boot-big"></u></section></div>
+      <div class="boot-link"><header><b></b></header><b class="boot-title"></b><b class="boot-line"></b><u class="boot-banner"></u></div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

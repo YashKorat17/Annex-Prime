@@ -20,6 +20,7 @@
 <script lang="ts">
 	import { Tabs as TabsPrimitive } from "bits-ui";
 	import { cn } from "$lib/utils.js";
+	import { slideMark } from "$lib/slidemark";
 
 	let {
 		ref = $bindable(null),
@@ -36,5 +37,6 @@
 	data-slot="tabs-list"
 	data-variant={variant}
 	class={cn(tabsListVariants({ variant }), className)}
+	{@attach slideMark}
 	{...restProps}
 />

@@ -2,6 +2,7 @@
    is here. Two curves for the whole page: what arrives slows down for a long time (--out), and what is opened or slid moves
    as a sheet does under a finger (--sheet). For whoever asked for less motion nothing here moves. */
 .lk,
+[data-lk-panel],
 [data-lk] {
 	--out: cubic-bezier(0.16, 1, 0.3, 1);
 	--sheet: cubic-bezier(0.32, 0.72, 0, 1);
@@ -99,15 +100,15 @@ html.dark:has(.lk) {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-	/* The title comes into focus word by word, and the pictures under it settle to their size. */
+	/* The title rises word by word, and the pictures under it settle to their size. */
 	.lk-come {
-		animation: lk-come 1.1s var(--out) both;
-		animation-delay: calc(var(--n, 0) * 70ms + 40ms);
+		animation: lk-come 0.9s var(--out) both;
+		animation-delay: calc(var(--n, 0) * 55ms + 40ms);
 	}
 	.lk-settle {
 		animation: lk-settle 1.5s var(--out) 0.18s both;
 	}
-	/* Tied to the scrolling itself, where the browser can: the title goes soft as it leaves, a picture moves a little slower
+	/* Tied to the scrolling itself, where the browser can: the title fades as it leaves, a picture moves a little slower
 	   than its frame, and a page's words take their full colour as they are reached. Whatever stands around these is cut off
 	   with overflow: clip, never hidden: that would make it the thing they are timed by, and it does not scroll. A picture
 	   inside the banners' row (hidden, as it is pulled along) goes by the band around the row. */
@@ -134,8 +135,7 @@ html.dark:has(.lk) {
 @keyframes lk-come {
 	from {
 		opacity: 0;
-		transform: translateY(0.45em);
-		filter: blur(14px);
+		transform: translateY(0.5em);
 	}
 }
 @keyframes lk-settle {
@@ -147,8 +147,7 @@ html.dark:has(.lk) {
 @keyframes lk-leave {
 	to {
 		opacity: 0;
-		transform: translateY(1.5rem) scale(0.94);
-		filter: blur(8px);
+		transform: translateY(1.5rem) scale(0.96);
 	}
 }
 @keyframes lk-drift {
@@ -170,54 +169,89 @@ html.dark:has(.lk) {
 	}
 }
 
-/* A product opens out of its own photo and goes back into it, and the page's own pages change one into the other
-   (Catalog.svelte move). The photo is one thing through the whole of it; the panel around it comes up as a sheet. */
-::view-transition-group(lk-photo) {
-	animation-duration: 0.6s;
-	animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
-	z-index: 2;
+/* A product's panel. Its photo travels by itself (flight.ts); the panel comes up under it as a sheet and goes down again. */
+[data-slot='dialog-content'][data-lk-panel] {
+	will-change: transform;
 }
-::view-transition-old(lk-photo),
-::view-transition-new(lk-photo) {
-	animation-duration: 0.3s;
-	width: 100%;
-	height: 100%;
-	object-fit: cover;
+html:has(.lk) [data-slot='dialog-overlay'] {
+	background: rgb(0 0 0 / 0.45);
+	backdrop-filter: none;
 }
-::view-transition-new(lk-panel):only-child {
-	animation: lk-panel 0.6s cubic-bezier(0.32, 0.72, 0, 1) both;
-}
-::view-transition-old(lk-panel):only-child {
-	animation: lk-panel 0.42s cubic-bezier(0.32, 0.72, 0, 1) reverse both;
+@media (prefers-reduced-motion: no-preference) {
+	[data-slot='dialog-content'][data-lk-panel][data-state='open'] {
+		animation: lk-panel 0.5s var(--sheet) both;
+	}
+	[data-slot='dialog-content'][data-lk-panel][data-state='closed'] {
+		animation: lk-panel-off 0.3s var(--sheet) both;
+	}
+	html:has(.lk) [data-slot='dialog-overlay'][data-state] {
+		animation-duration: 0.32s;
+	}
+	/* The next product comes in from the side it was asked from. */
+	.lk-turn {
+		animation: lk-turn 0.5s var(--out) both;
+	}
+	/* One of the page's own pages in place of another. */
+	.lk-page {
+		animation: lk-panel 0.6s var(--out) both;
+	}
+	.lk-press {
+		transition: scale 0.35s var(--out), background-color 0.3s;
+	}
+	.lk-press:active {
+		scale: 0.97;
+	}
 }
 @keyframes lk-panel {
 	from {
 		opacity: 0;
-		transform: translateY(5rem) scale(0.95);
+		transform: translateY(2.5rem) scale(0.97);
 	}
 }
-html:has(.lk) [data-slot='dialog-overlay'] {
-	background: rgb(0 0 0 / 0.4);
-	backdrop-filter: blur(16px) saturate(1.3);
-}
-/* On its way out the panel is gone from the page at once: the browser is already moving a picture of it. */
-html[data-lk-move='close'] :is([data-slot='dialog-content'], [data-slot='dialog-overlay']) {
-	display: none;
-}
-html[data-lk-move='page']::view-transition-old(root) {
-	animation: lk-away 0.22s ease-in both;
-}
-html[data-lk-move='page']::view-transition-new(root) {
-	animation: lk-here 0.55s cubic-bezier(0.16, 1, 0.3, 1) 0.08s both;
-}
-@keyframes lk-away {
+@keyframes lk-panel-off {
 	to {
 		opacity: 0;
+		transform: translateY(1.5rem) scale(0.97);
 	}
 }
-@keyframes lk-here {
+@keyframes lk-turn {
 	from {
-		opacity: 0;
-		transform: translateY(1.75rem);
+		opacity: calc(1 - max(var(--side, 0), -1 * var(--side, 0)));
+		transform: translateX(calc(var(--side, 0) * 4rem));
 	}
+}
+/* On a phone the panel is a sheet from the bottom edge, all the way. */
+@media (max-width: 639.98px) and (prefers-reduced-motion: no-preference) {
+	[data-slot='dialog-content'][data-lk-panel][data-state='open'] {
+		animation-name: lk-sheet;
+	}
+	[data-slot='dialog-content'][data-lk-panel][data-state='closed'] {
+		animation-name: lk-sheet-off;
+		animation-duration: 0.36s;
+	}
+}
+@keyframes lk-sheet {
+	from {
+		transform: translateY(100%);
+	}
+}
+@keyframes lk-sheet-off {
+	to {
+		transform: translateY(100%);
+	}
+}
+/* Photos have Apple's corners, which bend in gently, where the browser can draw them, and a hairline that keeps a white photo
+   apart from a white page. */
+.lk-tile {
+	position: relative;
+	corner-shape: squircle;
+}
+.lk-tile::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	corner-shape: inherit;
+	box-shadow: inset 0 0 0 1px rgb(127 127 127 / 0.14);
+	pointer-events: none;
 }

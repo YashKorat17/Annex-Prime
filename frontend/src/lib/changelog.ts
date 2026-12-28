@@ -5,6 +5,17 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.12', date: '2026-12-28',
+  changes: [
+   'Links: a product now opens smoothly. Its photo grows out of its card and goes back into it when you close it. Before, two pictures showed over each other for a moment.',
+   'Links: tall photos show properly. They no longer run out of the product window on a computer, and their middle shows in the cards.',
+   'Links: on a phone, pull a product down to close it. The next and previous product slide in from the side.',
+   'Links: the page shows its outline while it loads, then its photos fade in. A photo that cannot load shows the first letters of the product’s name.',
+   'Photos in the app: a photo grows out of its small picture and goes back into it. Swipe to the next photo, spread two fingers or tap to look closer, and pull down to close.',
+   'Smoother app: windows, menus, tabs, switches and buttons move softly, and AnnexOne shows its outline while it opens instead of a white screen. If your device is set to less motion, nothing moves.',
+  ],
+ },
+ {
   version: '2.10', date: '2026-12-28',
   changes: [
    'Melting: the weight difference now says if it is OK or too big. It is compared with your earlier meltings of the same metal and about the same weight: you see the usual loss, how much is still OK, and the five meltings nearest in weight with what each one lost. If the weight went up, it asks you to check both weights.',

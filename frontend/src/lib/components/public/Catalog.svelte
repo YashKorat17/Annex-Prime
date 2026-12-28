@@ -9,15 +9,17 @@
  import * as InputGroup from '$lib/components/ui/input-group';
  import * as Item from '$lib/components/ui/item';
  import * as Sheet from '$lib/components/ui/sheet';
- import { Skeleton } from '$lib/components/ui/skeleton';
  import * as Table from '$lib/components/ui/table';
  import { linkAccents } from '$lib/accents';
  import { takeEarly } from '$lib/early';
  import { lang, languages, setLang } from '$lib/i18n.svelte';
  import { canGoBack, go, goBack, route } from '$lib/router.svelte';
- import { headOf, initials, noContact, placeOf, plain, said, still, toHead, toItem, toPage, type LinkContact, type LinkPlace, type LinkShown } from '$lib/linkpage';
+ import { headOf, noContact, placeOf, plain, said, still, toHead, toItem, toPage, type LinkContact, type LinkPlace, type LinkShown } from '$lib/linkpage';
+ import { bootDone } from '$lib/boot';
+ import { drawn, fly, land, settled, shotOf } from '$lib/flight';
  import LinkBanners from './LinkBanners.svelte';
  import LinkCard from './LinkCard.svelte';
+ import LinkPhoto from './LinkPhoto.svelte';
  import LinkProduct from './LinkProduct.svelte';
  // A link as its visitors see it (/catalog/<token>): banners, a menu with the business's own pages, the categories beside the
  // products, a search, and each product up close. The server works out every line from the records as they are now
@@ -50,6 +52,8 @@
   document.addEventListener('visibilitychange',back);addEventListener('online',online);
   return()=>{clearTimeout(timer);document.removeEventListener('visibilitychange',back);removeEventListener('online',online)};
  });
+ // The outline of the page (boot.ts) stands until there is something to show in its place.
+ $effect(()=>{if(data||trouble)void tick().then(bootDone)});
  const home=$derived(`/catalog/${encodeURIComponent(token)}`);
  const photo=(id:string,small=false)=>`/api/public/brochures/${encodeURIComponent(token)}/media/${encodeURIComponent(id)}${small?'-s':''}.jpg`;
  // The colour chosen for the link takes the place of the page's blue (link.css): on its buttons and the focus ring, in the
@@ -82,29 +86,49 @@
  // The address says it (linkpage.ts placeOf), so Back works as on any site, and each product can be sent to someone.
  let at=$state.raw<LinkPlace>(placeOf(route.hash));
  let head=$state<string|null>(untrack(()=>at.head));
- // The product whose photo is about to grow into its own page, or to shrink back into its card.
- let lit=$state('');
+ // The product whose photo is on its way between its card and the panel (flight.ts): its card shows none meanwhile, and the
+ // panel, while it opens or closes (flying), shows none either.
+ let lit=$state('');let flying=$state(false);
  let shelf=$state<HTMLElement>();let barH=$state(52);
  let list=$derived((head===null?matches:matches.filter(r=>r.head===head)).map(r=>r.x));
  let open=$derived(at.see?items.find(x=>x.id===at.see):undefined);
  let page=$derived(at.view==='page'?pages.find(p=>p.id===at.page):undefined);
- // Whether this browser can move one picture of the page into the next; elsewhere the panels come and go in their own way.
- const morph=!still()&&typeof document.startViewTransition==='function';
  $effect(()=>{const to=placeOf(route.hash);untrack(()=>void move(to))});
+ // A product's photo in its card, and in the frame that cuts it, when it is in sight below the bar.
+ function cardShot(id:string){const frame=[...shelf?.querySelectorAll<HTMLElement>(`[data-photo="${CSS.escape(id)}"]`)??[]].find(x=>x.offsetParent),r=frame?.getBoundingClientRect();return r&&r.bottom>barH?shotOf(frame!.querySelector('img'),frame):undefined}
+ const panel=()=>document.querySelector<HTMLElement>('[data-lk-panel]');
  let moves=0;
  async function move(to:LinkPlace){
   const from=at;if((['view','page','head','see'] as const).every(k=>to[k]===from[k]))return;
-  const back=route.back,html=document.documentElement;
+  const back=route.back,turn=++moves;
+  // One that is still on its way is put down first, so a quick second press never leaves two.
+  land();
   // Under an open product the page stays as it was.
   const change=()=>{at=to;if(!to.see&&to.view==='products'&&to.head!==head){head=to.head;limit=24}if(!to.see&&to.view==='products'&&to.head===null&&!back&&!route.hash)q='';menu=false;return tick()};
-  const kind=to.see&&!from.see?'open':!to.see&&from.see?'close':!to.see&&(to.view!==from.view||to.page!==from.page)?'page':'';
-  if(!data||!kind||!morph||route.swiped){await change();if(!back&&!to.see&&to.head!==null)toShelf();return}
-  const turn=++moves;
-  if(kind==='open'){lit=to.see;await tick()}
-  html.dataset.lkMove=kind;
-  const run=document.startViewTransition(async()=>{lit='';await change();if(kind==='close'){lit=from.see;await tick()}});
-  // Another move that came in between leaves this one's marks to itself.
-  try{await run.finished}catch{/* the browser left the picture out; the page is right all the same */}finally{if(turn===moves){delete html.dataset.lkMove;lit=''}}
+  const opens=!!to.see&&!from.see,closes=!to.see&&!!from.see,travels=!!data&&!still()&&!route.swiped;
+  if(opens&&travels){
+   const card=cardShot(to.see);
+   if(card){
+    flying=true;await change();
+    // The panel is there a moment after it is asked for. Its photo has the shape of the small one, which is here already.
+    let place:ReturnType<typeof shotOf>;
+    for(let i=0;i<8&&!place&&turn===moves;i++){const box=panel(),img=box?.querySelector<HTMLImageElement>('.lk-shot img');if(box&&img)place=settled(box,()=>shotOf(img,img,card));if(!place)await drawn()}
+    if(place&&turn===moves){lit=to.see;await fly(card,place)}
+    if(turn===moves){lit='';flying=false}
+    return;
+   }
+  }
+  if(closes&&travels){
+   // Its first photo goes back into the card; another one does not belong there, and the panel goes by itself.
+   const img=panel()?.querySelector<HTMLImageElement>('.lk-shot[data-first] img'),here=img?.closest('[data-shown]')?shotOf(img):undefined;
+   await change();
+   const card=here&&cardShot(from.see);
+   if(here&&card&&turn===moves){lit=from.see;flying=true;await fly(here,card,420)}
+   if(turn===moves){lit='';flying=false}
+   return;
+  }
+  lit='';flying=false;await change();
+  if(!back&&!to.see&&to.head!==null)toShelf();
  }
  // Choosing a category from far down brings its first products into sight.
  function toShelf(){if(shelf&&shelf.getBoundingClientRect().top<0)scrollTo({top:shelf.getBoundingClientRect().top+scrollY-barH-12,behavior:still()?'auto':'smooth'})}
@@ -166,10 +190,8 @@
  {:else if trouble==='busy'}{@render alone(Users,'Many people are looking right now','The page opens by itself in a moment. You do not need to reload it.')}
  {:else if trouble==='offline'}{@render alone(WifiOff,'No internet connection','The page opens by itself once you are connected again.')}
  {:else}
-  <div class="mx-auto grid w-full max-w-7xl gap-10 px-4 py-4 sm:px-6" aria-busy="true"><span class="sr-only" role="status">Opening…</span>
-   <Skeleton class="h-6 w-40 rounded-full"/><div class="grid justify-items-center gap-4 py-8"><Skeleton class="h-14 w-4/5 max-w-2xl rounded-2xl sm:h-20"/><Skeleton class="h-6 w-3/5 max-w-md rounded-full"/></div>
-   <Skeleton class="aspect-4/5 rounded-[1.125rem] sm:aspect-21/9"/><div class="grid grid-cols-2 gap-4 md:grid-cols-4">{#each [0,1,2,3] as i (i)}<Skeleton class="aspect-square rounded-[1.125rem]"/>{/each}</div>
-  </div>
+  <!-- The page's outline stands over this meanwhile (boot.ts). -->
+  <span class="sr-only" role="status">Opening…</span>
  {/if}
 {:else}
  {#if data.notice}<p class="bg-muted px-4 py-2.5 text-center text-sm text-balance" translate="no">{data.notice}</p>{/if}
@@ -188,13 +210,13 @@
 
  <main class="flex-1">
  {#if at.view==='page'&&page}
-  <article translate="no">
+  <article class="lk-page" translate="no">
    <h1 class="mx-auto max-w-4xl px-5 pt-16 pb-10 text-center text-[2.75rem] leading-[1.05] font-semibold tracking-[-0.035em] text-balance break-words sm:pt-24 sm:pb-14 sm:text-7xl">{page.title}</h1>
    {#if page.image}<div class="lk-settle lk-band mx-auto max-w-7xl px-4 sm:px-6"><div class="overflow-clip rounded-[1.25rem] bg-muted sm:rounded-[1.75rem]"><img src={photo(page.image)} alt="" class="lk-drift aspect-4/3 w-full object-cover sm:aspect-21/9"/></div></div>{/if}
    <div class="lk-ink mx-auto grid max-w-3xl gap-8 px-5 py-14 text-xl leading-snug font-semibold tracking-[-0.015em] sm:gap-10 sm:py-24 sm:text-[1.75rem] sm:leading-[1.35]">{#each page.text.split(/\n\s*\n/).filter(p=>p.trim()) as p,i (i)}<p class="break-words whitespace-pre-line">{p.trim()}</p>{/each}</div>
   </article>
  {:else if at.view==='contact'&&hasReach}
-  <article class="mx-auto max-w-5xl px-4 pt-16 pb-20 sm:px-6 sm:pt-24 sm:pb-28">
+  <article class="lk-page mx-auto max-w-5xl px-4 pt-16 pb-20 sm:px-6 sm:pt-24 sm:pb-28">
    <div class="grid justify-items-center gap-4 pb-12 text-center sm:pb-16"><h1 class="text-[2.75rem] leading-[1.05] font-semibold tracking-[-0.035em] sm:text-7xl">Contact</h1><p class="text-lg text-muted-foreground sm:text-2xl" translate="no">{data.business.name}</p>
     {#if reach.whatsapp}<Button size="lg" class="mt-3 h-12 rounded-full px-7 text-base transition active:scale-95" href={hello} target="_blank" rel="noopener noreferrer"><MessageCircle class="size-5"/>Message on WhatsApp</Button>{/if}</div>
    <div class="grid gap-4 sm:grid-cols-2">
@@ -226,7 +248,7 @@
      </Empty.Root>
     {:else if look==='table'}
      <div class="hidden md:block"><Table.Root class="text-[0.9375rem]"><Table.Header><Table.Row><Table.Head class="w-20"></Table.Head><Table.Head class="px-3">Name</Table.Head>{#each labels as l (l)}<Table.Head class="px-3">{l}</Table.Head>{/each}</Table.Row></Table.Header><Table.Body translate="no">
-      {#each list.slice(0,limit) as x (x.id)}{const say=$derived(said(x))}<Table.Row class="cursor-pointer" onclick={e=>{if(!(e.target as Element).closest('a'))go(toItem(x.id))}}><Table.Cell class="py-2.5"><span class="grid size-16 place-items-center overflow-hidden rounded-2xl bg-muted" style:view-transition-name={lit===x.id?'lk-photo':undefined}>{#if x.photos.length}<img src={photo(x.photos[0],true)} alt="" loading="lazy" decoding="async" class={['size-full',data.fill?'object-cover':'object-contain']}/>{:else}<span class="text-lg font-semibold text-foreground/25">{initials(x.title)}</span>{/if}</span></Table.Cell><Table.Cell class="px-3 font-semibold whitespace-normal"><a href={toItem(x.id)}>{x.title}</a>{#if x.notes}<span class="block text-sm font-normal whitespace-pre-line text-muted-foreground">{x.notes}</span>{/if}</Table.Cell>{#each labels as l (l)}<Table.Cell class="px-3 whitespace-pre tabular-nums">{say.get(l)??''}</Table.Cell>{/each}</Table.Row>{/each}
+      {#each list.slice(0,limit) as x (x.id)}{const say=$derived(said(x))}<Table.Row class="cursor-pointer" onclick={e=>{if(!(e.target as Element).closest('a'))go(toItem(x.id))}}><Table.Cell class="py-2.5"><span class="grid size-16 grid-rows-[minmax(0,1fr)] place-items-center overflow-hidden rounded-2xl bg-muted" data-photo={x.id}><LinkPhoto src={x.photos.length?photo(x.photos[0],true):''} title={x.title} class={[data.fill?'object-cover':'object-contain',lit===x.id&&'invisible']} words="text-lg"/></span></Table.Cell><Table.Cell class="px-3 font-semibold whitespace-normal"><a href={toItem(x.id)}>{x.title}</a>{#if x.notes}<span class="block text-sm font-normal whitespace-pre-line text-muted-foreground">{x.notes}</span>{/if}</Table.Cell>{#each labels as l (l)}<Table.Cell class="px-3 whitespace-pre tabular-nums">{say.get(l)??''}</Table.Cell>{/each}</Table.Row>{/each}
      </Table.Body></Table.Root></div>
      <ul class="grid gap-3 md:hidden">{#each list.slice(0,limit) as x,i (x.id)}<li><LinkCard {x} look="table" fill={data.fill} {photo} lit={false} late={i%3}/></li>{/each}</ul>
     {:else}
@@ -252,6 +274,6 @@
  <Sheet.Root bind:open={menu}><Sheet.Content side="top" class="h-dvh gap-2 px-6 pt-16 backdrop-blur-2xl data-[side=top]:h-dvh"><Sheet.Title class="sr-only">Menu</Sheet.Title>
   <nav class="grid content-start" aria-label="Pages">{@render links('lk-come py-3 text-[2rem] leading-tight font-semibold tracking-[-0.03em] break-words aria-[current=page]:text-muted-foreground [&:nth-child(2)]:[--n:1] [&:nth-child(3)]:[--n:2] [&:nth-child(4)]:[--n:3] [&:nth-child(5)]:[--n:4] [&:nth-child(n+6)]:[--n:5]')}</nav>
  </Sheet.Content></Sheet.Root>
- <LinkProduct x={open} place={open?list.indexOf(open):-1} count={list.length} {photo} url={open?`${location.origin}${home}${toItem(open.id)}`:''} business={data.business.name} whatsapp={reach.whatsapp} phone={reach.phone} {morph} {close} {turn}/>
+ <LinkProduct x={open} place={open?list.indexOf(open):-1} count={list.length} {photo} url={open?`${location.origin}${home}${toItem(open.id)}`:''} business={data.business.name} whatsapp={reach.whatsapp} phone={reach.phone} {flying} {close} {turn}/>
 {/if}
 </div>

@@ -64,6 +64,16 @@ Card, Badge, Tooltip, DropdownMenu, ContextMenu, ScrollArea, Skeleton, Empty, Co
   size classes and `object-cover`. Full size only in viewers (`ImageViewer.svelte`).
 - Upload through `store.addImage` (or `prepareImage` in `api.ts`): one decode, 1600 px JPEG + 480 px thumb.
 
+- A photo that opens large travels with `flight.ts` (`shotOf`, `fly`): hide it at both ends meanwhile, so two never show. Lazy
+  pictures fade in by themselves (`photos.ts`). A grid tile that holds a photo needs `grid-rows-[minmax(0,1fr)]`, or a tall
+  photo makes its row taller than the tile.
+
+## Motion
+
+One place for the app: the end of `app.css` (`--ease-out-soft`, `--ease-sheet`, `--ease-spring`), by `data-slot`; a link's page
+has `link.css`. Move only opacity, transform, translate and scale, nothing in long tables or forms, and nothing for reduced
+motion (`calm()`). `index.html` draws the page's outline (`#boot`) until `bootDone()` (`boot.ts`).
+
 ## i18n
 
 `src/lib/i18n` translates any text node matching its dictionary, user data included. Mark names, captions, hashtags,

@@ -562,3 +562,269 @@ html.desktop-frame {
 	-webkit-mask: var(--spokes) center / contain no-repeat;
 	mask: var(--spokes) center / contain no-repeat;
 }
+
+/* ---------- how the app moves ----------
+   One place for the whole app: what opens comes in quickly and slows down for long, as on Apple's devices, and goes away faster
+   than it came. Only opacity, transform and the like move, never the layout, and nothing in a long table or a form moves, so
+   work stays as fast as it was. For whoever asked for less motion everything is there at once. */
+:root {
+	--ease-out-soft: cubic-bezier(0.16, 1, 0.3, 1);
+	--ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+	--ease-spring: cubic-bezier(0.3, 1.35, 0.5, 1);
+}
+@media (prefers-reduced-motion: no-preference) {
+	:is([data-slot$='dialog-content'], [data-slot$='dialog-overlay'], [data-slot='sheet-overlay'], [data-slot='sheet-content'])[data-state='open'] {
+		animation-duration: 0.38s;
+		animation-timing-function: var(--ease-sheet);
+	}
+	:is([data-slot$='dialog-content'], [data-slot$='dialog-overlay'], [data-slot='sheet-overlay'], [data-slot='sheet-content'])[data-state='closed'] {
+		animation-duration: 0.22s;
+		animation-timing-function: var(--ease-sheet);
+		animation-fill-mode: forwards;
+	}
+	:is([data-slot='popover-content'], [data-slot='select-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='context-menu-content'], [data-slot='context-menu-sub-content'], [data-slot='hover-card-content'])[data-state='open'] {
+		animation-duration: 0.26s;
+		animation-timing-function: var(--ease-out-soft);
+	}
+	:is([data-slot='popover-content'], [data-slot='select-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='context-menu-content'], [data-slot='context-menu-sub-content'], [data-slot='hover-card-content'])[data-state='closed'] {
+		animation-duration: 0.14s;
+		animation-fill-mode: forwards;
+	}
+	/* A press is felt: the button gives a little and springs back. */
+	[data-slot='button'] {
+		transition-duration: 0.2s;
+		transition-timing-function: var(--ease-out-soft);
+	}
+	[data-slot='button']:active:not(:disabled, [aria-haspopup]) {
+		scale: 0.97;
+	}
+	[data-slot='switch-thumb'] {
+		transition: translate 0.32s var(--ease-spring), transform 0.32s var(--ease-spring);
+	}
+	.tab-bar > :is(a, button) > svg {
+		transition: scale 0.3s var(--ease-spring);
+	}
+	.tab-bar > :is(a, button):active > svg {
+		scale: 0.84;
+	}
+	.fab {
+		transition: scale 0.3s var(--ease-spring);
+	}
+	/* A photo that opens large gives under the finger first. */
+	.cursor-zoom-in > img {
+		transition: scale 0.3s var(--ease-out-soft);
+	}
+	.cursor-zoom-in:active > img {
+		scale: 0.95;
+	}
+	/* Figures that were waited for, in place of their grey bars. */
+	.come {
+		animation: come 0.45s var(--ease-out-soft) both;
+	}
+	[data-slot='tabs-list'][data-mark-ready]::before {
+		transition: left 0.38s var(--ease-sheet), top 0.38s var(--ease-sheet), width 0.38s var(--ease-sheet), height 0.38s var(--ease-sheet);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	:is([data-slot$='-content'], [data-slot$='-overlay'])[data-state] {
+		animation-duration: 1ms;
+	}
+}
+@keyframes come {
+	from {
+		opacity: 0;
+	}
+}
+img[data-lost] {
+	opacity: 0;
+}
+/* The mark of the chosen tab (slidemark.ts): a white tile behind it, or a line under it in the lists drawn with one. */
+[data-slot='tabs-list'][data-mark] {
+	position: relative;
+	isolation: isolate;
+}
+[data-slot='tabs-list'][data-mark]::before {
+	content: '';
+	position: absolute;
+	z-index: -1;
+	left: var(--mx);
+	top: var(--my);
+	width: var(--mw);
+	height: var(--mh);
+	border-radius: var(--radius-md);
+	background: var(--background);
+	box-shadow: 0 1px 3px rgb(0 0 0 / 0.12);
+}
+.dark [data-slot='tabs-list'][data-mark]::before {
+	background: color-mix(in oklab, var(--input) 45%, transparent);
+}
+[data-slot='tabs-list'][data-mark]:not([data-variant='line']) > [data-slot='tabs-trigger'][data-state='active'] {
+	background: transparent;
+	border-color: transparent;
+	box-shadow: none;
+}
+[data-slot='tabs-list'][data-mark][data-variant='line']::before {
+	top: calc(var(--my) + var(--mh) + 3px);
+	height: 2px;
+	border-radius: 1px;
+	background: var(--foreground);
+	box-shadow: none;
+}
+[data-slot='tabs-list'][data-mark][data-variant='line'] > [data-slot='tabs-trigger']::after {
+	display: none;
+}
+
+/* ---------- the outline of the page while it loads (index.html, lib/boot.ts) ---------- */
+#boot {
+	display: none;
+}
+@media screen {
+	html[data-boot] #boot {
+		display: block;
+		position: fixed;
+		inset: 0;
+		z-index: 45;
+		overflow: hidden;
+		background: var(--background);
+	}
+}
+#boot :is(.boot-app, .boot-link) {
+	display: none;
+}
+html[data-boot='app'] #boot .boot-app {
+	display: flex;
+	height: 100%;
+}
+html[data-boot='link'] #boot .boot-link {
+	display: grid;
+	align-content: start;
+	justify-items: center;
+}
+#boot :is(b, i, u) {
+	display: block;
+	border-radius: 0.5rem;
+	background: linear-gradient(100deg, var(--muted) 40%, color-mix(in oklab, var(--muted) 55%, var(--background)) 50%, var(--muted) 60%) 0 0 / 300% 100%;
+}
+@media (prefers-reduced-motion: no-preference) {
+	#boot :is(b, i, u) {
+		animation: boot 1.6s linear infinite;
+	}
+}
+@keyframes boot {
+	from {
+		background-position: 100% 0;
+	}
+	to {
+		background-position: 0 0;
+	}
+}
+.boot-app > aside {
+	display: none;
+	width: 16rem;
+	flex-shrink: 0;
+	align-content: start;
+	gap: 0.625rem;
+	padding: calc(0.875rem + var(--titlebar-h)) 1rem;
+	border-right: 1px solid var(--border);
+}
+.boot-app > aside > b {
+	width: 60%;
+	height: 1.75rem;
+	margin-bottom: 1.25rem;
+}
+.boot-app > aside > i {
+	height: 2rem;
+}
+html[data-boot-narrow] .boot-app > aside {
+	width: 4rem;
+}
+.boot-app > section {
+	flex: 1;
+	min-width: 0;
+}
+.boot-app header {
+	display: flex;
+	align-items: center;
+	height: var(--header-h);
+	padding: var(--safe-top) 1rem 0;
+	border-bottom: 1px solid var(--border);
+}
+.boot-app header > b {
+	width: 7rem;
+	height: 1.25rem;
+}
+.boot-tiles {
+	display: grid;
+	gap: 1rem;
+	max-width: 80rem;
+	margin: 0 auto;
+	padding: 0.75rem 0.75rem 0;
+}
+.boot-tiles > u {
+	height: 6.25rem;
+}
+#boot .boot-big {
+	height: 18rem;
+	max-width: 77rem;
+	margin: 1.5rem auto 0;
+	width: calc(100% - 1.5rem);
+}
+@media (min-width: 640px) {
+	.boot-tiles {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+@media (min-width: 768px) {
+	.boot-tiles {
+		padding: 1.5rem 1.5rem 0;
+	}
+	#boot .boot-big {
+		width: calc(100% - 3rem);
+	}
+}
+@media (min-width: 1024px) {
+	.boot-app > aside {
+		display: grid;
+	}
+}
+@media (min-width: 1280px) {
+	.boot-tiles {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
+}
+.boot-link > header {
+	display: flex;
+	align-items: center;
+	width: 100%;
+	max-width: 80rem;
+	height: calc(3.25rem + var(--safe-top));
+	padding: var(--safe-top) 1.25rem 0;
+}
+.boot-link > header > b {
+	width: 9rem;
+	height: 1.25rem;
+}
+#boot .boot-title {
+	width: min(38rem, 78%);
+	height: clamp(2.75rem, 7vw, 5rem);
+	margin-top: clamp(3rem, 6vw, 5rem);
+	border-radius: 1rem;
+}
+#boot .boot-line {
+	width: min(22rem, 55%);
+	height: 1.25rem;
+	margin-top: 1.25rem;
+}
+#boot .boot-banner {
+	width: min(72rem, 90%);
+	aspect-ratio: 4 / 5;
+	margin-top: 2.5rem;
+	border-radius: 1.75rem;
+}
+@media (min-width: 640px) {
+	#boot .boot-banner {
+		width: min(72rem, 84%);
+		aspect-ratio: 16 / 9;
+		max-height: 66dvh;
+	}
+}

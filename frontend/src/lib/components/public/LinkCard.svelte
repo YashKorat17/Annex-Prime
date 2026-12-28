@@ -20,9 +20,10 @@
 </script>
 <script lang="ts">
  import { untrack } from 'svelte';
- import { codeOf, initials, still, toItem, type LinkItem } from '$lib/linkpage';
+ import { codeOf, still, toItem, type LinkItem } from '$lib/linkpage';
  import { route } from '$lib/router.svelte';
- // One product or design among the others. Opened, its photo grows into the product's own page (lit names it for that).
+ import LinkPhoto from './LinkPhoto.svelte';
+ // One product or design among the others. Opened, its photo grows into the product's own page (Catalog.svelte move finds it by data-photo, and lit hides it here while it travels).
  let {x,look,fill,photo,lit,late}:{x:LinkItem;look:'cards'|'list'|'photos'|'table';fill:boolean;photo:(id:string,small?:boolean)=>string;lit:boolean;late:number}=$props();
  let code=$derived(codeOf(x));let beside=$derived(look==='list'||look==='table');
  // The few details people choose by; the rest is on its page. One of many lines says its first and how many follow.
@@ -32,9 +33,10 @@
  let whole=$derived(!fill||!!x.photos[0]?.startsWith('file-'));
 </script>
 
-<a href={toItem(x.id)} class={['group block rounded-[1.125rem] outline-none focus-visible:ring-3 focus-visible:ring-ring/50',beside&&'grid grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-4 bg-muted/60 p-3 transition-colors hover:bg-muted sm:grid-cols-[8.5rem_minmax(0,1fr)]']} {@attach rise(untrack(()=>late))} translate="no">
- <span class={['grid aspect-square place-items-center overflow-hidden bg-muted',beside?'rounded-xl':'rounded-[1.125rem]']} style:view-transition-name={lit?'lk-photo':undefined}>
-  {#if x.photos.length}<img src={photo(x.photos[0],true)} alt="" loading="lazy" decoding="async" draggable="false" class={['size-full transition-[scale] duration-700 ease-(--out) group-hover:scale-105',whole?'object-contain':'object-cover']}/>{:else}<span class="text-4xl font-semibold tracking-tight text-foreground/20 sm:text-5xl">{initials(x.title)}</span>{/if}
+<!-- The tile's one row is as tall as the tile: a tall photo made it taller, and showed its top half instead of its middle. -->
+<a href={toItem(x.id)} class={['lk-press group block rounded-[1.125rem] outline-none focus-visible:ring-3 focus-visible:ring-ring/50',beside&&'grid grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-4 bg-muted/60 p-3 transition-colors hover:bg-muted sm:grid-cols-[8.5rem_minmax(0,1fr)]']} {@attach rise(untrack(()=>late))} translate="no">
+ <span class={['lk-tile grid aspect-square grid-rows-[minmax(0,1fr)] place-items-center overflow-hidden bg-muted',beside?'rounded-xl':'rounded-[1.125rem]']} data-photo={x.id}>
+  <LinkPhoto src={x.photos.length?photo(x.photos[0],true):''} title={x.title} words="text-4xl sm:text-5xl" class={['transition-[scale] duration-700 ease-(--out) group-hover:scale-105',whole?'object-contain':'object-cover',lit&&'invisible']}/>
  </span>
  <span class={['grid min-w-0 content-start gap-0.5',!beside&&'px-1 pt-3.5 pb-1']}>
   <span class="text-base leading-snug font-semibold tracking-[-0.01em] break-words sm:text-[1.0625rem]">{x.title}</span>

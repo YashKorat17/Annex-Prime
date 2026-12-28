@@ -5,14 +5,24 @@
  import * as Carousel from '$lib/components/ui/carousel';
  import type { CarouselAPI } from '$lib/components/ui/carousel/context';
  import * as Dialog from '$lib/components/ui/dialog';
+ import { pull } from '$lib/flight';
  import { codeOf, headOf, initials, still, type LinkItem } from '$lib/linkpage';
  // One product on a link, up close: its photos, everything the link says of it, and how to ask about it. Its photos are pulled
  // along with a finger, and a press brings one near. It has an address of its own, so it can be sent to someone, and Back closes
- // it. x is undefined while none is open; the panel stays mounted, so it is there the moment one is (Catalog.svelte move).
- let {x,place,count,photo,url,business,whatsapp,phone,morph,close,turn}:{x:LinkItem|undefined;place:number;count:number;photo:(id:string,small?:boolean)=>string;url:string;business:string;whatsapp:string;phone:string;morph:boolean;close:()=>void;turn:(by:number)=>void}=$props();
+ // it. x is undefined while none is open; the panel stays mounted, so it is there the moment one is. Its photo comes out of the product's card and goes back into it (Catalog.svelte move): while it
+ // travels (flying) the panel shows none. On a phone the panel is pulled down to close it.
+ let {x,place,count,photo,url,business,whatsapp,phone,flying,close,turn}:{x:LinkItem|undefined;place:number;count:number;photo:(id:string,small?:boolean)=>string;url:string;business:string;whatsapp:string;phone:string;flying:boolean;close:()=>void;turn:(by:number)=>void}=$props();
  // What was open stays on the panel while it goes away.
  let item=$state.raw<LinkItem|undefined>();
- $effect.pre(()=>{if(x&&x!==item){if(x.id!==item?.id){n=0;near='';copied=false}item=x}});
+ $effect.pre(()=>{if(x&&x!==item){if(x.id!==item?.id){n=0;near='';copied=false;lost=[]}item=x}});
+ // Which way the next product comes in from: the side of the button, key or arrow that asked for it.
+ let side=$state(0);
+ const step=(by:number)=>{side=by;turn(by)};
+ $effect(()=>{if(!x)side=0});
+ // Photos of which neither copy loads.
+ let lost=$state<string[]>([]);
+ const failed=(e:Event,id:string)=>{const img=e.currentTarget as HTMLImageElement,small=new URL(photo(id,true),location.href).href;if(img.src===small)lost=[...lost,id];else img.src=small};
+ const panel=()=>document.querySelector<HTMLElement>('[data-lk-panel]'),behind=()=>document.querySelector<HTMLElement>('[data-slot=dialog-overlay]');
  let n=$state(0);let near=$state<''|'mouse'|'finger'>('');let copied=$state(false);
  let row=$state.raw<CarouselAPI|undefined>();
  $effect(()=>{const r=row;if(!r)return;const on=()=>{n=r.selectedScrollSnap();near=''};r.on('select',on);return()=>{r.off('select',on)}});
@@ -27,7 +37,7 @@
   const [fx,fy]=spot(node,e);near=matchMedia('(pointer: coarse)').matches?'finger':'mouse';
   if(near==='finger'){await tick();node.scrollTo({left:fx*node.scrollWidth-node.clientWidth/2,top:fy*node.scrollHeight-node.clientHeight/2})}
  }
- const key=(e:KeyboardEvent)=>{if(e.key==='ArrowRight'){e.preventDefault();turn(1)}else if(e.key==='ArrowLeft'){e.preventDefault();turn(-1)}};
+ const key=(e:KeyboardEvent)=>{if(e.key==='ArrowRight'){e.preventDefault();step(1)}else if(e.key==='ArrowLeft'){e.preventDefault();step(-1)}};
 
  let ask=$derived(item?`Hello ${business}, I would like to know more about ${item.title}${code?` (${code})`:''}: ${url}`:'');
  async function share(){
@@ -45,28 +55,33 @@
 {/snippet}
 
 <Dialog.Root bind:open={()=>!!x,v=>{if(!v&&x)close()}}>
- <Dialog.Content showCloseButton={false} onkeydown={key} style="view-transition-name:lk-panel" class={['flex max-h-[94dvh] flex-col gap-0 overflow-hidden p-0 max-sm:h-[94dvh] max-sm:max-h-[94dvh] max-sm:overflow-hidden max-sm:rounded-t-[1.25rem] max-sm:p-0 sm:max-w-[min(40rem,94vw)] sm:rounded-[1.75rem] lg:h-[min(46rem,90dvh)] lg:max-w-[min(72rem,94vw)]',morph&&'data-open:animate-none data-closed:animate-none']}>
+ <Dialog.Content showCloseButton={false} onkeydown={key} data-lk-panel class={['flex max-h-[94dvh] flex-col gap-0 overflow-hidden p-0 max-sm:h-[94dvh] max-sm:max-h-[94dvh] max-sm:overflow-hidden max-sm:rounded-t-[1.25rem] max-sm:p-0 sm:max-w-[min(40rem,94vw)] sm:rounded-[1.75rem] lg:h-[min(46rem,90dvh)] lg:max-w-[min(72rem,94vw)]']}>
   {#if item}
    <div class="absolute top-3 right-3 z-20 flex items-center gap-1.5 sm:top-4 sm:right-4">
-    {#if count>1&&place>=0}<Button variant="secondary" size="icon" class="size-10 rounded-full bg-secondary/80 backdrop-blur" aria-label="Previous product" onclick={()=>turn(-1)}><ChevronLeft/></Button><Button variant="secondary" size="icon" class="size-10 rounded-full bg-secondary/80 backdrop-blur" aria-label="Next product" onclick={()=>turn(1)}><ChevronRight/></Button>{/if}
+    {#if count>1&&place>=0}<Button variant="secondary" size="icon" class="size-10 rounded-full bg-secondary/80 backdrop-blur" aria-label="Previous product" onclick={()=>step(-1)}><ChevronLeft/></Button><Button variant="secondary" size="icon" class="size-10 rounded-full bg-secondary/80 backdrop-blur" aria-label="Next product" onclick={()=>step(1)}><ChevronRight/></Button>{/if}
     <Button variant="secondary" size="icon" class="size-10 rounded-full bg-secondary/80 backdrop-blur" aria-label="Close" onclick={close}><X/></Button>
    </div>
-   <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain lg:grid lg:grid-cols-[minmax(0,1.12fr)_minmax(0,1fr)] lg:overflow-hidden">
-    <div class="relative bg-muted lg:h-full" style:view-transition-name="lk-photo">
+   <!-- On a wide screen the one row is as tall as the panel, never as tall as the photo: a tall one ran out of it below. -->
+   <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain lg:grid lg:grid-rows-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1.12fr)_minmax(0,1fr)] lg:overflow-hidden" {@attach pull({moves:panel,dims:behind,may:e=>!near&&matchMedia('(max-width: 639.98px)').matches&&(e.currentTarget as HTMLElement).scrollTop<=0,close})}>
+    <div class="relative overflow-hidden bg-muted lg:h-full">
+     <span class="absolute top-2 left-1/2 z-10 h-1 w-9 -translate-x-1/2 rounded-full bg-foreground/25 sm:hidden"></span>
      {#if item.photos.length}
       {#key item.id}
-       <Carousel.Root opts={{duration:26,watchDrag:()=>!near}} setApi={a=>row=a} class="lg:h-full lg:[&>[data-slot=carousel-content]]:h-full">
+       <Carousel.Root style={`--side:${side}`} opts={{duration:26,watchDrag:()=>!near}} setApi={a=>row=a} class="lk-turn lg:h-full lg:[&>[data-slot=carousel-content]]:h-full">
         <Carousel.Content class="ms-0 lg:h-full">
          {#each item.photos as id,i (i)}<Carousel.Item class="ps-0">
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-          <div class={['lk-shot aspect-square overflow-hidden lg:aspect-auto lg:h-full',near?'cursor-zoom-out':'cursor-zoom-in']} data-near={(i===n&&near)||undefined} onclick={press} onpointermove={e=>{if(near==='mouse')spot(e.currentTarget,e)}} onpointerleave={()=>{if(near==='mouse')near=''}}>
-           <img src={photo(id)} alt={`${item.title}, photo ${i+1} of ${item.photos.length}`} loading={i<2?'eager':'lazy'} decoding="async" draggable="false" class="size-full object-contain" style:background={`url("${photo(id,true)}") center / contain no-repeat`}/>
+          <div class={['lk-shot aspect-square overflow-hidden lg:aspect-auto lg:h-full',near?'cursor-zoom-out':'cursor-zoom-in']} data-first={i===0||undefined} data-shown={i===n||undefined} data-near={(i===n&&near)||undefined} onclick={press} onpointermove={e=>{if(near==='mouse')spot(e.currentTarget,e)}} onpointerleave={()=>{if(near==='mouse')near=''}}>
+           <!-- Its small copy, which is here already, stands behind it until it has loaded; then no longer, or it would show
+                through a photo cut out of its background. -->
+           {#if lost.includes(id)}<span class="grid size-full place-items-center text-8xl font-semibold tracking-tight text-foreground/15" translate="no">{initials(item.title)}</span>
+           {:else}<img src={photo(id)} alt={`${item.title}, photo ${i+1} of ${item.photos.length}`} loading={i<2?'eager':'lazy'} decoding="async" draggable="false" class={['size-full object-contain',flying&&'invisible']} style:background={`url("${photo(id,true)}") center / contain no-repeat`} onload={e=>(e.currentTarget as HTMLElement).style.background='none'} onerror={e=>failed(e,id)}/>{/if}
           </div>
          </Carousel.Item>{/each}
         </Carousel.Content>
        </Carousel.Root>
       {/key}
-      {#if item.photos.length>1}<div class="absolute inset-x-0 bottom-3 flex justify-center sm:bottom-5"><div class="no-scrollbar flex max-w-[92%] gap-1.5 overflow-x-auto rounded-2xl bg-background/70 p-1.5 backdrop-blur-xl">{#each item.photos as id,i (i)}<button type="button" class={['size-11 shrink-0 overflow-hidden rounded-xl bg-muted ring-2 transition-[box-shadow,opacity] duration-300 sm:size-13',i===n?'ring-foreground':'opacity-60 ring-transparent hover:opacity-100']} aria-label={`Photo ${i+1}`} aria-current={i===n||undefined} onclick={()=>row?.scrollTo(i,still())}><img src={photo(id,true)} alt="" decoding="async" class="size-full object-cover"/></button>{/each}</div></div>{/if}
+      {#if item.photos.length>1}<div class="absolute inset-x-0 bottom-3 flex justify-center sm:bottom-5"><div class="no-scrollbar flex max-w-[92%] gap-1.5 overflow-x-auto rounded-2xl bg-background/70 p-1.5 backdrop-blur-xl">{#each item.photos as id,i (i)}<button type="button" class={['size-11 shrink-0 overflow-hidden rounded-xl bg-muted ring-2 transition-[box-shadow,opacity] duration-300 sm:size-13',i===n?'ring-foreground':'opacity-60 ring-transparent hover:opacity-100']} aria-label={`Photo ${i+1}`} aria-current={i===n||undefined} onclick={()=>row?.scrollTo(i,still())}><img src={photo(id,true)} alt="" decoding="async" class="size-full object-cover" onerror={e=>(e.currentTarget as HTMLElement).style.visibility='hidden'}/></button>{/each}</div></div>{/if}
      {:else}<div class="grid aspect-video place-items-center text-8xl font-semibold tracking-tight text-foreground/15 lg:aspect-auto lg:h-full" translate="no">{initials(item.title)}</div>{/if}
     </div>
     <div class="px-5 pt-6 pb-8 sm:px-8 lg:h-full lg:overflow-y-auto lg:overscroll-contain lg:px-10 lg:pt-20 lg:pb-10">
