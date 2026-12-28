@@ -1,80 +1,257 @@
 <script lang="ts">
- import { onMount } from 'svelte';
- import { BookImage, ChevronLeft, ChevronRight, Mail, MapPin, Phone } from '@lucide/svelte';
+ import './link.css';
+ import { onMount, tick, untrack } from 'svelte';
+ import { flip } from 'svelte/animate';
+ import { slide } from 'svelte/transition';
+ import { ArrowUpRight, Clock, Link2Off, Mail, MapPin, Menu, MessageCircle, PackageOpen, Phone, Search, SearchX, Users, WifiOff, X } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
+ import * as Empty from '$lib/components/ui/empty';
+ import * as InputGroup from '$lib/components/ui/input-group';
+ import * as Item from '$lib/components/ui/item';
+ import * as Sheet from '$lib/components/ui/sheet';
  import { Skeleton } from '$lib/components/ui/skeleton';
- import * as Dialog from '$lib/components/ui/dialog';
- import { api, type Reply } from '$lib/api';
- import type { BrochureStyle } from '$lib/brochure';
- import { printAccents, type PrintAccent } from '$lib/types';
- // A brochure of the PDF Maker as a page (/catalog/<token>): what its PDF shows, as the products and designs are now. The server works
- // out every line from the records (brochures.rs), so a new photo, rate or stock shows here by itself; the page asks again every half
- // minute while it is looked at, and when the visitor comes back to it.
- interface Item { id: string; title: string; section: string; notes: string; photos: string[]; facts: [string, string][] }
- interface Shown { title: string; subtitle: string; style: BrochureStyle; accent: PrintAccent; cover: boolean; fill: boolean; by: string; business: { name: string; logo: string; phone?: string; email?: string; place?: string }; items: Item[] }
+ import * as Table from '$lib/components/ui/table';
+ import { linkAccents } from '$lib/accents';
+ import { takeEarly } from '$lib/early';
+ import { lang, languages, setLang } from '$lib/i18n.svelte';
+ import { canGoBack, go, goBack, route } from '$lib/router.svelte';
+ import { headOf, initials, noContact, placeOf, plain, still, toHead, toItem, toPage, type LinkContact, type LinkPlace, type LinkShown } from '$lib/linkpage';
+ import LinkBanners from './LinkBanners.svelte';
+ import LinkCard from './LinkCard.svelte';
+ import LinkProduct from './LinkProduct.svelte';
+ // A link as its visitors see it (/catalog/<token>): banners, a menu with the business's own pages, the categories beside the
+ // products, a search, and each product up close. The server works out every line from the records as they are now
+ // (brochures.rs), so a new photo, rate or stock shows here by itself; the page asks again every minute while it is looked at,
+ // and when the visitor comes back to it. Searching and sorting out happen here, in what the page already has: a crowd
+ // looking through a link costs the server nothing more. Its look is the app's own (Inter, shadcn components); how it moves is
+ // in link.css.
  let {token}:{token:string}=$props();
- let data=$state.raw<Shown|null>(null);let error=$state('');let big=$state.raw<{item:Item;at:number}|null>(null);
- let had='';
- async function load(){
-  try{const r=(await api<Reply<Shown>>(`/public/brochures/${encodeURIComponent(token)}`)).data,text=JSON.stringify(r);error='';if(text!==had){had=text;data=r;document.title=`${r.title} · ${r.business.name}`}}
-  // A moment without internet leaves what is shown; a link that ended closes the page.
-  catch(e){if(!data||(e as {status?:number}).status===404){data=null;had='';error=(e as Error).message}}
+ let data=$state.raw<LinkShown|null>(null);
+ // Why there is nothing to show: the link ended, or the page is still trying (busy: too many at once, offline: no internet).
+ let trouble=$state<''|'ended'|'busy'|'offline'>('');
+ let had='',read=0,timer:ReturnType<typeof setTimeout>|undefined;
+ async function load(tries=0){
+  clearTimeout(timer);read=Date.now();
+  const path=`/public/brochures/${encodeURIComponent(token)}`;let wait=60;
+  try{
+   const res=await ((tries?undefined:takeEarly(path))??fetch(`/api${path}`,{credentials:'same-origin'}));
+   if(res.ok){const text=await res.text();trouble='';if(text!==had){const first=!had;had=text;const next=(JSON.parse(text) as {data:LinkShown}).data;data=next;document.title=next.title===next.business.name?next.title:`${next.title} · ${next.business.name}`;
+     // A category that was sent to someone opens at its products, past the banners.
+     if(first&&at.head!==null&&!route.back){await tick();shelf?.scrollIntoView({behavior:'instant',block:'start'})}}}
+   else if(res.status===404){data=null;had='';trouble='ended';return}
+   // Busy for a moment: what is shown stays, and the page tries again by itself, each visitor at a time of their own.
+   else{if(!data)trouble='busy';wait=Math.min(60,Math.max(Number(res.headers.get('Retry-After'))||0,3*2**Math.min(tries,4))*(0.7+Math.random()*0.6))}
+  }catch{if(!data)trouble='offline';wait=Math.min(60,3*2**Math.min(tries,4))}
+  timer=setTimeout(()=>{if(!document.hidden)void load(trouble?tries+1:0)},wait*1000);
  }
- onMount(()=>{void load();const look=()=>{if(!document.hidden)void load()};const t=setInterval(look,30_000);document.addEventListener('visibilitychange',look);return()=>{clearInterval(t);document.removeEventListener('visibilitychange',look)}});
- const photo=(id:string,small=false)=>`/api/public/brochures/${encodeURIComponent(token)}/media/${encodeURIComponent(id)}${small?'?size=thumb':''}`;
- let colour=$derived(`rgb(${(printAccents[data?.accent??'']??printAccents['']).rgb.join(' ')})`);
- // Under their headings as the PDF has them: by range the ranges in order, with what has none at the end.
- const last=(s:string)=>s==='CAD designs'?2:s==='Other products'?1:0;
- let groups=$derived.by(()=>{const m=new Map<string,Item[]>();for(const x of data?.items??[]){const g=m.get(x.section);if(g)g.push(x);else m.set(x.section,[x])}const all=[...m];return data?.by==='range'?all.sort((a,b)=>last(a[0])-last(b[0])||a[0].localeCompare(b[0],undefined,{numeric:true})):all});
- let labels=$derived([...new Set((data?.items??[]).flatMap(x=>x.facts.map(f=>f[0])))]);
- const initials=(name:string)=>name.split(/\s+/).map(v=>v[0]??'').join('').slice(0,2).toUpperCase();
- const turn=(by:number)=>{if(big)big={item:big.item,at:(big.at+by+big.item.photos.length)%big.item.photos.length}};
+ onMount(()=>{
+  void load();
+  const back=()=>{if(!document.hidden&&trouble!=='ended'&&Date.now()-read>15_000)void load()},online=()=>{if(trouble==='offline')void load()};
+  document.addEventListener('visibilitychange',back);addEventListener('online',online);
+  return()=>{clearTimeout(timer);document.removeEventListener('visibilitychange',back);removeEventListener('online',online)};
+ });
+ const home=$derived(`/catalog/${encodeURIComponent(token)}`);
+ const photo=(id:string,small=false)=>`/api/public/brochures/${encodeURIComponent(token)}/media/${encodeURIComponent(id)}${small?'-s':''}.jpg`;
+ // The colour chosen for the link takes the place of the page's blue (link.css): on its buttons and the focus ring, in the
+ // panels over the page too.
+ $effect(()=>{
+  const accent=data?.accent;if(!accent||!linkAccents[accent])return;
+  const s=document.documentElement.style,colour=`rgb(${linkAccents[accent].rgb.join(' ')})`;
+  s.setProperty('--primary',colour);s.setProperty('--ring',colour);
+  return()=>{s.removeProperty('--primary');s.removeProperty('--ring')};
+ });
+
+ // ---------- what is on the link ----------
+ let items=$derived(data?.items??[]);
+ let pages=$derived(data?.pages??[]);
+ // What the business wrote for this link stands before what its account says.
+ let reach=$derived<LinkContact>({...noContact(),...data?.contact,phone:data?.contact?.phone||data?.business.phone||'',email:data?.contact?.email||data?.business.email||'',address:data?.contact?.address||data?.business.place||''});
+ let hasReach=$derived(Object.values(reach).some(Boolean));
+ let socials=$derived(([['Instagram',reach.instagram],['Facebook',reach.facebook],['YouTube',reach.youtube]] as [string,string][]).filter(x=>x[1]));
+ let look=$derived(data?.style??'cards');
+ let q=$state('');let finding=$state(false);let limit=$state(24);
+ let words=$derived(plain(q).split(/\s+/).filter(Boolean));
+ let index=$derived(items.map(x=>({x,head:headOf(x),text:plain([x.title,headOf(x),x.notes,...x.facts.map(f=>f[1])].join(' '))})));
+ let matches=$derived(words.length?index.filter(r=>words.every(w=>r.text.includes(w))):index);
+ // The categories, by name, with what has none at the end; each says how many of what is searched for it holds.
+ const last=(s:string)=>!s?3:s==='CAD designs'?2:s==='Other products'?1:0;
+ let heads=$derived.by(()=>{const all=new Map<string,number>();for(const r of index)all.set(r.head,0);for(const r of matches)all.set(r.head,(all.get(r.head)??0)+1);return [...all].map(([name,count])=>({name,count})).sort((a,b)=>last(a.name)-last(b.name)||a.name.localeCompare(b.name,undefined,{numeric:true}))});
+ let labels=$derived([...new Set(items.flatMap(x=>x.facts.map(f=>f[0])))]);
+
+ // ---------- where the visitor is ----------
+ // The address says it (linkpage.ts placeOf), so Back works as on any site, and each product can be sent to someone.
+ let at=$state.raw<LinkPlace>(placeOf(route.hash));
+ let head=$state<string|null>(untrack(()=>at.head));
+ // The product whose photo is about to grow into its own page, or to shrink back into its card.
+ let lit=$state('');
+ let shelf=$state<HTMLElement>();let barH=$state(52);
+ let list=$derived((head===null?matches:matches.filter(r=>r.head===head)).map(r=>r.x));
+ let open=$derived(at.see?items.find(x=>x.id===at.see):undefined);
+ let page=$derived(at.view==='page'?pages.find(p=>p.id===at.page):undefined);
+ // Whether this browser can move one picture of the page into the next; elsewhere the panels come and go in their own way.
+ const morph=!still()&&typeof document.startViewTransition==='function';
+ $effect(()=>{const to=placeOf(route.hash);untrack(()=>void move(to))});
+ let moves=0;
+ async function move(to:LinkPlace){
+  const from=at;if((['view','page','head','see'] as const).every(k=>to[k]===from[k]))return;
+  const back=route.back,html=document.documentElement;
+  // Under an open product the page stays as it was.
+  const change=()=>{at=to;if(!to.see&&to.view==='products'&&to.head!==head){head=to.head;limit=24}if(!to.see&&to.view==='products'&&to.head===null&&!back&&!route.hash)q='';menu=false;return tick()};
+  const kind=to.see&&!from.see?'open':!to.see&&from.see?'close':!to.see&&(to.view!==from.view||to.page!==from.page)?'page':'';
+  if(!data||!kind||!morph||route.swiped){await change();if(!back&&!to.see&&to.head!==null)toShelf();return}
+  const turn=++moves;
+  if(kind==='open'){lit=to.see;await tick()}
+  html.dataset.lkMove=kind;
+  const run=document.startViewTransition(async()=>{lit='';await change();if(kind==='close'){lit=from.see;await tick()}});
+  // Another move that came in between leaves this one's marks to itself.
+  try{await run.finished}catch{/* the browser left the picture out; the page is right all the same */}finally{if(turn===moves){delete html.dataset.lkMove;lit=''}}
+ }
+ // Choosing a category from far down brings its first products into sight.
+ function toShelf(){if(shelf&&shelf.getBoundingClientRect().top<0)scrollTo({top:shelf.getBoundingClientRect().top+scrollY-barH-12,behavior:still()?'auto':'smooth'})}
+ const close=()=>canGoBack()?goBack():go(home,true);
+ function turn(by:number){const i=list.findIndex(x=>x.id===at.see);if(i<0||list.length<2)return;go(toItem(list[(i+by+list.length)%list.length].id),true)}
+ // What is found stands at the top of the page, as the banners step aside for it.
+ function typed(){limit=24;if(at.view!=='products')go('#products');else if(scrollY)scrollTo({top:0,behavior:'instant'})}
+ function clear(){q='';limit=24}
+ let menu=$state(false);
+ // More of the list is drawn as the visitor comes near its end.
+ const more=(node:HTMLElement)=>{const io=new IntersectionObserver(e=>{if(e[0].isIntersecting)limit+=24},{rootMargin:'900px'});io.observe(node);return()=>io.disconnect()};
+ // The mark behind the chosen category (link.css .lk-mark) goes where that category stands. In a phone's row of them the row
+ // moves too, so the chosen one is in sight; the page itself never does.
+ const mark=(node:HTMLElement)=>{
+  void head;void heads;
+  const put=()=>{const on=node.querySelector<HTMLElement>('[aria-current]');for(const [k,v] of [['--x',on?.offsetLeft],['--y',on?.offsetTop],['--w',on?.offsetWidth],['--h',on?.offsetHeight]] as const)node.style.setProperty(k,`${v??0}px`);return on};
+  const on=put();
+  if(on&&node.scrollWidth>node.clientWidth)node.scrollTo({left:on.offsetLeft-(node.clientWidth-on.offsetWidth)/2,behavior:still()||node.dataset.ready===undefined?'auto':'smooth'});
+  const ready=requestAnimationFrame(()=>node.dataset.ready=''),watch=new ResizeObserver(put);watch.observe(node);
+  return()=>{cancelAnimationFrame(ready);watch.disconnect()};
+ };
+ const pieces=(n:number)=>n===1?'1 design':`${n} designs`;
+ const hello=$derived(data?`https://wa.me/${reach.whatsapp}?text=${encodeURIComponent(`Hello ${data.business.name}, I am looking at your designs: ${location.origin}${home}`)}`:'');
+ const flipped=()=>({duration:still()?0:520,easing:(t:number)=>1-(1-t)**4});
 </script>
 
-{#snippet picture(x:Item,css:string,sizes:string)}
- {#if x.photos.length}<button type="button" class={['block w-full cursor-zoom-in overflow-hidden bg-white',css]} aria-label={`See the photos of ${x.title}`} onclick={()=>big={item:x,at:0}}><img src={photo(x.photos[0],true)} srcset={`${photo(x.photos[0],true)} 480w, ${photo(x.photos[0])} 1600w`} {sizes} alt={x.title} loading="lazy" decoding="async" class={['size-full',data?.fill&&!x.photos[0].startsWith('file-')?'object-cover':'object-contain']}/></button>
- {:else}<span class={['grid w-full place-items-center bg-muted text-3xl font-semibold text-muted-foreground/60',css]}>{initials(x.title)}</span>{/if}
+{#snippet finder(css:string,focus=false)}
+ <InputGroup.Root class={['h-10 rounded-full border-transparent bg-muted shadow-none',css]}>
+  <InputGroup.Addon class="pl-3.5"><Search/></InputGroup.Addon>
+  <InputGroup.Input type="search" class="[--color-white:transparent] text-base md:text-sm [&::-webkit-search-cancel-button]:hidden" bind:value={q} oninput={typed} placeholder="Search designs" aria-label="Search designs" autocomplete="off" enterkeyhint="search" {@attach (node:HTMLElement)=>{if(focus)node.focus()}}/>
+  {#if q}<InputGroup.Addon align="inline-end"><InputGroup.Button size="icon-xs" class="rounded-full" aria-label="Clear the search" onclick={clear}><X/></InputGroup.Button></InputGroup.Addon>{/if}
+ </InputGroup.Root>
 {/snippet}
 
-{#snippet more(x:Item)}{#if x.photos.length>1}<div class="flex gap-1.5">{#each x.photos.slice(1) as p,i (p)}<button type="button" class="size-12 cursor-zoom-in overflow-hidden rounded border bg-white" aria-label={`Photo ${i+2} of ${x.title}`} onclick={()=>big={item:x,at:i+1}}><img src={photo(p,true)} alt="" loading="lazy" decoding="async" class="size-full object-cover"/></button>{/each}</div>{/if}{/snippet}
+{#snippet links(css:string)}
+ <a href={home} class={css} aria-current={at.view==='products'?'page':undefined}>Designs</a>
+ {#each pages as p (p.id)}<a href={toPage(p.id)} class={css} aria-current={at.view==='page'&&at.page===p.id?'page':undefined} translate="no">{p.title}</a>{/each}
+ {#if hasReach}<a href="#contact" class={css} aria-current={at.view==='contact'?'page':undefined}>Contact</a>{/if}
+{/snippet}
 
-{#snippet facts(rows:[string,string][])}{#if rows.length}<dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-sm">{#each rows as [label,value],i (i)}<dt class="text-muted-foreground">{label}</dt><dd class="break-words whitespace-pre-line tabular-nums">{value}</dd>{/each}</dl>{/if}{/snippet}
+{#snippet everyHead(css:string)}
+ <a href={toHead(null)} class={css} aria-current={head===null||undefined}><span>All designs</span><span class="text-xs tabular-nums opacity-60">{matches.length}</span></a>
+ {#each heads as h (h.name)}<a href={toHead(h.name)} class={[css,!h.count&&'opacity-40']} aria-current={head===h.name||undefined}><span class="min-w-0 break-words" translate="no">{h.name||'Others'}</span><span class="text-xs tabular-nums opacity-60">{h.count}</span></a>{/each}
+{/snippet}
 
-<div class="mx-auto grid min-h-dvh w-full max-w-6xl content-start gap-6 p-4 sm:p-8" style:--accent-of={colour}>
- {#if error}
-  <div class="grid justify-items-center gap-2 self-center rounded-lg border p-10 text-center"><BookImage class="size-8 text-muted-foreground"/><p class="font-medium">{error}</p><p class="label">Ask the business for a new one.</p></div>
- {:else if !data}
-  <Skeleton class="h-28 rounded-lg"/><div class="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4" aria-label="Loading…">{#each {length:8} as _,i (i)}<Skeleton class="aspect-[3/4] rounded-lg"/>{/each}</div>
+{#snippet way(Icon:typeof Phone,label:string,value:string,href='',out=false)}
+ {#snippet said()}<Item.Media variant="icon" class="size-11 rounded-full bg-background"><Icon/></Item.Media><Item.Content><span class="text-sm text-muted-foreground">{label}</span><span class="text-base font-medium break-words whitespace-pre-line sm:text-lg" translate="no">{value}</span></Item.Content>{#if out}<Item.Actions><ArrowUpRight class="size-5 text-muted-foreground"/></Item.Actions>{/if}{/snippet}
+ {#if href}<Item.Root class="rounded-[1.125rem] bg-muted p-5 [a]:hover:bg-accent">{#snippet child({props})}<a {href} target={out?'_blank':undefined} rel={out?'noopener noreferrer':undefined} {...props}>{@render said()}</a>{/snippet}</Item.Root>
+ {:else}<Item.Root class="rounded-[1.125rem] bg-muted p-5">{@render said()}</Item.Root>{/if}
+{/snippet}
+
+{#snippet alone(Icon:typeof Phone,title:string,text:string)}
+ <Empty.Root class="min-h-dvh"><Empty.Header class="lk-come max-w-md"><Empty.Media variant="icon" class="mb-4 size-16 rounded-full"><Icon class="size-7"/></Empty.Media><Empty.Title class="text-3xl font-semibold tracking-[-0.03em] sm:text-4xl">{title}</Empty.Title><Empty.Description class="text-base sm:text-lg">{text}</Empty.Description></Empty.Header></Empty.Root>
+{/snippet}
+
+<div class="lk flex min-h-dvh flex-col text-base" style:--bar={`${barH}px`}>
+{#if !data}
+ {#if trouble==='ended'}{@render alone(Link2Off,'This link has ended','Ask the business that sent it to you for a new one.')}
+ {:else if trouble==='busy'}{@render alone(Users,'Many people are looking right now','The page opens by itself in a moment. You do not need to reload it.')}
+ {:else if trouble==='offline'}{@render alone(WifiOff,'No internet connection','The page opens by itself once you are connected again.')}
  {:else}
-  <header class={['grid gap-4 rounded-lg p-5 sm:p-8',data.cover?'text-white':'border-b-2']} style:background={data.cover?colour:undefined} style:border-color={data.cover?undefined:colour} translate="no">
-   <div class="flex min-w-0 items-center gap-3">{#if data.business.logo}<img src={photo(data.business.logo,true)} alt="" class="h-12 max-w-32 rounded bg-white object-contain p-1"/>{/if}<span class="min-w-0 font-medium break-words">{data.business.name}</span></div>
-   <div><h1 class="text-2xl font-semibold break-words sm:text-4xl">{data.title}</h1>{#if data.subtitle}<p class="mt-1 text-base opacity-90 sm:text-lg">{data.subtitle}</p>{/if}</div>
-   {#if data.business.phone||data.business.email||data.business.place}<div class="flex flex-wrap gap-x-5 gap-y-1.5 text-sm">
-    {#if data.business.phone}<a class="inline-flex items-center gap-1.5 hover:underline" href={`tel:${data.business.phone.replace(/[^\d+]/g,'')}`}><Phone class="size-4"/>{data.business.phone}</a>{/if}
-    {#if data.business.email}<a class="inline-flex min-w-0 items-center gap-1.5 break-all hover:underline" href={`mailto:${data.business.email}`}><Mail class="size-4 shrink-0"/>{data.business.email}</a>{/if}
-    {#if data.business.place}<span class="inline-flex items-center gap-1.5"><MapPin class="size-4"/>{data.business.place}</span>{/if}
-   </div>{/if}
-  </header>
-  {#each groups as [head,list] (head)}<section class="grid gap-3" translate="no">
-   {#if head}<h2 class="flex items-baseline justify-between gap-3 border-l-4 pl-3 text-lg font-semibold" style:border-color={colour}><span class="min-w-0 break-words">{head}</span><span class="label text-sm font-normal tabular-nums">{list.length}</span></h2>{/if}
-   {#if data.style==='table'}
-    <div class="hidden overflow-x-auto rounded-lg border md:block"><table class="w-full text-left text-sm"><thead class="text-white" style:background={colour}><tr><th class="w-20 p-2"></th><th class="p-2">Name</th>{#each labels as l (l)}<th class="p-2">{l}</th>{/each}</tr></thead><tbody>
-     {#each list as x (x.id)}{const say=$derived(new Map(x.facts))}<tr class="border-t"><td class="p-2">{@render picture(x,'size-16 rounded','64px')}</td><td class="p-2 font-medium">{x.title}{#if x.notes}<span class="label block font-normal whitespace-pre-line">{x.notes}</span>{/if}</td>{#each labels as l (l)}<td class="p-2 whitespace-pre-line tabular-nums">{say.get(l)??''}</td>{/each}</tr>{/each}
-    </tbody></table></div>
-    <ul class="grid gap-3 md:hidden">{#each list as x (x.id)}<li class="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-3 rounded-lg border p-2.5">{@render picture(x,'size-18 rounded','72px')}<div class="grid content-start gap-1"><h3 class="font-medium break-words">{x.title}</h3>{@render facts(x.facts)}{#if x.notes}<p class="label text-sm whitespace-pre-line">{x.notes}</p>{/if}</div></li>{/each}</ul>
-   {:else if data.style==='list'}
-    <ul class="grid gap-3 lg:grid-cols-2">{#each list as x (x.id)}<li class="grid gap-3 rounded-lg border p-3 sm:grid-cols-[12rem_minmax(0,1fr)]"><div class="grid content-start gap-1.5">{@render picture(x,'aspect-square rounded-md','(min-width: 640px) 192px, 90vw')}{@render more(x)}</div><div class="grid content-start gap-2"><h3 class="font-semibold break-words">{x.title}</h3>{@render facts(x.facts)}{#if x.notes}<p class="label text-sm whitespace-pre-line">{x.notes}</p>{/if}</div></li>{/each}</ul>
-   {:else}
-    <ul class={['grid gap-4',data.style==='photos'?'grid-cols-2 md:grid-cols-3 lg:grid-cols-4':'sm:grid-cols-2 lg:grid-cols-3']}>{#each list as x (x.id)}<li class="grid content-start overflow-hidden rounded-lg border">{@render picture(x,'aspect-square','(min-width: 1024px) 360px, (min-width: 640px) 45vw, 95vw')}
-     <div class="grid gap-2 p-3">{@render more(x)}<h3 class="font-semibold break-words">{x.title}</h3>{@render facts(data.style==='photos'?x.facts.filter(f=>f[0]==='Code'):x.facts)}{#if x.notes&&data.style!=='photos'}<p class="label text-sm whitespace-pre-line">{x.notes}</p>{/if}</div></li>{/each}</ul>
-   {/if}
-  </section>{:else}<p class="label rounded-lg border px-3 py-16 text-center">Nothing to show right now.</p>{/each}
-  <p class="label pb-4 text-center text-xs">This page is always up to date.</p>
+  <div class="mx-auto grid w-full max-w-7xl gap-10 px-4 py-4 sm:px-6" aria-busy="true"><span class="sr-only" role="status">Opening…</span>
+   <Skeleton class="h-6 w-40 rounded-full"/><div class="grid justify-items-center gap-4 py-8"><Skeleton class="h-14 w-4/5 max-w-2xl rounded-2xl sm:h-20"/><Skeleton class="h-6 w-3/5 max-w-md rounded-full"/></div>
+   <Skeleton class="aspect-4/5 rounded-[1.125rem] sm:aspect-21/9"/><div class="grid grid-cols-2 gap-4 md:grid-cols-4">{#each [0,1,2,3] as i (i)}<Skeleton class="aspect-square rounded-[1.125rem]"/>{/each}</div>
+  </div>
  {/if}
-</div>
+{:else}
+ {#if data.notice}<p class="bg-muted px-4 py-2.5 text-center text-sm text-balance" translate="no">{data.notice}</p>{/if}
+ <header class="sticky top-0 z-30 border-b border-foreground/8 bg-background/75 pt-(--safe-top) backdrop-blur-xl backdrop-saturate-150" bind:clientHeight={barH}>
+  <div class="mx-auto flex h-13 max-w-7xl items-center gap-2 px-4 sm:px-6">
+   <a href={home} class="flex min-w-0 items-center gap-2.5 lg:flex-1" translate="no">{#if data.business.logo}<img src={photo(data.business.logo,true)} alt="" class="h-8 max-w-24 rounded-md bg-[#fff] object-contain"/>{/if}<span class="truncate text-lg font-semibold tracking-[-0.02em]">{data.business.name}</span></a>
+   {#if pages.length||hasReach}<nav class="hidden items-center gap-7 px-6 lg:flex" aria-label="Pages">{@render links('max-w-44 truncate py-2 text-sm text-muted-foreground transition-colors duration-300 hover:text-foreground aria-[current=page]:text-foreground')}</nav>{/if}
+   <div class="ml-auto flex items-center justify-end gap-1 lg:flex-1">
+    {@render finder('hidden w-52 transition-[width] duration-500 ease-(--sheet) focus-within:w-72 md:flex')}
+    <Button variant="ghost" size="icon" class="rounded-full md:hidden" aria-label="Search" aria-expanded={finding} onclick={()=>{finding=!finding;if(!finding)clear()}}>{#if finding}<X class="size-5"/>{:else}<Search class="size-5"/>{/if}</Button>
+    {#if pages.length||hasReach}<Button variant="ghost" size="icon" class="-mr-2 rounded-full lg:hidden" aria-label="Menu" onclick={()=>menu=true}><Menu class="size-5"/></Button>{/if}
+   </div>
+  </div>
+  {#if finding}<div class="px-4 pb-3 md:hidden" transition:slide={{duration:still()?0:320}}>{@render finder('',true)}</div>{/if}
+ </header>
 
-<Dialog.Root open={!!big} onOpenChange={o=>{if(!o)big=null}}><Dialog.Content class="max-h-[95vh] overflow-y-auto sm:max-w-3xl">
- {#if big}<Dialog.Header><Dialog.Title translate="no">{big.item.title}</Dialog.Title><Dialog.Description class="sr-only">Photo {big.at+1} of {big.item.photos.length}</Dialog.Description></Dialog.Header>
-  <img src={photo(big.item.photos[big.at])} alt={big.item.title} class="mx-auto max-h-[75vh] w-full rounded-md bg-white object-contain"/>
-  {#if big.item.photos.length>1}<div class="flex items-center justify-center gap-3"><Button variant="outline" size="icon" aria-label="Previous photo" onclick={()=>turn(-1)}><ChevronLeft/></Button><span class="label tabular-nums">{big.at+1} / {big.item.photos.length}</span><Button variant="outline" size="icon" aria-label="Next photo" onclick={()=>turn(1)}><ChevronRight/></Button></div>{/if}{/if}
-</Dialog.Content></Dialog.Root>
+ <main class="flex-1">
+ {#if at.view==='page'&&page}
+  <article translate="no">
+   <h1 class="mx-auto max-w-4xl px-5 pt-16 pb-10 text-center text-[2.75rem] leading-[1.05] font-semibold tracking-[-0.035em] text-balance break-words sm:pt-24 sm:pb-14 sm:text-7xl">{page.title}</h1>
+   {#if page.image}<div class="lk-settle lk-band mx-auto max-w-7xl px-4 sm:px-6"><div class="overflow-clip rounded-[1.25rem] bg-muted sm:rounded-[1.75rem]"><img src={photo(page.image)} alt="" class="lk-drift aspect-4/3 w-full object-cover sm:aspect-21/9"/></div></div>{/if}
+   <div class="lk-ink mx-auto grid max-w-3xl gap-8 px-5 py-14 text-xl leading-snug font-semibold tracking-[-0.015em] sm:gap-10 sm:py-24 sm:text-[1.75rem] sm:leading-[1.35]">{#each page.text.split(/\n\s*\n/).filter(p=>p.trim()) as p,i (i)}<p class="break-words whitespace-pre-line">{p.trim()}</p>{/each}</div>
+  </article>
+ {:else if at.view==='contact'&&hasReach}
+  <article class="mx-auto max-w-5xl px-4 pt-16 pb-20 sm:px-6 sm:pt-24 sm:pb-28">
+   <div class="grid justify-items-center gap-4 pb-12 text-center sm:pb-16"><h1 class="text-[2.75rem] leading-[1.05] font-semibold tracking-[-0.035em] sm:text-7xl">Contact</h1><p class="text-lg text-muted-foreground sm:text-2xl" translate="no">{data.business.name}</p>
+    {#if reach.whatsapp}<Button size="lg" class="mt-3 h-12 rounded-full px-7 text-base transition active:scale-95" href={hello} target="_blank" rel="noopener noreferrer"><MessageCircle class="size-5"/>Message on WhatsApp</Button>{/if}</div>
+   <div class="grid gap-4 sm:grid-cols-2">
+    {#if reach.phone}{@render way(Phone,'Phone',reach.phone,`tel:${reach.phone.replace(/[^\d+]/g,'')}`)}{/if}
+    {#if reach.email}{@render way(Mail,'Email',reach.email,`mailto:${reach.email}`)}{/if}
+    {#if reach.address}{@render way(MapPin,'Address',reach.address,reach.map,!!reach.map)}{:else if reach.map}{@render way(MapPin,'Directions','Google Maps',reach.map,true)}{/if}
+    {#if reach.hours}{@render way(Clock,'Open',reach.hours)}{/if}
+   </div>
+   {#if socials.length}<div class="mt-8 flex flex-wrap justify-center gap-2.5" translate="no">{#each socials as [name,href] (name)}<Button variant="secondary" size="lg" class="h-11 rounded-full px-6" {href} target="_blank" rel="noopener noreferrer">{name}<ArrowUpRight class="size-4"/></Button>{/each}</div>{/if}
+  </article>
+ {:else}
+  {#if !words.length}<div class="overflow-clip" transition:slide={{duration:still()?0:420}}><LinkBanners {data} {photo}/></div>{/if}
+  <div id="products" bind:this={shelf} class={['mx-auto max-w-7xl scroll-mt-(--bar) px-4 sm:px-6',heads.length>1&&'lg:grid lg:grid-cols-[14rem_minmax(0,1fr)] lg:gap-10 xl:grid-cols-[15rem_minmax(0,1fr)] xl:gap-14']}>
+   {#if heads.length>1}
+    <nav class="hidden pt-16 pb-14 lg:block" aria-label="Categories"><div class="lk-mark no-scrollbar sticky top-[calc(var(--bar)+1.5rem)] isolate grid max-h-[calc(100dvh-var(--bar)-3rem)] content-start overflow-y-auto" {@attach mark}>{@render everyHead('relative z-10 flex items-baseline justify-between gap-3 rounded-full px-4 py-2.5 text-[0.9375rem] font-medium text-muted-foreground transition-colors duration-300 hover:text-foreground aria-[current]:text-foreground')}</div></nav>
+    <nav class="sticky top-(--bar) z-20 -mx-4 mt-8 bg-background/75 backdrop-blur-xl backdrop-saturate-150 sm:-mx-6 lg:hidden" aria-label="Categories"><div class="lk-mark no-scrollbar relative isolate flex overflow-x-auto px-4 py-2.5 sm:px-6" {@attach mark}>{@render everyHead('relative z-10 flex shrink-0 items-baseline gap-2 rounded-full px-4 py-2 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors duration-300 aria-[current]:text-foreground')}</div></nav>
+   {/if}
+   <section class={['min-w-0 pb-20 sm:pb-28 lg:pt-16',heads.length>1?'pt-6':'pt-12']}>
+    <div class="mb-6 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 sm:mb-8">
+     <h2 class="min-w-0 text-3xl font-semibold tracking-[-0.03em] break-words sm:text-4xl" translate={head?'no':undefined}>{head===null?'All designs':head||'Others'}</h2>
+     <span class="text-sm text-muted-foreground tabular-nums sm:text-base" role="status">{pieces(list.length)}</span>
+    </div>
+    {#if at.see&&!open}<p class="mb-6 rounded-2xl bg-muted px-5 py-4 text-sm">The design you were sent is not on this page any more. Here is everything else.</p>{/if}
+    {#if !list.length}
+     <Empty.Root class="rounded-[1.125rem] bg-muted py-20"><Empty.Header><Empty.Media>{#if words.length}<SearchX class="size-9 text-muted-foreground"/>{:else}<PackageOpen class="size-9 text-muted-foreground"/>{/if}</Empty.Media>
+      {#if words.length}<Empty.Title class="text-xl font-semibold">Nothing here matches “<span translate="no">{q.trim()}</span>”</Empty.Title>{#if head===null||!matches.length}<Empty.Description class="text-base">Try a shorter word, or a part of the code.</Empty.Description>{/if}
+      {:else}<Empty.Title class="text-xl font-semibold">Nothing is on this page right now</Empty.Title><Empty.Description class="text-base">New designs show here as soon as the business adds them.</Empty.Description>{/if}</Empty.Header>
+      {#if words.length}<Empty.Content>{#if head!==null&&matches.length}<Button class="h-11 rounded-full px-6" href={toHead(null)}>Show {pieces(matches.length)} in other categories</Button>{:else}<Button class="h-11 rounded-full px-6" onclick={clear}>Show all designs</Button>{/if}</Empty.Content>{/if}
+     </Empty.Root>
+    {:else if look==='table'}
+     <div class="hidden md:block"><Table.Root class="text-[0.9375rem]"><Table.Header><Table.Row><Table.Head class="w-20"></Table.Head><Table.Head class="px-3">Name</Table.Head>{#each labels as l (l)}<Table.Head class="px-3">{l}</Table.Head>{/each}</Table.Row></Table.Header><Table.Body translate="no">
+      {#each list.slice(0,limit) as x (x.id)}{const say=$derived(new Map(x.facts))}<Table.Row class="cursor-pointer" onclick={e=>{if(!(e.target as Element).closest('a'))go(toItem(x.id))}}><Table.Cell class="py-2.5"><span class="grid size-16 place-items-center overflow-hidden rounded-2xl bg-muted" style:view-transition-name={lit===x.id?'lk-photo':undefined}>{#if x.photos.length}<img src={photo(x.photos[0],true)} alt="" loading="lazy" decoding="async" class={['size-full',data.fill?'object-cover':'object-contain']}/>{:else}<span class="text-lg font-semibold text-foreground/25">{initials(x.title)}</span>{/if}</span></Table.Cell><Table.Cell class="px-3 font-semibold whitespace-normal"><a href={toItem(x.id)}>{x.title}</a>{#if x.notes}<span class="block text-sm font-normal whitespace-pre-line text-muted-foreground">{x.notes}</span>{/if}</Table.Cell>{#each labels as l (l)}<Table.Cell class="px-3 whitespace-pre tabular-nums">{say.get(l)??''}</Table.Cell>{/each}</Table.Row>{/each}
+     </Table.Body></Table.Root></div>
+     <ul class="grid gap-3 md:hidden">{#each list.slice(0,limit) as x,i (x.id)}<li><LinkCard {x} look="table" fill={data.fill} {photo} lit={false} late={i%3}/></li>{/each}</ul>
+    {:else}
+     <ul class={['grid',look==='list'?'gap-3 sm:gap-4 xl:grid-cols-2':look==='photos'?'grid-cols-2 gap-x-3 gap-y-7 sm:gap-x-5 md:grid-cols-3 xl:grid-cols-4':'grid-cols-2 gap-x-3 gap-y-8 sm:gap-x-6 sm:gap-y-11 md:grid-cols-3']}>{#each list.slice(0,limit) as x,i (x.id)}<li animate:flip={flipped()}><LinkCard {x} {look} fill={data.fill} {photo} lit={lit===x.id} late={i%(look==='list'?2:look==='photos'?4:3)}/></li>{/each}</ul>
+    {/if}
+    {#if list.length>limit}{#key limit}<div class="h-px" {@attach more}></div>{/key}{/if}
+   </section>
+  </div>
+ {/if}
+ </main>
+
+ <footer class="bg-muted text-sm">
+  <div class="mx-auto grid max-w-7xl gap-10 px-4 pt-12 pb-28 sm:px-6 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)]">
+   <div class="grid content-start gap-2"><p class="text-xl font-semibold tracking-[-0.02em]" translate="no">{data.business.name}</p>{#if reach.address}<p class="max-w-[28em] leading-relaxed whitespace-pre-line text-muted-foreground" translate="no">{reach.address}</p>{/if}<p class="text-muted-foreground">This page is always up to date.</p></div>
+   <nav class="grid content-start justify-items-start" aria-label="Pages, again">{@render links('py-1.5 text-muted-foreground transition-colors hover:text-foreground')}</nav>
+   <div class="grid content-start justify-items-start" translate="no">
+    {#each socials as [name,href] (name)}<a {href} class="py-1.5 text-muted-foreground transition-colors hover:text-foreground" target="_blank" rel="noopener noreferrer">{name}</a>{/each}
+    <div class="-ml-2.5 mt-2 flex flex-wrap gap-1">{#each languages as l (l.code)}<Button variant="ghost" size="sm" class={['rounded-full',lang.code===l.code?'bg-background':'text-muted-foreground']} aria-pressed={lang.code===l.code} onclick={()=>void setLang(l.code).catch(()=>{/* stays as it is */})}>{l.name}</Button>{/each}</div>
+   </div>
+  </div>
+ </footer>
+ {#if reach.whatsapp&&at.view!=='contact'}<Button size="lg" class="lk-come fixed right-4 bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] z-20 h-14 rounded-full px-6 text-base shadow-xl shadow-black/15 active:scale-95 max-sm:size-14 max-sm:p-0 sm:right-6 sm:bottom-6" style="--n:10" aria-label="Ask on WhatsApp" href={hello} target="_blank" rel="noopener noreferrer"><MessageCircle class="size-6"/><span class="max-sm:hidden">Ask on WhatsApp</span></Button>{/if}
+ <Sheet.Root bind:open={menu}><Sheet.Content side="top" class="h-dvh gap-2 px-6 pt-16 backdrop-blur-2xl data-[side=top]:h-dvh"><Sheet.Title class="sr-only">Menu</Sheet.Title>
+  <nav class="grid content-start" aria-label="Pages">{@render links('lk-come py-3 text-[2rem] leading-tight font-semibold tracking-[-0.03em] break-words aria-[current=page]:text-muted-foreground [&:nth-child(2)]:[--n:1] [&:nth-child(3)]:[--n:2] [&:nth-child(4)]:[--n:3] [&:nth-child(5)]:[--n:4] [&:nth-child(n+6)]:[--n:5]')}</nav>
+ </Sheet.Content></Sheet.Root>
+ <LinkProduct x={open} place={open?list.indexOf(open):-1} count={list.length} {photo} url={open?`${location.origin}${home}${toItem(open.id)}`:''} business={data.business.name} whatsapp={reach.whatsapp} phone={reach.phone} {morph} {close} {turn}/>
+{/if}
+</div>

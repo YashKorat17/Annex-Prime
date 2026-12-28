@@ -16,6 +16,9 @@ let signed = false, home = ''
 try { signed = !isPublic && localStorage.getItem(sessionHintKey) === '1'; home = signed && location.pathname === '/' && localStorage.getItem(homeMetalKey) ? sessionStorage.getItem(metalKey) || localStorage.getItem(homeMetalKey) || '' : '' } catch { /* no storage: the app asks */ }
 if (signed) askEarly('/auth/me')
 if (home) askEarly(`/overview?metal=${encodeURIComponent(home)}`)
+// A link's page asks for its products, and for its own code, beside this one instead of after it: it is opened on a stranger's phone.
+const link = isPublic ? /^\/catalog\/([^/]+)/.exec(location.pathname)?.[1] : undefined
+if (link) { askEarly(`/public/brochures/${link}`); void import('./lib/components/public/Catalog.svelte').catch(() => { /* Public.svelte says so */ }) }
 const root: Promise<{ default: Component }> = isPublic ? import('./lib/components/public/Public.svelte') : import('./App.svelte')
 
 // What the first page draws comes along with the app instead of after it: the workspace's frame and Overview, or the site's

@@ -14,6 +14,8 @@ import { pathKind, type Kind } from './types';
 //   /cad                                    the CAD Designer: the designs kept in Storage, with their stones and categories (/wax leads here)
 //   /dies                                   the company's dies (?die=<code> opens one, ?from=<design> starts one from a CAD design)
 //   /pdf-maker                              brochures of products and CAD designs as PDF (?from=cad opens its designs; /brochure leads here)
+//   /links                                  web pages of the products for customers (?link=new or a link's ID opens one to change); what a
+//                                           visitor sees of one is /catalog/<token>
 //   /apis                                   the company's own data for labels (Label APIs)
 //   /settings  /team  /root …               the pages listed in appPages
 // Customers' pages (/help, /pay, /share, /catalog) are another app (main.ts → public/Public.svelte).
@@ -31,13 +33,13 @@ const aliases: Record<string, string> = {
  '/home': '/', '/index.html': '/', '/dashboard': '/', '/overview': '/', '/pricing': '/plans', '/download': '/downloads',
  '/privacy-policy': '/privacy', '/terms-of-service': '/terms', '/signin': '/login', '/sign-in': '/login', '/signup': '/register',
  '/sign-up': '/register', '/forgot': '/forgot-password', '/reset-password': '/forgot-password', '/commodities': '/metal-stock',
- '/statistics': '/ai', '/wax': '/cad', '/brochure': '/pdf-maker', '/brochures': '/pdf-maker', '/die': '/dies',
+ '/statistics': '/ai', '/wax': '/cad', '/brochure': '/pdf-maker', '/brochures': '/pdf-maker', '/link': '/links', '/die': '/dies',
 };
 
 // Pages of the workspace that are not a module's records.
-export const appPages = ['contacts', 'scanner', 'backups', 'team', 'activity', 'settings', 'storage', 'cad', 'dies', 'pdf-maker', 'care', 'marginer', 'processes', 'melting', 'apps', 'reminders', 'planner', 'ai', 'predictions', 'liverates', 'root', 'changelog', 'apis'] as const;
+export const appPages = ['contacts', 'scanner', 'backups', 'team', 'activity', 'settings', 'storage', 'cad', 'dies', 'pdf-maker', 'links', 'care', 'marginer', 'processes', 'melting', 'apps', 'reminders', 'planner', 'ai', 'predictions', 'liverates', 'root', 'changelog', 'apis'] as const;
 export type AppPage = (typeof appPages)[number];
-export const pageTitles: Record<AppPage | 'aes', string> = { contacts: 'Contacts', scanner: 'Scanner', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', storage: 'Storage', cad: 'CAD Designer', dies: 'Dies', 'pdf-maker': 'PDF Maker', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', melting: 'Melting Process', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'Statistics', predictions: 'Predictions', liverates: 'Live rates', root: 'Root console', changelog: 'Changelog', apis: 'Label APIs' };
+export const pageTitles: Record<AppPage | 'aes', string> = { contacts: 'Contacts', scanner: 'Scanner', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', storage: 'Storage', cad: 'CAD Designer', dies: 'Dies', 'pdf-maker': 'PDF Maker', links: 'Links', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', melting: 'Melting Process', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'Statistics', predictions: 'Predictions', liverates: 'Live rates', root: 'Root console', changelog: 'Changelog', apis: 'Label APIs' };
 
 export type View =
  | { page: 'overview' | 'missing' | AppPage }

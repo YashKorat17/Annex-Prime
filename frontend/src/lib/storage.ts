@@ -1,6 +1,6 @@
 import { api, sendFile, sendPart, type Reply } from './api';
 import { imageSrc } from './types';
-import { takeFile } from './waiting.svelte';
+import { takeFile, takeFiles } from './waiting.svelte';
 // Storage: the company's files and folders (backend general/storage.rs, shelf.rs). A file may carry details (a CAD design's code,
 // category, weight, size X, Y and Z in micrometres, each optional, stones, pictures); what a person may do with each item comes with it.
 export interface Stone { shape?: string; size?: string; pieces?: number; caratMilli?: number }
@@ -67,6 +67,7 @@ export function fileUrl(item: StorageItem, o: { inline?: boolean; quality?: stri
 // A download goes through the browser itself: it starts at once, shows its own progress and writes to the disk as it comes. (Read
 // into the page first, as before v1.74, a large file waited whole in memory before it was saved.)
 export const download = (item: StorageItem) => takeFile(fileUrl(item), item.name);
+export const downloadAll = (items: StorageItem[]) => takeFiles(items.map(i => ({ url: fileUrl(i), name: i.name })));
 
 // ----- uploads -----
 // Parts and small files go up several at once: on a fast line what takes time is waiting for the server's answer to each, so one

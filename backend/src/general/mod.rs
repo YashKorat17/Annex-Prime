@@ -56,6 +56,7 @@ pub mod record_more;
 pub mod record_ops;
 pub mod records;
 pub mod records_ext;
+pub mod related;
 pub mod reminders;
 pub mod reqlog;
 pub mod risk;
@@ -161,6 +162,8 @@ pub struct App {
     pub seats: Arc<Semaphore>,
     pub lanes: Arc<Semaphore>,
     pub write_lanes: Arc<Semaphore>,
+    /// visits: the visitors of the links' pages being answered now (guard.rs visit), apart from the people at work.
+    pub visits: Arc<Semaphore>,
     pub searches: Arc<Semaphore>,
     /// tenant_locks serialize one company's write transactions, record_locks one record's changes, so MongoDB's
     /// transactions seldom meet each other's writes and run again.
@@ -230,6 +233,7 @@ impl App {
             seats: Arc::new(Semaphore::new((32 * n).max(192))),
             lanes: Arc::new(Semaphore::new((512 * n).max(4096))),
             write_lanes: Arc::new(Semaphore::new((32 * n).max(192))),
+            visits: Arc::new(Semaphore::new((32 * n).max(128))),
             searches: Arc::new(Semaphore::new((4 * n).max(32))),
             tenant_locks: (0..2048).map(|_| tokio::sync::Mutex::new(())).collect(),
             record_locks: (0..2048).map(|_| tokio::sync::Mutex::new(())).collect(),

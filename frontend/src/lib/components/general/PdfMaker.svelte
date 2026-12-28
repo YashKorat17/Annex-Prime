@@ -17,8 +17,9 @@
  import BrochureLinks from './BrochureLinks.svelte';
  import { cadImage, cadProblem, cadTones, type CadTone } from '$lib/cadimage';
  import { printInBrowser } from '$lib/printroute';
- import { route } from '$lib/router.svelte';
+ import { route, pageMemory } from '$lib/router.svelte';
  import { fileUrl, sizeText, stonesTotal, type StorageItem, type StorageList } from '$lib/storage';
+ import { savePDF } from '$lib/waiting.svelte';
  import { canRead, canWrite, countsPieces, grams, groupPath, groupRange, groupRangeLabel, imageSrc, inGroupRange, money, percent, piecesOf, printAccents, qtyLabel, rangeLabel, rangesOf, rangeViews, settingsOf, weightRangeText, type ERPRecord, type Metal, type PrintAccent, type RangeGroup, type RangeMember, type RangeView } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // PDF Maker: a brochure of the business's products and CAD designs with their photos and facts (lib/brochure.ts draws it). Products come
@@ -52,8 +53,11 @@
  let products=$derived(new Map(store.records.filter(r=>r.kind==='products').map(r=>[r.id,r])));
 
  // ---------- adding products ----------
- let tab=$state(untrack(()=>!mayProducts||route.query.get('from')==='cad'?'designs':'products'));
- let way=$state<'category'|'range'|'one'>('category');let withPhoto=$state(false);let inStock=$state(false);
+ // Come back to (Back), the page stands as it was left.
+ type Kept={tab:string;way:'category'|'range'|'one';withPhoto:boolean;inStock:boolean;query:string;limit:number;designQuery:string;designCategory:string;designLimit:number;listLimit:number};
+ const memory=pageMemory<Kept>('pdf-maker'),was=memory.was;
+ let tab=$state(was?.tab??untrack(()=>!mayProducts||route.query.get('from')==='cad'?'designs':'products'));
+ let way=$state<'category'|'range'|'one'>(was?.way??'category');let withPhoto=$state(was?.withPhoto??false);let inStock=$state(was?.inStock??false);
  const held=(s:{weightMg:number;pieces?:number;unfinished?:boolean})=>!s.unfinished&&(s.weightMg>0||(s.pieces??0)>0);
  let here=$derived(store.view.filter(r=>r.kind==='products').sort((a,b)=>a.name.localeCompare(b.name)));
  let offered=$derived(here.filter(p=>(!withPhoto||p.images?.length)&&(!inStock||(p.stocks??[]).some(held))));
@@ -70,19 +74,22 @@
  // The first products to come in say how the brochure is grouped: as they were chosen.
  function addCategories(){if(!picks.length)by='category';add(fromCategories);ticked=[]}
  function addGroups(){if(!picks.length)by='range';add(fromGroups);tickedGroups=[]}
- let query=$state('');let limit=$state(24);
+ let query=$state(was?.query??'');let limit=$state(was?.limit??24);
  let found=$derived.by(()=>{const q=query.trim().toLowerCase();return q?offered.filter(p=>`${p.name} ${p.code} ${p.category}`.toLowerCase().includes(q)):offered});
- $effect(()=>{void query;void withPhoto;void inStock;limit=24});
+ // Looking for something else starts from the first few again; a page come back to keeps as many as were shown.
+ let lookedFor=untrack(()=>`${query}|${withPhoto}|${inStock}`);
+ $effect(()=>{const now=`${query}|${withPhoto}|${inStock}`;if(now!==lookedFor){lookedFor=now;limit=24}});
 
  // ---------- adding CAD designs ----------
  let designs=$state.raw<StorageItem[]>([]);let designsReady=$state(false);let designsFailed=$state('');
- let designQuery=$state('');let designCategory=$state('');let designLimit=$state(24);
+ let designQuery=$state(was?.designQuery??'');let designCategory=$state(was?.designCategory??'');let designLimit=$state(was?.designLimit??24);
  async function loadDesigns(){try{designs=(await api<Reply<StorageList>>('/storage?parent=cad&within=cad&state=all')).data.items.filter(i=>i.type==='file');designsFailed=''}catch(e){designsFailed=(e as Error).message}finally{designsReady=true}}
  $effect(()=>{void store.changes.storage;untrack(()=>void loadDesigns())});
  let designById=$derived(new Map(designs.map(d=>[d.id,d])));
  let designCategories=$derived([...new Set(designs.map(d=>d.specs?.category?.trim()??'').filter(Boolean))].sort((a,b)=>a.localeCompare(b)));
  let foundDesigns=$derived.by(()=>{const q=designQuery.trim().toLowerCase();return designs.filter(d=>(!designCategory||(d.specs?.category??'').trim()===designCategory)&&(!q||`${d.name} ${d.specs?.code??''} ${d.specs?.category??''}`.toLowerCase().includes(q)))});
- $effect(()=>{void designQuery;void designCategory;designLimit=24});
+ let designsFor=untrack(()=>`${designQuery}|${designCategory}`);
+ $effect(()=>{const now=`${designQuery}|${designCategory}`;if(now!==designsFor){designsFor=now;designLimit=24}});
  const isPicture=(d:StorageItem)=>!!d.mime?.startsWith('image/')&&!!d.canDownload&&!d.oneTime;
  const designName=(d:StorageItem)=>d.name.replace(/\.[a-z0-9]{2,5}$/i,'');
 
@@ -203,7 +210,7 @@
    if(stopped)return;
    const {document:doc,filename}=await b.buildBrochure(list,how,company);
    if(gone)return;
-   if(use==='save')doc.save(filename);else if(use==='print')printInBrowser(doc,filename);
+   if(use==='save')savePDF(doc, filename);else if(use==='print')printInBrowser(doc,filename);
    else{if(preview)URL.revokeObjectURL(preview.url);preview={url:URL.createObjectURL(doc.output('blob')),of}}
   }catch(e){toast.error((e as Error).message)}finally{making=null}
  }
@@ -211,7 +218,8 @@
  untrack(()=>{const {ids,designs:drawnUp}=brochurePicks;brochurePicks.ids=[];brochurePicks.designs=[];if(ids.length||drawnUp.length)add([...ids.map((id):Pick=>({kind:'product',id,groups:['']})),...drawnUp.map((id):Pick=>({kind:'design',id,groups:[]}))])});
  onDestroy(()=>{gone=true;stopped=true;letGo();forget();if(preview)URL.revokeObjectURL(preview.url)});
 
- let listLimit=$state(20);
+ let listLimit=$state(was?.listLimit??20);
+ $effect(()=>memory.keep({tab,way,withPhoto,inStock,query,limit,designQuery,designCategory,designLimit,listLimit}));
  const thumbOf=(p:Pick)=>{const main=p.edit?.photos?.find(i=>imagesOf(p).includes(i));if(main)return imageSrc(main,true);if(p.kind==='product'){const i=products.get(p.id)?.images?.[0];return i?imageSrc(i,true):''}const d=designById.get(p.id);return d?designThumb(d):''};
  const designThumb=(d:StorageItem)=>d.specs?.images?.length?imageSrc(d.specs.images[0],true):isPicture(d)&&d.hasThumb?fileUrl(d,{inline:true,quality:'low'}):picture(d.id)?.url??'';
  const nameOf=(p:Pick)=>p.kind==='product'?products.get(p.id)?.name:designById.get(p.id)&&designName(designById.get(p.id)!);

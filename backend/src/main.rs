@@ -31,7 +31,7 @@ use crate::cache::RedisCache;
 use crate::config::Config;
 use crate::docdb::DocDb;
 use crate::commodities::{melting, metalrates};
-use crate::general::{board, care, desktop, labels, pages, planner, productclear, records_ext, reminders, scanner, settings, storage, workforce};
+use crate::general::{board, care, desktop, labels, pages, planner, productclear, records_ext, related, reminders, scanner, settings, storage, workforce};
 use crate::general::handlers::{
     get_ai_forecast, get_ai_insights, get_ai_models, get_ai_reorder, get_ai_statistics,
     get_ai_statistics_summary, get_ai_works, AppState,
@@ -119,8 +119,11 @@ async fn serve() -> anyhow::Result<()> {
         // AI insights v1.66: one live board for every tab, and the metal rates of every minute.
         .route("/api/ai/board", get(board::get_board))
         .route("/api/page/{kind}", get(pages::get_page))
+        .route("/api/page/{kind}/{what}", get(related::get_hints))
         .route("/api/overview", get(pages::get_overview))
-        .route("/api/related/{kind}/{id}", get(pages::get_related))
+        // A record's page in parts, and what it opens on a click (v2.09).
+        .route("/api/related/{kind}/{id}", get(related::get_related))
+        .route("/api/related/{kind}/{id}/{what}", get(related::get_opened))
         .route("/api/ai/rates", get(metalrates::get_rates))
         // Melting Process
         .route("/api/melting", get(melting::list_melting).post(melting::create_melting))
@@ -202,6 +205,7 @@ async fn serve() -> anyhow::Result<()> {
         .route("/api/auth/me", get(settings::me))
         .route("/api/auth/signature", put(settings::save_signature))
         .route("/api/company", patch(settings::patch_company))
+        .route("/api/company/metals", get(settings::company_metals))
         .route("/api/categories", get(settings::list_categories).put(settings::save_categories))
         .route("/api/account", patch(settings::update_account))
         .route("/api/account/safety", get(settings::sign_in_safety))

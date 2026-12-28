@@ -35,9 +35,10 @@
  import { droparea, tilearea, type Dropped } from '$lib/dropfiles';
  import { FilePicks, many as count } from '$lib/filepicks.svelte';
  import { byName, FileView, largest } from '$lib/fileview.svelte';
- import { go, route } from '$lib/router.svelte';
+ import { go, route, pageMemory } from '$lib/router.svelte';
+ import { heldFor } from '$lib/held';
  import type { MenuList } from '$lib/rowmenu';
- import { designCode, designCost, download, fileType, readDesignCode, shortName, sizeText, stonesTotal, tilePicture, type CadHome, type StorageItem, type StorageList } from '$lib/storage';
+ import { designCode, designCost, download, downloadAll, fileType, readDesignCode, shortName, sizeText, stonesTotal, tilePicture, type CadHome, type StorageItem, type StorageList } from '$lib/storage';
  import { bytes, canWrite, dateLabel, grams, money } from '$lib/types';
  import { drawable, undrawn, Uploads, type UploadPlan } from '$lib/uploads.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
@@ -52,11 +53,16 @@
  // folders from the computer can be dropped anywhere on the page, or on a folder in it, which takes them at once. The browser draws the pictures of a 3D file as it goes up
  // (uploads.svelte.ts), and the dies show those same pictures.
  let {store}:{store:WorkspaceStore}=$props();
- let home=$state<CadHome>({folderId:'',designs:0,categories:[],canEdit:false,canManage:false,canTeam:false});
- // The folder being looked at ('' the CAD Designer's own), and what is searched for in all of them.
- let folder=$state('');let q=$state('');let category=$state('');let taken=$state<''|'done'>('');
- let data=$state<StorageList>({items:[],breadcrumbs:[],usedBytes:0,limitBytes:200<<20,unlimited:false,categories:[],waiting:0,canAdd:false,canManage:false});
- let loading=$state(true);let failed=$state('');let busy=$state(false);let limit=$state(60);
+ let home=$state.raw<CadHome>(untrack(()=>heldFor(store).get<CadHome>('cad-home'))??{folderId:'',designs:0,categories:[],canEdit:false,canManage:false,canTeam:false});
+ // The folder being looked at ('' the CAD Designer's own), and what is searched for in all of them. The folder is in the address
+ // (/cad?folder=<id>), so Back goes from a folder to the one it was opened from, as it was left, with the list read last while it is
+ // asked for again.
+ type Kept={q:string;category:string;taken:''|'done';limit:number};
+ let memory=pageMemory<Kept>('cad');const was=memory.was,held=untrack(()=>heldFor(store));
+ let folder=$derived(route.query.get('folder')??'');let q=$state(was?.q??'');let category=$state(was?.category??'');let taken=$state<''|'done'>(was?.taken??'');
+ const asks=()=>new URLSearchParams({parent:folder||'cad',within:'cad',...(q.trim()?{q:q.trim()}:{}),...(category?{category}:{}),...(taken?{state:taken}:{})});
+ let data=$state.raw<StorageList>(untrack(()=>held.get<StorageList>(`cad?${asks()}`))??{items:[],breadcrumbs:[],usedBytes:0,limitBytes:200<<20,unlimited:false,categories:[],waiting:0,canAdd:false,canManage:false});
+ let loading=$state(untrack(()=>!held.get(`cad?${asks()}`)));let failed=$state('');let busy=$state(false);let limit=$state(was?.limit??60);
  let folderOpen=$state(false);let folderName=$state('');let renaming=$state<StorageItem|null>(null);let renameText=$state('');let deleting=$state<StorageItem|null>(null);
  let detailing=$state<StorageItem|'new'|null>(null);let allowing=$state<StorageItem|null>(null);let sharing=$state<StorageItem|null>(null);let preview=$state<StorageItem|null>(null);
  let sorting=$state(false);let people=$state.raw<{all:StorageItem[];home?:StorageItem}|null>(null);let moving=$state.raw<StorageItem[]|null>(null);
@@ -86,20 +92,25 @@
  // ----- the list -----
  let asked=0;
  async function load(){const n=++asked;
-  const p=new URLSearchParams({parent:folder||'cad',within:'cad',...(q.trim()?{q:q.trim()}:{}),...(category?{category}:{}),...(taken?{state:taken}:{})});
+  const p=asks();
   try{
    const [h,r]=await Promise.all([api<Reply<CadHome>>('/storage/cad'),api<Reply<StorageList>>(`/storage?${p}`)]);
+   held.set('cad-home',h.data);held.set(`cad?${p}`,r.data);
    if(n===asked){home=h.data;data=r.data;failed='';
     picks.refresh(r.data.items)}
   }catch(e){if(n!==asked)return;
    // The folder went away, or was closed to this person: back to the top.
-   if(folder&&(e as {status?:number}).status===404){folder='';return}
+   if(folder&&(e as {status?:number}).status===404){go('/cad',true);return}
    failed=(e as Error).message}
   finally{if(n===asked)loading=false}}
  // Another person or tab changed a design: the list reads again. Typing in the search waits a moment.
- $effect(()=>{void store.changes.storage;void folder;void category;void taken;const t=setTimeout(()=>untrack(()=>void load()),q?250:0);return()=>clearTimeout(t)});
- $effect(()=>{void folder;void category;void taken;void q;limit=60;allFolders=false});
- function openFolder(id:string){q='';category='';taken='';folder=id}
+ $effect(()=>{void store.changes.storage;const last=held.get<StorageList>(`cad?${asks()}`);if(last)untrack(()=>{data=last;loading=false});const t=setTimeout(()=>untrack(()=>void load()),q?250:0);return()=>clearTimeout(t)});
+ let listed=untrack(()=>asks().toString());
+ $effect(()=>{const now=asks().toString();if(now!==listed){listed=now;limit=60;allFolders=false}});
+ // Another entry of the history on this same page: a folder opened, or gone back to.
+ $effect(()=>{void route.key;untrack(()=>{memory=pageMemory<Kept>('cad');const w=memory.was;if(!w)return;q=w.q??'';category=w.category??'';taken=w.taken??'';listed=asks().toString();limit=w.limit??60})});
+ $effect(()=>{void route.key;const now={q,category,taken,limit};untrack(()=>memory.keep(now))});
+ function openFolder(id:string){q='';category='';taken='';go(id?`/cad?folder=${encodeURIComponent(id)}`:'/cad')}
  async function run(call:()=>Promise<unknown>){busy=true;try{const r=await call() as Reply;toast.success(r?.message||'Saved');await load();return true}catch(e){toast.error((e as Error).message);return false}finally{busy=false}}
  async function makeFolder(e:SubmitEvent){e.preventDefault();if(await run(()=>api('/storage/folders','POST',{parentId:here,name:folderName.trim()}))){folderName='';folderOpen=false}}
  async function saveRename(e:SubmitEvent){e.preventDefault();const r=renaming;if(r&&await run(()=>api(`/storage/${r.id}`,'PATCH',{name:renameText.trim()})))renaming=null}
@@ -147,8 +158,7 @@
  // For a folder on the page, or one on the way up to it: what is held over it, and what is let go on it.
  const target=(id:string,name:string,mayGo:boolean)=>tilearea(()=>picks.lands(id,mayGo&&!!id),()=>void picks.move(picks.dragged,id,name),picks.hold(id,name));
 
- // Browsers start downloads one by one, so there is a moment between them.
- const takeAll=()=>downloading('cad:many',async()=>{const list=takeable.slice(0,20);busy=true;for(const i of list){await download(i);await new Promise(done=>setTimeout(done,400))}busy=false;setTimeout(()=>void load(),1500)});
+ const takeAll=()=>downloading('cad:many',async()=>{busy=true;await downloadAll(takeable.slice(0,20));busy=false;setTimeout(()=>void load(),1500)});
  function toBrochure(){brochurePicks.designs=chosenDesigns.map(i=>i.id);go('/pdf-maker?from=cad')}
 
  // ----- what can be done with one -----

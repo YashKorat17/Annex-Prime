@@ -40,7 +40,9 @@
 
  $effect(() => {
   if (open) untrack(() => {
-   const by = job ? worksByStep(store.records) : new Map();
+   const by = job ? worksByStep(store.near) : new Map();
+   // What its pickers go through: a customer's or an employee's page does not hold these lists.
+   void store.need(['products', 'customers', 'employees']).catch(e => { error = (e as Error).message; });
    customerId = job ? job.customerId : customer;
    productId = job?.product.id ?? product;
    processName = job?.name ?? (job?.product.name ? `${job.product.name} Process` : '');

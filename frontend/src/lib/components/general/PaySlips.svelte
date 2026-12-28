@@ -25,11 +25,11 @@
  const initial = () => start.length ? [...start] : null;
  // null until a box is touched: then the default (work in the period) stops following the period.
  let ticked = $state<string[] | null>(initial());
- let employees = $derived(store.records.filter(r => r.kind === 'employees').sort((a, b) => a.name.localeCompare(b.name)));
+ let employees = $derived(store.near.filter(r => r.kind === 'employees').sort((a, b) => a.name.localeCompare(b.name)));
  // Each employee's works and work payments in one pass, in the list's order (newest first), which the statement turns round.
  let own = $derived.by(() => {
   const m = new Map<string, ERPRecord[]>();
-  for (const r of store.records) if ((r.kind === 'works' || r.kind === 'wages') && r.customerId) { const list = m.get(r.customerId); if (list) list.push(r); else m.set(r.customerId, [r]); }
+  for (const r of store.near) if ((r.kind === 'works' || r.kind === 'wages') && r.customerId) { const list = m.get(r.customerId); if (list) list.push(r); else m.set(r.customerId, [r]); }
   return m;
  });
  let built = $derived.by((): { rows: Slip[]; error: string } => {

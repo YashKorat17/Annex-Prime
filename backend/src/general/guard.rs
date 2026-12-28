@@ -5,6 +5,7 @@
 //! (routes.rs), in their order:
 //!
 //!   rate limits     requests a window per person (signed in) or address
+//!   visit           the pages anyone may open: a limit of their own, and places apart from the people at work
 //!   risk check      scores every sign-in, code and M-Pin try first (risk.rs)
 //!   authenticate    a browser session: the person and their company
 //!   entitled        the account's plan opens the route's feature, and root has not suspended it (plans.rs)
@@ -57,6 +58,8 @@ pub enum G {
     OwnBody,
     /// Post: after a change that worked, announce it to the company's pages and check its stock (watchStock).
     Post,
+    /// Visit(scope, max, secs): the limit of the pages anyone may open, and a place among their visitors (visit).
+    Visit(&'static str, i64, u64),
     Risk(&'static str),
     Own(Owner),
     Permit(&'static str),
@@ -476,6 +479,13 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
     // The browser or app that sent it, kept for the request log (the headers move on with the request).
     let parts_agent = if api { parts.headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(str::to_string) } else { None };
     let gz = gzip_ok(&a, &path, &parts.headers);
+    // A download that names itself (?dl=), and the company of who asked for it.
+    let download = if api && method == Method::GET {
+        query.split('&').find_map(|q| q.strip_prefix("dl=")).filter(|n| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_string)
+    } else {
+        None
+    };
+    let mut asker = None;
 
     let mut resp = 'answer: {
         // The host gate splits the two services before anything else runs.
@@ -524,6 +534,9 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
                 Ok(None) => {}
                 Err(r) => break 'answer r,
             }
+        }
+        if download.is_some() {
+            asker = parts.extensions.get::<Prefetched>().and_then(|p| super::once::company(p.raw.as_deref()));
         }
         // A body longer than the small ones is only for somebody signed in: the older routes read it before they look
         // at who sent it.
@@ -589,12 +602,14 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
     secure(&a, &mut resp, &req_id);
     // The browser takes a download by itself and tells the page nothing. One that names itself (?dl=) is answered with a
     // cookie of that name, which the page can read: the status of the reply, so its button waits until the file begins.
-    if api && method == Method::GET {
-        if let Some(name) = query.split('&').find_map(|q| q.strip_prefix("dl=")).filter(|n| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit())) {
-            let safe = if a.cfg.secure_cookies { "; Secure" } else { "" };
-            if let Ok(v) = HeaderValue::from_str(&format!("annexprime_dl_{name}={}; Path=/; Max-Age=60; SameSite=Strict{safe}", resp.status().as_u16())) {
-                resp.headers_mut().append(header::SET_COOKIE, v);
-            }
+    // Once the last of the file is out, the company's live channel says so, and the page says "Downloaded".
+    if let Some(name) = download {
+        let safe = if a.cfg.secure_cookies { "; Secure" } else { "" };
+        if let Ok(v) = HeaderValue::from_str(&format!("annexprime_dl_{name}={}; Path=/; Max-Age=60; SameSite=Strict{safe}", resp.status().as_u16())) {
+            resp.headers_mut().append(header::SET_COOKIE, v);
+        }
+        if let Some(tid) = asker.filter(|_| resp.status().is_success()) {
+            resp = live::until_sent(&a, tid, name, resp);
         }
     }
     if !gz {
@@ -606,8 +621,11 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
     if status >= 500 || (took > Duration::from_secs(2) && !long(&route)) {
         tracing::warn!("request {req_id} {method} {route}: {status} in {}ms", took.as_millis());
     }
-    // Every API request goes in the request log with its latency, reads too; the status checks of monitors do not.
-    if api && path != "/api/status" {
+    // Every API request goes in the request log with its latency, reads too; the status checks of monitors do not. Nor does
+    // a visit to a link's page, which is nobody's of a company and dozens of requests at a time: only what went wrong
+    // there is kept, so a crowd or a flood of visitors writes nothing to the database or the disk.
+    let visit = route.starts_with("/api/public/brochures/") && (status < 400 || status == 404 || status == 429 || status == 503);
+    if api && path != "/api/status" && !visit {
         let agent = parts_agent.as_deref().unwrap_or("");
         // A public link's path holds its token, which opens the file: the log keeps the route's pattern instead.
         let path = if path.starts_with("/api/public/") && !route.is_empty() { route.clone() } else { path };
@@ -678,6 +696,7 @@ pub async fn run(a: A, spec: Arc<Spec>, mut c: Ctx, body: Body) -> Res {
             G::Auth => authenticate(&a, &mut c).await?,
             G::LocalRate(scope, max, secs) => local_rate(&a, &c, scope, *max, *secs)?,
             G::Rate(scope, max, secs) => rate_limit(&a, &c, scope, *max, *secs).await?,
+            G::Visit(scope, max, secs) => holds.push(Hold::Permit(visit(&a, &c, scope, *max, *secs).await?)),
             G::Entitled => entitled(&a, &mut c).await?,
             G::OwnBody => own = true,
             G::Post => holds.push(Hold::Post { tid: c.tenant().to_string(), tab: c.header("x-tab").to_string(), kind: c.param("kind").to_string() }),
@@ -786,8 +805,34 @@ pub async fn rate_limit(a: &A, c: &Ctx, scope: &str, max: i64, secs: u64) -> Res
     }
 }
 
-/// local_rate is rate_limit counted in this process, across 64 shards, for the limit every signed-in request passes.
+/// local_rate is rate_limit counted in this process, for the limit every signed-in request passes.
 fn local_rate(a: &A, c: &Ctx, scope: &'static str, max: i64, secs: u64) -> Result<(), Response> {
+    over_limit(a, c, scope, local_count(a, c, scope, secs), max, secs)
+}
+
+/// visit is the guard of a link's page and its photos (brochures.rs), which anyone with the address opens. A phone company
+/// puts thousands of people behind one address, and a link sent to hundreds of customers is opened by many of them at
+/// once: going past the limit is only refused, with no suspicious points, until it is plainly a flood, ten times past it.
+/// The place it takes is one of the visitors' own, so a crowd of them waits for each other, for a moment, and never holds
+/// up the people at work.
+pub async fn visit(a: &A, c: &Ctx, scope: &'static str, max: i64, secs: u64) -> Result<tokio::sync::OwnedSemaphorePermit, Response> {
+    let n = local_count(a, c, scope, secs);
+    if n > max {
+        if n == 10 * max {
+            block::strike(a, c.who(), block::STRIKE_FLOOD_BIG, format!("ten times past the {scope} rate limit"));
+        }
+        let mut r = fail(429, "Too many requests. Please try again in a minute.");
+        r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(secs));
+        return Err(r);
+    }
+    match tokio::time::timeout(Duration::from_secs(3), a.visits.clone().acquire_owned()).await {
+        Ok(Ok(p)) => Ok(p),
+        _ => Err(busy()),
+    }
+}
+
+/// local_count counts a request in its window, across 64 shards, and says how many the person or address has made in it.
+fn local_count(a: &A, c: &Ctx, scope: &'static str, secs: u64) -> i64 {
     let lim = a
         .local_limits
         .lock()
@@ -796,17 +841,14 @@ fn local_rate(a: &A, c: &Ctx, scope: &'static str, max: i64, secs: u64) -> Resul
         .clone();
     let who = identity(c);
     let w = chrono::Utc::now().timestamp() / secs as i64;
-    let n = {
-        let mut sh = lim.shards[super::hot::shard_of(&who)].lock();
-        if sh.0 != w {
-            sh.0 = w;
-            sh.1.clear();
-        }
-        let e = sh.1.entry(who).or_insert(0);
-        *e += 1;
-        *e
-    };
-    over_limit(a, c, scope, n, max, secs)
+    let mut sh = lim.shards[super::hot::shard_of(&who)].lock();
+    if sh.0 != w {
+        sh.0 = w;
+        sh.1.clear();
+    }
+    let e = sh.1.entry(who).or_insert(0);
+    *e += 1;
+    *e
 }
 
 /// USER_TTL is how long Redis keeps a copy of a user; every change to a user forgets it at once.

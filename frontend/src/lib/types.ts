@@ -1,5 +1,6 @@
 import type { Block as SellBlock, Variant as SellVariant } from './sell/types';
 import type { LogoFit } from './logofit';
+import type { PrintAccent } from './accents';
 export type Kind = 'customers' | 'products' | 'racks' | 'invoices' | 'retail' | 'estimates' | 'payments' | 'orders' | 'expenses' | 'commodities' | 'employees' | 'works' | 'wages';
 export type Page = 'overview' | Kind | 'backups' | 'team' | 'activity' | 'settings';
 // Weights are integer milligrams, money integer paise; touch, wastage and tax are hundredths of a percent (9160 = 91.6%).
@@ -105,6 +106,8 @@ export interface ERPRecord {
  type: string; noTax: boolean; igst: boolean; discountPaise: number; direction: string; parts: PayPart[]; cash?: NoteCount[]; returnPaise?: number; fineMg: number; cutFineMg: number; cutPaise: number; comments: Comment[];
  // rev: a tag that changes with every save (the API sends no save times); is_delete is only ever set here, on a record just deleted.
  date: string; dueDate: string; notes: string; lines: Line[]; rev?: string; is_delete?: boolean;
+ // part: a cut row, only the fields a page shows of a record beside its own (the server's related.rs); it is never saved.
+ part?: boolean;
  // Works: the weight that came back and weight − return weight. The employee of a work or work payment is in customerId and customerName; a work's type is in type
  // and the company template it was entered from in templateId. A pieces work has pieceRows; any work may have workItems (the products the employee took,
  // picked from products or typed by name); a difference work keeps weight − return in fineMg. removeStock: the work took its picked products' weights off
@@ -634,9 +637,7 @@ export const textSizes: [size: TextSize, label: string, scale: number][] = [['xs
 export const textScale = (t?: string) => textSizes.find(x => x[0] === (t === 'normal' ? '' : t ?? ''))?.[2] ?? 1;
 // Whether a document's sheet lies landscape: chosen so, or two copies side by side.
 export const landscapeOf = (p: PrintSettings) => p.perPage === 2 || p.orientation === 'landscape';
-export type PrintAccent = ''|'blue'|'green'|'maroon'|'gold'|'purple';
-// Each accent as RGB for the PDF and as a swatch on screen; blank is black.
-export const printAccents: Record<PrintAccent, { label: string; rgb: [number, number, number] }> = { '': { label:'Black', rgb:[23,23,23] }, blue: { label:'Blue', rgb:[29,78,216] }, green: { label:'Green', rgb:[21,128,61] }, maroon: { label:'Maroon', rgb:[136,19,55] }, gold: { label:'Gold', rgb:[161,98,7] }, purple: { label:'Purple', rgb:[109,40,217] } };
+export { printAccents, type PrintAccent } from './accents';
 export const pageSizes = ['A4','A5','Letter','Legal'] as const;
 export const copyNames = ['Original','Duplicate','Triplicate'];
 // The details a printout can show; the same list the API accepts.
@@ -936,7 +937,7 @@ const legacyParts = (r: ERPRecord): PayPart[] => r.kind !== 'payments' ? [] : [
  ...(r.fineMg ? [{ mode:'fine' as const, amountPaise:0, method:'', fineMg:r.fineMg, ratePaise:0 }] : []),
  ...(r.cutFineMg ? [{ mode:'cut' as const, amountPaise:r.cutPaise, method:'', fineMg:r.cutFineMg, ratePaise:r.ratePaise }] : []),
 ];
-export const statusLabels: Record<string,string> = {paid:'Paid',partial:'Part paid',issued:'Unpaid',draft:'Pending',active:'Active',open:'Open',in_progress:'In progress',ready:'Ready',completed:'Completed',recorded:'Recorded',converted:'Converted',cancelled:'Cancelled',low:'Low stock',ok:'In stock',inactive:'Inactive',over:'Over limit',running:'Running',failed:'Failed',in:'Added',out:'Removed',check:'Stock check',new:'New',accepted:'Accepted',rejected:'Rejected',paused:'Paused',expired:'Ended',working:'In progress',resolved:'Resolved',unpaid:'Awaiting payment'};
+export const statusLabels: Record<string,string> = {paid:'Paid',partial:'Part paid',issued:'Unpaid',draft:'Pending',active:'Active',open:'Open',in_progress:'In progress',ready:'Ready',completed:'Completed',recorded:'Recorded',converted:'Converted',cancelled:'Cancelled',low:'Low stock',ok:'In stock',inactive:'Inactive',over:'Over limit',near:'Near limit',running:'Running',failed:'Failed',in:'Added',out:'Removed',check:'Stock check',new:'New',accepted:'Accepted',rejected:'Rejected',paused:'Paused',expired:'Ended',working:'In progress',resolved:'Resolved',unpaid:'Awaiting payment'};
 // What staff and viewers cannot read: what the company spends and pays its people. Mirrors the API's staffHidden.
 // Both also need the account's plan to open the kind (hasFeature), so a list, menu or button the plan leaves out never shows.
 // A custom role (Team → Roles) is written out whole, "Wax Department{storage:r,downloads:r}": what it names it opens (r looks, w also changes).
@@ -1180,20 +1181,23 @@ export const bagsLabel = (l: Line) => l.bagCount ? `${l.bagCount} bag${l.bagCoun
 // Balances are positive when the party owes us: receivable; negative when we owe them: payable.
 // A customer's limits in one metal: the amount limits (₹, shared by every metal) and that metal's fine limits; 0 is none.
 // A customer has credit limits only (what they may owe you) and a vendor debit limits only (what you may owe them); both has the two.
-// A limit saved before the type was changed stays stored but counts for nothing. Matches the API's over_limit (pages.rs).
+// A limit saved before the type was changed stays stored but counts for nothing. Matches the API's limit_state (pages.rs).
 export const limitsOf = (c: Pick<ERPRecord,'partyType'|'creditLimitPaise'|'debitLimitPaise'|'creditFineMg'|'debitFineMg'>, metal: string) => { const credit = plays(c, 'customer'), debit = plays(c, 'vendor'); return { creditPaise: credit && c.creditLimitPaise || 0, debitPaise: debit && c.debitLimitPaise || 0, creditFineMg: credit && c.creditFineMg?.[metal] || 0, debitFineMg: debit && c.debitFineMg?.[metal] || 0 }; };
 // The heading of a party's limits, by its type.
 export const limitsTitle = (r: Pick<ERPRecord,'partyType'>) => ({ customer: 'Credit limit', vendor: 'Debit limit', both: 'Credit and debit limits' })[partyTypeOf(r)];
-export type LimitBreach = '' | 'credit' | 'debit' | 'credit fine' | 'debit fine';
-// The limit a balance passes, if any. A positive balance is owed to you (credit), a negative one you owe (debit).
-export function limitBreach(c: Pick<ERPRecord,'partyType'|'creditLimitPaise'|'debitLimitPaise'|'creditFineMg'|'debitFineMg'>, metal: string, paise: number, fineMg: number): LimitBreach {
- const l = limitsOf(c, metal);
- if (l.creditPaise > 0 && paise > l.creditPaise) return 'credit';
- if (l.debitPaise > 0 && -paise > l.debitPaise) return 'debit';
- if (l.creditFineMg > 0 && fineMg > l.creditFineMg) return 'credit fine';
- if (l.debitFineMg > 0 && -fineMg > l.debitFineMg) return 'debit fine';
- return '';
+// One limit of a party in a metal: what counts against it (a positive balance is owed to you, credit; a negative one you owe,
+// debit), the room left under it (less than none once it is passed) and how full it is, in percent.
+export interface LimitUse { of: 'credit' | 'debit' | 'credit fine' | 'debit fine'; used: number; limit: number; left: number; pct: number }
+// A party's limits at a balance, the fullest first.
+export function limitUses(c: Parameters<typeof limitsOf>[0], metal: string, paise: number, fineMg: number): LimitUse[] {
+ const l = limitsOf(c, metal), use = (of: LimitUse['of'], used: number, limit: number): LimitUse[] => limit > 0 ? [{ of, used: Math.max(0, used), limit, left: limit - Math.max(0, used), pct: Math.max(0, used) * 100 / limit }] : [];
+ return [...use('credit', paise, l.creditPaise), ...use('debit', -paise, l.debitPaise), ...use('credit fine', fineMg, l.creditFineMg), ...use('debit fine', -fineMg, l.debitFineMg)].sort((a, b) => b.pct - a.pct);
 }
+// Over: past a limit. Near: four fifths of one is used, which is said while there is still room to act. Matches the API's limit_state (pages.rs).
+export const limitState = (uses: LimitUse[]): 'over' | 'near' | 'active' => uses.some(u => u.left < 0) ? 'over' : uses.some(u => u.pct >= 80) ? 'near' : 'active';
+export const limitNames: Record<LimitUse['of'], string> = { credit: 'Credit limit', debit: 'Debit limit', 'credit fine': 'Credit fine limit', 'debit fine': 'Debit fine limit' };
+// The room left under a limit, in words: "₹80,000 left", "Over by 12.500 g".
+export const limitRoom = (u: LimitUse) => { const f = u.of.endsWith('fine') ? grams : money; return u.left < 0 ? `Over by ${f(-u.left)}` : `${f(u.left)} left`; };
 export const owed = (v: number, format: (n: number) => string) => v > 0 ? `${format(v)} receivable` : v < 0 ? `${format(-v)} payable` : 'Nil';
 // The colour of a balance owed (owed): receivable (they owe you) bright green, payable (you owe them) bright red, nil plain.
 export const owedTone = (v: number) => v > 0 ? 'text-green-600 dark:text-green-400' : v < 0 ? 'text-red-600 dark:text-red-400' : '';
@@ -1323,6 +1327,12 @@ export function employeeActuals(employee: ERPRecord, records: ERPRecord[], c: Co
 // each metal apart); fine cuts turn a bill's fine into rupees; purchases and returns from the customer pay like money.
 // Unpaid bills count by their age so far. Green: 30 days or less, black: up to 60, red: more.
 export const creditDays = { green: 30, black: 60 };
+// What the server works out for a record's page from bills and payments it does not send (related.rs): a customer's score and dues in
+// each metal and how many documents a settlement would close, or what an invoice's party has paid of it.
+export interface PartySum { credit: CreditScore; firstBill: string; lastBill: string; lastPayment: string; open: number; oldest: string }
+export interface PageSums { metals?: Record<string, PartySum>; docs?: { invoices: number; payments: number }; settled?: { paidPaise: number; paidFineMg: number; duePaise: number; dueFineMg: number; status: 'paid' | 'partial' | 'unpaid' } }
+/** A record's page as the server answers it: the record and its party whole, the records beside them cut to what shows, and sums. */
+export interface RecordPage { tag: string; record: ERPRecord; related: ERPRecord[]; beside: ERPRecord[]; sums: PageSums }
 export interface CreditScore { avgDays: number|null; paid: number; open: number; oldestOpenDays: number; lastInvoiceDays: number|null; tone: 'green'|'black'|'red'|'none' }
 const dayCount = (from: string, to: string) => Math.max(0, Math.round((Date.parse(`${to.slice(0,10)}T12:00:00Z`) - Date.parse(`${from.slice(0,10)}T12:00:00Z`)) / 86400000));
 // metal: only that metal's bills and payments count, as its balance is its own.

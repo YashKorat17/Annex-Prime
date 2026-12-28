@@ -24,7 +24,7 @@
  import { bagWeight, blankRecord, canWrite, hasFeature, isImitation, matchWeightRange, mgPer, percent, piecesOf, qtyLabel, rangeTypeLabels, rangeTypeOf, settingsOf, unitOf, toUnit, fromUnit, unitStep, grams, weightRangeText, type DeviceInput, type ERPRecord, type LabelBatch, type ProductLabel, type ProductLabelSummary, type RackQty, type RangeType, type WeightRange, type WeightUnit } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import type { ProductLabelSpec } from '$lib/pdf';
- import { downloading, withPDF } from '$lib/waiting.svelte';
+ import { downloading, savePDF, withPDF } from '$lib/waiting.svelte';
  // Generate Barcode: QR labels for products, optionally stored into a Box/Rack, with automatic Weight Range matching.
  //  - Store in Box: select an existing Rack/Box or create one inline, enter/read Rack/Box weight, and print/download Box/Rack labels.
  //  - With weight: gross comes from the scale (or typed / F9), less bag weight = net weight; automatically matches any product Weight Range.
@@ -497,7 +497,7 @@
  async function run(what: 'print' | 'pdf' | 'instant', list = rows) {
   if (!list.length) { toast.error('Add a label to the table first'); return; }
   busy = true;
-  try { if (what === 'instant') await instant(list); else await downloading(`labels-${what}`, async () => { const { document, filename } = await build(list); if (what === 'pdf') document.save(filename); else { printInBrowser(document, filename); mark(list, 'yes'); } }, 'PDF'); }
+  try { if (what === 'instant') await instant(list); else await downloading(`labels-${what}`, async () => { const { document, filename } = await build(list); if (what === 'pdf') savePDF(document, filename); else { printInBrowser(document, filename); mark(list, 'yes'); } }, 'PDF'); }
   catch (e) { toast.error((e as Error).message); } finally { busy = false; }
  }
 
@@ -519,7 +519,7 @@
   busy = true;
   try {
    if (what === 'instant') await instant(list);
-   else await downloading(`group-${what}`, async () => { const { document, filename } = await build(list); if (what === 'pdf') document.save(filename); else printInBrowser(document, filename); }, 'PDF');
+   else await downloading(`group-${what}`, async () => { const { document, filename } = await build(list); if (what === 'pdf') savePDF(document, filename); else printInBrowser(document, filename); }, 'PDF');
   } catch (e) { toast.error((e as Error).message); } finally { busy = false; }
  }
 

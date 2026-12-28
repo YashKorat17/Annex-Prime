@@ -9,11 +9,11 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Send a document's PDF (backend mail.rs) by email to the party (or any addresses, up to five).
  let {store,record,open=$bindable(false)}:{store:WorkspaceStore;record:ERPRecord;open?:boolean}=$props();
- let party=$derived(store.records.find(x=>x.id===record.customerId));
+ let party=$derived(store.near.find(x=>x.id===record.customerId));
  let to=$state('');let note=$state('');let busy=$state('');
  $effect(()=>{if(open){to=party?.email||'';note=''}});
  let what=$derived(`${kindLabels[record.kind].one} ${record.code}`);
- async function pdf(){const {buildRecordPDF}=await import('$lib/pdf');const r=await buildRecordPDF(record,forPDF(store.company),store.records,store.metal);return {blob:r.document.output('blob') as Blob,name:r.filename}}
+ async function pdf(){const {buildRecordPDF}=await import('$lib/pdf');const r=await buildRecordPDF(record,forPDF(store.company),store.near,store.metal);return {blob:r.document.output('blob') as Blob,name:r.filename}}
  async function email(e:SubmitEvent){e.preventDefault();busy='mail';try{const {blob,name}=await pdf();toast.success((await store.emailRecord(record,to,note,blob,name)).message??'Emailed');open=false}catch(err){toast.error((err as Error).message)}finally{busy=''}}
 </script>
 

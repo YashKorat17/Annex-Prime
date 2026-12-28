@@ -1,0 +1,88 @@
+<script lang="ts">
+ import { tick } from 'svelte';
+ import { Check, ChevronLeft, ChevronRight, MessageCircle, Phone, Share2, X } from '@lucide/svelte';
+ import { Button } from '$lib/components/ui/button';
+ import * as Carousel from '$lib/components/ui/carousel';
+ import type { CarouselAPI } from '$lib/components/ui/carousel/context';
+ import * as Dialog from '$lib/components/ui/dialog';
+ import { codeOf, headOf, initials, still, type LinkItem } from '$lib/linkpage';
+ // One product on a link, up close: its photos, everything the link says of it, and how to ask about it. Its photos are pulled
+ // along with a finger, and a press brings one near. It has an address of its own, so it can be sent to someone, and Back closes
+ // it. x is undefined while none is open; the panel stays mounted, so it is there the moment one is (Catalog.svelte move).
+ let {x,place,count,photo,url,business,whatsapp,phone,morph,close,turn}:{x:LinkItem|undefined;place:number;count:number;photo:(id:string,small?:boolean)=>string;url:string;business:string;whatsapp:string;phone:string;morph:boolean;close:()=>void;turn:(by:number)=>void}=$props();
+ // What was open stays on the panel while it goes away.
+ let item=$state.raw<LinkItem|undefined>();
+ $effect.pre(()=>{if(x&&x!==item){if(x.id!==item?.id){n=0;near='';copied=false}item=x}});
+ let n=$state(0);let near=$state<''|'mouse'|'finger'>('');let copied=$state(false);
+ let row=$state.raw<CarouselAPI|undefined>();
+ $effect(()=>{const r=row;if(!r)return;const on=()=>{n=r.selectedScrollSnap();near=''};r.on('select',on);return()=>{r.off('select',on)}});
+ let code=$derived(item?codeOf(item):'');let head=$derived(item?headOf(item):'');
+ let facts=$derived((item?.facts??[]).filter(f=>f[0]!=='Code'&&!(f[0]==='Category'&&f[1]===head)));
+
+ // Near, the photo stands where it was pressed: under a mouse it follows the pointer, under a finger it scrolls in its frame.
+ const spot=(node:HTMLElement,e:MouseEvent)=>{const r=node.getBoundingClientRect(),fx=(e.clientX-r.left)/r.width,fy=(e.clientY-r.top)/r.height;node.style.setProperty('--ox',`${fx*100}%`);node.style.setProperty('--oy',`${fy*100}%`);return [fx,fy]};
+ async function press(e:MouseEvent){
+  const node=e.currentTarget as HTMLElement;
+  if(near){near='';return}
+  const [fx,fy]=spot(node,e);near=matchMedia('(pointer: coarse)').matches?'finger':'mouse';
+  if(near==='finger'){await tick();node.scrollTo({left:fx*node.scrollWidth-node.clientWidth/2,top:fy*node.scrollHeight-node.clientHeight/2})}
+ }
+ const key=(e:KeyboardEvent)=>{if(e.key==='ArrowRight'){e.preventDefault();turn(1)}else if(e.key==='ArrowLeft'){e.preventDefault();turn(-1)}};
+
+ let ask=$derived(item?`Hello ${business}, I would like to know more about ${item.title}${code?` (${code})`:''}: ${url}`:'');
+ async function share(){
+  if(!item)return;
+  try{if(navigator.share&&matchMedia('(pointer: coarse)').matches){await navigator.share({title:`${item.title} · ${business}`,url});return}await navigator.clipboard.writeText(url);copied=true;setTimeout(()=>copied=false,2200)}catch{/* closed without sending */}
+ }
+</script>
+
+{#snippet actions(css:string)}
+ <div class={['flex flex-wrap items-center gap-2.5',css]}>
+  {#if whatsapp}<Button size="lg" class="h-12 flex-1 rounded-full px-6 text-base transition active:scale-95 lg:flex-none" href={`https://wa.me/${whatsapp}?text=${encodeURIComponent(ask)}`} target="_blank" rel="noopener noreferrer"><MessageCircle class="size-5"/>Ask on WhatsApp</Button>{/if}
+  {#if phone}<Button size="lg" variant={whatsapp?'secondary':'default'} class={['h-12 rounded-full text-base transition active:scale-95',whatsapp?'w-12 px-0 sm:w-auto sm:px-6':'flex-1 px-6 lg:flex-none']} aria-label="Call" href={`tel:${phone.replace(/[^\d+]/g,'')}`}><Phone class="size-5"/><span class={[whatsapp&&'max-sm:hidden']}>Call</span></Button>{/if}
+  <Button size="icon-lg" variant="secondary" class="size-12 rounded-full transition active:scale-95" aria-label={copied?'Link copied':'Share'} title={copied?'Link copied':'Share'} onclick={share}>{#if copied}<Check/>{:else}<Share2/>{/if}</Button>
+ </div>
+{/snippet}
+
+<Dialog.Root bind:open={()=>!!x,v=>{if(!v&&x)close()}}>
+ <Dialog.Content showCloseButton={false} onkeydown={key} style="view-transition-name:lk-panel" class={['flex max-h-[94dvh] flex-col gap-0 overflow-hidden p-0 max-sm:h-[94dvh] max-sm:max-h-[94dvh] max-sm:overflow-hidden max-sm:rounded-t-[1.25rem] max-sm:p-0 sm:max-w-[min(40rem,94vw)] sm:rounded-[1.75rem] lg:h-[min(46rem,90dvh)] lg:max-w-[min(72rem,94vw)]',morph&&'data-open:animate-none data-closed:animate-none']}>
+  {#if item}
+   <div class="absolute top-3 right-3 z-20 flex items-center gap-1.5 sm:top-4 sm:right-4">
+    {#if count>1&&place>=0}<Button variant="secondary" size="icon" class="size-10 rounded-full bg-secondary/80 backdrop-blur" aria-label="Previous product" onclick={()=>turn(-1)}><ChevronLeft/></Button><Button variant="secondary" size="icon" class="size-10 rounded-full bg-secondary/80 backdrop-blur" aria-label="Next product" onclick={()=>turn(1)}><ChevronRight/></Button>{/if}
+    <Button variant="secondary" size="icon" class="size-10 rounded-full bg-secondary/80 backdrop-blur" aria-label="Close" onclick={close}><X/></Button>
+   </div>
+   <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain lg:grid lg:grid-cols-[minmax(0,1.12fr)_minmax(0,1fr)] lg:overflow-hidden">
+    <div class="relative bg-muted lg:h-full" style:view-transition-name="lk-photo">
+     {#if item.photos.length}
+      {#key item.id}
+       <Carousel.Root opts={{duration:26,watchDrag:()=>!near}} setApi={a=>row=a} class="lg:h-full lg:[&>[data-slot=carousel-content]]:h-full">
+        <Carousel.Content class="ms-0 lg:h-full">
+         {#each item.photos as id,i (id)}<Carousel.Item class="ps-0">
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+          <div class={['lk-shot aspect-square overflow-hidden lg:aspect-auto lg:h-full',near?'cursor-zoom-out':'cursor-zoom-in']} data-near={(i===n&&near)||undefined} onclick={press} onpointermove={e=>{if(near==='mouse')spot(e.currentTarget,e)}} onpointerleave={()=>{if(near==='mouse')near=''}}>
+           <img src={photo(id)} alt={`${item.title}, photo ${i+1} of ${item.photos.length}`} loading={i<2?'eager':'lazy'} decoding="async" draggable="false" class="size-full object-contain" style:background={`url("${photo(id,true)}") center / contain no-repeat`}/>
+          </div>
+         </Carousel.Item>{/each}
+        </Carousel.Content>
+       </Carousel.Root>
+      {/key}
+      {#if item.photos.length>1}<div class="absolute inset-x-0 bottom-3 flex justify-center sm:bottom-5"><div class="no-scrollbar flex max-w-[92%] gap-1.5 overflow-x-auto rounded-2xl bg-background/70 p-1.5 backdrop-blur-xl">{#each item.photos as id,i (id)}<button type="button" class={['size-11 shrink-0 overflow-hidden rounded-xl bg-muted ring-2 transition-[box-shadow,opacity] duration-300 sm:size-13',i===n?'ring-foreground':'opacity-60 ring-transparent hover:opacity-100']} aria-label={`Photo ${i+1}`} aria-current={i===n||undefined} onclick={()=>row?.scrollTo(i,still())}><img src={photo(id,true)} alt="" decoding="async" class="size-full object-cover"/></button>{/each}</div></div>{/if}
+     {:else}<div class="grid aspect-video place-items-center text-8xl font-semibold tracking-tight text-foreground/15 lg:aspect-auto lg:h-full" translate="no">{initials(item.title)}</div>{/if}
+    </div>
+    <div class="px-5 pt-6 pb-8 sm:px-8 lg:h-full lg:overflow-y-auto lg:overscroll-contain lg:px-10 lg:pt-20 lg:pb-10">
+     {#key item.id}
+      <div class="lk-come" style:--n={2} translate="no">
+       {#if head}<p class="text-base text-muted-foreground">{head}</p>{/if}
+       <Dialog.Title class="mt-1 text-3xl leading-[1.08] font-semibold tracking-[-0.03em] wrap-break-word sm:text-4xl lg:text-[2.75rem]">{item.title}</Dialog.Title>
+       {#if code}<p class="mt-2 text-base text-muted-foreground tabular-nums">{code}</p>{/if}
+      </div>
+      <div class="lk-come max-lg:hidden" style:--n={3}>{@render actions('mt-7')}</div>
+      {#if facts.length}<dl class="lk-come mt-7 divide-y border-y text-base" style:--n={4} translate="no">{#each facts as [label,value],i (i)}<div class="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-3 py-3"><dt class="text-muted-foreground" translate="yes">{label}</dt><dd class="font-medium break-words whitespace-pre-line tabular-nums">{value}</dd></div>{/each}</dl>{/if}
+      {#if item.notes}<p class="lk-come mt-6 text-base leading-relaxed break-words whitespace-pre-line text-muted-foreground" style:--n={5} translate="no">{item.notes}</p>{/if}
+     {/key}
+    </div>
+   </div>
+   {@render actions('shrink-0 border-t bg-background/80 px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] backdrop-blur-xl lg:hidden')}
+  {/if}
+ </Dialog.Content>
+</Dialog.Root>

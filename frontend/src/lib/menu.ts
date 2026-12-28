@@ -1,4 +1,4 @@
-import { BookImage, BookUser, Calculator, ScrollText, Sparkles, LayoutDashboard, Building, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, Workflow, Flame, BellRing, Crown, CalendarRange, BadgeIndianRupee, MonitorCog, HardDrive, BadgePlus, TrendingUp, Braces, DraftingCompass, Stamp } from '@lucide/svelte';
+import { BookImage, Globe, BookUser, Calculator, ScrollText, Sparkles, LayoutDashboard, Building, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, Workflow, Flame, BellRing, Crown, CalendarRange, BadgeIndianRupee, MonitorCog, HardDrive, BadgePlus, TrendingUp, Braces, DraftingCompass, Stamp } from '@lucide/svelte';
 import { canLiveRate, canRead, canWrite, hasFeature, pageOpens, type User } from './types';
 import { masterUrl } from './site';
 import { desktop } from './desktop';
@@ -32,6 +32,8 @@ const cadFirst = (user: User) => canRead(user.role, 'storage') || canRead(user.r
 const cadInSidebar = (user: User) => user.role.includes('{') && cadFirst(user);
 // The PDF Maker makes brochures of products and of CAD designs, for whoever sees either.
 const pdfMaker: MenuItem = { href: '/pdf-maker', label: 'PDF Maker', icon: BookImage, about: 'Brochures of your products and CAD designs with photos, to send or print' };
+// Links are pages of the products for customers, with banners, categories and a search; a brochure of the PDF Maker can be one too.
+const links: MenuItem = { href: '/links', label: 'Links', icon: Globe, about: 'Web pages of your products to send to customers, with banners and a search' };
 export const menu = (user: User): MenuSection[] => allowed(user, [
  { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, moreApps] },
  { title: 'Sales', items: [{ href: '/customers', label: 'Customers', icon: Users }, { href: '/invoices', label: 'Invoices', icon: ReceiptText }, { href: '/retail', label: 'Retail invoices', icon: Store }, { href: '/estimates', label: 'Estimates', icon: FileText }, { href: '/payments', label: 'Payments', icon: Wallet }] },
@@ -48,7 +50,7 @@ const dies: MenuItem = { href: '/dies', label: 'Dies', icon: Stamp, about: 'Ever
 export const apps = (user: User): MenuSection[] => {
  const admin = ['owner', 'admin'].includes(user.role);
  return allowed(user, [
-  { title: 'Sales', items: [{ href: '/orders', label: 'Orders', icon: ShoppingBag, about: 'Customer orders to make or deliver' }, { href: '/contacts', label: 'Contacts', icon: BookUser, about: 'Phone numbers and addresses of everybody you deal with' }, { href: '/care', label: 'Customer care', icon: LifeBuoy, about: canWrite(user.role, 'customers') && hasFeature('care') ? 'Reports from your customers, and problems to AnnexOne' : 'Report a problem to AnnexOne' }] },
+  { title: 'Sales', items: [{ href: '/orders', label: 'Orders', icon: ShoppingBag, about: 'Customer orders to make or deliver' }, { href: '/contacts', label: 'Contacts', icon: BookUser, about: 'Phone numbers and addresses of everybody you deal with' }, links, { href: '/care', label: 'Customer care', icon: LifeBuoy, about: canWrite(user.role, 'customers') && hasFeature('care') ? 'Reports from your customers, and problems to AnnexOne' : 'Report a problem to AnnexOne' }] },
   { title: 'Stock', items: [{ href: '/racks', label: 'Racks', icon: Warehouse, about: 'What sits on each rack' }, { href: '/scanner', label: 'Scanner', icon: ScanLine, about: 'Scan products and dies with this phone' }, { href: '/melting', label: 'Melting Process', icon: Flame, about: 'Metal melted together, its touch and its loss' }] },
   { title: 'Design and making', items: [...(cadFirst(user) && !cadInSidebar(user) ? [cad] : []), dies, { href: '/processes', label: 'Processes', icon: Workflow, about: 'The making steps of your products, who does them and what they cost' }] },
   { title: 'Work', items: [{ href: '/employees', label: 'Employees', icon: HardHat, about: 'Workers, affiliate partners and their balances' }, { href: '/works', label: 'Works', icon: Hammer, about: 'Work given out and its templates' }, { href: '/wages', label: 'Work payments', icon: HandCoins, about: 'Money paid to workers' }] },

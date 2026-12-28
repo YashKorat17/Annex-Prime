@@ -8,6 +8,7 @@
  import type { MenuList } from '$lib/rowmenu';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { flatViews, grams, groupRangeLabel, isImitation, isShort, rangeTree, settingsOf, stockChip, type Company, type ERPRecord, type Metal, type RangeGroup, type RangeView } from '$lib/types';
+ import { pageMemory } from '$lib/router.svelte';
  // Products → Range groups: the metal's groups as a tree (Chain, and inside it Rope 50–60), each with its products and the stock
  // lines it counts: its own touch range, else the one of the group it sits in, else every touch (a plain group such as Chain).
  // Stock bought or added at a touch shows at once in the groups of that product that count it.
@@ -26,7 +27,9 @@
  let rows=$derived((flat ?? []).flatMap(v=>(v?.members??[]).map(m=>m.product).filter(Boolean)));
  let at=$derived(new Map(rows.map((x,i)=>[x.id,i])));
  // IDs of the collapsed groups.
- let shut=$state<string[]>([]);
+ const memory=pageMemory<{shut:string[]}>('ranges');
+ let shut=$state<string[]>(memory.was?.shut??[]);
+ $effect(()=>memory.keep({shut:[...shut]}));
  const toggle=(id:string)=>shut=shut.includes(id)?shut.filter(x=>x!==id):[...shut,id];
  let formOpen=$state(false);let editing=$state<RangeGroup|null>(null);let parent=$state('');
  function openForm(g:RangeGroup|null,inside=''){editing=g;parent=inside;formOpen=true}

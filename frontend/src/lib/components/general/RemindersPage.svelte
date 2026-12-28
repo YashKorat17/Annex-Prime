@@ -14,6 +14,7 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { title as titleCase } from '$lib/validate';
  import { money, dateLabel, today, partyOption, payMethods, settingsOf, reminderTypes, reminderRepeats, reminderUnits, reminderRepeatLabel, reminderParty, reminderState, reminderDue, reminderWhen, ownReminderTypes, taskReminderTypes, isTaskReminder, reminderSourceHref, type Reminder, type ReminderInput, type ReminderType, type ReminderRepeat, type ReminderUnit, type ReminderState } from '$lib/types';
+ import { pageMemory } from '$lib/router.svelte';
  // /reminders (More apps → Annex Reminder): salaries, vendor and purchase bills, rent, loan instalments, tax and utility bills the company has
  // to pay, each on its date, once or again and again. Due ones (overdue, today, or within their remind days) come first, also on Overview.
  // Marking one paid ticks the reminder off, moves a repeating one on and files the payment under Expenses (bills, salary, rent and the rest,
@@ -30,7 +31,10 @@
  const pill: Record<ReminderState, string> = { overdue: 'bg-red-500/15 text-red-700', today: 'bg-amber-500/20 text-amber-800', soon: 'bg-amber-500/10 text-amber-700', later: 'bg-muted text-muted-foreground', done: 'bg-emerald-500/15 text-emerald-700' };
  type Tab = 'due' | 'upcoming' | 'closed' | 'all';
  const tabs: [Tab, string][] = [['due', 'Due'], ['upcoming', 'Upcoming'], ['closed', 'Closed'], ['all', 'All']];
- let tab = $state<Tab>('due'); let type = $state<'all' | 'payments' | 'todo' | ReminderType>('all'); let q = $state(''); let opened = $state<string[]>([]);
+ // Come back to (Back), the page stands as it was left.
+ const memory = pageMemory<{ tab: Tab; type: 'all' | 'payments' | 'todo' | ReminderType; q: string; opened: string[] }>('reminders'), was = memory.was;
+ let tab = $state<Tab>(was?.tab ?? 'due'); let type = $state<'all' | 'payments' | 'todo' | ReminderType>(was?.type ?? 'all'); let q = $state(was?.q ?? ''); let opened = $state<string[]>(was?.opened ?? []);
+ $effect(() => memory.keep({ tab, type, q, opened: [...opened] }));
  // Something to do, not money: a type of its own, or one an order, a work or a milestone keeps.
  const isTodo = (r: Reminder) => isTaskReminder(r.type) || !!r.sourceKind;
  const nameOf = (id?: string) => id ? store.data.records.find(r => r.id === id)?.name ?? 'A removed record' : '';

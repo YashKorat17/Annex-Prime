@@ -14,7 +14,7 @@
  import AesAccept from './AesAccept.svelte';
  import TableMenu from './TableMenu.svelte';
  import { recordMenu } from '$lib/rowmenu';
- import { route, go } from '$lib/router.svelte';
+ import { route, go, pageMemory } from '$lib/router.svelte';
  import { payState, settledOf } from '$lib/algorithms';
  import { dateLabel, docFine, fineLabel, gstRows, grams, invoiceTypes, kindPath, lineStyle, money, paymentParts, processStatuses, taxLabel, type AesInvoice, type AesJob, type AesMatch, type ERPRecord } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
@@ -25,8 +25,10 @@
  let {store,id,writable}:{store:WorkspaceStore;id?:string;writable:boolean}=$props();
  const tabs=['received','sent','processes','matches'];
  let tab=$derived(tabs.includes(route.query.get('tab')??'')?route.query.get('tab')!:'received');
- let query=$state('');let loading=$state(true);let error=$state('');let pdfBusy=$state(false);let deciding=$state('');
+ const memory=pageMemory<{query:string}>('aes');
+ let query=$state(memory.was?.query??'');let loading=$state(!memory.was);let error=$state('');let pdfBusy=$state(false);let deciding=$state('');
  onMount(()=>{store.loadAes().catch(e=>error=(e as Error).message).finally(()=>loading=false)});
+ $effect(()=>memory.keep({query}));
  let text=$derived(query.trim().toLowerCase());
  const matches=(...values:string[])=>values.join(' ').toLowerCase().includes(text);
  let received=$derived(store.aes.filter(r=>matches(r.code,r.from.name,r.from.gstin||'')));
@@ -63,7 +65,7 @@
  let converting=$state<AesInvoice|null>(null);let convertOpen=$state(false);
  const convert=(r:AesInvoice)=>{converting=r;convertOpen=true};
  const receivedMenu=(r:AesInvoice)=>[{label:'View',icon:Eye,href:`/aes/${r.id}`},writable&&r.kind==='invoices'&&{label:'Convert into my books',icon:FileInput,run:()=>convert(r)},{label:'Print',icon:Printer,run:()=>receivedPDF(r,'print'),separator:true},{label:'Instant Print',icon:Zap,run:()=>receivedPDF(r,'instant'),disabled:instantOff()||false},{label:'Download PDF',icon:FileDown,run:()=>receivedPDF(r,'pdf')},writable&&{label:r.aesAdded?'Not in my books yet':'Added to my books',icon:r.aesAdded?X:Check,separator:true,disabled:marking===r.id,run:()=>mark(r,!r.aesAdded)}];
- const sentMenu=(r:ERPRecord)=>recordMenu(r,{company:store.company,records:store.records,metal:store.metal,writable});
+ const sentMenu=(r:ERPRecord)=>recordMenu(r,{company:store.company,papers:x=>store.papers(x),metal:store.metal,writable});
  const place=(r:AesInvoice)=>[r.from.city,r.from.state].filter(Boolean).join(', ');
  // Received and sent are listed business by business: each business with its bills, payments and what is still due, then its rows.
  type Group<T>={key:string;name:string;sub:string;rows:T[];billed:number;paid:number;due:number;fine:number;todo:number;latest:string};

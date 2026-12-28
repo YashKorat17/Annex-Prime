@@ -8,15 +8,15 @@
  import { go } from '$lib/router.svelte';
  import { grams, normalize, piecesOf, qtyLabel, rackLimit, settingsOf, type Company, type ERPRecord } from '$lib/types';
  // The header's alert: racks at or under their low weight, lightest first, each asking to be filled or removed.
- // v1.72: the server lists the low racks alone (at most 50, the metal's), so no page downloads every rack for it. records
- // (the lists in memory) and the metal only say when to ask again: after a save, a live update or a switch of metal.
- let {records,company,metal,writable,remove}:{records:ERPRecord[];company:Company;metal:string;writable:boolean;remove:(r:ERPRecord)=>Promise<void>}=$props();
+ // v1.72: the server lists the low racks alone (at most 50, the metal's), so no page downloads every rack for it. stamp
+ // (store.refreshed) and the metal only say when to ask again: after a save, a live update or a switch of metal.
+ let {stamp,company,metal,writable,remove}:{stamp:number;company:Company;metal:string;writable:boolean;remove:(r:ERPRecord)=>Promise<void>}=$props();
  let settings=$derived(settingsOf(company));
  let low=$state<ERPRecord[]>([]);let loaded=$state(false);
  // v1.79: a low rack that a temporary rack can refill says so, with the temporary rack's name (the same suggestions as the
  // Racks page, GET /records/racks/refill). Asked only while some rack is low, so a quiet header costs one request, as before.
  let temps=$state<Record<string,{id:string;name:string}[]>>({});
- $effect(()=>{void records;const m=metal;const t=setTimeout(()=>api<{data:ERPRecord[]}>(`/page/racks?filter=low&limit=50&metal=${encodeURIComponent(m)}`).then(r=>{if(m!==metal)return;low=r.data.map(normalize).sort((a,b)=>a.weightMg-b.weightMg);loaded=true
+ $effect(()=>{void stamp;const m=metal;const t=setTimeout(()=>api<{data:ERPRecord[]}>(`/page/racks?filter=low&limit=50&metal=${encodeURIComponent(m)}`).then(r=>{if(m!==metal)return;low=r.data.map(normalize).sort((a,b)=>a.weightMg-b.weightMg);loaded=true
   if(!low.length){temps={};return}
   api<Reply<{rackId:string;fromRackId:string;fromRackName:string}[]>>(`/records/racks/refill?metal=${encodeURIComponent(m)}`).then(f=>{if(m!==metal)return;const by:Record<string,{id:string;name:string}[]>={}
    for(const x of f.data??[]){const list=by[x.rackId]??=[];if(!list.some(y=>y.id===x.fromRackId))list.push({id:x.fromRackId,name:x.fromRackName})}

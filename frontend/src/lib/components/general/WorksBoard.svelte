@@ -9,6 +9,7 @@
  import type { MenuList } from '$lib/rowmenu';
  import { loadWorkDue, type WorkDue } from '$lib/ai';
  import { money, grams, dateLabel, workCell, workTypes, workDetail, canEdit, canDelete, editLock, deleteLock, processStatuses, processHref, selfCustomer, selfLabel, isCommission, commissionType, worksByStep, workBilled, type ERPRecord, type Company, type Process, type ProcessStatus } from '$lib/types';
+ import { pageMemory } from '$lib/router.svelte';
  // Works as in Annex Enterprise: a tab for each work template with its type's own columns, and two views. Records: one row a work.
  // Grouped: one row a job (a product made for one customer) and employee, with the entries, weight, pieces and amount added up, opening to
  // the works it holds; Return adds the next work to it with the employee, template and process filled in. Works on no process group by
@@ -19,7 +20,9 @@
  // Right-click a work (long-press on a phone) for its menu: each is marked with its place in rows.
  let at = $derived(new Map(rows.map((x, i) => [x.id, i])));
  const size = 15;
- let tab = $state('all'); let view = $state<'records' | 'grouped'>('records'); let page = $state(1); let open = $state<Record<string, boolean>>({});
+ // Come back to (Back), the board stands as it was left.
+ const memory = pageMemory<{ tab: string; view: 'records' | 'grouped'; page: number; open: Record<string, boolean>; who: string }>('works'), was = memory.was;
+ let tab = $state(was?.tab ?? 'all'); let view = $state<'records' | 'grouped'>(was?.view ?? 'records'); let page = $state(was?.page ?? 1); let open = $state<Record<string, boolean>>({ ...was?.open });
  let templates = $derived(company.workTemplates ?? []);
  const noTemplate = (r: ERPRecord) => !isCommission(r) && !templates.some(t => t.id === r.templateId);
  const inTab = (r: ERPRecord, id: string) => id === 'all' || (id === commissionType ? isCommission(r) : id === 'none' ? noTemplate(r) : !isCommission(r) && r.templateId === id);
@@ -34,7 +37,8 @@
  $effect(() => { if (!openKey) { due = {}; return; } let live = true; loadWorkDue().then(d => { if (live) { due = Object.fromEntries(d.works.map(w => [w.id, w])); dueToday = d.today; } }).catch(() => {}); return () => { live = false; }; });
  const byDue = (a: ERPRecord, b: ERPRecord) => (due[b.id]?.late ?? 0) - (due[a.id]?.late ?? 0) || (due[a.id]?.dueDate ?? '').localeCompare(due[b.id]?.dueDate ?? '') || a.date.localeCompare(b.date);
  // Employee tabs: everyone with works here, each with how many of theirs are unfinished (given out, not back), those with some first.
- let who = $state('all');
+ let who = $state(was?.who ?? 'all');
+ $effect(() => memory.keep({ tab, view, page, open: { ...open }, who }));
  let people = $derived.by(() => {
   const by = new Map<string, { id: string; name: string; open: number; count: number }>();
   for (const r of rows) { if (!r.customerId) continue; const p = by.get(r.customerId) ?? { id: r.customerId, name: r.customerName || 'Employee', open: 0, count: 0 }; p.count++; if (r.open) p.open++; by.set(r.customerId, p); }

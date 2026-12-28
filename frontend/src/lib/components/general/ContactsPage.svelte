@@ -1,5 +1,5 @@
 <script lang="ts">
- import { onMount } from 'svelte';
+ import { onMount, untrack } from 'svelte';
  import { BookUser, Download, Eraser, HardHat, Mail, MapPin, MessageCircle, Pencil, Phone, Plus, Search, Store, Tag, Tags, Trash2, Upload, Users } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
@@ -15,18 +15,21 @@
  import StatePicker from './StatePicker.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { contactIndex } from '$lib/contactsearch';
- import { retailBuyers } from '$lib/retailbuyers';
+ import type { RetailBuyer } from '$lib/retailbuyers';
  import { validEmail, validPhone, title } from '$lib/validate';
  import { readVcf, writeVcf } from '$lib/vcf';
  import { canRead, isSelfEmployee, type Contact, type ContactImport, type ContactInput, type ContactTidy } from '$lib/types';
- import { downloading } from '$lib/waiting.svelte';
+ import { downloading, saveFile } from '$lib/waiting.svelte';
+ import { pageMemory } from '$lib/router.svelte';
  // /contacts (Sales → Contacts, contacts.rs): everyone the company has a number for, in one list: its customers, its employees, the
  // buyers on its retail bills, and the contacts added here (a courier, a hallmarking centre), who are none of those. The first three
  // are read from their own records and changed there; only added contacts are changed here. A role sees the kinds it may read.
  // Anyone in the list can have tags (contact_tags.rs), whoever keeps their record, and is found by them.
  let { store, writable }: { store: WorkspaceStore; writable: boolean } = $props();
  let role = $derived(store.user?.role ?? '');
- let loadError = $state(''); let ready = $state(false);
+ // Come back to, the page stands as it was left, with the contacts already in memory.
+ const memory = pageMemory<{ tab: Tab; q: string; limit: number }>('contacts'), was = memory.was;
+ let loadError = $state(''); let ready = $state(!!was);
  onMount(() => { store.loadContacts().then(() => { loadError = ''; }).catch(e => { loadError = (e as Error).message; }).finally(() => { ready = true; }); });
 
  type From = 'customers' | 'employees' | 'retail' | 'added';
@@ -35,6 +38,9 @@
  // customer's or an employee's: All lists each once.
  type Row = { key: string; who: string; from: From; name: string; business: string; about: string; phones: string[]; email: string; address: string; city: string; state: string; href?: string; contact?: Contact; known?: boolean };
  const last10 = (p: string) => p.replace(/\D/g, '').slice(-10);
+ // The retail counter's buyers, read back from its bills by the server, and again after a change to the records.
+ let buyers = $state.raw<RetailBuyer[]>([]);
+ $effect(() => { void store.refreshed; if (canRead(role, 'retail')) untrack(() => void store.retailBuyers().then(b => { buyers = b; }).catch(() => { /* the rest of the list stands */ })); });
  let rows = $derived.by(() => {
   const out: Row[] = [], known = new Set(store.contacts.flatMap(c => (c.phones ?? []).map(last10))), onRecord = new Set<string>();
   for (const r of store.records) {
@@ -42,7 +48,7 @@
    if (r.kind === 'customers') { for (const p of r.phones ?? []) { known.add(last10(p)); onRecord.add(last10(p)); } out.push({ key: r.id, who: `customers:${r.id}`, from: 'customers', name: r.name, business: r.businessName ?? '', about: r.code ?? '', phones: r.phones ?? [], email: r.email ?? '', address: r.address ?? '', city: r.city ?? '', state: r.state ?? '', href: `/customers/${r.id}` }); }
    else if (r.kind === 'employees' && !isSelfEmployee(r)) { for (const p of r.phones ?? []) onRecord.add(last10(p)); out.push({ key: r.id, who: `employees:${r.id}`, from: 'employees', name: r.name, business: r.businessName ?? '', about: r.code ?? '', phones: r.phones ?? [], email: r.email ?? '', address: r.address ?? '', city: r.city ?? '', state: r.state ?? '', href: `/employees/${r.id}` }); }
   }
-  for (const b of retailBuyers(store.records)) out.push({ key: `retail:${b.key}`, who: `retail:${b.key}`, from: 'retail', name: b.name, business: b.businessName, about: `${b.bills} bill${b.bills === 1 ? '' : 's'}`, phones: b.phones, email: '', address: '', city: b.city, state: b.state, known: b.phones.some(p => known.has(last10(p))) });
+  for (const b of buyers) out.push({ key: `retail:${b.key}`, who: `retail:${b.key}`, from: 'retail', name: b.name, business: b.businessName, about: `${b.bills} bill${b.bills === 1 ? '' : 's'}`, phones: b.phones, email: '', address: '', city: b.city, state: b.state, known: b.phones.some(p => known.has(last10(p))) });
   for (const c of store.contacts) out.push({ key: c.id, who: `added:${c.id}`, from: 'added', name: c.name, business: c.businessName ?? '', about: c.about ?? '', phones: c.phones ?? [], email: c.email ?? '', address: c.address ?? '', city: c.city ?? '', state: c.state ?? '', contact: c, known: (c.phones ?? []).some(p => onRecord.has(last10(p))) });
   return out.sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
  });
@@ -56,7 +62,8 @@
  let tagById = $derived(new Map(store.contactTags.map(t => [t.id, t.name])));
  const tagsOf = (r: Row) => (store.tagged[r.who] ?? []).map(id => tagById.get(id) ?? '').filter(Boolean);
  let tagCounts = $derived.by(() => { const n = new Map<string, number>(); for (const r of rows) for (const id of store.tagged[r.who] ?? []) n.set(id, (n.get(id) ?? 0) + 1); return n; });
- let tab = $state<Tab>('all'); let q = $state(''); let limit = $state(100);
+ let tab = $state<Tab>(was?.tab ?? 'all'); let q = $state(was?.q ?? ''); let limit = $state(was?.limit ?? 100);
+ $effect(() => memory.keep({ tab, q, limit }));
  const inTab = (r: Row, t: Tab) => t === 'all' ? !r.known : r.from === t;
  // The search reads what is typed as a sentence too: the tags, places and kinds it names, whatever stands between them.
  let index = $derived(contactIndex(rows.map(r => ({ key: r.key, text: `${r.name} ${r.business} ${r.about} ${r.address} ${r.city} ${r.state} ${kindOf[r.from].label} ${r.contact?.notes ?? ''}`, tags: tagsOf(r) })), store.contactTags.map(t => t.name)));
@@ -134,9 +141,8 @@
   const people = sendable.filter(r => going.has(r.key));
   if (!people.length) return;
   const text = writeVcf(people.map(r => ({ name: r.name, business: r.business, about: r.contact?.about, phones: r.phones, email: r.email, address: r.address, city: r.city, state: r.state, notes: r.contact?.notes, tags: tagsOf(r) })));
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/vcard;charset=utf-8' })), a = document.createElement('a');
-  a.href = url; a.download = `${store.company.name.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'AnnexOne'} contacts.vcf`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-  toast.success(people.length === 1 ? '1 contact exported' : `${people.length} contacts exported`); sending = false;
+  saveFile(new Blob([text], { type: 'text/vcard;charset=utf-8' }), `${store.company.name.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'AnnexOne'} contacts.vcf`, people.length === 1 ? '1 contact exported' : `${people.length} contacts exported`);
+  sending = false;
  });
  // A phone's contacts, from the .vcf file it shares: the file is read here, the server counts what it would bring, and only then,
  // once agreed to, is anything saved. Those not wanted are left out by taking off their tick; the counts are of the whole file.

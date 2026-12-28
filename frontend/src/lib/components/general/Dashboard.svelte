@@ -20,17 +20,19 @@
  import PriorityBadge from './PriorityBadge.svelte';
  import TableMenu from './TableMenu.svelte';
 
- import { recordMenu } from '$lib/rowmenu';
+ import { recordMenu, type RecordMenu } from '$lib/rowmenu';
  import { normalize, money, grams, dateLabel, lowList, metalStock, isImitation, qtyLabel, settingsOf, reminderDue, reminderState, reminderWhen, type ERPRecord, type Company, type Metal, type Reminder } from '$lib/types';
+ import { pageMemory } from '$lib/router.svelte';
  import { withPDF } from '$lib/waiting.svelte';
  // records are those of the metal the app works in, plus customers (whose amount and fine shown are that metal's). reminders: Annex Reminder's,
  // for those who see finance (none for the rest).
- let {records, company, who, metal, reminders=[], canWrite=()=>false, liveRate=false, stamp=0, ready}: {records:ERPRecord[];company:Company;who:string;metal:Metal;reminders?:Reminder[];canWrite?:(kind:string)=>boolean;liveRate?:boolean;stamp?:number;ready?:()=>Promise<ERPRecord[]>}=$props();
+ let {records, company, who, metal, reminders=[], canWrite=()=>false, liveRate=false, stamp=0, papers}: {records:ERPRecord[];company:Company;who:string;metal:Metal;reminders?:Reminder[];canWrite?:(kind:string)=>boolean;liveRate?:boolean;stamp?:number;papers:RecordMenu['papers']}=$props();
  // v1.68: the figures, the latest invoices and the open orders come from the server (/overview), worked out from the lists it
  // holds, so the first page after sign-in downloads no whole list. Products come as name, minimum and stock alone, for the low
  // stock list worked out here as before. Asked again when the metal changes or records change elsewhere (stamp).
  type Overview={sales?:{amountPaise:number;count:number;duePaise:number;unpaid:number};customers?:{owedPaise:number;fineDueMg:number;count:number};products?:{count:number;weightMg:number;pieces:number;list:ERPRecord[]};invoices?:ERPRecord[];invoiceCount?:number;orders?:{count:number;list:ERPRecord[]}};
- let ov=$state<Overview|null>(null);let ovError=$state('');
+ // The figures read last stand from the first paint (a page come back to is as tall as it was, and scrolls back to its place).
+ let ov=$state<Overview|null>(untrack(()=>keptFor===`${company.id}/${who}`?(kept.get(`${company.id}|${metal}`) as Overview|undefined)??null:null));let ovError=$state('');
  // Until the first reply the page shows grey bars, never a zero that reads as a real figure.
  let loading=$derived(!ov&&!ovError);
  // By the company's ID, not the company: that object is replaced by every load, which would ask again each time.
@@ -38,10 +40,12 @@
  $effect(()=>{const m=metal,at=place;if(keptFor!==`${company.id}/${who}`){kept.clear();keptFor=`${company.id}/${who}`}void stamp;let gone=false;untrack(()=>{ov=(kept.get(at) as Overview|undefined)??null;ovError=''});
   api<{data:Overview}>(`/overview?metal=${encodeURIComponent(m)}`).then(r=>{kept.set(at,r.data);keepHomeMetal(m);if(!gone){ov=r.data;ovError=''}}).catch(e=>{if(!gone)ovError=(e as Error).message});return()=>{gone=true}});
  // Right-click an invoice or order (long-press on a phone) for its menu: View, Edit, Print, Instant Print, PDF.
- const menu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable:canWrite(r.kind),ready});
+ const menu=(r:ERPRecord)=>recordMenu(r,{company,papers,metal,writable:canWrite(r.kind)});
  // Each list shows its first 5; Show all opens the rest in place.
  const few=5;
- let all=$state<Record<string,boolean>>({});
+ const memory=pageMemory<{all:Record<string,boolean>}>('overview');
+ let all=$state<Record<string,boolean>>({...memory.was?.all});
+ $effect(()=>memory.keep({all:{...all}}));
  const cap=<T,>(key:string,list:T[])=>all[key]?list:list.slice(0,few);
  let invoices=$derived((ov?.invoices??[]).map(normalize));
  // Sales: issued sales invoices and retail bills (their own table, and retail invoices made before it).

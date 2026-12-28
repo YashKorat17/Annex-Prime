@@ -3,6 +3,8 @@
  import { ArrowLeft, ChevronDown, ChevronRight, CloudDownload, Download, Eye, FilePlus2, FileText, Folder, FolderInput, FolderOpen, FolderPlus, HardDrive, ListChecks, Pencil, Plus, RefreshCw, RotateCcw, Search, Share2, Tags, Trash2, Upload, UserRoundCheck, X } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button, buttonVariants } from '$lib/components/ui/button';
+ import { go, pageMemory, route } from '$lib/router.svelte';
+ import { heldFor } from '$lib/held';
  import { Input } from '$lib/components/ui/input';
  import { Checkbox } from '$lib/components/ui/checkbox';
  import * as Dialog from '$lib/components/ui/dialog';
@@ -33,7 +35,7 @@
  import { FilePicks, many } from '$lib/filepicks.svelte';
  import { byName, FileView, largest } from '$lib/fileview.svelte';
  import type { MenuList } from '$lib/rowmenu';
- import { designCode, download, fileType, shortName, sizeText, stonesTotal, tilePicture, type StorageItem, type StorageList } from '$lib/storage';
+ import { designCode, download, downloadAll, fileType, shortName, sizeText, stonesTotal, tilePicture, type StorageItem, type StorageList } from '$lib/storage';
  import { Uploads, type UploadPlan } from '$lib/uploads.svelte';
  import { bytes, dateLabel, grams } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
@@ -44,13 +46,19 @@
  // pictures; the "…" of each and a right-click on it (a long press on a phone) hold the same choices. Several are ticked and dragged into
  // a folder together (filepicks.svelte.ts), and what is dragged in from the computer onto a folder goes up into it at once.
  let {store}:{store:WorkspaceStore}=$props();
- let parentId = $state('');
- let q = $state('');
- let category = $state('');
+ // The folder open now is in the address (/storage?folder=<id>), so Back goes from a folder to the one it was opened from.
+ const parentId = $derived(route.query.get('folder') ?? '');
+ // Come back to, a folder stands as it was left: what was searched for and picked in it, with the list read last while it is asked
+ // for again.
+ type Kept = { q: string; category: string; taken: ''|'done'; limit: number };
+ let memory = pageMemory<Kept>('storage');
+ const was = memory.was, held = untrack(() => heldFor(store));
+ let q = $state(was?.q ?? '');
+ let category = $state(was?.category ?? '');
  // '' every file, done: those somebody who only downloads has taken.
- let taken = $state<''|'done'>('');
- let data = $state<StorageList>({ items: [], breadcrumbs: [], usedBytes: 0, limitBytes: 200 << 20, unlimited: false, categories: [], waiting: 0, canAdd: false, canManage: false });
- let loading = $state(true);
+ let taken = $state<''|'done'>(was?.taken ?? '');
+ let data = $state.raw<StorageList>(untrack(() => held.get<StorageList>(`storage?${asks()}`)) ?? { items: [], breadcrumbs: [], usedBytes: 0, limitBytes: 200 << 20, unlimited: false, categories: [], waiting: 0, canAdd: false, canManage: false });
+ let loading = $state(untrack(() => !held.get(`storage?${asks()}`)));
  let failed = $state('');
  let busy = $state(false);
  let folderOpen = $state(false);
@@ -84,8 +92,12 @@
  const files = $derived(inOrder(data.items.filter(i => i.type === 'file')));
  const order = $derived([...folders, ...files]);
  // So many are drawn at once; the rest wait for "Show more", as a folder may hold two thousand.
- let limit = $state(100);
- $effect(() => { void parentId; void q; void category; void taken; limit = 100; });
+ let limit = $state(was?.limit ?? 100);
+ let listed = untrack(() => asks().toString());
+ $effect(() => { const now = asks().toString(); if (now !== listed) { listed = now; limit = 100; } });
+ // Another entry of the history on this same page: a folder opened, or gone back to.
+ $effect(() => { void route.key; untrack(() => { memory = pageMemory<Kept>('storage'); const w = memory.was; if (!w) return; q = w.q ?? ''; category = w.category ?? ''; taken = w.taken ?? ''; listed = asks().toString(); limit = w.limit ?? 100; }); });
+ $effect(() => { void route.key; const now = { q, category, taken, limit }; untrack(() => memory.keep(now)); });
  const shown = $derived(order.slice(0, limit));
  const open = (item: StorageItem) => { if (item.type === 'folder') openFolder(item.id); else preview = item; };
  const picks = new FilePicks(() => shown, open, () => load());
@@ -98,25 +110,28 @@
  const holds = $derived([folders.length ? many(folders.length, 'folder') : '', files.length ? many(files.length, 'file') : ''].filter(Boolean).join(' · '));
 
  // ----- the list -----
+ // What the list is asked for: the folder, or a search through all of them.
+ function asks() { return new URLSearchParams({ ...(parentId && !(q.trim() || category || taken) ? { parent: parentId } : {}), ...(q.trim() ? { q: q.trim() } : {}), ...(category ? { category } : {}), ...(taken ? { state: taken } : {}) }); }
  let asked = 0;
  async function load() {
   const n = ++asked;
   try {
-   const p = new URLSearchParams({ ...(parentId && !anywhere ? { parent: parentId } : {}), ...(q.trim() ? { q: q.trim() } : {}), ...(category ? { category } : {}), ...(taken ? { state: taken } : {}) });
+   const p = asks();
    const r = await api<Reply<StorageList>>(`/storage?${p}`);
+   held.set(`storage?${p}`, r.data);
    if (n === asked) { data = r.data; failed = ''; if (!p.has('parent')) homeAdd = r.data.canAdd; picks.refresh(r.data.items); }
   } catch (e) {
    if (n !== asked) return;
    // The folder went away, or was closed to this person: back to Home.
-   if (parentId && (e as { status?: number }).status === 404) { parentId = ''; return; }
+   if (parentId && (e as { status?: number }).status === 404) { go('/storage', true); return; }
    failed = (e as Error).message;
   } finally {
    if (n === asked) loading = false;
   }
  }
  // Another person or tab changed a file: the list reads again. Typing in the search waits a moment.
- $effect(() => { void store.changes.storage; void parentId; void category; void taken; const t = setTimeout(() => untrack(() => void load()), q ? 250 : 0); return () => clearTimeout(t); });
- function openFolder(id: string) { q = ''; category = ''; taken = ''; parentId = id; }
+ $effect(() => { void store.changes.storage; const last = held.get<StorageList>(`storage?${asks()}`); if (last) untrack(() => { data = last; loading = false; }); const t = setTimeout(() => untrack(() => void load()), q ? 250 : 0); return () => clearTimeout(t); });
+ function openFolder(id: string) { q = ''; category = ''; taken = ''; go(id ? `/storage?folder=${encodeURIComponent(id)}` : '/storage'); }
  async function run(call: () => Promise<unknown>) {
   busy = true;
   try { const r = await call() as Reply; toast.success(r?.message || 'Saved'); await load(); return true; }
@@ -166,8 +181,7 @@
   mayMove && { label: `Delete ${many(picks.chosen.length)}`, icon: Trash2, danger: true, run: () => clearing = true },
  ];
  const menu = (item: StorageItem) => picks.picked.has(item.id) && picks.chosen.length > 1 ? together() : actions(item);
- // Browsers start downloads one by one, so there is a moment between them.
- const takeAll = () => downloading('storage:many', async () => { const list = chosenFiles.slice(0, 20); picks.busy = true; for (const i of list) { await download(i); await new Promise(done => setTimeout(done, 400)); } picks.busy = false; setTimeout(() => void load(), 1500); });
+ const takeAll = () => downloading('storage:many', async () => { picks.busy = true; await downloadAll(chosenFiles.slice(0, 20)); picks.busy = false; setTimeout(() => void load(), 1500); });
  // What a design is, in one line, for the files that carry details.
  const about = (item: StorageItem) => { const s = item.specs; return s ? [s.category, designCode(item), s.weightMg ? grams(s.weightMg) : '', sizeText(s), stonesTotal(s)].filter(Boolean).join(' · ') : ''; };
  // ----- dragging -----

@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { untrack } from 'svelte';
  import { Plus, Trash2, Check, Factory } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
@@ -23,6 +24,8 @@
  $effect(() => { if (open) { rows = (store.company.workTemplates ?? []).map(t => ({ ...t, type: known(t) })); error = ''; loadWorkDue().then(r => learned = r.templates).catch(() => learned = []); } });
  const lesson = (t: WorkTemplate) => { const l = t.id ? learned.find(x => x.templateId === t.id) : undefined; if (!l?.learned) return t.id ? 'No finished work with a return date yet: its works are given these days.' : '';
   return `Learned from ${l.learned} finished work${l.learned === 1 ? '' : 's'}: about ${l.days.toLocaleString('en-IN')} days for ${l.usualGrams.toLocaleString('en-IN')} g${l.perTenGrams ? `, +${l.perTenGrams.toLocaleString('en-IN')} a day each 10 g more` : ''}${l.learned < 6 ? ' (still leaning on the days you set)' : ''}.`; };
+ // How many employees are linked to each template: the list of employees loads when the dialog opens.
+ $effect(() => { if (open) untrack(() => void store.need(['employees']).catch(() => { /* the count is a hint */ })); });
  const used = (id: string) => store.records.filter(r => r.kind === 'employees' && r.templateIds?.includes(id)).length;
  // One template for each Annex Enterprise work not yet here by name, named as in Enterprise, on the type that works it out; one here by
  // that name on another type moves to Enterprise's (its saved works keep theirs).

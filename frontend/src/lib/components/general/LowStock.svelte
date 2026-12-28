@@ -13,6 +13,7 @@
  import type { MenuList } from '$lib/rowmenu';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { canRead, hasFeature, dateLabel, grams, isImitation, settingsOf, stockChip, touchAsked, viewRange, type Company, type ERPRecord, type Metal, type Priority } from '$lib/types';
+ import { pageMemory } from '$lib/router.svelte';
  import { withPDF } from '$lib/waiting.svelte';
  // Products → Low stock: every product at its minimum or less, group by group as the range groups nest, then those under their own
  // minimum. Each row's priority comes from AnnexOne AI's demand forecast (what it sells a day at the touches the row counts, against
@@ -33,7 +34,8 @@
  let tree=$derived(lowTree(company,records,metal));
  const need=(r:LowRow)=>lowNeed(r,plan,items);
  // All, those not on an order yet, or those already ordered; and a priority.
- let show=$state<'all'|'todo'|'ordered'>('all');let level=$state<''|Priority>('');
+ const memory=pageMemory<{show:'all'|'todo'|'ordered';level:''|Priority;shut:string[]}>('low'),was=memory.was;
+ let show=$state<'all'|'todo'|'ordered'>(was?.show??'all');let level=$state<''|Priority>(was?.level??'');
  const keep=(r:LowRow)=>(show==='all'||(show==='ordered')===(r.ordered.length>0))&&(!level||need(r).priority===level)&&(!query||`${r.product.name} ${r.product.code} ${r.view?.path??''}`.toLowerCase().includes(query.toLowerCase()));
  type Shown={g:LowGroup;rows:LowRow[];kids:Shown[];count:number};
  const narrow=(g:LowGroup):Shown|null=>{const kids=(g?.kids??[]).map(narrow).filter((x):x is Shown=>!!x);const rows=byNeed((g?.rows??[]).filter(keep),need);const count=rows.length+kids.reduce((s,k)=>s+k.count,0);return count?{g,rows,kids,count}:null};
@@ -48,14 +50,14 @@
  let chosen=$state<string[]>([]);
  let picked=$derived(tree.all.filter(r=>chosen.includes(r.key)));
  const tick=(keys:string[],on:boolean)=>chosen=on?[...new Set([...chosen,...keys])]:chosen.filter(k=>!keys.includes(k));
- let shut=$state<string[]>([]);
+ let shut=$state<string[]>(was?.shut??[]);
+ $effect(()=>memory.keep({show,level,shut:[...shut]}));
  const toggle=(id:string)=>shut=shut.includes(id)?shut.filter(x=>x!==id):[...shut,id];
  let ordering=$state(false);
  // The orders just made here, each with its slip.
  let made=$state<ReorderSent[]>([]);
  function done(sent:ReorderSent[]){made=[...sent,...made];chosen=[];void store.refresh().then(loadPlan).catch(()=>{})}
- async function orderOf(id:string){let o=store.records.find(r=>r.id===id);if(!o){await store.refresh();o=store.records.find(r=>r.id===id)}if(!o)throw new Error('The order is still on its way; try again in a moment');return o}
- async function slip(id:string,pdf:boolean){try{await withPDF(`slip:${id}:${pdf}`,async m=>(pdf?m.exportOrderSlipPDF:m.printOrderSlip)(await orderOf(id),company,store.records))}catch(e){toast.error((e as Error).message)}}
+ async function slip(id:string,pdf:boolean){try{await withPDF(`slip:${id}:${pdf}`,async m=>{const {record,records}=await store.papers({kind:'orders',id});return (pdf?m.exportOrderSlipPDF:m.printOrderSlip)(record,company,records)})}catch(e){toast.error((e as Error).message)}}
  async function lowPDF(){try{await withPDF('low-stock',pdf=>pdf.exportLowStockPDF(company,records,metal,planning?undefined:plan))}catch(e){toast.error((e as Error).message)}}
  const filters:[typeof show,string][]=[['all','All'],['todo','Not ordered'],['ordered','Ordered']];
 </script>

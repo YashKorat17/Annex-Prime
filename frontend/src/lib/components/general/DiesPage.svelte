@@ -16,7 +16,8 @@
  import { api, type Reply } from '$lib/api';
  import { designPictures, readDieCode, type Die, type OpenDie } from '$lib/dies';
  import { viewImages } from '$lib/imageview.svelte';
- import { go, route } from '$lib/router.svelte';
+ import { go, pageMemory, route } from '$lib/router.svelte';
+ import { heldFor } from '$lib/held';
  import type { MenuList } from '$lib/rowmenu';
  import { designCode, download, readDesignCode, sizeText, stonesTotal, type CadHome, type Counted, type StorageItem } from '$lib/storage';
  import { bytes, grams, imageSrc, qtyLabel, piecesOf, stockTotal } from '$lib/types';
@@ -25,20 +26,25 @@
  // QR code on it, shows the CAD files it was made from, to see and download by Storage's own rules, and the products it makes.
  // ?die=<code> opens a die (a scan on the Scanner page, a sticker's link), ?from=<design> starts a new one from a CAD design.
  let {store,writable}:{store:WorkspaceStore;writable:boolean}=$props();
- let dies=$state.raw<Die[]>([]);let cats=$state.raw<Counted[]>([]);
- let loading=$state(true);let failed=$state('');let busy=$state(false);let limit=$state(60);
- let q=$state('');let category=$state('');
+ // Come back to, the page stands as it was left, with the dies read last, while it asks for them again.
+ type Kept={q:string;category:string;limit:number};
+ const memory=pageMemory<Kept>('dies'),was=memory.was,held=untrack(()=>heldFor(store)),last=held.get<{dies:Die[];cats:Counted[]}>('dies');
+ let dies=$state.raw<Die[]>(last?.dies??[]);let cats=$state.raw<Counted[]>(last?.cats??[]);
+ let loading=$state(!last);let failed=$state('');let busy=$state(false);let limit=$state(was?.limit??60);
+ let q=$state(was?.q??'');let category=$state(was?.category??'');
  let shown=$state.raw<OpenDie|null>(null);let form=$state.raw<{die:Die|null;designs:StorageItem[]}|null>(null);
  let labelling=$state.raw<Die[]|null>(null);let deleting=$state.raw<Die|null>(null);let preview=$state.raw<StorageItem|null>(null);let scanning=$state(false);
 
  let asked=0;
  async function load(){const n=++asked;
   try{const [d,h]=await Promise.all([api<Reply<Die[]>>('/dies'),api<Reply<CadHome>>('/storage/cad')]);
-   if(n===asked){dies=d.data??[];cats=h.data.categories;failed=''}}
+   if(n===asked){dies=d.data??[];cats=h.data.categories;failed='';held.set('dies',{dies,cats})}}
   catch(e){if(n===asked)failed=(e as Error).message}finally{if(n===asked)loading=false}}
  // Another person or tab changed a die, or a CAD design or category: the list reads again, and the die that is open with it.
  $effect(()=>{void store.changes.dies;void store.changes.storage;untrack(()=>{void load();if(shown)void again(shown.die.code)})});
- $effect(()=>{void q;void category;limit=60});
+ let listed=untrack(()=>`${q}|${category}`);
+ $effect(()=>{const now=`${q}|${category}`;if(now!==listed){listed=now;limit=60}});
+ $effect(()=>memory.keep({q,category,limit}));
  async function again(code:string){try{const r=(await api<Reply<OpenDie>>(`/dies/${encodeURIComponent(code)}`)).data;if(shown?.die.code===code)shown=r}catch{/* it was deleted, or its code changed: what is open stays until closed */}}
 
  // An old sticker holds the ID of a design (CAD-…): the die made from it opens, and with no such die the design itself.

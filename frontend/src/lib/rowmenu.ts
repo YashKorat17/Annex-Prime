@@ -17,46 +17,49 @@ export interface MenuChoice { label: string; icon?: typeof Users; run?: () => un
 export type MenuList = (MenuChoice | false | null | undefined)[];
 
 // What a record's menu works with. remove: Delete (it asks first); none: no Delete.
-// ready: the lists in memory a print needs, loaded first when the page left them out (a server list: Records.svelte).
-export interface RecordMenu { company: Company; records: ERPRecord[]; metal: Metal; writable: boolean; remove?: (r: ERPRecord) => unknown; ready?: () => Promise<ERPRecord[]> }
+// papers: the record whole and the others its print reads (store.papers), asked for when something prints: a list's rows hold only what
+// its table shows.
+export interface RecordMenu { company: Company; metal: Metal; writable: boolean; remove?: (r: ERPRecord) => unknown; papers: (r: ERPRecord) => Promise<{ record: ERPRecord; records: ERPRecord[] }> }
 
 const fail = (e: unknown) => { toast.error((e as Error).message); };
-// A row's PDF, printed or downloaded: the loader shows from the press, while the lists it needs load too, and the same one asked for
+// A row's PDF, printed or downloaded: the loader shows from the press, while its papers load too, and the same one asked for
 // again meanwhile is not made twice.
-const make = (key: string, r: ERPRecord, c: RecordMenu, run: (pdf: typeof import('./pdf'), records: ERPRecord[]) => Promise<unknown>) =>
-  downloading(`${key}:${r.id}`, async () => run(await import('./pdf'), c.ready ? await c.ready() : c.records), 'PDF').catch(fail);
+const make = (key: string, row: ERPRecord, c: RecordMenu, run: (pdf: typeof import('./pdf'), r: ERPRecord, records: ERPRecord[]) => Promise<unknown>) =>
+  downloading(`${key}:${row.id}`, async () => { const [pdf, { record, records }] = await Promise.all([import('./pdf'), c.papers(row)]); return run(pdf, record, records); }, 'PDF').catch(fail);
 export const recordHref = (r: ERPRecord) => `/${kindPath(r.kind)}/${r.id}`;
 
 /** Print: a document's PDF, a rack's label, else the record's own page, in this browser's print dialog. */
-export async function printRow(r: ERPRecord, c: RecordMenu) {
-  if (r.kind !== 'racks' && !printsPDF(r)) { go(`${recordHref(r)}?print=1`); return; }
-  await make('print', r, c, (pdf, records) => r.kind === 'racks' ? printRackSheets([r], records) : pdf.printRecordPDF(r, c.company, records, c.metal));
+export async function printRow(row: ERPRecord, c: RecordMenu) {
+  if (row.kind !== 'racks' && !printsPDF(row)) { go(`${recordHref(row)}?print=1`); return; }
+  await make('print', row, c, (pdf, r, records) => r.kind === 'racks' ? printRackSheets([r], records) : pdf.printRecordPDF(r, c.company, records, c.metal));
 }
 
 /** Instant Print on AnnexOne Desktop: a product's QR or barcode label, else the record's PDF (a rack: its label). A customer's
  * or employee's statement asks its page in the Instant Print window first; closing it prints nothing. */
-export async function instantRow(r: ERPRecord, c: RecordMenu, label: 'qr' | 'barcode' = 'qr') {
-  if (c.ready) c = { ...c, records: await c.ready() };
+export async function instantRow(row: ERPRecord, c: RecordMenu, label: 'qr' | 'barcode' = 'qr') {
   try {
-    if (r.kind === 'products') { toast.success(await instantProduct(c.company, r, label)); return; }
-    const options = r.kind === 'customers' || r.kind === 'employees' ? await askPrintOptions(c.company, `Statement · ${r.name}`, r.kind === 'employees' ? 'employee' : 'statement') : undefined;
+    if (row.kind === 'products') { toast.success(await instantProduct(c.company, row, label)); return; }
+    const papers = c.papers(row);
+    papers.catch(() => {/* told below, once the window for the page is answered */});
+    const options = row.kind === 'customers' || row.kind === 'employees' ? await askPrintOptions(c.company, `Statement · ${row.name}`, row.kind === 'employees' ? 'employee' : 'statement') : undefined;
     if (options === null) return;
-    toast.success(await (await import('./pdf')).instantPrintRecord(r, c.company, c.records, c.metal, getLabelSize('rack'), options));
+    const { record, records } = await papers;
+    toast.success(await (await import('./pdf')).instantPrintRecord(record, c.company, records, c.metal, getLabelSize('rack'), options));
   } catch (e) { fail(e); }
 }
 
 /** PDF: a document's PDF downloaded, a rack its label. detail: a customer's statement with what is in each bill and payment. */
-export const pdfRow = (r: ERPRecord, c: RecordMenu, detail = false) => make(detail ? 'detailed' : 'pdf', r, c, (pdf, records) =>
+export const pdfRow = (row: ERPRecord, c: RecordMenu, detail = false) => make(detail ? 'detailed' : 'pdf', row, c, (pdf, r, records) =>
   r.kind === 'racks' ? pdf.exportRackSheetsPDF([r], records, getLabelSize('rack'))
     : detail ? pdf.exportCustomerStatementPDF(r, c.company, records, { detail }, c.metal)
     : pdf.exportRecordPDF(r, c.company, records, c.metal));
 
 /** An order's slip: printed in this browser's print dialog, or downloaded. */
-export const slipRow = (r: ERPRecord, c: RecordMenu, download: boolean) => make(download ? 'slip-pdf' : 'slip', r, c, (pdf, records) => (download ? pdf.exportOrderSlipPDF : pdf.printOrderSlip)(r, c.company, records));
+export const slipRow = (row: ERPRecord, c: RecordMenu, download: boolean) => make(download ? 'slip-pdf' : 'slip', row, c, (pdf, r, records) => (download ? pdf.exportOrderSlipPDF : pdf.printOrderSlip)(r, c.company, records));
 
 /** An invoice's or retail bill's delivery slip (Settings → Printing → Delivery slip): printed in this browser's print dialog,
  * downloaded, or sent to AnnexOne Desktop. */
-export const deliveryRow = (r: ERPRecord, c: RecordMenu, how: 'print' | 'pdf' | 'instant' = 'print') => make(`delivery-${how}`, r, c, async (pdf, records) => {
+export const deliveryRow = (row: ERPRecord, c: RecordMenu, how: 'print' | 'pdf' | 'instant' = 'print') => make(`delivery-${how}`, row, c, async (pdf, r, records) => {
   if (how === 'instant') toast.success(await pdf.instantDeliverySlip(r, c.company, records));
   else await (how === 'pdf' ? pdf.exportDeliverySlipPDF : pdf.printDeliverySlip)(r, c.company, records);
 });

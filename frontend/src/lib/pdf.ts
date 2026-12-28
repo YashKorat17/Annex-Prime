@@ -1,4 +1,4 @@
-import { preparing } from './waiting.svelte';
+import { preparing, savePDF } from './waiting.svelte';
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import { drawQr as drawQR, pdfCodeLook } from './codes';
@@ -470,13 +470,13 @@ export async function previewPrintPDF(company: Company, metal: Metal, tab: Windo
   const { document: doc, filename } = page === 'statement' ? await buildCustomerStatementPDF(customer, company, [customer, record], {}, metal)
     : page === 'employee' ? await buildEmployeeStatementPDF(employee, company, [employee]) : page === 'payments' ? await buildRecordPDF(payment, company, [customer], metal)
     : page === 'delivery' ? await buildDeliverySlipPDF({ ...record, code: 'INV-PREVIEW' }, company, [customer]) : await buildRecordPDF(record, company, [customer], metal);
-  if (!tab) { doc.save(filename); return; }
+  if (!tab) { savePDF(doc, filename); return; }
   tab.location.href = URL.createObjectURL(doc.output('blob'));
 }
 
 export async function exportRecordPDF(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold', demo = false) {
   const result = await buildRecordPDF(record, forPDF(company), records, metal, demo);
-  result.document.save(result.filename);
+  savePDF(result.document, result.filename);
 }
 
 /** Print: a record's PDF (a customer's or employee's statement) in this browser's print dialog. */
@@ -622,7 +622,7 @@ async function drawRackSheetsPDFPages(racks: ERPRecord[], records: ERPRecord[], 
 export async function exportRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[], label: LabelSize) {
   if (!racks.length) return;
   const result = await buildRackSheetsPDF(racks, records, undefined, label, pdfCodeLook());
-  result.document.save(result.filename);
+  savePDF(result.document, result.filename);
 }
 
 /** Statements and reports lie on the statements' sheet (Settings → Printing → Statements: A4 portrait unless changed there, or
@@ -706,7 +706,7 @@ async function drawCustomerStatementPDFPages(customer: ERPRecord, company: Compa
 
 export async function exportCustomerStatementPDF(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false) {
   const result = await buildCustomerStatementPDF(customer, forPDF(company), records, range, metal, demo);
-  result.document.save(result.filename);
+  savePDF(result.document, result.filename);
 }
 
 /** An employee's statement for a period: the balances, their work added up template by template, then every work and work payment in
@@ -771,7 +771,7 @@ async function drawEmployeeStatementPDFPages(employee: ERPRecord, company: Compa
 
 export async function exportEmployeeStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}) {
   const result = await buildEmployeeStatementPDF(employee, forPDF(company), records, range);
-  result.document.save(result.filename);
+  savePDF(result.document, result.filename);
 }
 
 export async function printEmployeeStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}) {
@@ -796,7 +796,7 @@ export async function instantSettlement(s: Settlement, party: ERPRecord, docs: E
 
 export async function exportSettlementPDF(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold') {
   const result = await buildSettlementPDF(s, party, docs, forPDF(company), metal);
-  result.document.save(result.filename);
+  savePDF(result.document, result.filename);
 }
 
 /** The metal stock ledger of one metal: opening balance, every entry added or removed, running and closing balance. */
@@ -897,7 +897,7 @@ async function drawLowStockPDFPages(company: Company, records: ERPRecord[], meta
 
 export async function exportLowStockPDF(company: Company, records: ERPRecord[], metal: Metal, plan?: ReorderPlan | null) {
   const result = await buildLowStockPDF(forPDF(company), records, metal, plan);
-  result.document.save(result.filename);
+  savePDF(result.document, result.filename);
 }
 
 /** An order slip for the party it goes to: what to make or send, without prices. Each line shows its name (the one the party knows the
@@ -935,7 +935,7 @@ async function drawOrderSlipPDFPages(order: ERPRecord, company: Company, records
 
 export async function exportOrderSlipPDF(order: ERPRecord, company: Company, records: ERPRecord[]) {
   const result = await buildOrderSlipPDF(order, forPDF(company), records);
-  result.document.save(result.filename);
+  savePDF(result.document, result.filename);
 }
 
 /** Print: the order slip in this browser's print dialog. */
@@ -1011,7 +1011,7 @@ async function drawDeliverySlipPDFPages(record: ERPRecord, company: Company, rec
 
 export async function exportDeliverySlipPDF(record: ERPRecord, company: Company, records: ERPRecord[]) {
   const result = await buildDeliverySlipPDF(record, forPDF(company), records);
-  result.document.save(result.filename);
+  savePDF(result.document, result.filename);
 }
 
 /** Print: the delivery slip in this browser's print dialog. */
@@ -1117,7 +1117,7 @@ async function drawMarginerPDFPages(product: ERPRecord, versions: Marginer[], co
 
 export async function exportMarginerPDF(product: ERPRecord, versions: Marginer[], company: Company) {
   const result = await buildMarginerPDF(product, versions, forPDF(company));
-  result.document.save(result.filename);
+  savePDF(result.document, result.filename);
 }
 
 // Each document as the rest of the app makes it: with the "Preparing PDF" panel over the page meanwhile (waiting.svelte.ts).

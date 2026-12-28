@@ -1,7 +1,7 @@
 import { barSize, barSvg, barsOf, qrSvg, svgPng } from './codes';
 import { fullRackLabel, grams, percent, piecesOf, qtyLabel, stockTotal, type ERPRecord, type LabelSize } from './types';
 import { labelCode } from './scan';
-import { downloading } from './waiting.svelte';
+import { downloading, saveFile } from './waiting.svelte';
 // Label size is kept per browser: each computer has its own label printer. Racks, products and pay slips each have their own size.
 export type LabelUse = 'product' | 'rack' | 'slip';
 export const labelPresets: { name: string; w: number; h: number }[] = [
@@ -46,7 +46,7 @@ export function downloadBarcode(r: Pick<ERPRecord,'qrCode'|'code'>, overrideCode
  return downloading(`barcode:${text}`, async () => {
   const b = await barsOf(text); if (!b) return;
   const { w, h } = barSize(b);
-  Object.assign(document.createElement('a'), { href: await svgPng(barSvg(b), w * 3, h * 3), download: `${fileBase || text}-barcode.png` }).click();
+  saveFile(await svgPng(barSvg(b), w * 3, h * 3), `${fileBase || text}-barcode.png`);
  });
 }
 /** Download QR code: the record's QR code (or custom payload) in the company's look, a 1200 px PNG named after it. */
@@ -54,7 +54,7 @@ export function downloadQr(r: Pick<ERPRecord,'qrCode'|'code'>, overrideCode?: st
  const text = overrideCode || r.qrCode || r.code;
  return downloading(`qr:${text}`, async () => {
   const svg = qrSvg(text, undefined, text), [, vw, vh] = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(svg) ?? [];
-  Object.assign(document.createElement('a'), { href: await svgPng(svg, 1200, 1200 * (+vh / +vw || 1)), download: `${fileBase || text}-qr.png` }).click();
+  saveFile(await svgPng(svg, 1200, 1200 * (+vh / +vw || 1)), `${fileBase || text}-qr.png`);
  });
 }
 export const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));

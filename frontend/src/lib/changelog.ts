@@ -5,6 +5,22 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.09', date: '2026-12-28',
+  changes: [
+   'Links (More apps, or the Links page): make as many web pages of your products as you need, up to 50, each with its own banners, menu, pages such as About us, contact details and colour. Categories stand beside the products and there is a search. Customers need no app and no sign-in. Choose products by category, so new ones show by themselves, or one by one.',
+   'Links: photos show whole and sharp, a product opens large with all its photos and the details you ticked, and moves smoothly on phones and computers. With a WhatsApp number, every design has a button that asks you about it.',
+   'Links: close a page for a while, give it a new address when the old one went to the wrong people, or make another like it. Links you made before keep working.',
+   'Links: safer against misuse. Floods of visits, made-up addresses and slow connections are turned away, and a crowd on a link does not slow down your own work.',
+   'Customer statement: tidier. The four totals stand on top, then each bill and payment with its products, tax and the balance after it, in even columns. On a phone it reads as cards, with nothing cut off.',
+   'Downloads: a message says when a file has finished downloading, with its name. In AnnexOne Desktop it says where the file is (the exact folder needs the next update of the Desktop app).',
+   'Faster pages: each page now asks only for what it shows. A product, customer or bill opens with far less data, and history loads when you open it.',
+   'Products: a new part, Where it went, shows the invoices and retail bills a product is on, who it went to, and the totals that went out and came in.',
+   'Customer limits: the customer’s page shows how much of each limit is used and what is left, and you change it there. New bills and payments show what is left after them and warn when it is near or over the limit. That warning had stopped showing; it is back. The Customers list marks Near limit and Over limit.',
+   'Back: going back shows the page as you left it, at once, with the same search, tab and place on the page. If a window or menu is open, Back closes it first. After saving a form, Back no longer returns to the form.',
+   'Hindi and Gujarati: all the new words are translated.',
+  ],
+ },
+ {
   version: '2.08', date: '2026-12-27',
   changes: [
    'Customers: a customer now shows only the credit limit (the most they may owe you) and a vendor only the debit limit (the most you may owe them), on their page and in the form. Someone set to Both keeps the two. The form changes as you choose the type.',

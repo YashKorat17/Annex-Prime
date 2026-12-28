@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type UserOptions } from 'jspdf-autotable';
-import { preparing } from './waiting.svelte';
+import { preparing, savePDF } from './waiting.svelte';
 import { grams, imageSrc } from './types';
 import { designCode, sizeText, stonesTotal, type StorageItem } from './storage';
 // A design's PDF sheet (Storage → a file with details → PDF): its name, code and business, then its category, finished weight, size
@@ -54,4 +54,4 @@ async function drawDesignPDF(item: StorageItem, business: string) {
  return { document: doc, filename: `${(s.code || item.name).replace(/[^\w.-]+/g, '_')}.pdf` };
 }
 
-export const exportDesignPDF = preparing(async (item: StorageItem, business: string) => { const r = await drawDesignPDF(item, business); r.document.save(r.filename); });
+export const exportDesignPDF = preparing(async (item: StorageItem, business: string) => { const r = await drawDesignPDF(item, business); savePDF(r.document, r.filename); });

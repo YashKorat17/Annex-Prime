@@ -10,7 +10,7 @@
 //  3. What is left pays the oldest bills first (first in, first out).
 // With owed (the party's balance as the books hold it, which also counts opening balances, returns and fine cuts), the
 // payments pay no more than the bills ask beyond it: the newest bills hold what is still owed.
-import { amountOf, docFine, fineOf, invoiceSign, today as todayOf, type ERPRecord } from './types';
+import { amountOf, docFine, fineOf, invoiceSign, today as todayOf, type ERPRecord, type PartySum } from './types';
 
 export interface SettleBill { id: string; date: string; amountPaise: number; fineMg: number; linkedPaise?: number; linkedFineMg?: number; paid?: boolean }
 export interface SettleCredit { id: string; date: string; amountPaise: number; fineMg: number }
@@ -129,17 +129,13 @@ export function settledOf(r: ERPRecord, records: ERPRecord[]): SettledBill | und
 }
 
 /** A customer's dues in one metal: what is still owed (bills less payments, as the books hold it), its first and last
- * bill, its last payment to us, the days since that payment (with none yet, the first bill), the bills still open and
- * whether the dues setting calls for a reminder. */
-export function customerDues(customer: ERPRecord, records: ERPRecord[], metal: string, rule: { days: number; minPaise: number; minFineMg: number }, on = todayOf()) {
- const mine = records.filter(r => r.customerId === customer.id && r.metal === metal && !r.is_delete);
- const billDates = mine.filter(posted).map(r => r.date).sort();
- const firstBill = billDates[0] ?? '', lastBill = billDates.at(-1) ?? '';
- // Payments the customer made, not ones paid out to it.
- const lastPayment = mine.filter(r => r.kind === 'payments' && r.status === 'completed' && r.direction !== 'paid').map(r => r.date).sort().at(-1) ?? '';
+ * bill, its last payment to us, the days since that payment (with none yet, the first bill), how many bills are still
+ * open and since when, and whether the dues setting calls for a reminder. sum: what the server worked out of their bills
+ * and payments (related.rs), as the page holds only the latest of them. */
+export function customerDues(customer: ERPRecord, sum: PartySum | undefined, metal: string, rule: { days: number; minPaise: number; minFineMg: number }, on = todayOf()) {
+ const { firstBill = '', lastBill = '', lastPayment = '', open = 0, oldest = '' } = sum ?? {};
  const owedPaise = amountOf(customer, metal), owedFineMg = fineOf(customer, metal);
  const alert = dueAlert(owedPaise, owedFineMg, rule.minPaise, rule.minFineMg, lastPayment, firstBill, on, rule.days);
- const open = mine.filter(r => posted(r) && (invoiceSign[r.type || 'sales'] ?? 1) === 1).map(r => ({ r, s: settledOf(r, records) })).filter(x => x.s && x.s.status !== 'paid');
  const since = daysBetween(lastPayment || firstBill || on, on);
- return { owedPaise, owedFineMg, firstBill, lastBill, lastPayment, since, alert, open };
+ return { owedPaise, owedFineMg, firstBill, lastBill, lastPayment, since, alert, open, oldest };
 }

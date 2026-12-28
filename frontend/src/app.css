@@ -339,6 +339,7 @@ html.desktop-frame {
 	align-items: flex-start;
 	border-radius: var(--radius);
 	border-color: var(--border);
+	font-family: var(--font-sans);
 	font-size: 13.5px;
 	line-height: 1.4;
 	box-shadow:

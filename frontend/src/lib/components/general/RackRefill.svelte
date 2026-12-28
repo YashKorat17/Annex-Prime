@@ -25,7 +25,7 @@
  let products=$derived([...info.products].sort((a,b)=>Number(!!b.temps.length)-Number(!!a.temps.length)||Number(!!b.short.length)-Number(!!a.short.length)||a.productName.localeCompare(b.productName)));
  let anyTemp=$derived(info.products.some(p=>p.temps.length));
  // Names are read live from the records in memory, so one renamed since shows its new name.
- const live=(id:string,was:string,none:string)=>store.records.find(r=>r.id===id)?.name||was||none;
+ const live=(id:string,was:string,none:string)=>store.near.find(r=>r.id===id)?.name||was||none;
  // The line of this rack a temporary line fills: the one asked for, else the nearest one that is short, else its own touch.
  function refill(p:RefillProduct,t:RefillTemp,asked?:RefillShort){
   const line=asked??[...p.short].filter(s=>near(s.touchBps,t.touchBps)).sort((a,b)=>Math.abs(a.touchBps-t.touchBps)-Math.abs(b.touchBps-t.touchBps))[0];

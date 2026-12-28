@@ -14,6 +14,7 @@
  import { sendReorder, type ReorderSent } from '$lib/ai';
  import { loadEarned, loadExpected, type Earned, type Expected, type Refill } from '$lib/statistics';
  import { canRead, canWrite, dateLabel, grams, hasFeature, money, percent, today } from '$lib/types';
+ import { pageMemory } from '$lib/router.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // /ai (Statistics, v2.00) in the words of a shop: what was earned, what to expect, what sells, who buys, what to buy. The server
  // works everything out and keeps its mathematics to itself (plain.rs); one figure is shown for each question, never the several
@@ -24,16 +25,20 @@
  // The time looked at: a tile picks it, or any two dates do. The chart and the customers follow it.
  type Pick='today'|'week'|'month'|'year'|'custom';
  const names:Record<Pick,string>={today:'Today',week:'Last 7 days',month:'This month',year:'This year',custom:'Your dates'};
- let picked=$state<Pick>('month');let from=$state(`${today().slice(0,8)}01`);let to=$state(today());
- let earned=$state<Earned|null>(null);let expected=$state<Expected|null>(null);
+ // Come back to, the page stands as it was left, figures and all, and looks quietly whether they moved since.
+ type Kept={picked:Pick;from:string;to:string;aheadKey:string;refillLimit:number;weightLimit:number;earned:Earned|null;expected:Expected|null};
+ const memory=pageMemory<Kept>('statistics'),was=memory.was;
+ let picked=$state<Pick>(was?.picked??'month');let from=$state(was?.from??`${today().slice(0,8)}01`);let to=$state(was?.to??today());
+ let earned=$state.raw<Earned|null>(was?.earned??null);let expected=$state.raw<Expected|null>(was?.expected??null);
  let loading=$state(false);let failed=$state('');let failedAhead=$state('');let asked=0;
  // quietly: nobody asked for it, so nothing on the page moves unless the figures that come are other ones than those shown.
- let shownText='';
+ let shownText=was?.earned?JSON.stringify(was.earned):'';
  async function load(quietly=false){const n=++asked;if(!quietly)loading=true;
   try{const d=await loadEarned(store.metal,from,to);if(n===asked){const text=JSON.stringify(d);if(text!==shownText){shownText=text;earned=d}failed=''}}
   catch(e){if(n===asked&&(!quietly||loading))failed=(e as Error).message}finally{if(n===asked)loading=false}}
  async function loadAhead(){failedAhead='';try{expected=await loadExpected(store.metal)}catch(e){failedAhead=(e as Error).message}}
- onMount(()=>{void load();void loadAhead()});
+ onMount(()=>{void load(!!was?.earned);void loadAhead()});
+ $effect(()=>memory.keep({picked,from,to,aheadKey,refillLimit,weightLimit,earned,expected}));
  function pick(key:Pick){const f=earned?.frames.find(x=>x.key===key);if(!f)return;picked=key;from=f.from;to=f.to;void load()}
  function between(e:SubmitEvent){e.preventDefault();if(from>to)[from,to]=[to,from];picked='custom';void load()}
  // The figures load again only when the books changed: another tab, device or person saved a bill, a payment or stock, once for a
@@ -54,7 +59,7 @@
  const against=(now:number,was:number)=>{if(was<=0)return null;const p=Math.round((now-was)*100/was);return {up:p>=2,down:p<=-2,text:p>=2?`${p}% more`:p<=-2?`${-p}% less`:'About the same'}};
  let months=$derived(earned?.chart[0]?.at.length===7);
 
- let aheadKey=$state('30d');
+ let aheadKey=$state(was?.aheadKey??'30d');
  const aheadNames:Record<string,string>={day:'Tomorrow','15d':'Next 15 days','30d':'Next 30 days',month:'Next month'};
  let ahead=$derived(expected?.ahead?.find(x=>x.key===aheadKey)??expected?.ahead?.[0]??null);
 
@@ -64,7 +69,7 @@
  // ---------- what to refill ----------
  const whens:Record<Refill['when'],{label:string;tone:string}>={now:{label:'Order now',tone:'bg-destructive/10 text-destructive'},soon:{label:'Order soon',tone:'bg-amber-500/15 text-amber-800'},planned:{label:'Order later',tone:'bg-muted text-foreground'}};
  const lasts=(r:Refill)=>r.stockMg<=0?'Finished':r.lastsDays===null?'':r.lastsDays<1?'Finishes today':r.lastsDays===1?'Lasts 1 day':`Lasts ${r.lastsDays} days`;
- let refillLimit=$state(10);let weightLimit=$state(10);
+ let refillLimit=$state(was?.refillLimit??10);let weightLimit=$state(was?.weightLimit??10);
  // Orders are made for the rows ticked, one to each supplier; a row whose usual supplier or, in gold and silver, touch
  // is not known is ordered by hand.
  let canOrder=$derived(canWrite(role,'orders')&&hasFeature('orders'));

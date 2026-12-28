@@ -199,7 +199,8 @@ pub async fn serve_content(c: &Ctx, path: &Path, kind: &str, modified: Option<Ti
 /// Storage (cad) is for whoever adds files there, and a die's own photo for whoever changes dies.
 fn image_use(u: &str) -> Option<&'static str> {
     match u {
-        "products" => Some("products"),
+        // The banners and pages of a link (brochures.rs) are for whoever may show the products on one.
+        "products" | "links" => Some("products"),
         "signatures" | "logos" => Some("team"),
         "cad" => Some("storage"),
         "dies" => Some("dies"),
@@ -211,7 +212,7 @@ fn image_use(u: &str) -> Option<&'static str> {
 pub async fn upload_image(a: A, c: Ctx) -> Res {
     let form = c.form().await;
     let used_for = if form.fields.iter().any(|(k, _)| k == "use") { form.value("use").to_string() } else { "products".to_string() };
-    let Some(module) = image_use(&used_for) else { return Err(fail(400, "Images are for products, dies, files in Storage, signatures or logos")) };
+    let Some(module) = image_use(&used_for) else { return Err(fail(400, "Images are for products, links, dies, files in Storage, signatures or logos")) };
     let who = Who::new(&c.actor().id, &c.actor().role, c.actor().root);
     if module != "storage" || !shelf::adds(&a.old, c.tenant(), &who).await {
         require_write(&c, module)?;

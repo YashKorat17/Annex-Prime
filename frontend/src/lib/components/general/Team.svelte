@@ -9,6 +9,7 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { NativeSelect } from '$lib/components/ui/native-select';
+ import { Skeleton } from '$lib/components/ui/skeleton';
  import Status from './Status.svelte';
  import TableMenu from './TableMenu.svelte';
  import { api, type Reply } from '$lib/api';
@@ -20,6 +21,8 @@
  // registered the company, its email is the company's, and nobody else can change or remove it.
  let {store,current}:{store:WorkspaceStore;current:User}=$props();
  let users=$derived(store.data.team);
+ let loaded=$state(untrack(()=>store.data.team.length>0));
+ $effect(()=>{untrack(()=>void store.loadTeam().then(()=>loaded=true).catch(e=>toast.error((e as Error).message)))});
  let roles=$state<Role[]>([]);let busy=$state(false);let tab=$state('members');
  $effect(()=>{void store.changes.roles;untrack(()=>void loadRoles())});
  async function loadRoles(){try{roles=(await api<Reply<Role[]>>('/roles')).data??[]}catch(e){toast.error((e as Error).message)}}
@@ -47,7 +50,7 @@
  const start=(r?:Role)=>{editing=r?{id:r.id,name:r.name,about:r.about??'',perms:[...r.perms]}:{id:'',name:'',about:'',perms:[]}};
  function setLevel(key:string,v:RoleLevel){if(!editing)return;let perms=editing.perms.filter(p=>!p.startsWith(key+':'));if(v){perms=[...perms,`${key}:${v}`];if(v==='w')for(const n of areaNeeds[key]??[])if(!levelOf(perms,n))perms.push(`${n}:r`)}editing.perms=perms}
  async function saveRole(e:SubmitEvent){e.preventDefault();const r=editing;if(!r)return;
-  if(await run(()=>api(r.id?`/roles/${r.id}`:'/roles',r.id?'PATCH':'POST',{name:r.name,about:r.about,perms:r.perms}))){editing=null;await loadRoles();if(r.id)void store.refresh().catch(()=>{})}}
+  if(await run(()=>api(r.id?`/roles/${r.id}`:'/roles',r.id?'PATCH':'POST',{name:r.name,about:r.about,perms:r.perms}))){editing=null;await loadRoles();if(r.id)void store.loadTeam().catch(()=>{})}}
  async function removeRole(){const r=deleting;if(r&&await run(()=>api(`/roles/${r.id}`,'DELETE'))){deleting=null;await loadRoles()}}
 </script>
 
@@ -70,7 +73,7 @@
     <td class="max-w-72 whitespace-normal">{opens(u)}</td>
     <td><Status value={u.active?'active':'inactive'}/></td>
     <td>{#if canChange(u)}<div class="flex justify-end gap-1.5"><Button variant="outline" size="sm" disabled={busy} onclick={()=>passwordFor=u}>New password</Button><Button variant="outline" size="sm" disabled={busy} onclick={()=>toggle(u)}>{u.active?'Deactivate':'Activate'}</Button></div>{/if}</td>
-   </tr>{/each}
+   </tr>{:else}{#if !loaded}{#each {length:3} as _,i (i)}<tr><td colspan="5"><Skeleton class="h-10 w-full"/></td></tr>{/each}{/if}{/each}
   </tbody></Table.Root></TableMenu>
  </Tabs.Content>
  <Tabs.Content value="roles" class="mt-3 grid gap-3">

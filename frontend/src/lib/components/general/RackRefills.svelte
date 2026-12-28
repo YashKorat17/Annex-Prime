@@ -29,10 +29,15 @@
  let rangeBps=$derived(refillRangeBps(settingsOf(store.company)));
  // Asked again whenever a rack, a product or the nearest-touch range changes, so the lists are always current.
  let stamp=$derived(`${rangeBps}|${store.records.filter(r=>r.kind==='racks'||r.kind==='products').map(r=>r.rev??r.id).join('|')}`);
- $effect(()=>{void stamp;const m=metal;let gone=false;loadErr='';looseErr='';
-  api<Reply<Refill[]>>(`/records/racks/refill?metal=${encodeURIComponent(m)}`).then(r=>{if(!gone){rows=r.data??[];refillIds=[...new Set(rows.map(x=>x.rackId))];asked.refill=true}}).catch(e=>{if(!gone){rows=[];refillIds=[];asked.refill=true;loadErr=(e as Error).message||'Could not load refill suggestions'}});
-  api<Reply<Loose[]>>(`/records/racks/unracked?metal=${encodeURIComponent(m)}`).then(r=>{if(!gone){loose=r.data??[];asked.loose=true}}).catch(e=>{if(!gone){loose=[];asked.loose=true;looseErr=(e as Error).message||'Could not load the stock on no rack'}});
-  return()=>{gone=true}});
+ // The two lists arriving is no change: what was asked while they loaded stands, and is not asked twice.
+ let listed=$derived(store.has(['racks','products']));
+ let ask=0,before={metal:'',range:0,listed:false};
+ $effect(()=>()=>{ask++});
+ $effect(()=>{void stamp;const m=metal,arrived=listed&&!before.listed&&before.metal===m&&before.range===rangeBps;before={metal:m,range:rangeBps,listed};if(arrived)return;
+  const n=++ask;loadErr='';looseErr='';
+  api<Reply<Refill[]>>(`/records/racks/refill?metal=${encodeURIComponent(m)}`).then(r=>{if(n===ask){rows=r.data??[];refillIds=[...new Set(rows.map(x=>x.rackId))];asked.refill=true}}).catch(e=>{if(n===ask){rows=[];refillIds=[];asked.refill=true;loadErr=(e as Error).message||'Could not load refill suggestions'}});
+  api<Reply<Loose[]>>(`/records/racks/unracked?metal=${encodeURIComponent(m)}`).then(r=>{if(n===ask){loose=r.data??[];asked.loose=true}}).catch(e=>{if(n===ask){loose=[];asked.loose=true;looseErr=(e as Error).message||'Could not load the stock on no rack'}});
+  });
  $effect(()=>{counts={refill:rows.length,loose:loose.length}});
  // Names are read live from the products and racks, so a product renamed since shows its new name here.
  let byId=$derived(new Map(store.records.filter(r=>r.kind==='products'||r.kind==='racks').map(r=>[r.id,r])));

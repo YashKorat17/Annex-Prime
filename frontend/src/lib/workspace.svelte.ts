@@ -1,11 +1,15 @@
+import { untrack } from 'svelte';
 import { metalKey } from './early';
 import { stopIdle, watchIdle } from './idle';
 import { api, clearSessionHint, keepSession, sendFile, setAuth, loadWorkspace, loadChanges, loadKinds, searchRecords, sessionEnded, prepareImage, tabId, getApiLabels, getPrintingDevices, type AuthResponse, type ListCursors, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
 import { setCodeLook } from './codes';
+import { fileSent, hearing } from './waiting.svelte';
 import type { LogoFit } from './logofit';
-import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, setFineSteps, type AesInvoice, type Contact, type ContactImport, type ContactInput, type ContactTag, type ContactTidy, type GSTSetup, type Marginer, type EmployeeCost, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type TaggedContact, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
+import type { BillHints } from './picks';
+import type { RetailBuyer } from './retailbuyers';
+import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, setFineSteps, type AesInvoice, type Contact, type ContactImport, type ContactInput, type ContactTag, type ContactTidy, type GSTSetup, type Marginer, type EmployeeCost, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type TaggedContact, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type RecordPage, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
 const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
@@ -110,6 +114,93 @@ export class WorkspaceStore {
  refreshed = $state(0);
  /** Keeps records a page fetched for itself (a record and what its page reads), until their whole lists load. */
  absorb(rows: ERPRecord[]) { if (rows.length) this.data = { ...this.data, records: merged(this.data.records, rows.map(normalize), []) }; }
+ // The open record's page (v2.09): the record and its party whole, which are among the lists too, and beside them cut rows (part) of the
+ // records the page shows. Those stay here, never among the lists, where a form or a save would take one for the whole record.
+ page = $state.raw<RecordPage | null>(null);
+ /** What a record's page reads: its cut rows as the server listed them, then every whole record in memory. */
+ near = $derived.by(() => {
+  const beside = this.page?.beside;
+  if (!beside?.length) return this.records;
+  // A list that is in memory whole is kept current: its row, with everything on it, stands in for the cut one.
+  const whole = new Map(this.records.filter(r => this.loadedKinds.includes(r.kind)).map(r => [r.id, r]));
+  const rows = beside.map(r => whole.get(r.id) ?? r), shown = new Set(rows.map(r => r.id));
+  return [...rows, ...this.records.filter(r => !shown.has(r.id))];
+ });
+ // The pages answered last, by address. One opened again (Back, most of all) shows at once from here while the server says whether
+ // anything on it changed (had), and then sends only that.
+ private pages = new Map<string, RecordPage>();
+ private pageKey = '';
+ private asks = 0;
+ private answered = 0;
+ private async askPage(key: string): Promise<RecordPage> {
+  const held = this.pages.get(key), turn = this.turn;
+  const r = await api<{ same?: boolean; tag: string; data: Omit<RecordPage, 'tag'> }>(`/related/${key}${held ? `?had=${held.tag}` : ''}`);
+  const page = r.same && held ? held : { tag: r.tag, record: normalize(r.data.record), related: r.data.related.map(normalize), beside: r.data.beside.map(normalize), sums: r.data.sums ?? {} };
+  if (turn === this.turn) { this.pages.delete(key); this.pages.set(key, page); if (this.pages.size > 30) this.pages.delete(this.pages.keys().next().value!); }
+  return page;
+ }
+ /** Loads what a record's page shows ("customers/<id>"), from memory first; '' closes the page. A record that is gone leaves the lists
+  * and throws the API's 404. */
+ async openPage(key: string) {
+  if (this.pageKey !== key) {
+   this.pageKey = key;
+   const held = this.pages.get(key), now = held && this.data.records.find(r => r.id === held.record.id);
+   // A record saved since then shows as it is now, and waits for what goes with it.
+   this.page = held && (!now || now.rev === held.record.rev) ? held : null;
+   if (held && !now) this.absorb([held.record]);
+  }
+  if (!key) return;
+  const turn = this.turn, ask = ++this.asks;
+  try {
+   const before = this.pages.get(key), page = await this.askPage(key);
+   // Another page is open by now, or a later question was answered first.
+   if (turn !== this.turn || this.pageKey !== key || ask < this.answered) return;
+   this.answered = ask;
+   // An answer that changed nothing leaves the lists alone, unless this tab holds another version of a record on it.
+   const rows = [page.record, ...page.related];
+   if (page !== before || rows.some(r => this.data.records.find(x => x.id === r.id)?.rev !== r.rev)) this.absorb(rows);
+   this.page = page;
+  } catch (e) {
+   if (turn === this.turn && (e as { status?: number }).status === 404) { const id = key.split('/')[1]; this.pages.delete(key); this.data = { ...this.data, records: this.data.records.filter(r => r.id !== id) }; if (this.pageKey === key) this.page = null; }
+   throw e;
+  }
+ }
+ // A whole record that came in, or one that went, takes the place of its cut row on the page until the page's next answer.
+ private replaced(ids: string[]) { const p = this.page, out = new Set(ids); if (p?.beside.some(r => out.has(r.id))) this.page = { ...p, beside: p.beside.filter(r => !out.has(r.id)) }; }
+ // The statements opened last, by customer and metal, asked again as pages are.
+ private statements = new Map<string, { tag: string; record: ERPRecord; rows: ERPRecord[] }>();
+ /** A customer's statement in a metal: the customer whole and what it is made of (their bills, payments and works charged to them).
+  * Asked for when a statement is opened, printed or sent, never with the customer's page. */
+ async statementOf(id: string, metal: Metal = this.metal) {
+  const key = `${id}/${metal}`, held = this.statements.get(key), turn = this.turn;
+  const r = await api<{ same?: boolean; tag: string; data: { record: ERPRecord; rows: ERPRecord[] } }>(`/related/customers/${id}/statement?metal=${encodeURIComponent(metal)}${held ? `&had=${held.tag}` : ''}`);
+  const s = r.same && held ? held : { tag: r.tag, record: normalize(r.data.record), rows: r.data.rows.map(normalize) };
+  if (turn === this.turn) { this.statements.delete(key); this.statements.set(key, s); if (this.statements.size > 6) this.statements.delete(this.statements.keys().next().value!); }
+  return s;
+ }
+ // What a form suggests from the bills before it, which the server reads for it (/page/<kind>/hints): kept, so the next form opens with
+ // the last answer while a new one comes.
+ private hinted = new Map<string, BillHints>();
+ /** The last answer of hints, at once. */
+ knownHints(metal: Metal, customer = ''): BillHints { return this.hinted.get(`${metal}/${customer}`) ?? { rates: {}, billed: {} }; }
+ /** The rates each product was last billed at in a metal, newest first, and how many bill lines it is on; with a customer, those of
+  * their bills alone. except: the bill being edited. */
+ async hints(kind: Kind, metal: Metal, customer = '', except = '') {
+  const turn = this.turn, h = (await api<Reply<BillHints>>(`/page/${kind}/hints?${new URLSearchParams({ metal, customer, except })}`)).data;
+  if (turn === this.turn) { if (this.hinted.size > 40) this.hinted.clear(); this.hinted.set(`${metal}/${customer}`, h); }
+  return h;
+ }
+ /** A party's bills in a metal with something still to pay, for a payment that names one; also: the bill a saved payment is on. */
+ async unpaidOf(customer: string, metal: Metal, also = '') { return (await api<Reply<ERPRecord[]>>(`/related/customers/${customer}/unpaid?${new URLSearchParams({ metal, also })}`)).data.map(normalize); }
+ /** The retail counter's earlier buyers, read back from its bills by the server; except: the bill being edited. */
+ async retailBuyers(except = '') { return (await api<Reply<RetailBuyer[]>>(`/page/retail/buyers${except ? `?except=${except}` : ''}`)).data; }
+ /** What a print, a PDF or a label of a record reads: the record whole and the others on its papers. A list's row asks this first, as
+  * a list holds only what its table shows. */
+ async papers(r: Pick<ERPRecord, 'kind' | 'id'>, metal: Metal = this.metal): Promise<{ record: ERPRecord; records: ERPRecord[] }> {
+  if (r.kind === 'customers') { const s = await this.statementOf(r.id, metal); return { record: s.record, records: [...s.rows, s.record] }; }
+  const p = await this.askPage(`${r.kind}/${r.id}`);
+  return { record: p.record, records: [...p.beside, p.record, ...p.related] };
+ }
  private wanted = new Set<Kind>();
  private pendingKinds = new Map<Kind, Promise<void>>();
  /** Whether every list of `which` this person can read is in memory. */
@@ -123,10 +214,14 @@ export class WorkspaceStore {
   if (this.loading) await this.loading.catch(() => {});
   const todo = missing.filter(k => !this.loadedKinds.includes(k) && !this.pendingKinds.has(k));
   if (todo.length && this.user && turn === this.turn) {
+   const had = untrack(() => new Set(this.data.records));
    const run: Promise<void> = loadKinds(role, todo).then(({ records, cursors }) => {
     if (turn !== this.turn) return;
     const fresh = todo.filter(k => !this.loadedKinds.includes(k));
-    this.data = { ...this.data, records: merged(this.data.records, records.filter(r => fresh.includes(r.kind)), []) };
+    // The list is whole: a row of its kind that a page fetched for itself earlier, and that is not in it, is gone. One that came
+    // into memory while the list was on its way (a customer saved a moment ago) may be newer than the list, and stays as it is.
+    const got = new Set(records.map(r => r.id)), since = new Set(this.data.records.filter(r => !had.has(r)).map(r => r.id));
+    this.data = { ...this.data, records: merged(this.data.records.filter(r => !fresh.includes(r.kind) || got.has(r.id) || since.has(r.id)), records.filter(r => fresh.includes(r.kind) && !since.has(r.id)), []) };
     this.cursors = { ...(this.cursors ?? {}), ...Object.fromEntries(fresh.map(k => [k, cursors[k]])) };
     this.loadedKinds = [...this.loadedKinds, ...fresh];
    }).finally(() => todo.forEach(k => { if (this.pendingKinds.get(k) === run) this.pendingKinds.delete(k); }));
@@ -215,16 +310,18 @@ export class WorkspaceStore {
   const events = this.events = new EventSource('/api/live');
   let dropped = false;
   events.onerror = () => {
-   dropped = true;
+   dropped = true; hearing(false);
    // The browser retries a dropped stream by itself, but not a refused one (session ended, server restarted).
    if (events.readyState === EventSource.CLOSED) setTimeout(() => { if (this.user && this.events === events) { this.listen(); this.sync(); } }, 5000);
   };
   // Whatever changed while the stream was down comes with one reload: a delta, as every save stamps when it was made, so
   // a server restart does not make every open tab load every record at once.
-  events.onopen = () => { if (dropped) { dropped = false; this.reload('all', false); } };
+  events.onopen = () => { hearing(true); if (dropped) { dropped = false; this.reload('all', false); } };
   events.onmessage = e => {
    try {
     const { area, tab } = JSON.parse(e.data);
+    // A file one of the company's pages asked for was sent whole, or cut short: only that page knows it by this name.
+    if (area === 'downloaded' || area === 'download-cut') { fileSent(tab, area === 'downloaded'); return; }
     if (tab !== tabId) this.reload(area, area === 'all', tab);
    } catch { /* not an update */ }
   };
@@ -240,7 +337,8 @@ export class WorkspaceStore {
   // A restore replaced everything, records with older stamps among them: the lists load whole.
   if (whole) this.whole = true;
   const opened = (name: string, load: () => Promise<unknown>) => { if (this.opened.has(name)) quiet(load()); };
-  if (is('records', 'settlements', 'company', 'team', 'aes')) quiet(this.refresh());
+  if (is('records', 'settlements', 'company', 'aes')) quiet(this.refresh());
+  if (is('team', 'roles')) opened('team', () => this.loadTeam());
   if (is('backups')) opened('backups', () => this.loadBackups());
   if (is('care', 'notices')) opened('tickets', () => this.loadTickets());
   if (is('aes', 'notices')) opened('aes', () => this.loadAes());
@@ -288,7 +386,8 @@ export class WorkspaceStore {
     const delta = whole ? null : await loadChanges(role, cursors);
     if (turn !== this.turn) return;
     if (delta) {
-     this.data = { records: merged(this.data.records, delta.changed, delta.gone), team: delta.team };
+     this.data = { ...this.data, records: merged(this.data.records, delta.changed, delta.gone) };
+     this.replaced([...delta.changed.map(r => r.id), ...delta.gone]);
      // Beside them stay the cursors of lists that loaded while this catch-up ran (a form just opened): without theirs, those
      // lists would never be asked what changed again, and a customer added elsewhere stayed out of the form until a reload.
      this.cursors = { ...(this.cursors ?? {}), ...delta.cursors }; this.firms = delta.firms; this.setCompany(delta.company);
@@ -296,9 +395,10 @@ export class WorkspaceStore {
      const known = this.knownAuth;
      this.knownAuth = null;
      const want = [...this.wanted];
-     const { company, firms, cursors: next, ...data } = await loadWorkspace(role, known ?? undefined, want);
+     const { company, firms, cursors: next, records } = await loadWorkspace(role, known ?? undefined, want);
      if (turn !== this.turn) return;
-     this.data = data; this.cursors = next; this.wholeAt = Date.now(); this.firms = firms; this.setCompany(company);
+     // Records of lists nobody loaded (a record's page fetched them) stay until their page asks for them again.
+     this.data = { ...this.data, records: [...records, ...this.data.records.filter(r => !want.includes(r.kind) && !r.is_delete)] }; this.cursors = next; this.wholeAt = Date.now(); this.firms = firms; this.setCompany(company);
      this.loadedKinds = want.filter(k => canRead(role, k));
      // A page that asked while this load ran gets its lists now.
      const late = [...this.wanted].filter(k => !want.includes(k));
@@ -329,7 +429,7 @@ export class WorkspaceStore {
   if (any && !this.onlineCheck) this.onlineCheck = setInterval(() => { if (this.user && document.visibilityState === 'visible') void this.loadPrintingDevices(); }, 120000);
   else if (!any && this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; }
  }
- signedOut() { stopIdle(); this.turn++; this.loading = null; this.again = false; this.privacyRequests = []; this.categories = []; this.categoryPrices = {}; printing.labels = []; this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.contacts = []; this.contactTags = []; this.tagged = {}; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { stopIdle(); this.turn++; this.loading = null; this.again = false; this.privacyRequests = []; this.categories = []; this.categoryPrices = {}; printing.labels = []; this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.page = null; this.pageKey = ''; this.pages.clear(); this.statements.clear(); this.hinted.clear(); this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.contacts = []; this.contactTags = []; this.tagged = {}; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
  // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
  // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls
@@ -360,10 +460,10 @@ export class WorkspaceStore {
  private async quick<T>(call: Promise<Reply<T>>, show: (data: T) => void) { const reply = await call; show(reply.data); this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
  // A product saved with a category new to the company adds it to the list (settings.rs): the list reloads.
  // It goes in as a delta does (merged), so racks and bills naming a renamed product, party or rack show the new name at once.
- private put(r: ERPRecord) { if (r.kind === 'products' && r.category && !this.categories.includes(r.category)) quiet(this.loadCategories()); this.data.records = merged(this.data.records, [normalize(r)], []); }
- private drop(id: string) { const r = this.data.records.find(x => x.id === id); if (r) r.is_delete = true; }
+ private put(r: ERPRecord) { this.replaced([r.id]); if (r.kind === 'products' && r.category && !this.categories.includes(r.category)) quiet(this.loadCategories()); this.data.records = merged(this.data.records, [normalize(r)], []); }
+ private drop(id: string) { this.replaced([id]); const r = this.data.records.find(x => x.id === id); if (r) r.is_delete = true; }
  create(kind: Kind, input: ERPRecord) { return this.quick<ERPRecord>(api(`/records/${kind}`, 'POST', body(input)), r => this.put(r)); }
- update(input: ERPRecord) { return this.quick<ERPRecord>(api(`/records/${input.kind}/${input.id}`, 'PATCH', body(input)), r => this.put(r)); }
+ update(input: ERPRecord) { if (input.part) return Promise.reject(new Error('Open the record first, then change it.')); return this.quick<ERPRecord>(api(`/records/${input.kind}/${input.id}`, 'PATCH', body(input)), r => this.put(r)); }
  // One edit for many products or racks, all of them or, if the API refuses one, none.
  bulkEdit(edit: BulkEdit, kind: Kind) { return this.quick<ERPRecord[]>(api(`/records/${kind}`, 'PATCH', edit), rows => rows.forEach(r => this.put(r))); }
  // Several records at once (a run of racks), refreshing once at the end.
@@ -396,18 +496,22 @@ export class WorkspaceStore {
  async settled(id: string) { const { data } = await api<Reply<{ settlement: Settlement; party: ERPRecord; docs: ERPRecord[] }>>(`/settlements/${id}`); return { ...data, settlement: normalizeSettlement(data.settlement), party: normalize(data.party), docs: data.docs.map(normalize) }; }
  undoSettlement(s: Settlement) { return this.after(api(`/settlements/${s.id}`, 'DELETE')); }
  search(q: string, kind?: Kind) { return searchRecords(q, kind); }
- // Uploads one photo (product or CAD design), signature or logo; the API stores it under uploads/<company>/<use>/ and returns its ID.
- async addImage(file: File, use: 'products' | 'signatures' | 'logos' | 'cad' = 'products') {
+ // Uploads one photo (product or CAD design), signature, logo or picture of a link (its banners and pages); the API stores it under
+ // uploads/<company>/<use>/ and returns its ID.
+ async addImage(file: File, use: 'products' | 'signatures' | 'logos' | 'cad' | 'links' = 'products') {
   // Photos of products and designs also go up small: lists show that copy (?size=thumb). A die shows its designs' pictures, by their IDs.
-  const photo = use === 'products' || use === 'cad', { full, thumb } = await prepareImage(file, photo, photo ? 'image/webp' : 'image/jpeg');
+  const photo = use === 'products' || use === 'cad' || use === 'links', { full, thumb } = await prepareImage(file, photo, photo ? 'image/webp' : 'image/jpeg');
   const ext = (b: Blob) => b.type === 'image/webp' ? '.webp' : '.jpg';
   const form = new FormData(); form.append('use', use); form.append('file', full, file.name.replace(/\.[^.]*$/, '') + ext(full));
   if (thumb) form.append('thumb', thumb, `thumb${ext(thumb)}`);
   return (await api<Reply<{ id: string }>>('/images', 'POST', form)).data.id;
  }
- addUser(input: { name: string; email: string; username: string; password: string; role: string }) { return this.after(api('/team', 'POST', input)); }
+ // Who signs in to the company: the Team page alone shows them, so they load when it opens.
+ async loadTeam() { this.opened.add('team'); const turn = this.turn, team = (await api<Reply<User[]>>('/team?limit=200')).data ?? []; if (turn === this.turn) this.data = { ...this.data, team }; }
+ private async thenTeam<T>(call: Promise<Reply<T>>) { const reply = await call; await this.loadTeam(); return reply; }
+ addUser(input: { name: string; email: string; username: string; password: string; role: string }) { return this.thenTeam(api('/team', 'POST', input)); }
  // A custom role goes by its ID (u.role is its name and what it opens, written out).
- setUser(u: User, change: { role?: string; active?: boolean }) { return this.after(api(`/team/${u.id}`, 'PATCH', { role: u.roleId || u.role, active: u.active, ...change })); }
+ setUser(u: User, change: { role?: string; active?: boolean }) { return this.thenTeam(api(`/team/${u.id}`, 'PATCH', { role: u.roleId || u.role, active: u.active, ...change })); }
  async updateAccount(username: string) { const reply = await api<Reply<User>>('/account', 'PATCH', { username }); this.user = reply.data; return reply; }
  // Changing the password, one address in two steps: the passwords email a code; the passwords and code change it, which signs out
  // the account's other devices (this one stays).

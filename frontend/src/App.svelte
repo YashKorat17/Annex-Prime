@@ -14,7 +14,7 @@
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { WorkspaceStore } from '$lib/workspace.svelte';
  import { api, hasSessionHint, onSignedOut, type AffectedInvoice, type Reply } from '$lib/api';
- import { route, go, goBack, canGoBack } from '$lib/router.svelte';
+ import { route, go, goBack, canGoBack, leave, leaveGone } from '$lib/router.svelte';
  import { desktop } from '$lib/desktop';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
  import { industryOf } from '$lib/industry';
@@ -60,6 +60,7 @@
  const CadDesignerView = lazy(() => import('$lib/components/general/CadDesigner.svelte'));
  const DiesPageView = lazy(() => import('$lib/components/general/DiesPage.svelte'));
  const PdfMakerView = lazy(() => import('$lib/components/general/PdfMaker.svelte'));
+ const LinksPageView = lazy(() => import('$lib/components/general/LinksPage.svelte'));
  const ScannerView = lazy(() => import('$lib/components/general/Scanner.svelte'));
  const MarginerPageView = lazy(() => import('$lib/components/general/MarginerPage.svelte'));
  const ProcessesPageView = lazy(() => import('$lib/components/general/ProcessesPage.svelte'));
@@ -104,36 +105,42 @@
  // An alias, an old address or a stray slash is put right in the address bar first, so each page has one address.
  $effect(()=>{const to=canonical(route.path);if(to)go(to+location.search+location.hash,true)});
  // The lists a page works from in memory: store.need loads each once (then it stays current), and the page shows Loading
- // until they are in. The overview, the list pages and Statistics ask the server for what they show, so they need none;
- // every other page reads every list, as before (v1.68).
- const lightPages=['overview','list','ai','predictions','changelog','storage','cad','apis','team'];
- // v1.69: a record's page reads the record and what it shows besides it from the server (/related): kept in the store
- // (absorb) and fetched again after every catch-up, instead of whole lists. A product's page also lists its range groups,
- // so it loads products whole. Other record pages and forms load only the lists they read; any other page loads every
- // list, as before.
- const bundled:Kind[]=['invoices','customers','payments','orders','estimates','retail','products'];
- const bill:Kind[]=['customers','products','racks','invoices','payments','employees'];
- const formKinds:Partial<Record<Kind,Kind[]>>={invoices:bill,estimates:bill,orders:bill,retail:['products','racks','retail','customers','employees'],payments:['customers','invoices','payments','employees'],
-  products:['products','racks','customers','employees'],racks:['products','racks'],customers:['customers'],employees:['employees','works','wages'],works:['employees','works','products','customers'],wages:['employees','works','wages'],expenses:['expenses','employees','customers']};
- const detailKinds:Partial<Record<Kind,Kind[]>>={products:['products'],racks:['products','racks'],employees:['employees','works','wages','products','customers'],works:['works','employees','products','customers'],wages:['wages','employees','works'],expenses:['expenses','customers','employees']};
+ // until they are in. v2.09: each page names the lists it reads; any other asks the server for what it shows and needs none.
+ const making:Kind[]=['products','works','customers','employees'];
+ const pageLists:Partial<Record<View['page'],Kind[]>>={aes:['customers','products','invoices','payments','orders'],reminders:['customers','employees'],scanner:['products','racks'],'generate-code':['products','racks'],
+  marginer:['products','employees','works'],processes:making,process:making,contacts:['customers','employees'],'pdf-maker':['products'],dies:['products'],melting:['products']};
+ // What each form picks from. The bills before a new one are no part of it: their rates, buyers and unpaid bills are asked
+ // for by themselves (store.hints, retailBuyers, unpaidOf).
+ const bill:Kind[]=['customers','products','racks','employees'];
+ const formKinds:Partial<Record<Kind,Kind[]>>={invoices:bill,estimates:bill,orders:bill,retail:['products','racks','employees'],payments:['customers'],
+  products:['products','racks','customers','employees'],racks:['products','racks'],customers:['customers'],employees:['employees','works','wages'],works:['employees','works','products','customers'],wages:['employees','works','wages'],expenses:['expenses','employees','customers'],commodities:['commodities']};
  const kindOf=(v:View)=>('kind' in v?v.kind:undefined) as Kind|undefined;
- let pageKinds=$derived.by<Kind[]>(()=>{const k=kindOf(view);if(lightPages.includes(view.page))return [];
-  if(view.page==='detail'&&k)return detailKinds[k]??(bundled.includes(k)?[]:kinds);
-  if(view.page==='form'&&k)return formKinds[k]??kinds;
-  if(view.page==='pdf-maker'||view.page==='dies')return ['products'];
-  if(view.page==='contacts')return ['customers','employees','retail'];
-  return kinds});
- let bundleKey=$derived.by(()=>{const k=kindOf(view);return view.page==='detail'&&k&&bundled.includes(k)&&'id' in view&&view.id?`${k}/${view.id}`:''});
+ let pageKinds=$derived.by<Kind[]>(()=>{const k=kindOf(view);
+  if(view.page==='form'&&k)return formKinds[k]??[];
+  // The list of links is the server's own; changing one goes through the products.
+  if(view.page==='links')return route.query.has('link')?['products']:[];
+  return pageLists[view.page]??[]});
+ // v1.69: a record's page reads the record and what it shows besides it from the server (/related, store.openPage), asked again
+ // after every catch-up. A form asks for the record it changes, or the invoice it takes a payment for, the same way, unless the
+ // record's whole list is in memory.
+ let bundleKey=$derived.by(()=>{const v=view,k=kindOf(v);if(!store.user||!k||!('kind' in v)||v.page==='list')return '';
+  if(v.page==='form'&&v.invoice)return `invoices/${v.invoice}`;
+  // A payment's form names the bill it is on, which comes with the payment alone.
+  if(!('id' in v)||!v.id||v.page!=='detail'&&k!=='payments'&&store.loadedKinds.includes(k))return '';
+  return `${k}/${v.id}`});
  let bundleDone=$state('');
- $effect(()=>{const key=bundleKey;void store.refreshed;if(!key||!store.user)return;untrack(()=>void api<{data:{record:ERPRecord;related:ERPRecord[]}}>(`/related/${key}`).then(r=>{store.absorb([r.data.record,...r.data.related]);bundleDone=key}).catch(e=>{bundleDone=key;if((e as {status?:number}).status!==404)toast.error((e as Error).message)}))});
+ // The first load brings nothing the page's own request does not, so only the catch-ups after it ask again.
+ let caughtUp=$derived(Math.max(1,store.refreshed));
+ $effect(()=>{const key=bundleKey;void caughtUp;untrack(()=>void store.openPage(key).then(()=>{bundleDone=key}).catch(e=>{bundleDone=key;if((e as {status?:number}).status!==404)toast.error((e as Error).message)}))});
  // Not from the sign-in page: signing in lands on the overview, which needs no list.
  $effect(()=>{const k=pageKinds;if(store.user&&!route.path.startsWith('/login'))untrack(()=>void store.need(k).catch(e=>toast.error((e as Error).message)))});
- let pageReady=$derived(store.has(pageKinds));
+ let pageReady=$derived(store.has(pageKinds)&&!(view.page==='form'&&bundleKey&&bundleDone!==bundleKey&&!store.records.some(r=>r.id===bundleKey.split('/')[1])));
  // Another page comes in with a short fade, so it does not snap into place; not for whoever asked for less motion. Only
  // its opacity moves: a transform would carry the fixed bars inside the page along with it.
  let pageEl=$state<HTMLElement>();
  let shownPath=route.path;
- $effect(()=>{const path=route.path;if(path===shownPath)return;shownPath=path;if(!matchMedia('(prefers-reduced-motion: reduce)').matches)untrack(()=>pageEl)?.animate([{opacity:0.25},{opacity:1}],{duration:180,easing:'ease-out'})});
+ // A page come back to stands there at once, as it was left.
+ $effect(()=>{const path=route.path;if(path===shownPath)return;shownPath=path;if(!route.back&&!matchMedia('(prefers-reduced-motion: reduce)').matches)untrack(()=>pageEl)?.animate([{opacity:0.25},{opacity:1}],{duration:180,easing:'ease-out'})});
  let record=$derived('id' in view&&view.id?store.records.find(x=>x.id===view.id&&x.kind===view.kind):undefined);
  // The list a record's page goes back to: Retail invoices (/retail) are a table of their own.
  let listHome=$derived('kind' in view?{label:kindLabels[view.kind].many,href:`/${kindPath(view.kind)}`}:{label:'',href:'/'});
@@ -171,7 +178,7 @@
  let title=$derived(crumbs.at(-1)!.label);
  $effect(()=>{document.title=`${user?title:authMode?authTitles[authMode]:sitePage?siteTitles[sitePage]:'Not found'} · AnnexOne`});
  // ?print=1 (the Print action in lists) prints the record once its page has drawn; documents print as their PDF.
- $effect(()=>{const r=record;if(view.page==='detail'&&r&&route.query.get('print')){go(route.path,true);if(printsPDF(r))void import('$lib/pdf').then(p=>p.printRecordPDF(r,store.company,store.records,store.metal)).catch(e=>toast.error((e as Error).message));else void tick().then(()=>setTimeout(print,300))}});
+ $effect(()=>{const r=record;if(view.page==='detail'&&r&&bundleDone===bundleKey&&route.query.get('print')){go(route.path,true);if(printsPDF(r))void import('$lib/pdf').then(p=>p.printRecordPDF(r,store.company,store.near,store.metal)).catch(e=>toast.error((e as Error).message));else void tick().then(()=>setTimeout(print,300))}});
  // A little after signing in, the PDF code and its fonts load in the background, so the first PDF or print does not wait for them.
  $effect(()=>{if(!user)return;const t=setTimeout(()=>{void import('$lib/pdf').then(p=>p.warmPDF()).catch(()=>{/* the first PDF loads it instead */})},2500);return()=>clearTimeout(t)});
  onMount(()=>{
@@ -233,18 +240,19 @@
  // after: Save & Print, Save & Instant Print or Save & PDF on an invoice or payment, done once it is saved.
  async function save(r:ERPRecord|ERPRecord[],after?:AfterSave){if(view.page!=='form')return undefined;const {kind}=view;const editing=!!view.id;let saved=undefined as ERPRecord|undefined;
   // A saved invoice or retail bill that hands goods over offers its delivery slip (Settings → Printing → Delivery slip).
-  const slip=()=>{const done=saved;if(!done||after==='slip'||!hasDeliverySlip(done))return undefined;return {label:'Delivery slip',onClick:()=>void import('$lib/rowmenu').then(({deliveryRow})=>deliveryRow(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true}))}};
+  const slip=()=>{const done=saved;if(!done||after==='slip'||!hasDeliverySlip(done))return undefined;return {label:'Delivery slip',onClick:()=>void import('$lib/rowmenu').then(({deliveryRow})=>deliveryRow(done,{company:store.company,papers:r=>store.papers(r),metal:store.metal,writable:true}))}};
   await run(async()=>{if(Array.isArray(r))return store.createMany(kind,r);const reply=await (editing?store.update(r):store.create(kind,r)).catch(e=>{const list=(e as {affectedInvoices?:AffectedInvoice[]}).affectedInvoices;if(list?.length){affectedPopup=list;affectedBlocked=true}throw e});saved=reply.data;if(reply.affectedInvoices?.length){affectedPopup=reply.affectedInvoices;affectedBlocked=false}return reply},'Saved',slip);
   // The success animation plays over the page while it moves on (run threw, and this never ran, if the save failed).
   celebrate(editing?'Saved':'Created');
   // A retail bill goes straight on to taking its payment; work added from an employee's page goes back there.
-  go(saved?.type==='retail'?`/${kindPath(kind)}/${saved.id}?pay=1`:editing?`/${kindPath(kind)}/${view.id}`:route.query.has('employee')?`/employees/${saved?.customerId}`:`/${kindPath(kind)}`);
-  const done=saved;if(done&&after)void import('$lib/rowmenu').then(({afterSave})=>afterSave(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true},after));return done}
+  // The form leaves the browser's history with it: Back from the page after it goes to where the form was opened, never into a saved form.
+  leave(saved?.type==='retail'?`/${kindPath(kind)}/${saved.id}?pay=1`:editing?`/${kindPath(kind)}/${view.id}`:route.query.has('employee')?`/employees/${saved?.customerId}`:`/${kindPath(kind)}`);
+  const done=saved;if(done&&after)void import('$lib/rowmenu').then(({afterSave})=>afterSave(done,{company:store.company,papers:r=>store.papers(r),metal:store.metal,writable:true},after));return done}
  async function action(name:'issue'|'convert'|'stock'|'finish'|'shift'|'status'|'archive',payload?:unknown,target?:ERPRecord){const r=target||record;if(!r)return;
   const reply=await store.action(r,name,payload).catch(e=>{toast.error((e as Error).message);throw e});toast.success(reply.message);
   if(name==='issue'||name==='convert')celebrate(name==='issue'?'Issued':'Converted');
-  if(name==='archive'&&!target)go(`/${kindPath(r.kind)}`);if(name==='convert'){const inv=reply.data as ERPRecord|undefined;go(inv?.id?`/invoices/${inv.id}`:'/invoices')}}
- async function logout(){try{await store.logout();toast.success('Logged out')}catch(e){toast.error(`You are still signed in on this device. ${(e as Error).message}`);return}go('/login')}
+  if(name==='archive'&&!target)leaveGone(r.id,`/${kindPath(r.kind)}`);if(name==='convert'){const inv=reply.data as ERPRecord|undefined;go(inv?.id?`/invoices/${inv.id}`:'/invoices')}}
+ async function logout(){try{await store.logout();toast.success('Logged out')}catch(e){toast.error(`You are still signed in on this device. ${(e as Error).message}`);return}go('/login',true)}
  let username=$state('');let usernameError=$state('');
  async function saveUsername(e:SubmitEvent){e.preventDefault();usernameError='';busy=true;try{toast.success((await store.updateAccount(username.trim().toLowerCase())).message)}catch(err){usernameError=(err as Error).message}finally{busy=false}}
  $effect(()=>{if(!canLiveRate(user))ratesOpen=false});
@@ -296,7 +304,7 @@
    {:else}<ToggleGroup.Root type="single" variant="outline" size="sm" value={store.metal} onValueChange={v=>{if(v)chooseMetal(v as Metal)}} aria-label="Commodity">{#each store.settings.metals.map(x=>x.name) as m (m)}<ToggleGroup.Item value={m} title={`Work in ${m.toLowerCase()}`} class="px-2 text-xs font-semibold sm:px-2.5 sm:text-sm"><span class={['metal-dot',m.toLowerCase()]}></span><span class="sm:hidden">{m.slice(0,1)}</span><span class="hidden sm:inline">{m}</span></ToggleGroup.Item>{/each}</ToggleGroup.Root>{/if}
    <Button variant="outline" onclick={()=>searchOpen=true} aria-label="Search"><Search data-icon="inline-start"/><span class="hidden sm:inline">Search</span><kbd class="label hidden lg:inline">Ctrl K</kbd></Button>
    {#if newKind}<Button href={`/${kindPath(newKind)}/new`} class="hidden lg:inline-flex"><Plus data-icon="inline-start"/>New {kindLabels[newKind].one.toLowerCase()}</Button>{/if}
-   {#if canRead(user.role,'racks')&&RackAlertsView.current}{const C=$derived(RackAlertsView.current)}<C records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,'racks')} remove={r=>action('archive',undefined,r)}/>{/if}
+   {#if canRead(user.role,'racks')&&RackAlertsView.current}{const C=$derived(RackAlertsView.current)}<C stamp={store.refreshed} company={store.company} metal={store.metal} writable={canWrite(user.role,'racks')} remove={r=>action('archive',undefined,r)}/>{/if}
    {#if NoticesView.current}{const C=$derived(NoticesView.current)}<C {store}/>{/if}
    <details class="relative hidden sm:block" {@attach outside(()=>{if(account)account.open=false})} bind:this={account} onfocusout={closeOnTabOut}>
     <summary class="grid size-9 cursor-pointer list-none place-items-center rounded-full border bg-muted text-xs font-semibold [&::-webkit-details-marker]:hidden" aria-label="Account menu">{user.name.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase()}</summary>
@@ -320,7 +328,7 @@
   <!-- Plans, downloads and the legal pages open here too, inside the workspace, for someone signed in. -->
   {:else if view.page==='site'}<div class="mx-auto max-w-6xl">{#if view.site==='plans'}{#if SitePlansView.current}{const C=$derived(SitePlansView.current)}<C access={store.access} signedIn/>{/if}{:else if view.site==='downloads'}{#if SiteDownloadsView.current}{const C=$derived(SiteDownloadsView.current)}<C root={!!user.root}/>{/if}{:else}<div class="mx-auto max-w-3xl">{#if SiteLegalView.current}{const C=$derived(SiteLegalView.current)}<C page={view.site}/>{/if}</div>{/if}</div>
   {:else if !pageReady}<PageSkeleton shape={view.page==='detail'||view.page==='form'?view.page:'list'}/>
-  {:else if view.page==='overview'}{#if DashboardView.current}{const C=$derived(DashboardView.current)}<C records={store.view} company={store.company} who={user.id} metal={store.metal} stamp={store.changes.records??0} ready={async()=>{await store.need(kinds);return store.records}} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)} liveRate={canLiveRate(user)}/>{/if}
+  {:else if view.page==='overview'}{#if DashboardView.current}{const C=$derived(DashboardView.current)}<C records={store.view} company={store.company} who={user.id} metal={store.metal} stamp={store.changes.records??0} papers={r=>store.papers(r)} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)} liveRate={canLiveRate(user)}/>{/if}
   {:else if view.page==='list'&&view.kind==='retail'}{#if RetailPageView.current}{const C=$derived(RetailPageView.current)}<C {store}/>{/if}
   {:else if view.page==='list'}{#if RecordsView.current}{const C=$derived(RecordsView.current)}{#key view.kind}<C kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}{/if}
   {:else if view.page==='form'}
@@ -330,17 +338,17 @@
     {#if !canWrite(user.role,v.kind)}<p>Your role does not allow this action.</p>
     {:else if v.id&&!record&&!store.recordsLoaded}<PageSkeleton shape="form"/>
     {:else if v.id&&!record}<p>This record was not found. It may have been deleted.</p>
-    {:else if RecordFormView.current}{const C=$derived(RecordFormView.current)}{#key `${v.kind}/${v.id}/${v.invoice}/${store.metal}/${route.query.has('retail')}`}<C kind={v.kind} records={store.records} company={store.company} metal={store.metal} {busy} submit={save} editing={!!record} addImage={(f:File)=>store.addImage(f)} addCustomer={async c=>(await store.create('customers',c)).data} findBusiness={q=>store.findAes(q)} initial={record||(v.invoice?{invoiceId:v.invoice} as ERPRecord:undefined)} {store}/>{/key}{/if}
+    {:else if RecordFormView.current}{const C=$derived(RecordFormView.current)}{#key `${v.kind}/${v.id}/${v.invoice}/${store.metal}/${route.query.has('retail')}`}<C kind={v.kind} records={store.near} company={store.company} metal={store.metal} {busy} submit={save} editing={!!record} addImage={(f:File)=>store.addImage(f)} addCustomer={async c=>(await store.create('customers',c)).data} findBusiness={q=>store.findAes(q)} initial={record||(v.invoice?{invoiceId:v.invoice} as ERPRecord:undefined)} {store}/>{/key}{/if}
    </div>
   {:else if view.page==='detail'}
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(listHome.href)}><ArrowLeft data-icon="inline-start"/>Back</Button>
-    <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if RecordDetailView.current}{const C=$derived(RecordDetailView.current)}{#key record.id}<C {record} records={store.records} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>record?.kind==='retail'?store.payRetail(record,p):store.pay(p))} {store} settleable={canSettle(user.role,record.kind)} settle={r=>run(()=>store.settle(r))}/>{/key}{/if}</section></div>
-   {:else if !store.recordsLoaded||(bundleKey&&bundleDone!==bundleKey)}<PageSkeleton shape="detail"/>
+    <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if RecordDetailView.current}{const C=$derived(RecordDetailView.current)}{#key record.id}<C {record} records={store.near} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>record?.kind==='retail'?store.payRetail(record,p):store.pay(p))} {store} settleable={canSettle(user.role,record.kind)} settle={r=>run(()=>store.settle(r))}/>{/key}{/if}</section></div>
+   {:else if !store.recordsLoaded||bundleDone!==bundleKey}<PageSkeleton shape="detail"/>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This record was not found. It may have been deleted.</p><Button variant="outline" href={`/${kindPath(view.kind)}`}>Back to {kindLabels[view.kind].many.toLowerCase()}</Button></div>{/if}
   {:else if view.page==='generate-code'}
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(`/products/${record.id}`)}><ArrowLeft data-icon="inline-start"/>Back</Button>
     <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if ProductLabelsView.current}{const C=$derived(ProductLabelsView.current)}{#key record.id}<C product={record} {store} touchAt={Number(route.query.get('touch'))||0}/>{/key}{/if}</section></div>
-   {:else if !store.recordsLoaded}<PageSkeleton shape="detail"/>
+   {:else if !store.recordsLoaded||bundleKey&&bundleDone!==bundleKey}<PageSkeleton shape="detail"/>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This product was not found. It may have been deleted.</p><Button variant="outline" href="/products">Back to products</Button></div>{/if}
   {:else if view.page==='contacts'}{#if ContactsPageView.current}{const C=$derived(ContactsPageView.current)}{#key store.company.id}<C {store} writable={canWrite(user.role,'customers')}/>{/key}{/if}
   {:else if view.page==='aes'}{#if AesView.current}{const C=$derived(AesView.current)}<C {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>{/if}
@@ -349,6 +357,7 @@
   {:else if view.page==='cad'}{#if CadDesignerView.current}{const C=$derived(CadDesignerView.current)}<C {store}/>{/if}
   {:else if view.page==='dies'}{#if DiesPageView.current}{const C=$derived(DiesPageView.current)}{#key store.company.id}<C {store} writable={canWrite(user.role,'dies')}/>{/key}{/if}
   {:else if view.page==='pdf-maker'}{#if PdfMakerView.current}{const C=$derived(PdfMakerView.current)}{#key store.company.id}<C {store}/>{/key}{/if}
+  {:else if view.page==='links'}{#if LinksPageView.current}{const C=$derived(LinksPageView.current)}{#key store.company.id}<C {store} writable={canWrite(user.role,'products')}/>{/key}{/if}
   {:else if view.page==='ai'}{#if StatisticsPageView.current}{const C=$derived(StatisticsPageView.current)}{#key `${store.company.id}/${store.metal}`}<C {store}/>{/key}{/if}
   {:else if view.page==='predictions'}<p class="label rounded-lg border px-4 py-10 text-center">Predictions are now on the Statistics page…</p>
   {:else if view.page==='liverates'}{#if canLiveRate(user)}{#if LiveRatesView.current}{const C=$derived(LiveRatesView.current)}<C/>{/if}{:else}<p class="label rounded-lg border px-4 py-10 text-center">Live rates are for the root account and the people it lets in.</p>{/if}
@@ -385,7 +394,7 @@
  {#if newKind}<a class="fab no-print" href={`/${kindPath(newKind)}/new`} aria-label={`New ${kindLabels[newKind].one.toLowerCase()}`} title={`New ${kindLabels[newKind].one.toLowerCase()}`}><Plus class="size-6"/></a>{/if}
 {/if}
 
-<Dialog.Root bind:open={statementOpen}><Dialog.Content class={['max-h-[92vh] overflow-y-auto',record?.kind==='customers'?'sm:max-w-5xl':'sm:max-w-4xl']}><Dialog.Header><Dialog.Title>Account statement</Dialog.Title><Dialog.Description>{record?.kind==='employees'?'Opening balance, works, work payments and running balance.':'Opening amount, invoices, payments and running balance.'}</Dialog.Description></Dialog.Header>{#if statementOpen&&record?.kind==='customers'&&CustomerStatementView.current}{const C=$derived(CustomerStatementView.current)}<C customer={record} company={store.company} records={store.records} metal={store.metal}/>{:else if statementOpen&&record?.kind==='employees'&&EmployeeStatementView.current}{const C=$derived(EmployeeStatementView.current)}<C employee={record} company={store.company} records={store.records} metal={store.metal}/>{/if}</Dialog.Content></Dialog.Root>
+<Dialog.Root bind:open={statementOpen}><Dialog.Content class={['max-h-[92vh] overflow-y-auto',record?.kind==='customers'?'sm:max-w-5xl':'sm:max-w-4xl']}><Dialog.Header><Dialog.Title>Account statement</Dialog.Title><Dialog.Description>{record?.kind==='employees'?'Opening balance, works, work payments and running balance.':'Opening amount, invoices, payments and running balance.'}</Dialog.Description></Dialog.Header>{#if statementOpen&&record?.kind==='customers'&&CustomerStatementView.current}{const C=$derived(CustomerStatementView.current)}<C customer={record} company={store.company} {store} metal={store.metal}/>{:else if statementOpen&&record?.kind==='employees'&&EmployeeStatementView.current}{const C=$derived(EmployeeStatementView.current)}<C employee={record} company={store.company} records={store.near} metal={store.metal}/>{/if}</Dialog.Content></Dialog.Root>
 <Dialog.Root bind:open={keysOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Keyboard shortcuts</Dialog.Title><Dialog.Description>Alt shortcuts work anywhere; F keys and Alt S on a form.</Dialog.Description></Dialog.Header>
  {#each shortcuts as [group,rows]}<section class="grid gap-1"><h3 class="label font-medium tracking-wide uppercase">{group}</h3><dl class="grid gap-1">{#each rows as [keys,what]}<div class="flex items-center justify-between gap-3 border-b py-1 last:border-0"><dt>{what}</dt><dd class="flex shrink-0 gap-1">{#each keys.split(' ') as k}<kbd class="rounded border bg-muted px-1.5 py-0.5 text-xs font-medium">{k.replaceAll('_',' ')}</kbd>{/each}</dd></div>{/each}</dl></section>{/each}
 </Dialog.Content></Dialog.Root>

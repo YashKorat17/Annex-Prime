@@ -7,6 +7,7 @@
 	import DialogPortal from "./dialog-portal.svelte";
 	import type { Snippet } from "svelte";
 	import type { ComponentProps } from "svelte";
+	import { backCloses } from "$lib/backcloses";
 
 	let {
 		ref = $bindable(null),
@@ -37,6 +38,7 @@
 			"max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:max-w-full max-sm:translate-x-0 max-sm:translate-y-0 max-sm:max-h-[92dvh] max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:rounded-b-none max-sm:rounded-t-2xl max-sm:p-5 max-sm:pb-[calc(1.25rem+var(--safe-bottom))] max-sm:data-open:zoom-in-100 max-sm:data-closed:zoom-out-100 max-sm:data-open:slide-in-from-bottom max-sm:data-closed:slide-out-to-bottom max-sm:duration-200",
 			className
 		)}
+		{@attach backCloses}
 		{...restProps}
 	>
 		{@render children?.()}

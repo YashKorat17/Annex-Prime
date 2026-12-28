@@ -9,6 +9,7 @@
  import EmployeePicks from './EmployeePicks.svelte';
  import RateFields from './RateFields.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
+ import { untrack } from 'svelte';
  import { inMetal, money, partyOption, selfCustomer, selfLabel, rateBasis, flatRate, stepEmployees, workTypes, type ERPRecord, type Process } from '$lib/types';
 
  let { store, product, step = $bindable(null) }: { store: WorkspaceStore; product: ERPRecord; step?: Process | null } = $props();
@@ -33,6 +34,8 @@
    price = rupees(step.ratePaise);
    piece = rupees(step.pieceRatePaise);
    error = '';
+   // What its pickers go through: a customer's or an employee's page does not hold these lists.
+   untrack(() => void store.need(['customers', 'employees']).catch(e => { error = (e as Error).message; }));
   }
  });
 

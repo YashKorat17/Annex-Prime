@@ -16,9 +16,9 @@
  // changes the customer, group, rates and template. customer: whether to show the customer (a customer's own page does not).
  let { store, product, steps, writable, empty, customer = true }: { store: WorkspaceStore; product: ERPRecord; steps: Process[]; writable: boolean; empty: string; customer?: boolean } = $props();
  let busy = $state(false); let removing = $state<Process | null>(null); let editing = $state<Process | null>(null);
- const employee = (id: string) => store.records.find(r => r.kind === 'employees' && r.id === id)?.name ?? '';
- const customerOf = (id?: string) => id ? store.records.find(r => r.kind === 'customers' && r.id === id) : undefined;
- let byStep = $derived(worksByStep(store.records));
+ const employee = (id: string) => store.near.find(r => r.kind === 'employees' && r.id === id)?.name ?? '';
+ const customerOf = (id?: string) => id ? store.near.find(r => r.kind === 'customers' && r.id === id) : undefined;
+ let byStep = $derived(worksByStep(store.near));
  const place = (p: Process) => (product.processes ?? []).findIndex(x => x.id === p.id) + 1;
  async function run(call: Promise<{ message: string }>) { busy = true; try { toast.success((await call).message); } catch (e) { toast.error((e as Error).message); } finally { busy = false; } }
  const setStatus = (p: Process, status: ProcessStatus) => { if (p.status !== status) void run(store.setProcess(product, p.id, status)); };

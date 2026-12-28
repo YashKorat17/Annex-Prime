@@ -11,7 +11,7 @@
  import { NativeSelect } from '$lib/components/ui/native-select';
  import { Textarea } from '$lib/components/ui/textarea';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { route } from '$lib/router.svelte';
+ import { pageMemory, route } from '$lib/router.svelte';
  import { dateLabel, daysUntil, hasFeature, type Planner, type PlannerInput, type Milestone } from '$lib/types';
  // /planner (More apps → Planner, planner.rs): planners, each a name, notes and milestones. A milestone has a name, an optional due date
  // and notes, and is ticked when done. One with a due date and Remind on keeps a reminder in Annex Reminder (remindDays before): saving the
@@ -23,7 +23,10 @@
  });
  type Tab = 'active' | 'done' | 'all';
  const tabs: [Tab, string][] = [['active', 'In progress'], ['done', 'Finished'], ['all', 'All']];
- let tab = $state<Tab>('active'); let q = $state(''); let opened = $state<string[]>([]);
+ // Come back to (Back), the page stands as it was left.
+ const memory = pageMemory<{ tab: Tab; q: string; opened: string[] }>('planner'), was = memory.was;
+ let tab = $state<Tab>(was?.tab ?? 'active'); let q = $state(was?.q ?? ''); let opened = $state<string[]>(was?.opened ?? []);
+ $effect(() => memory.keep({ tab, q, opened: [...opened] }));
  const finished = (p: Planner) => p.milestones.length > 0 && p.milestones.every(m => m.done);
  const text = (p: Planner) => `${p.name} ${p.notes ?? ''} ${p.milestones.map(m => `${m.title} ${m.notes ?? ''}`).join(' ')}`.toLowerCase();
  let found = $derived(store.planners.filter(p => q.trim().toLowerCase().split(/\s+/).filter(Boolean).every(w => text(p).includes(w))));

@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { untrack } from 'svelte';
  import * as Table from '$lib/components/ui/table';
  import { Search, Download, Eye, Copy } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -7,13 +8,17 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import * as Tabs from '$lib/components/ui/tabs';
  import { latency, type Audit, type RequestLog } from '$lib/types';
+ import { pageMemory } from '$lib/router.svelte';
  import { api } from '$lib/api';
  import TableMenu from './TableMenu.svelte';
- import { downloading } from '$lib/waiting.svelte';
+ import { downloading, saveFile } from '$lib/waiting.svelte';
  let { canRead }: {canRead:boolean}=$props();
- let query=$state('');let selected=$state<Audit|null>(null);let open=$state(false);let page=$state(1);let busy=$state(false);let more=$state(false);let error=$state('');let remote=$state<Audit[]>([]);
+ // Come back to (Back), the log stands at the page it was left at.
+ const memory=pageMemory<{query:string;page:number;view:'changes'|'requests';remote:Audit[];more:boolean}>('activity'),was=memory.was;
+ let query=$state(was?.query??'');let selected=$state<Audit|null>(null);let open=$state(false);let page=$state(was?.page??1);let busy=$state(false);let more=$state(was?.more??false);let error=$state('');let remote=$state.raw<Audit[]>(was?.remote??[]);
  // Changes (the activity log) or Requests (every request with its latency, v1.72).
- let view=$state<'changes'|'requests'>('changes');
+ let view=$state<'changes'|'requests'>(was?.view??'changes');
+ $effect(()=>memory.keep({query,page,view,remote,more}));
  let filtered=$derived(remote.filter(x=>`${x.actor} ${x.actorEmail||''} ${x.action} ${x.entity||''} ${x.detail} ${x.recordId}`.toLowerCase().includes(query.toLowerCase())));
  const when=(at:string)=>new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(new Date(at));
  const value=(v:unknown)=>v===undefined?'—':v===null?'—':typeof v==='object'?JSON.stringify(v,null,2):String(v);
@@ -21,7 +26,7 @@
  const pageRows=15;
  // more: the API has entries past this page (it reads only up to the page asked, not the whole log).
  async function load(p:number){busy=true;error='';try{const result=await api<{data:Audit[];total:number;more?:boolean}>(`/audit?page=${p}`);remote=result.data;more=result.more??p*pageRows<(result.total??0);page=p}catch(e){error=(e as Error).message}finally{busy=false}}
- $effect(()=>{if(canRead)void load(1)});
+ $effect(()=>{if(canRead)untrack(()=>void load(page))});
  // Requests: 50 a page, newest first; each next page starts before the last one listed, and the pages seen are kept to go back.
  type ReqPage={rows:RequestLog[];next:{before:number;beforeId:string}|null};
  let reqs=$state<RequestLog[]>([]);let reqNext=$state<ReqPage['next']>(null);let reqStack=$state<string[]>([]);let reqBusy=$state(false);let reqError=$state('');
@@ -35,7 +40,7 @@
  async function show(event:Audit){selected=event;open=true;try{const {data}=await api<{data:Audit}>(`/audit/${event.id}`);if(selected?.id===event.id)selected=data}catch{/* the changed fields still show */}}
  // Right-click an entry (long-press on a phone) to open it or copy its record ID.
  const menu=(x:Audit)=>[{label:'View details',icon:Eye,run:()=>show(x)},!!x.recordId&&{label:'Copy record ID',icon:Copy,run:()=>navigator.clipboard.writeText(x.recordId).then(()=>toast.success('Copied'),()=>toast.error('Copying is blocked in this browser'))}];
- const exportCSV=()=>downloading('activity-log',async()=>{const rows=[['Time','User ID','Name','Email','Role','Action','Entity','Record ID','Details','IP','Latency (ms)','Changes'],...filtered.map(x=>[x.at,x.actorId||'',x.actor,x.actorEmail||'',x.actorRole||'',x.action,x.entity||'',x.recordId,x.detail,x.ip||'',String(x.ms??''),JSON.stringify(x.changes||[])])];const cell=(s:string)=>'"'+(/^[=+@\-\t\r]/.test(s)?"'":'')+s.replaceAll('"','""')+'"';const url=URL.createObjectURL(new Blob([String.fromCharCode(0xfeff)+rows.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='AnnexOne-activity-log.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});
+ const exportCSV=()=>downloading('activity-log',async()=>{const rows=[['Time','User ID','Name','Email','Role','Action','Entity','Record ID','Details','IP','Latency (ms)','Changes'],...filtered.map(x=>[x.at,x.actorId||'',x.actor,x.actorEmail||'',x.actorRole||'',x.action,x.entity||'',x.recordId,x.detail,x.ip||'',String(x.ms??''),JSON.stringify(x.changes||[])])];const cell=(s:string)=>'"'+(/^[=+@\-\t\r]/.test(s)?"'":'')+s.replaceAll('"','""')+'"';saveFile(new Blob([String.fromCharCode(0xfeff)+rows.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}),'AnnexOne-activity-log.csv')});
 </script>
 {#if !canRead}<p>Only the company owner and administrators can view the activity log.</p>{:else}
 <p class="label mb-4 max-w-3xl">Every change is saved with who made it, when, how long its request took, and which fields changed from what to what. The whole record before and after stays on the server and is not sent to the browser. Deleted records stay in the database, marked deleted. Requests lists every request to AnnexOne, reads too, with its latency; the last 90 days show here.</p>

@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-use axum::body::{Body, Bytes};
-use axum::http::header::{HeaderValue, CACHE_CONTROL, CONTENT_TYPE};
+use axum::body::{Body, Bytes, HttpBody};
+use axum::http::header::{HeaderValue, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::response::Response;
 use futures::future::BoxFuture;
 use futures::StreamExt;
@@ -255,6 +255,47 @@ pub async fn publish_changed(a: &A, msg: LiveMsg) {
     if let Err(e) = a.kv.run(ops).await {
         tracing::warn!("live update for {} failed: {e}", msg.tid);
     }
+}
+
+/// until_sent passes a file on as it is, and tells the company's pages when the last of it is out, or that it was cut
+/// short: a browser tells the page that asked for a file neither. They know the download by the name the page gave it.
+pub fn until_sent(a: &A, tid: String, name: String, file: Response) -> Response {
+    struct Sending {
+        a: A,
+        msg: Option<LiveMsg>,
+        whole: bool,
+    }
+    impl Drop for Sending {
+        fn drop(&mut self) {
+            if let Some(mut msg) = self.msg.take() {
+                if self.whole {
+                    msg.area = "downloaded".into();
+                }
+                // Nobody waits for it: with the queue full, the page's message goes away by itself.
+                let _ = self.a.live_q.try_send(msg);
+            }
+        }
+    }
+    let (mut parts, body) = file.into_parts();
+    let length = parts.headers.get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).or_else(|| body.size_hint().exact());
+    if let Some(n) = length {
+        parts.headers.insert(CONTENT_LENGTH, n.into());
+    }
+    let going = Sending { a: a.clone(), msg: Some(LiveMsg { tid, area: "download-cut".into(), tab: name, bump: false }), whole: false };
+    // A file whose length is known may be let go of right after its last byte, without being asked for more.
+    let body = futures::stream::unfold((body.into_data_stream(), going, 0u64), move |(mut body, mut going, mut out)| async move {
+        let next = body.next().await;
+        match &next {
+            Some(Ok(b)) => {
+                out += b.len() as u64;
+                going.whole = length.is_some_and(|n| out >= n);
+            }
+            Some(Err(_)) => going.msg = None,
+            None => going.whole = length.is_none_or(|n| out >= n),
+        }
+        next.map(|b| (b, (body, going, out)))
+    });
+    Response::from_parts(parts, Body::from_stream(body))
 }
 
 /// live_worker publishes queued announcements off the requests' path.

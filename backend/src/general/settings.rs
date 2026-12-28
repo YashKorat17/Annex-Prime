@@ -1452,12 +1452,11 @@ async fn update_company_settings(state: &AppState, actor: &AuthedActor, in_v: &V
     if !metals_bson.is_empty() { st_doc.insert("metals", metals_bson); }
     // Refuse to drop a metal that is still referenced by any record, balance, link, or web order.
     let kept: FxHashSet<String> = metal_names.iter().cloned().collect();
-    for om in &before_co.metals {
-        if !om.name.is_empty() && !kept.contains(&om.name) {
-            let used = metal_uses(state, tid, &om.name).await;
-            if used > 0 {
-                return fail_resp(409, &format!("Cannot remove {} because {used} record(s) or balances use it", om.name));
-            }
+    // A company that never saved its metals has Gold and Silver.
+    let had = if before_co.metals.is_empty() && kept.is_empty() { Vec::new() } else { metal_names_of(&before_co) };
+    for name in had.iter().filter(|n| !kept.contains(*n)) {
+        if metal_used(tid, name).await {
+            return fail_resp(409, &format!("Cannot remove {name} because records or balances use it"));
         }
     }
     if let Some(gst) = in_v.get("gst").and_then(Value::as_object) {
@@ -3096,41 +3095,52 @@ async fn room_for_member(state: &AppState, tid: &str) -> Result<(), Response> {
     Ok(())
 }
 
-async fn metal_uses(state: &AppState, tid: &str, metal: &str) -> usize {
+/// metal_names_of lists a company's metals; one that never saved its own has Gold and Silver.
+fn metal_names_of(co: &crate::models::Company) -> Vec<String> {
+    let names: Vec<String> = co.metals.iter().map(|m| m.name.clone()).filter(|n| !n.is_empty()).collect();
+    if names.is_empty() { vec!["Gold".into(), "Silver".into()] } else { names }
+}
+
+/// metal_used says whether anything of the company holds a metal: a record in it (a deleted one too), or a party's opening or
+/// closing fine or amount. Every list is asked at once for one such record, so none is sent here to be looked through. A list
+/// that cannot be asked counts as holding it: a metal is let go only when nothing is known to need it.
+async fn metal_used(tid: &str, metal: &str) -> bool {
+    let Some(a) = super::live::app() else { return true };
     let mb = metal_to_bson(metal);
-    let fine_field = |pfx: &str, m: &str| match m {
-        "Gold" => format!("{pfx}fine"),
-        "Silver" => format!("{pfx}sfine"),
-        other => format!("{pfx}fm.{other}"),
+    let fine = match metal {
+        "Gold" => "fine".to_string(),
+        "Silver" => "sfine".to_string(),
+        other => format!("fm.{other}"),
     };
-    let cl_k = fine_field("cl_", metal);
-    let op_k = fine_field("op_", metal);
-    let nz = |d: &Document, path: &str| -> bool {
-        let mut cur = d;
-        let parts: Vec<&str> = path.split('.').collect();
-        for p in &parts[..parts.len() - 1] {
-            let Ok(sub) = cur.get_document(p) else { return false };
-            cur = sub;
-        }
-        cur.get(parts[parts.len() - 1]).is_some_and(|v| match v {
-            Bson::Int32(n) => *n != 0,
-            Bson::Int64(n) => *n != 0,
-            Bson::Double(n) => *n != 0.0,
-            _ => false,
-        })
+    let held = |field: String| doc! { field: { "$nin": [0, Bson::Null] } };
+    let any = vec![
+        doc! { "c": mb },
+        doc! { "cs": mb },
+        held(format!("cl_{fine}")),
+        held(format!("op_{fine}")),
+        held(format!("cl_ax.{metal}")),
+        held(format!("op_ax.{metal}")),
+    ];
+    let lists = ["customers", "products", "racks", "invoices", "retail", "estimates", "orders", "payments", "expenses", "commodities", "employees", "works", "wages"];
+    let asked = lists.map(|k| {
+        let filter = doc! { "tid": tid, "$or": any.clone() };
+        let a = a.clone();
+        async move { a.db.collection(k).count_limit(filter, 1).await.unwrap_or(1) > 0 }
+    });
+    futures::future::join_all(asked).await.into_iter().any(|used| used)
+}
+
+/// GET /api/company/metals: the names of the company's metals that something holds. Settings lets the others be renamed or
+/// removed; what it saves is checked again (patch_company).
+pub async fn company_metals(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (actor, _, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
+    if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
+    let tid = &actor.tenant_id;
+    let names = match crate::auth::load_company(&state.db, &state.auth, tid).await {
+        Ok(co) => metal_names_of(&co),
+        Err(_) => return fail_resp(503, "Could not read your company. Try again."),
     };
-    let mut n = 0usize;
-    for col in ["customers", "products", "racks", "invoices", "retail", "estimates", "orders", "payments", "expenses", "commodities", "employees", "works", "wages"] {
-        let rows = state.db.find_docs_by_tid(&state.db.main_db, col, tid).await.unwrap_or_default();
-        n += rows.iter().filter(|(d, _)| {
-            gstr(d, "c") == mb
-                || d.get_array("cs").is_ok_and(|a| a.iter().any(|x| x.as_str() == Some(mb)))
-                || nz(d, &cl_k)
-                || nz(d, &op_k)
-                || nz(d, &format!("cl_ax.{metal}"))
-                || nz(d, &format!("op_ax.{metal}"))
-        }).count();
-        if n > 0 { return n; }
-    }
-    n
+    let used = futures::future::join_all(names.iter().map(|n| metal_used(tid, n))).await;
+    let data: Vec<&String> = names.iter().zip(used).filter(|(_, u)| *u).map(|(n, _)| n).collect();
+    ok_val(StatusCode::OK, "Metals in use", data)
 }

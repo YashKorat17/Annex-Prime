@@ -13,7 +13,8 @@
  import TableMenu from './TableMenu.svelte';
  import { recordMenu, confirmRemove } from '$lib/rowmenu';
  import { money, grams, dateLabel, isImitation, settingsOf, canWrite, today, type ERPRecord } from '$lib/types';
- import { downloading, withPDF } from '$lib/waiting.svelte';
+ import { pageMemory } from '$lib/router.svelte';
+ import { downloading, saveFile, withPDF } from '$lib/waiting.svelte';
  // /retail (Sales → Retail invoices): walk-in counter sales, kept in their own table on the API (kind retail, codes RTL-…), apart from
  // customer invoices. A retail buyer is not part of the customer base: the bill holds the buyer's name, phone and city, and the Buyers tab
  // is made from the bills. A retail bill is paid at the counter or later, in part or in full; its payments stay on the bill.
@@ -25,14 +26,17 @@
  type Paid = 'all' | 'unpaid' | 'part' | 'paid';
  const paidOf = (r: ERPRecord): Exclude<Paid, 'all'> => r.paidPaise >= r.amountPaise ? 'paid' : r.paidPaise > 0 ? 'part' : 'unpaid';
  const tabs: [Paid, string][] = [['unpaid', 'Not paid'], ['part', 'Part paid'], ['paid', 'Paid'], ['all', 'All']];
- let view = $state('bills'); let tab = $state<Paid>('unpaid'); let q = $state(''); let limit = $state(50);
+ // Come back to (Back), the page stands as it was left.
+ const memory = pageMemory<{ view: string; tab: Paid; q: string; limit: number; sort: Sort; period: Period; from: string; to: string }>('retail'), was = memory.was;
+ let view = $state(was?.view ?? 'bills'); let tab = $state<Paid>(was?.tab ?? 'unpaid'); let q = $state(was?.q ?? ''); let limit = $state(was?.limit ?? 50);
  type Sort = 'new' | 'old' | 'big' | 'due';
- let sort = $state<Sort>('new');
+ let sort = $state<Sort>(was?.sort ?? 'new');
 
  // The period: today, the last 7 days, this or last month, this financial year (from 1 April), everything, or dates of your own.
  type Period = 'today' | 'week' | 'month' | 'last' | 'year' | 'all' | 'dates';
  const periods: [Period, string][] = [['today', 'Today'], ['week', '7 days'], ['month', 'This month'], ['last', 'Last month'], ['year', 'This year'], ['all', 'All'], ['dates', 'Dates']];
- let period = $state<Period>('all'); let from = $state(''); let to = $state('');
+ let period = $state<Period>(was?.period ?? 'all'); let from = $state(was?.from ?? ''); let to = $state(was?.to ?? '');
+ $effect(() => memory.keep({ view, tab, q, limit, sort, period, from, to }));
  const day = (d: Date) => d.toISOString().slice(0, 10);
  const shift = (iso: string, days: number) => day(new Date(Date.parse(`${iso}T12:00:00Z`) + days * 86400000));
  let range = $derived.by(() => {
@@ -124,15 +128,12 @@
   const cell = (v: string | number) => { const s = (typeof v === 'string' && /^[=+@\-\t\r]/.test(v) ? "'" : '') + v; return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; };
   const rows = [['Bill', 'Date', 'Buyer', 'Phone', 'City', 'State', 'Items', 'Net weight (g)', 'Discount (₹)', 'Total (₹)', 'Paid (₹)', 'Due (₹)', 'Paid by', 'Status'],
    ...shown.map(r => [r.code, r.date, r.name, r.phones.join(' / '), r.city, r.state, items(r), (netOf(r) / 1000).toFixed(3), (r.discountPaise / 100).toFixed(2), (r.amountPaise / 100).toFixed(2), (Math.min(r.paidPaise, r.amountPaise) / 100).toFixed(2), (due(r) / 100).toFixed(2), methods(r).join(' + '), pill[paidOf(r)][0]])];
-  const url = URL.createObjectURL(new Blob(['﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
-  const a = Object.assign(document.createElement('a'), { href: url, download: `Retail-bills-${store.metal}-${range.from || 'start'}-to-${range.to || today()}.csv` });
-  a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
-  toast.success(`${shown.length} bill${shown.length === 1 ? '' : 's'} exported`);
+  saveFile(new Blob(['﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }), `Retail-bills-${store.metal}-${range.from || 'start'}-to-${range.to || today()}.csv`, `${shown.length} bill${shown.length === 1 ? '' : 's'} exported`);
  });
  let pdfOf = $state('');
  // Right-click a bill (long-press on a phone): View, Edit, Take payment, Print, Instant Print, PDF, Delete.
- const billMenu = (r: ERPRecord) => recordMenu(r, { company: store.company, records: store.records, metal: store.metal, writable, remove: confirmRemove(x => store.action(x, 'archive')) }, [writable && due(r) > 0 && { label: 'Take payment', icon: Banknote, href: `/retail/${r.id}?pay=1` }]);
- async function pdf(r: ERPRecord) { pdfOf = r.id; try { await withPDF(`pdf:${r.id}`, m => m.exportRecordPDF(r, store.company, store.records, store.metal)); } catch (e) { toast.error((e as Error).message); } finally { pdfOf = ''; } }
+ const billMenu = (r: ERPRecord) => recordMenu(r, { company: store.company, papers: x => store.papers(x), metal: store.metal, writable, remove: confirmRemove(x => store.action(x, 'archive')) }, [writable && due(r) > 0 && { label: 'Take payment', icon: Banknote, href: `/retail/${r.id}?pay=1` }]);
+ async function pdf(r: ERPRecord) { pdfOf = r.id; try { await withPDF(`pdf:${r.id}`, async m => { const { record, records } = await store.papers(r); await m.exportRecordPDF(record, store.company, records, store.metal); }); } catch (e) { toast.error((e as Error).message); } finally { pdfOf = ''; } }
 </script>
 
 <div class="grid gap-4">

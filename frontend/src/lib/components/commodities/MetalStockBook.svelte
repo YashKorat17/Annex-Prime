@@ -1,5 +1,6 @@
 <script lang="ts">
  import { fit } from '$lib/fit';
+ import { pageMemory } from '$lib/router.svelte';
  import * as Table from '$lib/components/ui/table';
  import { ArrowDownToLine, ArrowUpFromLine, ChevronLeft, ChevronRight, ClipboardCheck, Eye, Pencil, Trash2, Printer, Plus, X } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
@@ -17,9 +18,12 @@
  let {company, records, rows, metal, writable, remove, menu=()=>[]}:{company:Company;records:ERPRecord[];rows:ERPRecord[];metal:Metal;writable:boolean;remove:(r:ERPRecord)=>void;menu?:(r:ERPRecord)=>MenuList}=$props();
  // Right-click an entry (long-press on a phone) for its menu: each row is marked with its place in rows.
  let at=$derived(new Map(rows.map((x,i)=>[x.id,i])));
- let from=$state('');let to=$state('');
+ // Come back to (Back), the book stands as it was left.
+ const memory=pageMemory<{from:string;to:string;page:number}>('metal-stock'),was=memory.was;
+ let from=$state(was?.from??'');let to=$state(was?.to??'');
  // Days a page.
- const perPage=10;let page=$state(0);
+ const perPage=10;let page=$state(was?.page??0);
+ $effect(()=>memory.keep({from,to,page}));
  const dayOf=(r:ERPRecord)=>r.date;
  // Newest first, as entered on the same day.
  let ranged=$derived(rows.filter(r=>(!from||dayOf(r)>=from)&&(!to||dayOf(r)<=to)).sort((a,b)=>dayOf(b).localeCompare(dayOf(a))));

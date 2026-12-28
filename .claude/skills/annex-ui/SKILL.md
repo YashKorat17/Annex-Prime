@@ -15,9 +15,17 @@ description: Build or change AnnexOne web app UI (frontend/, Svelte 5 runes, sha
 - `src/lib/api.ts` — `api<Reply<T>>(path, method, body)`; replies are `{message, data}` or `{error}`.
 - `src/lib/types.ts` — `ERPRecord`, `Kind`, formatters (`money`, `grams`, `percent`, `dateLabel`, `today`),
   permissions (`canWrite(role, kind)`, `hasFeature`), `imageSrc(id, small)`.
+- Data in parts: list rows and the rows beside a record hold only the shown fields and say `part`; they never go into
+  `store.records` or a save (`store.update` refuses them). A page that needs a whole list says so in its `listKinds`.
+- Back: `pageMemory(name)` (`router.svelte.ts`) keeps a page's search, tab and rows for when it is come back to, and
+  `heldFor(store)` (`held.ts`) the last answers it read. After a save leave a form with `leave(to)`, not `go(to)`. What
+  opens over the page carries `{@attach backCloses}` (the kit's dialogs, sheets and menus do), so Back closes it first.
+- Files: give a made file out with `saveFile(blob, name)`, a PDF with `savePDF`, one from the server with `takeFile(url,
+  name)` (`waiting.svelte.ts`), which show the loader and the Downloaded toast; never a hand-made `<a download>`.
 - `src/lib/validate.ts` — `titleWords`, `title` (input handler that title-cases), `validPhone`, `patterns`.
 - `src/app.css` — shared classes: `label` (muted small text), `field` (label + input stack), `form-card`,
-  `grid-form`, `data-table` (with `th.num` / `td.num` for figures), `no-print`.
+  `grid-form`, `data-table` (with `th.num` / `td.num` for figures), `no-print`. The night theme turns the whole palette
+  round by itself: write `text-amber-800` alone, never a `dark:` colour beside it.
 
 ## Components: shadcn-svelte first
 

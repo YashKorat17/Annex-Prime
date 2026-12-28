@@ -11,15 +11,20 @@
  import ProcessJob from './ProcessJob.svelte';
  import TableMenu from './TableMenu.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
+ import { pageMemory } from '$lib/router.svelte';
  import { money, processJobs, processStatuses, processTemplate, rateBasis, rateText, selfCustomer, selfLabel, type ProcessRow, type ProcessStatus, type ProcessJob as Job, processPill as pill } from '$lib/types';
 
  let { store, rows, writable, customer = '' }: { store: WorkspaceStore; rows: ProcessRow[]; writable: boolean; customer?: string } = $props();
- let tab = $state<'all' | ProcessStatus>('all'); let q = $state(''); let party = $state('all');
- let opened = $state<string[]>([]); let adding = $state(false); let addFor = $state<{ customer: string; product: string; job?: Job }>({ customer: '', product: '' });
- const customerName = (id: string) => id === selfCustomer ? selfLabel : store.records.find(r => r.kind === 'customers' && r.id === id)?.name ?? '';
- const employee = (id: string) => store.records.find(r => r.kind === 'employees' && r.id === id)?.name ?? '';
+ // Come back to (Back), the list stands as it was left.
+ const memory = pageMemory<{ tab: 'all' | ProcessStatus; q: string; party: string; opened: string[] }>('process-jobs'), was = memory.was;
+ let tab = $state<'all' | ProcessStatus>(was?.tab ?? 'all'); let q = $state(was?.q ?? ''); let party = $state(was?.party ?? 'all');
+ let opened = $state<string[]>(was?.opened ?? []);
+ $effect(() => memory.keep({ tab, q, party, opened: [...opened] }));
+ let adding = $state(false); let addFor = $state<{ customer: string; product: string; job?: Job }>({ customer: '', product: '' });
+ const customerName = (id: string) => id === selfCustomer ? selfLabel : store.near.find(r => r.kind === 'customers' && r.id === id)?.name ?? '';
+ const employee = (id: string) => store.near.find(r => r.kind === 'employees' && r.id === id)?.name ?? '';
  const detail = (p: { templateId?: string; ratePaise?: number; pieceRatePaise?: number }) => [processTemplate(store.company, p)?.name, p.ratePaise || p.pieceRatePaise ? rateText(rateBasis(store.company, p), p.ratePaise, p.pieceRatePaise) : ''].filter(Boolean).join(' · ');
- let jobs = $derived(processJobs(rows, store.company, store.records));
+ let jobs = $derived(processJobs(rows, store.company, store.near));
  let parties = $derived([...new Set(jobs.map(j => j.customerId).filter(id => id && id !== selfCustomer))].map(id => ({ id, name: customerName(id) || 'A removed customer' })).sort((a, b) => a.name.localeCompare(b.name)));
 
  let found = $derived.by(() => {

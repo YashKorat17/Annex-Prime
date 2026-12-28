@@ -91,6 +91,30 @@ pub fn record(kind: &str, d: &Document) -> Map<String, Value> {
     m
 }
 
+/// part is a record cut to the fields a page shows of it beside its own record (related.rs), by their JSON names, and its
+/// lines to `lines`. Its ID and kind always come, and "part": a cut record is only shown, the app never saves one.
+pub fn part(kind: &str, d: &Document, fields: &[&str], lines: &[&str]) -> Map<String, Value> {
+    let mut m = Map::new();
+    for f in RECORD.iter().filter(|f| f.j == "id" || fields.contains(&f.j)) {
+        let Some(v) = d.get(f.b) else { continue };
+        let j = match &f.t {
+            T::Arr(fs) if f.j == "lines" => v.as_array().map(|a| Value::Array(a.iter().filter_map(Bson::as_document).map(|l| Value::Object(few(fs, l, lines))).collect())),
+            t => val(t, v),
+        };
+        if let Some(j) = j {
+            m.insert(f.j.to_string(), j);
+        }
+    }
+    m.insert("kind".into(), json!(kind));
+    m.insert("part".into(), json!(true));
+    m
+}
+
+/// few is obj for some of the fields only.
+fn few(fs: &[F], d: &Document, keep: &[&str]) -> Map<String, Value> {
+    fs.iter().filter(|f| keep.contains(&f.j)).filter_map(|f| d.get(f.b).and_then(|v| val(&f.t, v)).map(|j| (f.j.to_string(), j))).collect()
+}
+
 /// hide_pay takes who makes a product's steps and what they are paid out of its JSON (a record, or a list of them), for
 /// a role that does not read works.
 pub fn hide_pay(role: &str, kind: &str, v: &mut Value) {

@@ -5,6 +5,7 @@ import type { jsPDF } from 'jspdf';
 import { hasFeature, pageOfRecord, pagePrintOf, printDocOf, printRoutesOf, productBarcodeLayout, type ApiLabel, type Company, type ERPRecord, type PrintPage, type PrintingDevice, type Stock } from './types.ts';
 import { printing } from './printready.svelte.ts';
 import { desktop } from './desktop.ts';
+import { savePDF } from './waiting.svelte.ts';
 import type { PrintJobPayload } from './types.ts';
 
 export interface Printable { document: jsPDF; filename: string }
@@ -29,7 +30,7 @@ function instantReady() {
 /** Prints a PDF through a hidden frame, so Print and PDF follow the same print settings. Browsers that cannot show PDFs (most
  * phones) download it instead; one that blocks printing the frame opens it in a tab. */
 export function printInBrowser(doc: jsPDF, filename: string) {
-  if (navigator.pdfViewerEnabled === false) { doc.save(filename); return; }
+  if (navigator.pdfViewerEnabled === false) { savePDF(doc, filename); return; }
   const url = URL.createObjectURL(doc.output('blob'));
   const frame = Object.assign(document.createElement('iframe'), { title: 'Print', src: url });
   frame.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden';

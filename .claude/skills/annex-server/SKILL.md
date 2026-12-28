@@ -77,6 +77,12 @@ pub async fn pay_retail(a: A, c: Ctx) -> Res {
   lists held in RAM, caught up through `u_at` when the list version moves, rows written as `/api/records` writes them
   by the field table in `rowjson_fields.rs`. After a `Record` field (or a struct it holds) changes in `mdl.rs`, run
   `python3 scripts/gen-fields.py` to write that table again. Paid states and credit scores are in `settle.rs`.
+- A list's row holds only what its table shows: a column that needs another field adds it to `listed_fields` (`pages.rs`).
+  A record's page reads `GET /api/related/{kind}/{id}` (`related.rs`): the record whole, the rows beside it cut to what the
+  page shows (`part: true`, never saved). What opens on a click has its own address there (`…/statement`, `…/bills`,
+  `…/unpaid`, `/api/page/{kind}/hints`); do not put it into the first answer.
+- Pages open to everyone (links, `brochures.rs`) take `G::Visit(scope, n, secs)` (limits and places apart from the people at
+  work), work a thing out once for all who ask, and never search or sort on the server.
 - Work left for after the reply is a job kept in MongoDB (`jobs.rs`), tried again until it is done, so it may run twice:
   events (`events.rs`: `emit`, and an arm in its `dispatch` for a new one) and emails nobody waits for (`jobs::mail`).
   One-time codes go out at once with `mail::send`.

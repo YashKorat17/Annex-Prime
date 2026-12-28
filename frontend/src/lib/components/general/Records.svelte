@@ -18,7 +18,7 @@
  import { printRackSheets, getLabelSize } from '$lib/labels';
  import { recordMenu } from '$lib/rowmenu';
  import { brochurePicks } from '$lib/brochurepicks';
- import { route } from '$lib/router.svelte';
+ import { pageMemory, route } from '$lib/router.svelte';
  import TableMenu from './TableMenu.svelte';
  import ExpenseMonths, { flowRange, monthName, yearName, yearOf, type FlowMonth } from './ExpenseMonths.svelte';
  import PageSkeleton from './PageSkeleton.svelte';
@@ -46,27 +46,29 @@
  import Owed from './Owed.svelte';
  import RackRefills from './RackRefills.svelte';
  import Categories from './Categories.svelte';
- import { wageWeight, faintScores, searchScore, limitBreach, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, isSelfEmployee, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, categoryColor, today, type BulkEdit, type ERPRecord, kinds, normalize, type Kind, type Company, type Metal } from '$lib/types';
+ import { wageWeight, faintScores, searchScore, limitRoom, limitState, limitUses, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, isSelfEmployee, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, categoryColor, today, type BulkEdit, type ERPRecord, kinds, normalize, type Kind, type Company, type Metal } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { payState } from '$lib/algorithms';
  import { viewImages } from '$lib/imageview.svelte';
- import { downloading, withPDF } from '$lib/waiting.svelte';
+ import { downloading, saveFile, withPDF } from '$lib/waiting.svelte';
  // records are those of the metal the app works in (plus customers, expenses and work, which belong to none); a customer shows that metal's balance.
  let {kind, records, company, metal, writable, search, remove, removeMany, bulkEdit, store, settleable}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;writable:boolean;search:(q:string)=>Promise<ERPRecord[]>;remove:(r:ERPRecord)=>Promise<void>;removeMany:(rows:ERPRecord[])=>Promise<{message:string}>;bulkEdit:(edit:BulkEdit,kind:Kind)=>Promise<{message:string}>;store:WorkspaceStore;settleable:boolean}=$props();
  let label=$derived(kindLabels[kind].many.toLowerCase());
 
  // 15 rows a page, as every list API sends by default.
  const size=15;
- let query=$state('');let filter=$state('all');let page=$state(1);let found=$state<ERPRecord[]|null>(null);let searchError=$state('');let chosen=$state<string[]>([]);
+ // Come back to (Back), the list stands as it was left: what was searched for, its tabs and filters, its page and its ticks.
+ const memory=pageMemory<{query:string;filter:string;page:number;chosen:string[];orderSide:string;orderProgress:string;listView:string;custSort:'fine'|'name';invoiceStage:string;catTab:string;flowMonth:string;flowYear:number;period:Period;from:string;to:string}>('records'),was=memory.was;
+ let query=$state(was?.query??'');let filter=$state(was?.filter??'all');let page=$state(was?.page??1);let found=$state<ERPRecord[]|null>(null);let searchError=$state('');let chosen=$state<string[]>(was?.chosen??[]);
  let deleting=$state<ERPRecord|null>(null);let deleteBusy=$state(false);
  // Orders come in two: Received, customers' orders (those a shopping link brought carry a Link order tag), and Sent, the
  // company's purchase orders and the orders it placed on other businesses' shops. ?tab=sent opens Sent.
- let orderSide=$state(route.query.get('tab')==='sent'?'sent':'received');
+ let orderSide=$state(was?.orderSide??(route.query.get('tab')==='sent'?'sent':'received'));
  // Orders also split by progress: Unfinished (open, in progress, ready, or part invoiced) and Completed (done or fully
  // invoiced); All shows cancelled ones too. ?progress=completed opens Completed.
  const orderDone=(x:ERPRecord)=>x.status==='completed'||!!x.convertedId;
  const progressOf=(x:ERPRecord)=>orderDone(x)?'completed':x.status==='cancelled'?'cancelled':'unfinished';
- let orderProgress=$state(['completed','all'].includes(route.query.get('progress')??'')?route.query.get('progress')!:'unfinished');
+ let orderProgress=$state(was?.orderProgress??(['completed','all'].includes(route.query.get('progress')??'')?route.query.get('progress')!:'unfinished'));
  let sideAll=$derived(records.filter(x=>x.kind===kind&&(kind!=='orders'||(orderSide==='sent')===(x.type==='purchase'))));
  let progressCounts=$derived(kind==='orders'?sideAll.reduce((n,x)=>{n[progressOf(x)]=(n[progressOf(x)]??0)+1;return n},{} as Record<string,number>):{});
  // Racks list one by one (Single) or under their rack groups (Group wise). Products list one by one, in their range groups (groups of
@@ -75,7 +77,7 @@
  // v1.90: racks have a tab each for the low ones, for refills from temporary racks and for stock on no rack; the last two stood
  // above every rack list before. ?tab=low, refill or loose opens one.
  const openTabs=untrack(()=>kind==='racks'?['group','low','refill','loose']:['range','low']);
- let listView=$state(openTabs.includes(route.query.get('tab')??'')?route.query.get('tab')!:'single');let grouped=$derived(kind==='products'||kind==='racks');
+ let listView=$state(was?.listView??(openTabs.includes(route.query.get('tab')??'')?route.query.get('tab')!:'single'));let grouped=$derived(kind==='products'||kind==='racks');
  // The low racks alone; and the two tabs that are not a list of racks (RackRefills draws them).
  let lowTab=$derived(kind==='racks'&&listView==='low');let rackWork=$derived(kind==='racks'&&(listView==='refill'||listView==='loose'));
  // v1.68: Invoices, Customers, Products and Payments list from the server, one page at a time (Rust /page): the tab, filter,
@@ -96,12 +98,12 @@
  // Every listed row (all its pages), for an export, the printed list, labels or a bulk edit of all listed.
  async function srvAll(){return (await api<PageReply>(`/page/${kind}?${srvQuery({all:'1',page:'1'}).toString()}`)).data.map(normalize)}
  // Lists that still work in memory load the lists they read the first time they open (v1.69: only those).
- const listKinds:Partial<Record<Kind,Kind[]>>={racks:['racks','products'],employees:['employees','works','wages'],works:['works','employees','products','customers'],wages:['wages','employees','works'],retail:['retail','products','racks'],products:['products','racks']};
- let needs=$derived<Kind[]>(server?[]:listKinds[kind]??kinds);
+ const listKinds:Partial<Record<Kind,Kind[]>>={racks:['racks','products'],employees:['employees','works','wages'],works:['works','employees','products','customers'],wages:['wages','employees','works'],retail:['retail','products','racks'],products:['products','racks'],commodities:['commodities']};
+ let needs=$derived<Kind[]>(server||listView==='settled'?[]:listKinds[kind]??[kind]);
  $effect(()=>{const k=needs;untrack(()=>void store.need(k).catch(e=>toast.error((e as Error).message)))});
  let ready=$derived(server?!!srv||!!srvError:store.has(needs));
  // Invoices by stage: Pending (saved as pending, nothing posted yet), Confirmed (posted), or All, the default; ?stage= opens one.
- let invoiceStage=$state(['pending','confirmed'].includes(route.query.get('stage')??'')?route.query.get('stage')!:'all');
+ let invoiceStage=$state(was?.invoiceStage??(['pending','confirmed'].includes(route.query.get('stage')??'')?route.query.get('stage')!:'all'));
  let pendingCount=$derived(kind!=='invoices'?0:server?(srv?.counts.pending??0):sideAll.filter(x=>x.status==='draft').length);
  let all=$derived(server?(srv?.data??[]):kind==='orders'&&orderProgress!=='all'?sideAll.filter(x=>progressOf(x)===orderProgress):kind==='invoices'&&invoiceStage!=='all'?sideAll.filter(x=>(x.status==='draft')===(invoiceStage==='pending')):sideAll);
  let sideCounts=$derived(kind==='orders'?records.filter(x=>x.kind==='orders').reduce((n,x)=>{n[x.type==='purchase'?1:0]++;return n},[0,0]):[0,0]);
@@ -113,19 +115,20 @@
  // In gold and silver the main value is fine, not money: customers filter and sort by their fine balance (money in a
  // General metal, which has no fine). Receivable: they owe you; payable: you owe them.
  const mainBal=(c:ERPRecord)=>imit?balance(c):fineOf(c,metal);
- let custSort=$state<'fine'|'name'>('fine');
- const overLimit=(c:ERPRecord)=>!!limitBreach(c,metal,balance(c),fineOf(c,metal));
+ let custSort=$state<'fine'|'name'>(was?.custSort??'fine');
+ // A customer's limits at their balance now, the fullest first, and whether one is passed or nearly full.
+ const usesOf=(c:ERPRecord)=>limitUses(c,metal,balance(c),imit?0:fineOf(c,metal));
  let settings=$derived(settingsOf(company));
  // An imitation metal (Brass) has no touch or fine: stock and racks show weight and pieces.
  let imit=$derived(isImitation(settings,metal));
  const lowRack=(x:ERPRecord)=>isLowRack(x,settings);
- const statusOf=(x:ERPRecord)=>kind==='products'?(isLow(x)?'low':'ok'):kind==='customers'?(overLimit(x)?'over':'active'):kind==='commodities'?x.direction:kind==='invoices'?(x.payState??payState(x,records)):lowRack(x)?'low':x.status;
+ const statusOf=(x:ERPRecord)=>kind==='products'?(isLow(x)?'low':'ok'):kind==='customers'?limitState(usesOf(x)):kind==='commodities'?x.direction:kind==='invoices'?(x.payState??payState(x,records)):lowRack(x)?'low':x.status;
  const text=(x:ERPRecord)=>`${x.name} ${x.code} ${x.rackItems.map(i=>i.productName).join(' ')} ${x.customerName} ${x.businessName} ${x.phones.join(' ')} ${x.email} ${x.category} ${x.group} ${x.hsn} ${x.qrCode}`.toLowerCase();
  // Trending categories are updated daily in the background onto the company doc and delivered by /api/categories (no extra fetch).
  let trending=$derived.by(()=>{const m=company.trendingCategories?.[metal]??{};return new Map(Object.entries(m).map(([k,v])=>[k.trim().toLowerCase(),v]))});
  const trendOf=(c:string)=>trending.get(c.trim().toLowerCase());
  // Products: category-wise tabs in the product table, in the company's category order + any extra categories present on products.
- let catTab=$state('all');
+ let catTab=$state(was?.catTab??'all');
  // Categories are added and edited right here (Add category), and load when the Products page opens, so a new one shows as a tab at once.
  let catOpen=$state(false);
  $effect(()=>{if(kind==='products'&&!store.categories.length)void store.loadCategories().catch(()=>{})});
@@ -152,9 +155,9 @@
  let hasPeriod=$derived(kind==='invoices'||kind==='payments');
  // Expenses & Incomes list the month picked above them (ExpenseMonths), this one at first, or its whole financial year. A
  // search looks through every month.
- let flowMonth=$state(today().slice(0,7));let flowYear=$state(yearOf(today().slice(0,7)));
+ let flowMonth=$state(was?.flowMonth??today().slice(0,7));let flowYear=$state(was?.flowYear??yearOf(today().slice(0,7)));
  let hasRange=$derived(hasPeriod||kind==='expenses');
- let period=$state<Period>('all');let from=$state('');let to=$state('');
+ let period=$state<Period>(was?.period??'all');let from=$state(was?.from??'');let to=$state(was?.to??'');
  const day=(d:Date)=>d.toISOString().slice(0,10);
  const shift=(iso:string,days:number)=>day(new Date(Date.parse(`${iso}T12:00:00Z`)+days*86400000));
  let dateRange=$derived.by(()=>{
@@ -215,7 +218,7 @@
  // Issued invoices and payments keep the party's balance and fine from just before and after they posted.
  let posted=$derived(kind==='invoices'||kind==='payments');
  async function rackPDF(){try{await withPDF('racks',pdf=>pdf.exportRackSheetsPDF(picked,records,getLabelSize('rack')))}catch(e){toast.error((e as Error).message)}}
- const exportCSV=()=>downloading(`csv:${kind}`,async()=>{const list=server?await srvAll().catch(e=>{toast.error((e as Error).message);return null}):filtered;if(!list)return;const csv=[['Reference','Name','Status','Metal','Weight (g)','Amount (INR)','Date'],...list.map(x=>[x.code,x.name||x.customerName,statusOf(x),x.metal||metal,String((kind==='customers'||kind==='employees'?fineOf(x,metal):kind==='wages'?x.fineMg:weightOf(x))/1000),String((kind==='customers'||kind==='employees'?balance(x):kind==='products'?x.saleRatePaise:x.amountPaise)/100),x.date])];const cell=(v:string)=>'"'+(/^[=+@\-\t\r]/.test(v)?"'":'')+v.replaceAll('"','""')+'"';const url=URL.createObjectURL(new Blob([String.fromCharCode(0xfeff)+csv.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`AnnexOne-${kindPath(kind)}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});
+ const exportCSV=()=>downloading(`csv:${kind}`,async()=>{const list=server?await srvAll().catch(e=>{toast.error((e as Error).message);return null}):filtered;if(!list)return;const csv=[['Reference','Name','Status','Metal','Weight (g)','Amount (INR)','Date'],...list.map(x=>[x.code,x.name||x.customerName,statusOf(x),x.metal||metal,String((kind==='customers'||kind==='employees'?fineOf(x,metal):kind==='wages'?x.fineMg:weightOf(x))/1000),String((kind==='customers'||kind==='employees'?balance(x):kind==='products'?x.saleRatePaise:x.amountPaise)/100),x.date])];const cell=(v:string)=>'"'+(/^[=+@\-\t\r]/.test(v)?"'":'')+v.replaceAll('"','""')+'"';saveFile(new Blob([String.fromCharCode(0xfeff)+csv.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}),`AnnexOne-${kindPath(kind)}.csv`)});
  async function confirmDelete(){if(!deleting)return;deleteBusy=true;try{await remove(deleting);deleting=null}catch{/* the toast shows why */}finally{deleteBusy=false}}
  // Ticked racks that are still listed; deleted ones drop out of the ticks.
  // A server list keeps the rows of the pages seen, so a tick on another page still counts.
@@ -252,12 +255,15 @@
  // An order still open converts to its invoice from its row too, step by step (OrderConvert: party and bill type, products, then
  // the rest and save), and the invoice opens.
  let converting=$state<ERPRecord|null>(null);let convertOpen=$state(false);
- // Converting needs the parties, products and racks in memory (a server list leaves them out).
- const convertOrder=(r:ERPRecord)=>{void store.need(['customers','products','racks']).then(()=>{converting=r;convertOpen=true}).catch(e=>toast.error((e as Error).message))};
+ // Converting needs the order whole (its row holds only what the list shows) and the parties, products and racks in memory.
+ const convertOrder=(r:ERPRecord)=>{void Promise.all([store.papers(r,metal),store.need(['customers','products','racks'])]).then(([p])=>{converting=p.record;convertOpen=true}).catch(e=>toast.error((e as Error).message))};
  // A completed order not yet invoiced converts too.
  const convertible=(r:ERPRecord)=>r.kind==='orders'&&['open','in_progress','ready','completed'].includes(r.status)&&!r.convertedId;
- // Printing a row (its party, products and payments) works from lists in memory: they load first if a server list left them out.
- const rowMenu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable,remove:x=>deleting=x,ready:async()=>{await store.need(kinds);return store.records}},convertible(r)?[{label:'Convert to invoice',icon:ArrowRight,run:()=>convertOrder(r),disabled:!canWrite(store.user?.role??'','invoices')?'Your role cannot make invoices':r.lines.length?false:'Add product lines first'}]:r.kind==='products'&&writable?[{label:'Change catalog',icon:Globe,run:()=>catalogRows=[r]}]:[]);
+ // A row holds only what the list shows: printing one asks for the record and what its papers read (store.papers).
+ const rowMenu=(r:ERPRecord)=>recordMenu(r,{company,papers:x=>store.papers(x,metal),metal,writable,remove:x=>deleting=x},convertible(r)?[{label:'Convert to invoice',icon:ArrowRight,run:()=>convertOrder(r),disabled:!canWrite(store.user?.role??'','invoices')?'Your role cannot make invoices':r.lines.length?false:'Add product lines first'}]:r.kind==='products'&&writable?[{label:'Change catalog',icon:Globe,run:()=>catalogRows=[r]}]:[]);
+ $effect(()=>memory.keep({query,filter,page,chosen:[...chosen],orderSide,orderProgress,listView,custSort,invoiceStage,catTab,flowMonth,flowYear,period,from,to}));
+ // The page last read of this very list is drawn with the first paint; the effect above asks whether anything on it changed.
+ untrack(()=>{const hit=server&&cacheFor(`${company.id}/${store.user?.id??''}`).get(`${kind}?${srvQuery().toString()}`);if(hit)srv=hit.reply as PageReply});
 </script>
 {#snippet card(r:ERPRecord,i:number)}
  <article class={['record-card transition-opacity',faint[i]&&'opacity-50']} data-menu={i}>
@@ -274,7 +280,7 @@
   </div>
   <div class="flex items-center justify-between gap-2">
    <div class="flex min-w-0 flex-wrap items-center gap-2">
-    {#if !['customers','products','racks'].includes(kind)||['low','over'].includes(statusOf(r))}<Status value={statusOf(r)}/>{/if}
+    {#if !['customers','products','racks'].includes(kind)||['low','over','near'].includes(statusOf(r))}<Status value={statusOf(r)}/>{/if}
     {#if kind==='customers'}<CreditScore score={r.credit??creditScore(r.id,store.records,undefined,metal)} compact/>{/if}
     {#if cardLine(r)}<span class="label inline-flex min-w-0 items-center gap-1.5 truncate">{#if kind==='products'&&r.category&&categoryColor(company,r.category)}<span class="size-2 shrink-0 rounded-full" style:background={categoryColor(company,r.category)}></span>{/if}{cardLine(r)}{#if kind==='products'&&r.category&&trendOf(r.category)}<TrendingUp class="size-3.5 shrink-0 text-emerald-600" aria-label="Trending"/>{/if}</span>{/if}
    </div>
@@ -380,7 +386,7 @@
   {:else if kind==='racks'}<td>{r.group||'—'}</td><td class="tabular-nums whitespace-nowrap">{r.qrCode}</td><td class="min-w-48">{#each r.rackItems as i}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{i.productName} · {imit?qtyLabel(i.weightMg,i.pieces):`${percent(i.touchBps)} · ${qtyLabel(i.weightMg,i.pieces)}`}</span>{:else}<span class="label">Empty</span>{/each}</td><td class="num">{qtyLabel(r.weightMg,piecesOf(r.rackItems))}{#if lowRack(r)}<div class="label">Low at {grams(rackLimit(r,settings))}</div>{/if}</td>
   {:else}<td>{kind==='expenses'?r.name:r.customerName||'—'}</td><td class="whitespace-nowrap">{dateLabel(kind==='orders'?r.dueDate:r.date)}</td>{#if lined&&!imit}<td class="num">{grams(docFine(r))}</td>{:else if hasWageWeight}<td class="num">{wageWeight(r)?grams(wageWeight(r)):'—'}{#if r.fineMg}<div class="label">Fine</div>{/if}</td>{/if}<td class={['num',kind==='expenses'&&(r.direction==='income'?'text-emerald-700':'text-red-700')]}>{kind==='payments'?paymentParts(r).map(p=>p.short).join(' + '):kind==='expenses'?`${flowSign(r)}${money(r.amountPaise)}`:money(r.amountPaise)}{#if kind==='invoices'&&r.paidPaise>0&&r.status!=='paid'}<div class="label">{money(r.paidPaise)} paid</div>{/if}</td>
    {#if posted}{#each [[r.balance?.beforePaise,r.balance?.beforeFineMg],[r.balance?.afterPaise,r.balance?.afterFineMg]] as [paise,fine]}<td class="num whitespace-nowrap">{#if r.balance}{#if imit}<Owed value={paise??0} format={money}/>{:else}<Owed value={fine??0} format={grams} suffix=" fine"/><div class="label mt-0.5">{owed(paise??0,money)}</div>{/if}{:else}<span class="label">{r.status==='draft'?'Not issued':'—'}</span>{/if}</td>{/each}{/if}{/if}
-  <td>{#if !['customers','products','racks'].includes(kind)||['low','over'].includes(statusOf(r))}<Status value={statusOf(r)}/>{:else}<span class="label">{kind==='products'?'In stock':''}</span>{/if}</td>
+  <td>{#if !['customers','products','racks'].includes(kind)||['low','over','near'].includes(statusOf(r))}<Status value={statusOf(r)}/>{:else}<span class="label">{kind==='products'?'In stock':''}</span>{/if}{#if kind==='customers'&&statusOf(r)!=='active'}<div class="label tabular-nums">{limitRoom(usesOf(r)[0])}</div>{/if}</td>
   <td class="no-print"><div class="flex justify-end gap-0.5">
    {#if lowTab&&writable}<Button size="sm" href={`${view(r)}?fill=1`}><PackagePlus data-icon="inline-start"/>Fill</Button>{/if}
    <Button variant="ghost" size="icon-sm" href={view(r)} aria-label={`View ${r.code}`} title="View"><Eye/></Button>

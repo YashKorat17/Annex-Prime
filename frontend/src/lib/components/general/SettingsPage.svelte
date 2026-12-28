@@ -23,7 +23,7 @@
  import { printing } from '$lib/printready.svelte';
  import { desktop } from '$lib/desktop';
  import { untrack } from 'svelte';
- import { roleLabel, shownUnit, toUnit, fromUnit, unitStep, hasFeature, accessLabel, dateLabel as dayOf, featureLabels, blankRecord, businessTypes, maxFirms, grams, imageSrc, printOf, statementPrintOf, textSizes, pageSizes, copyNames, printAccents, imitationMetals, metalName, metalStock, fineOf, slipDefaults, type ERPRecord, type LabelSize, type Metal, type MetalSetting, type PrintAccent } from '$lib/types';
+ import { roleLabel, shownUnit, toUnit, fromUnit, unitStep, hasFeature, accessLabel, dateLabel as dayOf, featureLabels, blankRecord, businessTypes, maxFirms, grams, imageSrc, printOf, statementPrintOf, textSizes, pageSizes, copyNames, printAccents, imitationMetals, metalName, metalStock, slipDefaults, type LabelSize, type Metal, type MetalSetting, type PrintAccent } from '$lib/types';
  import { patterns, upper, validPhone, validGSTIN, validEmail, title, titleWords } from '$lib/validate';
  import { autosave } from '$lib/autosave';
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
@@ -200,9 +200,11 @@
  let metalNames=$derived(metalRows.map(m=>titleWords(m.name)).filter(Boolean));
  const builtIn=(m:MetalSetting)=>m.name==='Gold'||m.name==='Silver';
  function addMetal(name='',type:MetalSetting['type']='precious'){metalRows.push({name,type,unit:'g',decimals:metalRows[0]?.decimals??3})}
- // What this browser sees holding a saved metal: its records, a party's amount or fine in it, metal stock. The API also counts deleted records.
- const holds=(r:ERPRecord,name:string)=>r.metal===name||!!r.metals?.includes(name)||(r.kind==='customers'||r.kind==='employees')&&[fineOf(r,name),fineOf(r,name,true),r.openingAmounts?.[name],r.closingAmounts?.[name]].some(Boolean);
- const inUse=(name:string)=>saved.metals.some(m=>m.name===name)&&(metalStock(c,name)!==0||store.data.records.some(r=>holds(r,name)));
+ // The metals something holds (a record, a party's balance), as the server says when their settings open; until it has answered, all
+ // of them. Metal stock is on the company itself.
+ let metalsUsed=$state<string[]|null>(null);
+ $effect(()=>{if(tab==='working')untrack(()=>void api<Reply<string[]>>('/company/metals').then(r=>metalsUsed=r.data).catch(()=>{/* none can be renamed or removed */}))});
+ const inUse=(name:string)=>saved.metals.some(m=>m.name===name)&&(metalStock(c,name)!==0||(metalsUsed?.includes(name)??true));
  function addImitation(){for(const n of imitationMetals)if(!metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))addMetal(n,'imitation')}
  // The working month and day a new employee cost estimate starts with; blank: 26 days and 8 hours.
  let workDays=$state<number|undefined>(saved.workDays||undefined);let workHours=$state<number|undefined>(saved.workMinutes?saved.workMinutes/60:undefined);

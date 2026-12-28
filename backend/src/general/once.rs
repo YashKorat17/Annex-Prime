@@ -55,8 +55,13 @@ pub fn key_of<'a>(method: &Method, path: &str, headers: &'a HeaderMap) -> Option
 /// who a key counts for: a session, in the company it works in. The same change made again in another company is another
 /// change. None: nobody is signed in.
 pub fn who(session: &str, raw: Option<&[u8]>) -> Option<String> {
+    Some(format!("{session}\0{}", company(raw)?))
+}
+
+/// company is the one a session works in. None: nobody is signed in.
+pub fn company(raw: Option<&[u8]>) -> Option<String> {
     let s: crate::mdl::Session = serde_json::from_slice(raw?).ok()?;
-    Some(format!("{session}\0{}", s.tenant_id))
+    Some(s.tenant_id).filter(|t| !t.is_empty())
 }
 
 /// What a key says is kept as one line of text, then the answer's body: "run <print>", "big <print>" or

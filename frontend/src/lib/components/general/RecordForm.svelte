@@ -13,9 +13,9 @@
  import { Textarea } from '$lib/components/ui/textarea';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import Combobox from './Combobox.svelte';
- import { countPick, productRank } from '$lib/picks';
+ import { countPick, productRank, type BillHints } from '$lib/picks';
  import BuyerField from './BuyerField.svelte';
- import { retailBuyers, buyerByPhone, type RetailBuyer } from '$lib/retailbuyers';
+ import { buyerByPhone, type RetailBuyer } from '$lib/retailbuyers';
  import ScanPanel from './ScanPanel.svelte';
  import RackPicker from './RackPicker.svelte';
  import GoToRack from './GoToRack.svelte';
@@ -25,6 +25,7 @@
  import ProcessLink from './ProcessLink.svelte';
  import ProcessPrices, { type PriceChoice } from './ProcessPrices.svelte';
  import BalanceChange from './BalanceChange.svelte';
+ import LimitBars from './LimitBars.svelte';
  import FineActivity from '../commodities/FineActivity.svelte';
  import LineTable from './LineTable.svelte';
  import OrderFiles from './OrderFiles.svelte';
@@ -39,7 +40,7 @@
  import { buildMetalStatement } from '$lib/statement';
  import { findLabel, type Scan } from '$lib/scan';
  import { viewImages } from '$lib/imageview.svelte';
- import { categoryPrice, bagWeight, wageWeight, limitsOf, limitsTitle, limitBreach, blankRecord, normalize, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type ProductLabel, type ProductLabelSummary, type RangeType, type Stock, rangeTypeLabels, rangeTypeOf, matchWeightRange, canWrite, weightRangeText, hasFeature, canLiveRate, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee } from '$lib/types';
+ import { categoryPrice, bagWeight, wageWeight, limitsTitle, limitState, limitUses, blankRecord, normalize, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type ProductLabel, type ProductLabelSummary, type RangeType, type Stock, rangeTypeLabels, rangeTypeOf, matchWeightRange, canWrite, weightRangeText, hasFeature, canLiveRate, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import { gstOf, industryOf, lineSlab, slabLabel, taxFree } from '$lib/industry';
  import { stockShortages, workShortages } from '$lib/stockcheck';
@@ -67,6 +68,14 @@
  // An imitation metal counted in pieces (General, Settings → Metal and weights): lines take pieces and a rate per piece, no weight or bags.
  const byPiece=(()=>imit&&countsPieces(settingsOf(company),(editing&&start.metal?start.metal:metal) as Metal))();
  let hasMetal=$derived(metalKinds.includes(kind));
+ // What a bill's lines start from: the rates each product was last billed at and how often it is billed, read by the server from the
+ // bills before this one (store.hints). The last answer shows at once while a new one comes; the party's own rates stand first.
+ const noHints:BillHints={rates:{},billed:{}};
+ let hints=$state.raw<BillHints>(untrack(()=>store?.knownHints(recordMetal)??noHints));let partyHints=$state.raw<BillHints>(noHints);
+ $effect(()=>{const m=recordMetal;if(!store||!isDocument)return;let gone=false;untrack(()=>store.hints(kind,m,'',start.id)).then(h=>{if(!gone)hints=h}).catch(()=>{/* rates are typed */});return()=>{gone=true}});
+ $effect(()=>{const m=recordMetal,id=kind==='retail'?'':customerId;partyHints=store&&id?store.knownHints(m,id):noHints;if(!store||!isDocument||!id)return;let gone=false;
+  untrack(()=>store.hints(kind,m,id,start.id)).then(h=>{if(!gone)partyHints=h}).catch(()=>{/* the rates of every bill stand */});return()=>{gone=true}});
+ const lastRates=(productId:string,rateType:string)=>[...new Set([...partyHints.rates[productId]?.[rateType]??[],...hints.rates[productId]?.[rateType]??[]])];
  // A new order's photos and documents wait here; they go up once the order is saved.
  let orderFiles=$state.raw<File[]>([]);
  let isDocument=$derived(kind==='invoices'||kind==='retail'||kind==='estimates'||kind==='orders');
@@ -117,8 +126,10 @@
  let payFlow=$derived(direction==='received'?'received':payParty==='customer'?'paid-customer':'paid-vendor');
  let shopper=$state((()=>kind==='retail'?{name:start.name,businessName:start.businessName,phones:start.phones.join(', '),city:start.city,state:start.state??''}:fromCustomer(startCustomer))());
  // A retail bill remembers the counter's earlier buyers (lib/retailbuyers.ts): typing a name or number suggests them, picking one fills
- // the buyer, and a full number already billed fills the name, city and state still empty.
- let buyers=$derived(kind==='retail'?retailBuyers(records.filter(x=>x.id!==start.id)):[]);
+ // the buyer, and a full number already billed fills the name, city and state still empty. The server reads them back from the bills
+ // (related.rs), so the form opens without those.
+ let buyers=$state.raw<RetailBuyer[]>([]);
+ $effect(()=>{if(kind==='retail')untrack(()=>void store?.retailBuyers(start.id).then(b=>buyers=b).catch(()=>{/* the buyer is typed */}))});
  let cities=$derived([...new Set(buyers.map(b=>b.city).filter(Boolean))].sort().slice(0,200));
  function pickBuyer(b:RetailBuyer){shopper={name:b.name,businessName:b.businessName,phones:b.phones.join(', '),city:b.city,state:b.state}}
  function phonesTyped(){const b=buyerByPhone(buyers,shopper.phones);if(b){if(!shopper.name.trim())shopper.name=b.name;if(!shopper.city.trim())shopper.city=b.city;if(!shopper.state.trim())shopper.state=b.state}}let discount=$state<number|undefined>(start.discountPaise?start.discountPaise/100:undefined);
@@ -199,14 +210,19 @@
  // Product pickers also ask the API's vector search, so misspelt names ("paayal") still find products.
  const productSearch=(q:string)=>searchRecords(q,'products').then(rows=>rows.map(x=>x.id));
  // The closest match comes first in them, then the products searched for and picked most, then the most billed.
- let wanted=$derived(productRank(company.id,records));
+ let wanted=$derived(productRank(company.id,hints.billed));
  // Bills and racks take products of their own metal only.
  // db marks them as saved products in the picker, where a name can also be only typed; the lines show the same mark (savedLine).
  let productOptions=$derived(metalProducts.map(p=>({...option(p),db:true})));
  let productIds=$derived(new Set(products.map(p=>p.id)));const savedLine=(l:Line)=>productIds.has(l.productId);
  let rackOptions=$derived(metalProducts.map(option));
+ // The party's bills in this metal with something still to pay: the server picks them out when the party is chosen, with the one a
+ // saved payment is on, so the form opens without every bill.
+ let openBills=$state.raw<ERPRecord[]>([]);
+ $effect(()=>{const id=customerId,m=recordMetal;if(kind!=='payments'||!store||!id)return;let gone=false;
+  untrack(()=>store.unpaidOf(id,m,start.invoiceId)).then(rows=>{if(!gone)openBills=rows}).catch(e=>{if(!gone)toast.error((e as Error).message)});return()=>{gone=true}});
  // Received money links to a sales invoice, money paid to a vendor links to a purchase invoice, both of this metal.
- let payable=$derived(records.filter(x=>x.kind==='invoices'&&x.customerId===customerId&&x.metal===recordMetal&&due(x)>0&&['issued','partial','paid'].includes(x.status)&&(direction==='paid'?(payParty==='vendor'?['purchase']:[]):['sales','retail']).includes(x.type||'sales')));
+ let payable=$derived(openBills.filter(x=>x.customerId===customerId&&x.metal===recordMetal&&due(x)>0&&(direction==='paid'?(payParty==='vendor'?['purchase']:[]):['sales','retail']).includes(x.type||'sales')));
  let invoice=$derived(payable.find(x=>x.id===invoiceId));
  let product=$derived(metalProducts.find(x=>x.id===lineProduct));
  let isRetail=$derived(kind==='retail'||(kind==='invoices'&&invType==='retail'));
@@ -405,16 +421,6 @@
  // Shown from the moment the party is chosen, and it follows each line added. It warns; the bill can still be saved.
  // The fine balance follows the bill's fine the same way: fine sold is owed to you, fine bought you owe.
  let projectedFine=$derived(customer?baseFine+docSign*lineFine:0);
- // Payments warn too: money or fine given back can take the party past a debit limit.
- let limitNote=$derived.by(()=>{if((kind!=='invoices'&&kind!=='payments')||!customer)return '';
-  const [paise,fine]=kind==='payments'?[afterPaise,afterFine]:[projected,projectedFine];const l=limitsOf(customer,recordMetal),who=customer.name;
-  switch(limitBreach(customer,recordMetal,paise,imit?0:fine)){
-   case 'credit':return `Credit limit exceeded by ${money(paise-l.creditPaise)}: ${who} would owe ${money(paise)}; the limit is ${money(l.creditPaise)}.`;
-   case 'debit':return `Debit limit exceeded by ${money(-paise-l.debitPaise)}: you would owe ${who} ${money(-paise)}; the limit is ${money(l.debitPaise)}.`;
-   case 'credit fine':return `Credit fine limit exceeded by ${grams(fine-l.creditFineMg)}: ${who} would owe ${grams(fine)} fine ${recordMetal.toLowerCase()}; the limit is ${grams(l.creditFineMg)}.`;
-   case 'debit fine':return `Debit fine limit exceeded by ${grams(-fine-l.debitFineMg)}: you would owe ${who} ${grams(-fine)} fine ${recordMetal.toLowerCase()}; the limit is ${grams(l.debitFineMg)}.`;
-  }
-  return ''});
  let isVendor=$derived(((kind==='invoices'||kind==='estimates'||kind==='orders')&&invType.startsWith('purchase'))||(kind==='payments'&&direction==='paid'&&payParty==='vendor'));
  // Purchases and sales returns bring stock in, so their lines are stored on a rack; the rest take it off one.
  let stockIn=$derived(docSign<0);
@@ -497,6 +503,13 @@
  $effect(()=>{const cash=cashPaise,list=payable;if(kind!=='payments')return;untrack(()=>{if(linkChosen)return;
   const fit=list.find(x=>due(x)===cash)??(list.length===1&&cash>0&&cash<=due(list[0])?list[0]:undefined);invoiceId=cash>0&&fit?fit.id:''})});
  let afterFine=$derived(customer?baseFine-sign*(fineMg+cutMg):0);
+ // The party's limits at what this bill or payment leaves them at. The room left shows in the summary as the lines are added, whether
+ // or not the balance before and after does: amber when little of it remains, red once a limit is passed. Payments too, as money or fine
+ // given back can take the party past a debit limit.
+ let limitsAfter=$derived((kind==='invoices'||kind==='payments')&&customer?limitUses(customer,recordMetal,kind==='payments'?afterPaise:projected,imit?0:kind==='payments'?afterFine:projectedFine):[]);
+ let limitAfter=$derived(limitState(limitsAfter));
+ let limitHead=$derived.by(()=>{const over=limitAfter==='over';if(kind==='payments')return cashPaise||fineMg||cutMg?over?'Over the limit after this payment':'Near the limit after this payment':over?'Over the limit':'Near the limit';
+  return lines.length?over?'Over the limit after this bill':'Near the limit after this bill':over?'Over the limit':'Near the limit'});
  // A work entry: inputs show grams and rupees, by field; its type works out the rest, as the API does. The company's templates name
  // the types (Wax on net weight × rate); the employee's own templates are offered. Entries from before templates name only a type.
  let workType=$state<WorkType>((legacyType(start.type) as WorkType)||'weight');let templateId=$state(start.templateId??'');let workName=$state(start.name);
@@ -631,7 +644,7 @@
  const pieceRateFor=(name:string)=>{const n=name.trim().toLowerCase();if(!n)return undefined;const byDate=earlierWorks.toSorted((a,b)=>b.date.localeCompare(a.date));
   const last=(w:ERPRecord[])=>w.flatMap(x=>x.pieceRows??[]).find(p=>p.ratePaise&&p.name.trim().toLowerCase()===n);const r=last(byDate.filter(x=>x.customerId===customerId))??last(byDate);return r?r.ratePaise/100:undefined};
  let workNames=$derived(kind==='works'?firstFew([...metalProducts.map(p=>p.name),...(earlierWorks??[]).flatMap(x=>[...(x.workItems??[]),...(x.pieceRows??[])].map(p=>p.name))].filter(Boolean),200):[]);
- let lineRates=$derived(isDocument&&lineProduct?firstFew(recent((records??[]).filter(x=>(x.kind==='invoices'||x.kind==='retail'||x.kind==='estimates'||x.kind==='orders')&&x.id!==start.id&&x.metal===recordMetal)).flatMap(x=>x.lines??[]).filter(l=>l.productId===lineProduct&&l.ratePaise&&l.rateType===(entry==='retail'?'retail':entry==='tax'?'qty':lineRateType)).map(l=>l.rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100)):[]);
+ let lineRates=$derived.by(()=>{const type=entry==='retail'?'retail':entry==='tax'?'qty':lineRateType;return isDocument&&lineProduct?firstFew(lastRates(lineProduct,type).map(p=>type==='weight'?rateToUnit(p,wUnit):p/100)):[]});
  // Employees: the templates they work on; their work offers only these (none ticked: all).
  let employeeTpl=$state<string[]>([...(start.templateIds??[])]);
  // Employees: an affiliate partner (handled as an employee, tagged Affiliate) earns commission on the bills and works that name them: a
@@ -721,7 +734,7 @@
  let boxes=$derived(sellsBox?racks.filter(r=>r.box&&r.rackItems.length):[]);
  let boxOptions=$derived(boxes.map(b=>({value:`box:${b.id}`,label:`${b.name} · box`,hint:`${b.code} · ${b.rackItems.length} line${b.rackItems.length===1?'':'s'} · ${qtyLabel(b.weightMg,piecesOf(b.rackItems))}`,text:`${b.name} ${b.code} ${b.qrCode} box`,exact:[b.qrCode,b.code]})));
  let boxNote=$state('');
- const lastRate=(productId:string,rateType:string)=>recent((records??[]).filter(x=>(x.kind==='invoices'||x.kind==='retail'||x.kind==='estimates'||x.kind==='orders')&&x.id!==start.id&&x.metal===recordMetal)).flatMap(x=>x.lines??[]).find(l=>l.productId===productId&&l.ratePaise&&l.rateType===rateType)?.ratePaise??0;
+ const lastRate=(productId:string,rateType:string)=>lastRates(productId,rateType)[0]??0;
  function addBox(box:ERPRecord){
   formError='';
   if(lines.some(l=>l.rackId===box.id)){formError=`Box ${box.name} is already on this bill.`;return}
@@ -1035,6 +1048,10 @@
   }catch(err){formError=(err as Error).message}
  }
 </script>
+{#snippet roomLeft()}{#if limitsAfter.length}<section class={['grid gap-2.5 rounded-md border px-3 py-2.5 text-sm transition-colors',limitAfter==='over'?'border-red-500/50 bg-red-500/10':limitAfter==='near'?'border-amber-500/50 bg-amber-500/10':'']} aria-label="Limits" role={limitAfter==='over'?'alert':undefined}>
+ {#if limitAfter!=='active'}<h4 class={['flex items-center gap-1.5 font-medium',limitAfter==='over'?'text-red-700':'text-amber-800']}><TriangleAlert class="size-4 shrink-0"/>{limitHead}</h4>{/if}
+ <LimitBars uses={limitsAfter}/>
+</section>{/if}{/snippet}
 {#snippet head(icon:typeof Gem,title:string,note?:string)}{const Icon=$derived(icon)}<div class="form-card-head"><h3><Icon class="text-muted-foreground size-4"/>{title}</h3>{#if note}<p>{note}</p>{/if}</div>{/snippet}
 {#snippet metalBadge()}<span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium"><span class={['metal-dot',recordMetal.toLowerCase()]}></span>{recordMetal}</span>{/snippet}
 <!-- The party's contact details; their balance before and after is in the summary. -->
@@ -1554,7 +1571,8 @@
     </div>{/if}
     {#if (kind==='invoices'||kind==='estimates')&&customer&&extras.balance}<BalanceChange fine={!imit} entry={kind==='estimates'?'On convert (estimate)':own?'This bill (edited)':'This bill'} metal={recordMetal} beforePaise={basePaise} afterPaise={projected} beforeFineMg={baseFine} afterFineMg={baseFine+docSign*lineFine} at={start.balance?.at}/>
      {#if kind==='invoices'&&!imit}<FineActivity kind="customers" id={customer.id} metal={recordMetal} partyName={customer.name} fallbackFineMg={fineOf(customer,recordMetal)} docFineAt={start.balance?.at??''} refreshKey={`${customer.rev??''}:${start.rev??''}`} lazy bind:modalOpen={fineModalOpen} shortcut="Alt+F" onLiveFine={mg=>{if(customer&&mg!==fineOf(customer,recordMetal))void store?.refresh()}}/>{/if}
-    {:else if (kind==='invoices'||kind==='estimates')&&!isRetail}<p class="label">Choose the {isVendor?'supplier':'customer'} to see their balance{imit?'':' and fine'}{kind==='estimates'?' when converted':''}.</p>{/if}
+    {:else if (kind==='invoices'||kind==='estimates')&&!isRetail&&!customer}<p class="label">Choose the {isVendor?'supplier':'customer'} to see their balance{imit?'':' and fine'}{kind==='estimates'?' when converted':''}.</p>{/if}
+    {@render roomLeft()}
     <p class="label">{entry==='full'?`Amount = net (${wUnit}) × rate per ${wUnit}, or pieces × rate. `:''}{isRetail?'Saving issues the bill and removes stock, then asks how it was paid: cash or UPI. ':''}{isRetail?'':kind==='invoices'&&own?'This invoice is issued: saving reverses its stock and balance and posts the corrected one.':kind==='invoices'?`Saving issues it at once: it ${docSign>0?`removes stock and adds the ${entry==='tax'||imit?'':'fine and '}amount to`:`adds stock and takes the ${entry==='tax'||imit?'':'fine and '}amount off`} the ${isVendor?'supplier':'customer'}'s balance.`:kind==='orders'?'An order changes no stock or balance. When it is ready, invoice it to make a draft sales invoice from these lines.':`An estimate changes no stock or customer balance until it is converted to an invoice (converting it ${docSign>0?'takes stock out and adds to':'brings stock in and takes off'} their balance, and removes the estimate).`}{entry==='tax'?' A With Tax bill is in rupees, so no fine moves.':''}</p>
    </aside>
   </div>
@@ -1607,7 +1625,8 @@
     {#if anyMinus}<p class="flex items-start gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800" role="alert"><TriangleAlert class="mt-0.5 size-4 shrink-0"/>This payment has minus rows: they go the other way. Check them before saving.</p>{/if}
     {#if customer&&extras.balance}<BalanceChange fine={!imit} entry={own?'This payment (edited)':'This payment'} metal={recordMetal} beforePaise={basePaise} afterPaise={afterPaise} beforeFineMg={baseFine} afterFineMg={afterFine} at={start.balance?.at}/>
      {#if !imit}<FineActivity kind="customers" id={customer.id} metal={recordMetal} partyName={customer.name} fallbackFineMg={fineOf(customer,recordMetal)} docFineAt={start.balance?.at??''} refreshKey={`${customer.rev??''}:${start.rev??''}`} lazy bind:modalOpen={fineModalOpen} shortcut="Alt+F" onLiveFine={mg=>{if(customer&&mg!==fineOf(customer,recordMetal))void store?.refresh()}}/>{/if}
-    {:else}<p class="label">Choose the {isVendor?'vendor':'customer'} to see their balance before and after.</p>{/if}
+    {:else if !customer}<p class="label">Choose the {isVendor?'vendor':'customer'} to see their balance before and after.</p>{/if}
+    {@render roomLeft()}
     <p class="label">{direction==='paid'?'Cash and fine paid lower what you owe them.':'Cash and fine received lower what they owe.'} A fine cut takes its fine off the fine balance and puts its amount (fine × rate) on the ₹ balance.</p>
    </aside>
   </div>

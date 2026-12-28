@@ -6,6 +6,7 @@
  import { Button } from '$lib/components/ui/button';
  import { imageView } from '$lib/imageview.svelte';
  import { imageSrc } from '$lib/types';
+ import { backCloses } from '$lib/backcloses';
 
  let v=$derived(imageView.current);
  let src=$derived(v?imageSrc(v.images[v.at]):'');
@@ -20,7 +21,7 @@
 <DialogPrimitive.Root open={!!v} onOpenChange={o=>{if(!o)imageView.close()}}>
  <DialogPrimitive.Portal>
   <DialogPrimitive.Overlay class="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 bg-black/95 duration-150"/>
-  <DialogPrimitive.Content class="fixed inset-0 z-50 grid grid-rows-[auto_minmax(0,1fr)_auto] text-white outline-none" onkeydown={key}>
+  <DialogPrimitive.Content class="fixed inset-0 z-50 grid grid-rows-[auto_minmax(0,1fr)_auto] text-white outline-none" onkeydown={key} {@attach backCloses}>
    {#if v}
     <header class="flex items-center gap-2 px-3 pt-[calc(0.5rem+var(--safe-top,0px))] pb-2 sm:px-4">
      <div class="min-w-0 flex-1">

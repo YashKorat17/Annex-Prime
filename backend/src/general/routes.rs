@@ -129,14 +129,18 @@ pub fn router(a: &A) -> axum::Router {
     r.api(patch.clone(), "/api/dies/:id", vec![G::Permit("dies")], h(dies::save_die));
     r.api(delete.clone(), "/api/dies/:id", vec![G::Permit("dies")], h(dies::delete_die));
 
-    // The PDF Maker's links (brochures.rs): a page anyone with the address opens, showing a brochure as its products are now.
+    // Links (brochures.rs): pages of products anyone with the address opens, made on the Links page or of a brochure of the
+    // PDF Maker. The visitors' own routes have a limit and places of their own (guard.rs visit).
     r.api(get.clone(), "/api/brochures", vec![G::Permit("products")], h(brochures::list_brochures));
     r.api(post.clone(), "/api/brochures", vec![G::Permit("products")], h(brochures::save_brochure));
+    r.api(get.clone(), "/api/brochures/:id", vec![G::Permit("products")], h(brochures::one_brochure));
     r.api(patch.clone(), "/api/brochures/:id", vec![G::Permit("products")], h(brochures::save_brochure));
     r.api(delete.clone(), "/api/brochures/:id", vec![G::Permit("products")], h(brochures::delete_brochure));
-    r.add(get.clone(), "/api/public/brochures/:token", vec![G::LocalRate("public", 600, 60)], h(brochures::open_brochure));
-    // Up to 500 items with their photos, which load as the page is scrolled.
-    r.add(get.clone(), "/api/public/brochures/:token/media/:id", vec![G::LocalRate("brochure-photos", 1200, 60)], h(brochures::brochure_photo));
+    r.api(post.clone(), "/api/brochures/:id/state", vec![G::Permit("products")], h(brochures::brochure_state));
+    r.add(get.clone(), "/api/public/brochures/:token", vec![G::Visit("links", brochures::VISITS, 60)], h(brochures::open_brochure));
+    // Up to a thousand items with their photos, which load as the page is scrolled.
+    r.add(get.clone(), "/api/public/brochures/:token/media/:id", vec![G::Visit("link-photos", 2400, 60)], h(brochures::brochure_photo));
+    r.add(get.clone(), "/catalog/:token", vec![], h(brochures::link_page));
 
     // The request log: every request of the company, with who sent it and its latency (reqlog.rs); owners and
     // administrators read it, as the activity log.

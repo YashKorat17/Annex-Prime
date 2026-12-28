@@ -87,7 +87,7 @@ fn need(method: &Method, path: &str) -> Need {
         // Signing in and out, the person's own account and devices, live updates, notices, problem reports. Search and
         // settlements ask for the right of each kind they read; plans and companies are the owner's.
         "auth" | "live" | "notices" | "account" | "devices" | "firms" | "privacy" | "problems" | "plans" | "categories" | "scan" | "search" | "settlements" | "images" | "mcx" => return Need::Open,
-        "company" if reads && second.is_empty() => return Need::Open,
+        "company" if reads && matches!(second, "" | "metals") => return Need::Open,
         // Storage shows a person at least the files they are named on; it asks for the role's right itself (shelf.rs).
         "storage" => return Need::Open,
         "records" | "page" | "related" => match AREAS.iter().find(|a| **a == second) {

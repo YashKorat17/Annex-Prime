@@ -34,7 +34,7 @@ use crate::general::records_ext::{auth_kind, gbool, gi64, gstr, load_name_maps};
 use crate::general::settle::{self, Settled};
 
 /// The lists a page can ask for (the app's record kinds).
-const KINDS: [&str; 13] = ["customers", "products", "racks", "invoices", "retail", "estimates", "orders", "payments", "expenses", "commodities", "employees", "works", "wages"];
+pub(super) const KINDS: [&str; 13] = ["customers", "products", "racks", "invoices", "retail", "estimates", "orders", "payments", "expenses", "commodities", "employees", "works", "wages"];
 /// Every save stamps u_at, deletes and settlements too, so catching up misses nothing; this is only for a change made in
 /// the database by hand.
 const WHOLE_AGAIN: Duration = Duration::from_secs(6 * 3600);
@@ -68,7 +68,7 @@ fn live(d: &Document, tid: &str) -> bool {
     gstr(d, "tid") == tid && !gbool(d, "is_delete") && !gbool(d, "is_settle")
 }
 
-fn c_at(d: &Document) -> i64 {
+pub(super) fn c_at(d: &Document) -> i64 {
     d.get_datetime("c_at").map(|t| t.timestamp_millis()).unwrap_or(0)
 }
 
@@ -231,7 +231,7 @@ pub(crate) fn rows(tb: &mut Table) -> Vec<Arc<Document>> {
     tb.sorted.clone()
 }
 
-fn list_of(t: &mut Tenant, kind: &str) -> Vec<Arc<Document>> {
+pub(super) fn list_of(t: &mut Tenant, kind: &str) -> Vec<Arc<Document>> {
     t.tables.get_mut(kind).map(rows).unwrap_or_default()
 }
 
@@ -250,7 +250,7 @@ pub(crate) fn settled(t: &mut Tenant) -> Arc<FxHashMap<String, Settled>> {
 }
 
 /// Each customer's invoices and payments, oldest saved first, for their credit score.
-fn by_party(t: &mut Tenant) -> Arc<FxHashMap<String, Vec<(bool, Arc<Document>)>>> {
+pub(super) fn by_party(t: &mut Tenant) -> Arc<FxHashMap<String, Vec<(bool, Arc<Document>)>>> {
     if let Some((v, s)) = &t.by_party {
         if *v == t.ver {
             return s.clone();
@@ -302,16 +302,58 @@ fn stock_total(d: &Document) -> i64 {
     d.get_array("stk").map(|a| a.iter().filter_map(Bson::as_document).map(|s| gi64(s, "wt")).sum()).unwrap_or(0)
 }
 
-/// types.ts limitBreach: a customer past a credit or debit limit, in money or in this metal's fine. As there, a customer's
-/// credit limits count and a vendor's debit limits; blank is both, which has the two.
-fn over_limit(c: &Document, metal: &str) -> bool {
+/// types.ts limitState: a customer past a credit or debit limit, in money or in this metal's fine, near one (four fifths
+/// of it used) or neither. As there, a customer's credit limits count and a vendor's debit limits; blank is both, which
+/// has the two.
+fn limit_state(c: &Document, metal: &str) -> &'static str {
     let (paise, fine) = (settle::amount_of(c, metal), settle::fine_of(c, metal));
     let per = |k: &str| c.get_document(k).ok().map(|m| gi64(m, metal)).unwrap_or(0);
     let (cr, dr, crf, drf) = (gi64(c, "cr_lim"), gi64(c, "dr_lim"), per("cr_fine"), per("dr_fine"));
     let kind = gstr(c, "p_type");
-    let credit = kind != "vendor" && ((cr > 0 && paise > cr) || (crf > 0 && fine > crf));
-    let debit = kind != "customer" && ((dr > 0 && -paise > dr) || (drf > 0 && -fine > drf));
-    credit || debit
+    let mut limits = Vec::with_capacity(4);
+    if kind != "vendor" {
+        limits.extend([(paise, cr), (fine, crf)]);
+    }
+    if kind != "customer" {
+        limits.extend([(-paise, dr), (-fine, drf)]);
+    }
+    limits.retain(|(_, limit)| *limit > 0);
+    if limits.iter().any(|(used, limit)| used > limit) {
+        "over"
+    } else if limits.iter().any(|(used, limit)| i128::from(*used) * 5 >= i128::from(*limit) * 4) {
+        "near"
+    } else {
+        "active"
+    }
+}
+
+/// listed_fields names what a list's row holds: what its table and its card on a phone show, search highlights (types.ts
+/// searchWords), and its menu, export and bulk edit read (Records.svelte, rowmenu.ts). A row comes with these alone (v2.09) and says so
+/// (rowjson::part): opening, editing, printing or converting it asks for the record itself. The second list is what each line of
+/// a bill holds here: its fine, which the row adds up. None: a list the app reads whole.
+fn listed_fields(kind: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    let fine: &'static [&'static str] = &["metal", "fineMg"];
+    Some(match kind {
+        "customers" => (
+            &[
+                "code", "name", "businessName", "email", "phones", "address", "city", "gstin", "username", "category", "group", "qrCode", "metal", "metals", "status", "date", "partyType", "creditLimitPaise",
+                "debitLimitPaise", "creditFineMg", "debitFineMg", "closingAmounts", "closingFine", "closingFineGoldMg", "closingFineSilverMg",
+            ],
+            &[],
+        ),
+        "products" => (&["code", "name", "category", "group", "purity", "hsn", "qrCode", "metal", "status", "date", "images", "stocks", "minStockMg", "saleRatePaise", "sell"], &[]),
+        "invoices" => (&["code", "name", "date", "dueDate", "type", "noTax", "status", "metal", "customerId", "weightMg", "amountPaise", "paidPaise", "balance", "aesTo", "lines"], fine),
+        "payments" => (
+            &["code", "name", "date", "direction", "method", "status", "metal", "customerId", "weightMg", "amountPaise", "fineMg", "cutFineMg", "cutPaise", "ratePaise", "parts", "balance", "aesTo"],
+            &[],
+        ),
+        "orders" => (&["code", "name", "date", "dueDate", "type", "status", "metal", "customerId", "weightMg", "amountPaise", "invoiceIds", "convertedId", "aesTo", "lines"], fine),
+        "estimates" => (&["code", "name", "date", "dueDate", "type", "noTax", "status", "metal", "customerId", "weightMg", "amountPaise", "convertedId", "lines"], fine),
+        "expenses" => (&["code", "name", "category", "date", "direction", "method", "status", "metal", "customerId", "weightMg", "amountPaise"], &[]),
+        // The header's low racks (RackAlerts.svelte).
+        "racks" => (&["code", "name", "group", "qrCode", "metal", "status", "box", "temp", "rackQty", "minStockMg", "weightMg", "rackItems"], &[]),
+        _ => return None,
+    })
 }
 
 /// GET /api/page/{kind}: one page of a list, as the list page of the app shows it (Records.svelte).
@@ -379,7 +421,7 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
     let status_of = |d: &Document| -> String {
         match kind {
             "products" => if gi64(d, "min_wt") > 0 && stock_total(d) <= gi64(d, "min_wt") { "low".into() } else { "ok".into() },
-            "customers" => if over_limit(d, &metal) { "over".into() } else { "active".into() },
+            "customers" => limit_state(d, &metal).into(),
             "commodities" => gstr(d, "dir"),
             "invoices" => match states.as_ref().and_then(|s| s.get(&gstr(d, "_id"))) {
                 Some(s) if matches!(gstr(d, "status").as_str(), "issued" | "partial" | "paid") => settle::bill_status(s).into(),
@@ -558,7 +600,15 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
     let docs: Vec<Arc<Document>> = picked.into_iter().skip((page - 1) * limit).take(limit).collect();
 
     // The page's rows as the records API answers them, with their names and what the app works out for them.
-    let plain: Vec<Document> = docs.iter().map(|d| (**d).clone()).collect();
+    // Of a row cut to its fields only the party and what lies on a rack have a name to find.
+    let shown = listed_fields(kind);
+    let plain: Vec<Document> = docs
+        .iter()
+        .map(|d| match shown {
+            Some(_) => ["cus_id", "aes_to", "r_items"].iter().filter_map(|k| d.get(*k).map(|v| (k.to_string(), v.clone()))).collect(),
+            None => (**d).clone(),
+        })
+        .collect();
     let names = load_name_maps(&state, &tid, &plain).await;
     let companies = company_names(&state, &plain).await;
     let today = ist_today();
@@ -588,7 +638,10 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
     let credit = ["invoices", "payments"].iter().all(|k| crate::auth::can_read(&actor.role, k));
     let mut data = Vec::with_capacity(docs.len());
     for d in &docs {
-        let mut m = rowjson::record(kind, d);
+        let mut m = match shown {
+            Some((fields, lines)) => rowjson::part(kind, d, fields, lines),
+            None => rowjson::record(kind, d),
+        };
         rowjson::name(kind, d, &mut m, &names, &companies);
         match kind {
             "invoices" => {
@@ -663,7 +716,7 @@ fn expense_months(rows: &[Arc<Document>]) -> Value {
 }
 
 /// The names of the companies AES bills went to (aes_to), which belong to no one company.
-async fn company_names(state: &AppState, docs: &[Document]) -> FxHashMap<String, String> {
+pub(super) async fn company_names(state: &AppState, docs: &[Document]) -> FxHashMap<String, String> {
     let ids: Vec<Vec<u8>> = docs.iter().map(|d| gstr(d, "aes_to")).filter(|s| !s.is_empty()).map(|s| encode_str_key(&s)).collect();
     let mut out = FxHashMap::default();
     if ids.is_empty() {
@@ -785,141 +838,4 @@ pub async fn get_overview(State(state): State<Arc<AppState>>, headers: HeaderMap
         out.insert("orders".into(), json!({ "count": open.len(), "list": rows }));
     }
     (StatusCode::OK, axum::Json(json!({ "message": "Overview", "data": out }))).into_response()
-}
-
-/// GET /api/related/{kind}/{id}: one record and what its page reads besides it, so a record's page needs no whole list
-/// (v1.69). A bill or payment comes with its party and the party's bills, payments, orders and estimates (its paid
-/// state and balance are worked out from them); a customer with theirs, the works charged to them and the products whose
-/// processes are theirs (with those steps' works); any record with what its fields point at (its lines' products and
-/// racks, the invoice it converted to, its affiliate and the source of a commission), and the employees, whose names the
-/// process tables show. The app keeps them (store.absorb) until the whole lists load.
-pub async fn get_related(State(state): State<Arc<AppState>>, headers: HeaderMap, Path((kind, id)): Path<(String, String)>) -> Response {
-    let Some(kind) = KINDS.iter().copied().find(|k| *k == kind) else { return fail_resp(404, "Unknown module") };
-    let actor = match auth_kind(&state, &Method::GET, &headers, kind, false).await {
-        Ok(a) => a,
-        Err(r) => return r,
-    };
-    let tid = actor.tenant_id.clone();
-    // It walks every list of the company and may carry a large party's whole history: one of the seats for heavy reads.
-    let _seat = match super::live::app() {
-        Some(a) => match super::guard::take_seat(&a).await {
-            Ok(p) => Some(p),
-            Err(r) => return r,
-        },
-        None => None,
-    };
-    let mut need: Vec<&'static str> = vec!["customers", "invoices", "payments", "orders", "estimates", "employees", "works", "products"];
-    if !need.contains(&kind) {
-        need.push(kind);
-    }
-    let t = match tenant(&state, &tid, &need).await {
-        Ok(t) => t,
-        Err(e) => return AppErr::Internal(e).into_response("related_lists"),
-    };
-    let Some(rec) = t.tables.get(kind).and_then(|x| x.docs.get(&id)).cloned() else { drop(t); return fail_resp(404, "Record not found") };
-    // Each document once, by kind and ID.
-    let mut out: Vec<(&'static str, Arc<Document>)> = Vec::new();
-    let mut seen: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
-    seen.insert(id.clone());
-    let mut add = |k: &'static str, d: &Arc<Document>, out: &mut Vec<(&'static str, Arc<Document>)>| {
-        if seen.insert(gstr(d, "_id")) {
-            out.push((k, d.clone()));
-        }
-    };
-    // What the record's fields point at.
-    let mut refs: Vec<String> = ["cus_id", "aff_id", "aff_src", "conv_id", "pay_id", "inv_id", "prc_pro", "prc_cus"].iter().map(|k| gstr(&rec, k)).filter(|s| !s.is_empty()).collect();
-    if let Ok(a) = rec.get_array("invs") {
-        refs.extend(a.iter().filter_map(Bson::as_str).map(String::from));
-    }
-    for (list, fields) in [("lines", ["pro_id", "rac_id"]), ("r_items", ["pro_id", "pro_id"])] {
-        if let Ok(a) = rec.get_array(list) {
-            for l in a.iter().filter_map(Bson::as_document) {
-                refs.extend(fields.iter().map(|f| gstr(l, f)).filter(|s| !s.is_empty()));
-            }
-        }
-    }
-    // A product's process steps name their customer and employee; their works come with them below.
-    if let Ok(a) = rec.get_array("prc") {
-        for st in a.iter().filter_map(Bson::as_document) {
-            refs.extend(["cus_id", "emp_id"].iter().map(|f| gstr(st, f)).filter(|s| !s.is_empty()));
-        }
-    }
-    let tables: Vec<&'static str> = t.tables.keys().copied().collect();
-    for r in &refs {
-        for k in &tables {
-            if let Some(d) = t.tables.get(k).and_then(|x| x.docs.get(r)).cloned() {
-                add(k, &d, &mut out);
-            }
-        }
-    }
-    // The party's own documents (a customer's page: the customer's).
-    let party = if kind == "customers" { id.clone() } else if matches!(kind, "invoices" | "payments" | "orders" | "estimates") { gstr(&rec, "cus_id") } else { String::new() };
-    if !party.is_empty() {
-        for k in ["invoices", "payments", "orders", "estimates"] {
-            let mine: Vec<Arc<Document>> = t.tables.get(k).map(|x| x.docs.values().filter(|d| gstr(d, "cus_id") == party).cloned().collect()).unwrap_or_default();
-            for d in &mine {
-                add(k, d, &mut out);
-            }
-        }
-    }
-    if kind == "customers" {
-        // Works charged to them, and the products whose process steps are theirs with those steps' works.
-        let charged: Vec<Arc<Document>> = t.tables.get("works").map(|x| x.docs.values().filter(|d| gstr(d, "prc_cus") == id).cloned().collect()).unwrap_or_default();
-        for d in &charged {
-            add("works", d, &mut out);
-        }
-        let mut steps: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
-        let theirs: Vec<Arc<Document>> = t
-            .tables
-            .get("products")
-            .map(|x| x.docs.values().filter(|p| p.get_array("prc").map(|a| a.iter().filter_map(Bson::as_document).any(|s| gstr(s, "cus_id") == id)).unwrap_or(false)).cloned().collect())
-            .unwrap_or_default();
-        for p in &theirs {
-            if let Ok(a) = p.get_array("prc") {
-                steps.extend(a.iter().filter_map(Bson::as_document).map(|s| gstr(s, "id")));
-            }
-            add("products", p, &mut out);
-        }
-        let step_works: Vec<Arc<Document>> = t.tables.get("works").map(|x| x.docs.values().filter(|d| steps.contains(&gstr(d, "prc_id"))).cloned().collect()).unwrap_or_default();
-        for d in &step_works {
-            add("works", d, &mut out);
-        }
-    }
-    if kind == "products" {
-        let works: Vec<Arc<Document>> = t.tables.get("works").map(|x| x.docs.values().filter(|d| gstr(d, "prc_pro") == id).cloned().collect()).unwrap_or_default();
-        for d in &works {
-            add("works", d, &mut out);
-        }
-    }
-    // Employees: few, and every process table names them.
-    let employees: Vec<Arc<Document>> = t.tables.get("employees").map(|x| x.docs.values().cloned().collect()).unwrap_or_default();
-    for d in &employees {
-        add("employees", d, &mut out);
-    }
-    drop(t);
-    // What the person's role does not open stays out: the record alone, without the works or pay behind it.
-    out.retain(|(k, _)| crate::auth::can_read(&actor.role, k));
-    let mut kinds: Vec<&str> = out.iter().map(|(k, _)| *k).collect();
-    kinds.sort_unstable();
-    kinds.dedup();
-    let mut shut: Vec<&str> = Vec::new();
-    for k in kinds {
-        if crate::auth::enforce_plan(&actor, crate::general::plans::kind_feature(k), &state.db, &state.redis, &state.auth).await.is_err() {
-            shut.push(k);
-        }
-    }
-    out.retain(|(k, _)| !shut.contains(k));
-    let mut docs: Vec<Document> = vec![(*rec).clone()];
-    docs.extend(out.iter().map(|(_, d)| (**d).clone()));
-    let names = load_name_maps(&state, &tid, &docs).await;
-    let companies = company_names(&state, &docs).await;
-    let json_of = |k: &str, d: &Document| {
-        let mut m = rowjson::record(k, d);
-        rowjson::name(k, d, &mut m, &names, &companies);
-        let mut v = Value::Object(m);
-        rowjson::hide_pay(&actor.role, k, &mut v);
-        v
-    };
-    let related: Vec<Value> = out.iter().map(|(k, d)| json_of(k, d)).collect();
-    (StatusCode::OK, axum::Json(json!({ "message": "Record", "data": { "record": json_of(kind, &rec), "related": related } }))).into_response()
 }
