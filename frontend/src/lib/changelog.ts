@@ -5,6 +5,13 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.10', date: '2026-12-28',
+  changes: [
+   'Melting: the weight difference now says if it is OK or too big. It is compared with your earlier meltings of the same metal and about the same weight: you see the usual loss, how much is still OK, and the five meltings nearest in weight with what each one lost. If the weight went up, it asks you to check both weights.',
+   'Melting: the list of batches shows the same answer beside each difference, so an old batch that lost too much stands out. It needs three other meltings of about the same weight, weighed before and after, before it can say.',
+  ],
+ },
+ {
   version: '2.09', date: '2026-12-28',
   changes: [
    'Links (More apps, or the Links page): make as many web pages of your products as you need, up to 50, each with its own banners, menu, pages such as About us, contact details and colour. Categories stand beside the products and there is a search. Customers need no app and no sign-in. Choose products by category, so new ones show by themselves, or one by one.',

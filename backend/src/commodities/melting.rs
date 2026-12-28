@@ -884,6 +884,19 @@ struct ProductChoice {
     code: String,
 }
 
+/// One melting that was weighed before and after: what went in and how much more or less came out. The page judges a
+/// difference by the ones before it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WeighedMelt {
+    id: String,
+    code: String,
+    name: String,
+    date: String,
+    input_mg: i64,
+    diff_mg: i64, // weight after melting less the input (negative = loss)
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MeltSuggestions {
@@ -894,6 +907,9 @@ struct MeltSuggestions {
     dies: Vec<String>,
     touches: Vec<TouchStat>,
     products: Vec<ProductChoice>,
+    /// The meltings weighed before and after, newest first. A copy kept by an older version lacks it, does not parse, and
+    /// is made anew.
+    weighed: Vec<WeighedMelt>,
 }
 
 async fn load_suggestions_cached(state: &AppState, tid: &str, metal: &str) -> Result<MeltSuggestions, AppErr> {
@@ -936,6 +952,7 @@ async fn load_suggestions_cached(state: &AppState, tid: &str, metal: &str) -> Re
     products.sort_by_key(|a| a.name.to_lowercase());
 
     let mut analyzed = 0usize;
+    let mut weighed: Vec<WeighedMelt> = Vec::new();
     let mut prod_die: FxHashMap<String, (String, String, FxHashMap<String, (String, usize, i64, i64, String)>)> = FxHashMap::default();
     let mut die_prod: FxHashMap<String, (String, FxHashMap<String, (String, String, usize, i64)>)> = FxHashMap::default();
     let mut die_counts: FxHashMap<String, (String, usize)> = FxHashMap::default();
@@ -949,6 +966,18 @@ async fn load_suggestions_cached(state: &AppState, tid: &str, metal: &str) -> Re
         }
         let b = doc_to_batch(&d);
         analyzed += 1;
+        // Without either of the two weights there is no difference to learn from.
+        let input_mg: i64 = b.inputs.iter().map(|x| x.weight_mg).sum();
+        if b.post_melt_mg > 0 && input_mg > 0 {
+            weighed.push(WeighedMelt {
+                id: b.id.clone(),
+                code: b.code.clone(),
+                name: b.name.clone(),
+                date: b.date.clone(),
+                input_mg,
+                diff_mg: b.post_melt_mg - input_mg,
+            });
+        }
         if b.target_touch_bps > 0 {
             *touch_counts.entry(b.target_touch_bps).or_insert(0) += 1;
         }
@@ -1136,6 +1165,7 @@ async fn load_suggestions_cached(state: &AppState, tid: &str, metal: &str) -> Re
         dies,
         touches,
         products,
+        weighed,
     };
     if state.redis.enabled {
         if let Ok(raw) = serde_json::to_vec(&out) {

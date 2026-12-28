@@ -8,6 +8,7 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import * as Table from '$lib/components/ui/table';
  import * as Tabs from '$lib/components/ui/tabs';
+ import { checkMelt, type MeltCheck, type WeighedMelt } from '$lib/meltcheck';
  import { toast } from 'svelte-sonner';
  import { Flame, Plus, Sparkles, Trash2, ArrowLeft, Layers, Coins, CheckCircle2, AlertTriangle, Search, FolderPlus, Scale, Wand2, RefreshCw } from '@lucide/svelte';
  import { grams, signedGrams, percent, dateLabel, today, isImitation, metalStock, uid, metalSetting, settingsOf, metalsOfRecord, type ERPRecord } from '$lib/types';
@@ -40,6 +41,7 @@
   batchesAnalyzed: number; productDies: ProductDieSug[]; dieProducts: DieProductSug[];
   groups: SuggestedGroup[]; dies: string[]; touches: { touchBps: number; count: number }[];
   products: { id: string; name: string; code: string }[];
+  weighed: WeighedMelt[];
  }
 
  let { store, writable = true }: { store: WorkspaceStore; writable?: boolean } = $props();
@@ -273,6 +275,18 @@
 
  // The weight after melting is compared with everything that went in, so without either of the two there is no difference to show.
  let weighed = $derived(!!draft && draft.postMeltMg > 0 && liveCalc.totalInputMg > 0);
+
+ // Whether that difference is like the ones of the earlier meltings, for the open batch and for each one in the list.
+ let check = $derived(weighed && draft && sug ? checkMelt(draft.id, liveCalc.totalInputMg, liveCalc.weightDiffMg, sug.weighed) : null);
+ let checks = $derived.by(() => {
+  const out = new Map<string, MeltCheck>();
+  if (sug) for (const b of batches) if (b.postMeltMg > 0 && b.calc.totalInputMg > 0) out.set(b.id, checkMelt(b.id, b.calc.totalInputMg, b.calc.weightDiffMg, sug.weighed));
+  return out;
+ });
+ const checkLabels: Record<MeltCheck['state'], string> = { ok: 'OK', high: 'Too big', gain: 'Check weights', few: '' };
+ const checkText: Record<MeltCheck['state'], string> = { ok: 'text-emerald-700', high: 'text-red-700', gain: 'text-amber-800', few: 'text-muted-foreground' };
+ const checkBox: Record<MeltCheck['state'], string> = { ok: 'border-emerald-200 bg-emerald-50', high: 'border-red-200 bg-red-50', gain: 'border-amber-200 bg-amber-50', few: 'bg-zinc-50/70' };
+ const share = (diffMg: number, inputMg: number) => percent(halfAway(Math.abs(diffMg) * 10000, inputMg));
 
  // Summary tiles for list page
  let ungrouped = $derived(draft ? draft.planItems.filter(it => !it.groupId || !draft!.groups.some(g => g.id === it.groupId)) : []);
@@ -666,6 +680,7 @@
     <div class="label text-xs">Melting difference</div>
     <div class={['mt-0.5 text-lg font-semibold tabular-nums', liveCalc.weightDiffMg < 0 ? 'text-red-700' : liveCalc.weightDiffMg > 0 ? 'text-emerald-700' : '']}>{weighed ? signedGrams(liveCalc.weightDiffMg) : '—'}</div>
     <div class="label text-xs">{weighed ? `${liveCalc.weightDiffMg > 0 ? 'Gain' : 'Loss'} ${percent(liveCalc.lossPctBps)}` : draft.postMeltMg > 0 ? 'Enter the input weight' : 'Enter post-melt wt'}</div>
+    {#if check && check.state !== 'few'}<div class={['text-xs font-semibold', checkText[check.state]]}>{checkLabels[check.state]}</div>{/if}
    </div>
    <div class="rounded-xl border bg-white p-3">
     <div class="label text-xs">{store.metal} fine stock</div>
@@ -828,6 +843,39 @@
       </div>
      </div>
 
+     <!-- Is the difference OK? The answer, what is usual at this weight, and the earlier meltings nearest in weight beside this one. -->
+     {#if check}
+      <div class={['grid gap-3 rounded-lg border p-3 text-xs', checkBox[check.state]]}>
+       <div class="flex items-start gap-2">
+        {#if check.state === 'ok'}<CheckCircle2 class="mt-0.5 size-4 shrink-0 text-emerald-700"/>{:else if check.state === 'few'}<Scale class="mt-0.5 size-4 shrink-0"/>{:else}<AlertTriangle class={['mt-0.5 size-4 shrink-0', checkText[check.state]]}/>{/if}
+        <div class="grid min-w-0 gap-0.5">
+         <b class={['text-sm', check.state === 'few' ? '' : checkText[check.state]]}>{check.state === 'ok' ? 'This difference is OK' : check.state === 'high' ? 'This difference is too big' : check.state === 'gain' ? 'The weight went up: check both weights' : 'Too few meltings of about this weight to say if this is OK'}</b>
+         {#if check.state === 'few'}
+          <span>It needs 3 others of about this weight, weighed before and after. There are {check.count} now.</span>
+         {:else}
+          {#if check.similar}{#if check.usualMg < 0}<span>Usual loss at this weight: {grams(-check.usualMg)} ({share(check.usualMg, liveCalc.totalInputMg)})</span>{:else}<span>Usually nothing is lost at this weight</span>{/if}{/if}
+          {#if check.limitMg}<span>OK up to a loss of {grams(-check.limitMg)} ({share(check.limitMg, liveCalc.totalInputMg)})</span>{/if}
+          {#if check.state === 'high'}<span class="font-semibold">Over that by {grams(check.limitMg - liveCalc.weightDiffMg)}</span>{/if}
+          <span class="text-muted-foreground">{check.similar ? `Judged by ${check.count} meltings of about this weight` : `Judged by ${check.count} meltings of other weights`}</span>
+         {/if}
+        </div>
+       </div>
+       {#if check.near.length}
+        <div class="overflow-x-auto rounded-md border bg-white">
+         <Table.Root class="text-xs">
+          <Table.Header><Table.Row><Table.Head>Batch</Table.Head><Table.Head class="text-right">Input weight</Table.Head><Table.Head class="text-right">Difference</Table.Head></Table.Row></Table.Header>
+          <Table.Body>
+           <Table.Row class="font-semibold"><Table.Cell>This batch</Table.Cell><Table.Cell class="text-right tabular-nums">{grams(liveCalc.totalInputMg)}</Table.Cell><Table.Cell class={['text-right tabular-nums', checkText[check.state]]}>{signedGrams(liveCalc.weightDiffMg)}<div>{percent(liveCalc.lossPctBps)}</div></Table.Cell></Table.Row>
+           {#each check.near as x (x.id)}
+            <Table.Row><Table.Cell class="max-w-28 sm:max-w-none"><div class="truncate" translate="no">{x.name || x.code}</div><div class="label">{dateLabel(x.date)}</div></Table.Cell><Table.Cell class="text-right tabular-nums">{grams(x.inputMg)}</Table.Cell><Table.Cell class="text-right tabular-nums">{signedGrams(x.diffMg)}<div class="label">{share(x.diffMg, x.inputMg)}</div></Table.Cell></Table.Row>
+           {/each}
+          </Table.Body>
+         </Table.Root>
+        </div>
+       {/if}
+      </div>
+     {/if}
+
      <label class="grid gap-1 text-xs font-medium">Notes
       <Textarea rows={2} placeholder="Crucible note, assay remark…" bind:value={draft.notes} oninput={() => dirty = true} disabled={!writable}/>
      </label>
@@ -978,6 +1026,7 @@
     </Table.Header>
     <Table.Body>
      {#each batches as b (b.id)}
+      {const ck = $derived(checks.get(b.id))}
       <Table.Row class="cursor-pointer hover:bg-muted/50" onclick={() => void openBatch(b)}>
        <Table.Cell>
         <div class="font-medium">{b.code}{b.name ? ` · ${b.name}` : ''}</div>
@@ -989,7 +1038,7 @@
        <Table.Cell class="text-right tabular-nums">{grams(b.calc.totalInputMg)}</Table.Cell>
        <Table.Cell class="text-right tabular-nums">{grams(b.calc.planTotalMg)}</Table.Cell>
        <Table.Cell class="text-right tabular-nums">{(b.calc.suggestion.fineNeededMg || b.calc.suggestion.minFineForTouchMg) > 0 ? grams(b.calc.suggestion.fineNeededMg || b.calc.suggestion.minFineForTouchMg) : '—'}</Table.Cell>
-       <Table.Cell class={['text-right tabular-nums font-medium', b.calc.weightDiffMg < 0 ? 'text-red-700' : b.calc.weightDiffMg > 0 ? 'text-emerald-700' : '']}>{b.postMeltMg > 0 && b.calc.totalInputMg > 0 ? signedGrams(b.calc.weightDiffMg) : '—'}</Table.Cell>
+       <Table.Cell class={['text-right tabular-nums font-medium', b.calc.weightDiffMg < 0 ? 'text-red-700' : b.calc.weightDiffMg > 0 ? 'text-emerald-700' : '']}>{b.postMeltMg > 0 && b.calc.totalInputMg > 0 ? signedGrams(b.calc.weightDiffMg) : '—'}{#if ck}<div class={['text-xs', checkText[ck.state]]}><span>{percent(b.calc.lossPctBps)}</span>{#if ck.state !== 'few'}{' · '}<span>{checkLabels[ck.state]}</span>{/if}</div>{/if}</Table.Cell>
       </Table.Row>
      {/each}
      {#if !batches.length && !loading}
