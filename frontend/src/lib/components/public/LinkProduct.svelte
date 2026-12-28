@@ -57,7 +57,7 @@
       {#key item.id}
        <Carousel.Root opts={{duration:26,watchDrag:()=>!near}} setApi={a=>row=a} class="lg:h-full lg:[&>[data-slot=carousel-content]]:h-full">
         <Carousel.Content class="ms-0 lg:h-full">
-         {#each item.photos as id,i (id)}<Carousel.Item class="ps-0">
+         {#each item.photos as id,i (i)}<Carousel.Item class="ps-0">
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
           <div class={['lk-shot aspect-square overflow-hidden lg:aspect-auto lg:h-full',near?'cursor-zoom-out':'cursor-zoom-in']} data-near={(i===n&&near)||undefined} onclick={press} onpointermove={e=>{if(near==='mouse')spot(e.currentTarget,e)}} onpointerleave={()=>{if(near==='mouse')near=''}}>
            <img src={photo(id)} alt={`${item.title}, photo ${i+1} of ${item.photos.length}`} loading={i<2?'eager':'lazy'} decoding="async" draggable="false" class="size-full object-contain" style:background={`url("${photo(id,true)}") center / contain no-repeat`}/>
@@ -66,7 +66,7 @@
         </Carousel.Content>
        </Carousel.Root>
       {/key}
-      {#if item.photos.length>1}<div class="absolute inset-x-0 bottom-3 flex justify-center sm:bottom-5"><div class="no-scrollbar flex max-w-[92%] gap-1.5 overflow-x-auto rounded-2xl bg-background/70 p-1.5 backdrop-blur-xl">{#each item.photos as id,i (id)}<button type="button" class={['size-11 shrink-0 overflow-hidden rounded-xl bg-muted ring-2 transition-[box-shadow,opacity] duration-300 sm:size-13',i===n?'ring-foreground':'opacity-60 ring-transparent hover:opacity-100']} aria-label={`Photo ${i+1}`} aria-current={i===n||undefined} onclick={()=>row?.scrollTo(i,still())}><img src={photo(id,true)} alt="" decoding="async" class="size-full object-cover"/></button>{/each}</div></div>{/if}
+      {#if item.photos.length>1}<div class="absolute inset-x-0 bottom-3 flex justify-center sm:bottom-5"><div class="no-scrollbar flex max-w-[92%] gap-1.5 overflow-x-auto rounded-2xl bg-background/70 p-1.5 backdrop-blur-xl">{#each item.photos as id,i (i)}<button type="button" class={['size-11 shrink-0 overflow-hidden rounded-xl bg-muted ring-2 transition-[box-shadow,opacity] duration-300 sm:size-13',i===n?'ring-foreground':'opacity-60 ring-transparent hover:opacity-100']} aria-label={`Photo ${i+1}`} aria-current={i===n||undefined} onclick={()=>row?.scrollTo(i,still())}><img src={photo(id,true)} alt="" decoding="async" class="size-full object-cover"/></button>{/each}</div></div>{/if}
      {:else}<div class="grid aspect-video place-items-center text-8xl font-semibold tracking-tight text-foreground/15 lg:aspect-auto lg:h-full" translate="no">{initials(item.title)}</div>{/if}
     </div>
     <div class="px-5 pt-6 pb-8 sm:px-8 lg:h-full lg:overflow-y-auto lg:overscroll-contain lg:px-10 lg:pt-20 lg:pb-10">

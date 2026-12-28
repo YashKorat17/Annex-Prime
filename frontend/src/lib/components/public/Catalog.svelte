@@ -15,7 +15,7 @@
  import { takeEarly } from '$lib/early';
  import { lang, languages, setLang } from '$lib/i18n.svelte';
  import { canGoBack, go, goBack, route } from '$lib/router.svelte';
- import { headOf, initials, noContact, placeOf, plain, still, toHead, toItem, toPage, type LinkContact, type LinkPlace, type LinkShown } from '$lib/linkpage';
+ import { headOf, initials, noContact, placeOf, plain, said, still, toHead, toItem, toPage, type LinkContact, type LinkPlace, type LinkShown } from '$lib/linkpage';
  import LinkBanners from './LinkBanners.svelte';
  import LinkCard from './LinkCard.svelte';
  import LinkProduct from './LinkProduct.svelte';
@@ -226,7 +226,7 @@
      </Empty.Root>
     {:else if look==='table'}
      <div class="hidden md:block"><Table.Root class="text-[0.9375rem]"><Table.Header><Table.Row><Table.Head class="w-20"></Table.Head><Table.Head class="px-3">Name</Table.Head>{#each labels as l (l)}<Table.Head class="px-3">{l}</Table.Head>{/each}</Table.Row></Table.Header><Table.Body translate="no">
-      {#each list.slice(0,limit) as x (x.id)}{const say=$derived(new Map(x.facts))}<Table.Row class="cursor-pointer" onclick={e=>{if(!(e.target as Element).closest('a'))go(toItem(x.id))}}><Table.Cell class="py-2.5"><span class="grid size-16 place-items-center overflow-hidden rounded-2xl bg-muted" style:view-transition-name={lit===x.id?'lk-photo':undefined}>{#if x.photos.length}<img src={photo(x.photos[0],true)} alt="" loading="lazy" decoding="async" class={['size-full',data.fill?'object-cover':'object-contain']}/>{:else}<span class="text-lg font-semibold text-foreground/25">{initials(x.title)}</span>{/if}</span></Table.Cell><Table.Cell class="px-3 font-semibold whitespace-normal"><a href={toItem(x.id)}>{x.title}</a>{#if x.notes}<span class="block text-sm font-normal whitespace-pre-line text-muted-foreground">{x.notes}</span>{/if}</Table.Cell>{#each labels as l (l)}<Table.Cell class="px-3 whitespace-pre tabular-nums">{say.get(l)??''}</Table.Cell>{/each}</Table.Row>{/each}
+      {#each list.slice(0,limit) as x (x.id)}{const say=$derived(said(x))}<Table.Row class="cursor-pointer" onclick={e=>{if(!(e.target as Element).closest('a'))go(toItem(x.id))}}><Table.Cell class="py-2.5"><span class="grid size-16 place-items-center overflow-hidden rounded-2xl bg-muted" style:view-transition-name={lit===x.id?'lk-photo':undefined}>{#if x.photos.length}<img src={photo(x.photos[0],true)} alt="" loading="lazy" decoding="async" class={['size-full',data.fill?'object-cover':'object-contain']}/>{:else}<span class="text-lg font-semibold text-foreground/25">{initials(x.title)}</span>{/if}</span></Table.Cell><Table.Cell class="px-3 font-semibold whitespace-normal"><a href={toItem(x.id)}>{x.title}</a>{#if x.notes}<span class="block text-sm font-normal whitespace-pre-line text-muted-foreground">{x.notes}</span>{/if}</Table.Cell>{#each labels as l (l)}<Table.Cell class="px-3 whitespace-pre tabular-nums">{say.get(l)??''}</Table.Cell>{/each}</Table.Row>{/each}
      </Table.Body></Table.Root></div>
      <ul class="grid gap-3 md:hidden">{#each list.slice(0,limit) as x,i (x.id)}<li><LinkCard {x} look="table" fill={data.fill} {photo} lit={false} late={i%3}/></li>{/each}</ul>
     {:else}

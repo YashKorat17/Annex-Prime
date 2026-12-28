@@ -36,7 +36,7 @@
  // A second link like this one, with an address of its own.
  async function again(l:LinkRow){
   const r=await run(l,async()=>{const {picks,auto,look,show,by,site}=(await api<Reply<BrochureLink>>(`/brochures/${l.id}`)).data;return api<Reply<LinkRow>>('/brochures','POST',{name:`${linkName(l)} (copy)`.slice(0,60),picks,auto,look,show,by,site})});
-  if(!r)return;rows=[r.data,...rows];toast.success('Copied. Change it to suit.');go(`/links?link=${r.data.id}`);
+  if(!r)return;rows=[r.data,...rows.filter(x=>x.id!==r.data.id)];toast.success('Copied. Change it to suit.');go(`/links?link=${r.data.id}`);
  }
  // What waits for a yes: both take the page away from whoever has the address now.
  let asking=$state.raw<{l:LinkRow;what:'delete'|'renew'}|null>(null);

@@ -39,6 +39,6 @@
  <span class={['grid min-w-0 content-start gap-0.5',!beside&&'px-1 pt-3.5 pb-1']}>
   <span class="text-base leading-snug font-semibold tracking-[-0.01em] break-words sm:text-[1.0625rem]">{x.title}</span>
   {#if code}<span class="text-sm text-muted-foreground tabular-nums">{code}</span>{/if}
-  {#each facts as [label,value] (label)}<span class="flex min-w-0 flex-wrap gap-x-1.5 text-[0.8125rem] sm:text-sm"><span class="text-muted-foreground" translate="yes">{label}</span><span class="min-w-0 break-words tabular-nums">{short(value)}</span></span>{/each}
+  {#each facts as [label,value],i (i)}<span class="flex min-w-0 flex-wrap gap-x-1.5 text-[0.8125rem] sm:text-sm"><span class="text-muted-foreground" translate="yes">{label}</span><span class="min-w-0 break-words tabular-nums">{short(value)}</span></span>{/each}
  </span>
 </a>

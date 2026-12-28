@@ -33,7 +33,7 @@
  }
  async function make(){
   making=true;const text=JSON.stringify(body);
-  try{const r=(await api<Reply<LinkRow>>('/brochures','POST',JSON.parse(text))).data;links=[r,...links];of=r.id;sent=text;linkId=r.id;failed='';await copy(r,'The link is ready and copied')}
+  try{const r=(await api<Reply<LinkRow>>('/brochures','POST',JSON.parse(text))).data;links=[r,...links.filter(l=>l.id!==r.id)];of=r.id;sent=text;linkId=r.id;failed='';await copy(r,'The link is ready and copied')}
   catch(e){toast.error((e as Error).message)}finally{making=false}
  }
  async function copy(l:LinkRow,say='Link copied'){try{await navigator.clipboard.writeText(brochureUrl(l.token));toast.success(say)}catch{toast.info(brochureUrl(l.token))}}

@@ -15,22 +15,27 @@
  interface Row extends Omit<Moved, 'bills'> { id: string; kind: Kind; code: string; date: string; type: string; settled: boolean; party: string; partyId: string; out: boolean; touchBps: number }
  interface Page { data: Row[]; page: number; next: boolean; out?: Moved; in?: Moved; top?: (Moved & { id: string; name: string })[]; cut?: boolean }
  // Come back to from one of its bills, the list stands as it was left, all that was shown of it.
- const memory = pageMemory<{ rev: string | undefined; first: Page | null; rows: Row[]; next: boolean }>('product-bills'), was = memory.was;
- let first = $state.raw<Page | null>(was?.first ?? null); let rows = $state.raw<Row[]>(was?.rows ?? []); let next = $state(was?.next ?? false);
+ const memory = pageMemory<{ rev: string | undefined; first: Page | null; rows: Row[]; next: boolean; at: number }>('product-bills'), was = memory.was;
+ let first = $state.raw<Page | null>(was?.first ?? null); let rows = $state.raw<Row[]>(was?.rows ?? []); let next = $state(was?.next ?? false); let at = $state(was?.at ?? 1);
  let busy = $state(!was?.first); let error = $state(''); let ask = 0;
+ // One row is what a bill moved at one touch.
+ const keyOf = (r: Row) => `${r.id}/${r.touchBps}`;
  async function load(page: number) {
   const n = ++ask; busy = true; error = '';
   try {
    const r = await api<Page>(`/related/products/${product.id}/bills?page=${page}`);
    if (n !== ask) return;
    if (page === 1) first = r;
-   rows = page === 1 ? r.data : [...rows, ...r.data]; next = r.next;
+   // A bill saved since the page before moves every row one down, so the last one comes again: it is passed over. A page with
+   // nothing new on it is the end.
+   const had = new Set(page === 1 ? [] : rows.map(keyOf)), more = r.data.filter(x => !had.has(keyOf(x)));
+   rows = page === 1 ? r.data : [...rows, ...more]; next = r.next && more.length > 0; at = page;
   } catch (e) { if (n === ask) error = (e as Error).message; } finally { if (n === ask) busy = false; }
  }
  // Every bill that takes or brings the product changes its stock, and so the product: asked again then, and only then.
  let seen: string | undefined | null = was?.first ? was.rev : null;
  $effect(() => { const rev = product.rev; untrack(() => { if (rev !== seen) { seen = rev; void load(1); } }); });
- $effect(() => memory.keep({ rev: seen ?? undefined, first, rows, next }));
+ $effect(() => memory.keep({ rev: seen ?? undefined, first, rows, next, at }));
  const what = (r: Row) => r.kind === 'retail' ? 'Retail bill' : invoiceTypes[r.type] ?? 'Sales';
  const moved = (m: Pick<Moved, 'weightMg' | 'pieces'>) => qtyLabel(m.weightMg, m.pieces);
  const bills = (n: number) => `${n.toLocaleString('en-IN')} bill${n === 1 ? '' : 's'}`;
@@ -56,13 +61,13 @@
    <div class="h-1.5 overflow-hidden rounded-full bg-muted"><div class="h-full rounded-full bg-emerald-600" style:width={`${Math.max(2, (t.weightMg || t.pieces) * 100 / most)}%`}></div></div>
   </li>{/each}</ul></div>{/if}
  {#if rows.length}
- <ul class="divide-y rounded-lg border md:hidden">{#each rows as r (r.id + r.touchBps)}<li class="grid grid-cols-[1fr_auto] gap-x-3 px-3 py-2.5 text-sm">
+ <ul class="divide-y rounded-lg border md:hidden">{#each rows as r (keyOf(r))}<li class="grid grid-cols-[1fr_auto] gap-x-3 px-3 py-2.5 text-sm">
   <span class="min-w-0 truncate">{@render party(r)}</span><span class={['text-right font-semibold tabular-nums', r.out ? 'text-emerald-700' : 'text-blue-700']}>{r.out ? '−' : '+'}{moved(r)}</span>
   <span class="label min-w-0 truncate">{@render bill(r)} · {what(r)} · {dateLabel(r.date)}</span><span class="label text-right tabular-nums">{!imit && r.touchBps ? `${percent(r.touchBps)} · ` : ''}{money(r.amountPaise)}</span></li>{/each}</ul>
  <div class="hidden overflow-x-auto rounded-md border px-2 md:block"><Table.Root class="data-table w-full"><thead><tr><th>Date</th><th>Bill</th><th>Customer</th><th>Type</th>{#if !imit}<th class="num">Touch</th>{/if}<th class="num">Weight</th>{#if !imit}<th class="num">Fine</th>{/if}<th class="num">Amount</th></tr></thead><tbody>
-  {#each rows as r (r.id + r.touchBps)}<tr><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td class="whitespace-nowrap">{@render bill(r)}</td><td class="max-w-56 truncate">{@render party(r)}</td><td><span class="inline-flex items-center gap-1 whitespace-nowrap">{#if r.out}<ArrowUpRight class="size-3.5 text-emerald-700"/>{:else}<ArrowDownLeft class="size-3.5 text-blue-700"/>{/if}{what(r)}</span></td>{#if !imit}<td class="num">{r.touchBps ? percent(r.touchBps) : '—'}</td>{/if}<td class="num">{r.out ? '−' : '+'}{moved(r)}</td>{#if !imit}<td class="num">{r.fineMg ? grams(r.fineMg) : '—'}</td>{/if}<td class="num">{money(r.amountPaise)}</td></tr>{/each}
+  {#each rows as r (keyOf(r))}<tr><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td class="whitespace-nowrap">{@render bill(r)}</td><td class="max-w-56 truncate">{@render party(r)}</td><td><span class="inline-flex items-center gap-1 whitespace-nowrap">{#if r.out}<ArrowUpRight class="size-3.5 text-emerald-700"/>{:else}<ArrowDownLeft class="size-3.5 text-blue-700"/>{/if}{what(r)}</span></td>{#if !imit}<td class="num">{r.touchBps ? percent(r.touchBps) : '—'}</td>{/if}<td class="num">{r.out ? '−' : '+'}{moved(r)}</td>{#if !imit}<td class="num">{r.fineMg ? grams(r.fineMg) : '—'}</td>{/if}<td class="num">{money(r.amountPaise)}</td></tr>{/each}
  </tbody></Table.Root></div>
- {#if next}<Button variant="outline" size="sm" class="no-print justify-self-start" disabled={busy} onclick={() => load((first?.page ?? 1) && Math.floor(rows.length / 30) + 1)}>{busy ? 'Loading…' : 'Show more'}</Button>{/if}
+ {#if next}<Button variant="outline" size="sm" class="no-print justify-self-start" disabled={busy} onclick={() => load(at + 1)}>{busy ? 'Loading…' : 'Show more'}</Button>{/if}
  {:else if first}<p class="label rounded-md border px-3 py-4">Not on any invoice or retail bill yet.</p>
  {:else}<Skeleton class="h-40 w-full"/>{/if}
  {/if}

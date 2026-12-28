@@ -31,6 +31,8 @@ export const toPage = (id: string) => `#page=${encodeURIComponent(id)}`;
 /** The heading an item is found under in the list of categories: its own, or its category when that shows. */
 export const headOf = (x: LinkItem) => x.section || x.facts.find(f => f[0] === 'Category')?.[1] || '';
 export const codeOf = (x: LinkItem) => x.facts.find(f => f[0] === 'Code')?.[1] ?? '';
+/** What an item says under each label. Lines with the same label, as those a business writes itself may have, stand below each other. */
+export function said(x: LinkItem) { const all = new Map<string, string>(); for (const [label, value] of x.facts) all.set(label, all.has(label) ? `${all.get(label)}\n${value}` : value); return all; }
 /** What a search looks in, without marks over the letters, so "kada" finds "Kadā". */
 export const plain = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
 export const initials = (name: string) => name.split(/\s+/).map(v => v[0] ?? '').join('').slice(0, 2).toUpperCase();
