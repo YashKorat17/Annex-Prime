@@ -70,7 +70,7 @@ const PHOTO_KEPT: &str = "public, max-age=86400, s-maxage=600";
 /// LINES are the details a card can show, by the names the PDF Maker ticks them with.
 const LINES: [&str; 12] = ["code", "category", "touch", "ranges", "stock", "rate", "wastage", "hsn", "weight", "size", "stones", "notes"];
 /// LABELS are what the cards call them; a change made for the brochure goes by them.
-const LABELS: [&str; 11] = ["Code", "Category", "Touch", "Sizes", "Weight", "In stock", "Rate", "Wastage", "HSN", "Size", "Stones"];
+const LABELS: [&str; 11] = ["Code", "Category", "Purity", "Sizes", "Weight", "In stock", "Rate", "Wastage", "HSN", "Size", "Stones"];
 /// The headings of what has none of its own.
 const OTHERS: &str = "Other products";
 const CAD: &str = "CAD designs";
@@ -328,8 +328,19 @@ fn clean_auto(x: LinkAuto) -> LinkAuto {
     LinkAuto { metals: names(x.metals).into_iter().filter(|m| !m.is_empty()).collect(), categories: names(x.categories), ..x }
 }
 
+/// called_now puts what a brochure says of an item's purity under that label: before v2.14 the label was Touch.
+fn called_now(mut b: Brochure) -> Brochure {
+    for e in b.picks.iter_mut().filter_map(|p| p.edit.as_mut()) {
+        if let Some(say) = e.facts.remove("Touch") {
+            e.facts.entry("Purity".into()).or_insert(say);
+        }
+    }
+    b
+}
+
 /// clean takes what a brochure is made of from what was sent, each item once, and leaves out anything the page knows nothing of.
 fn clean(i: Brochure) -> Result<Brochure, E> {
+    let i = called_now(i);
     let mut seen: HashSet<String> = HashSet::new();
     let picks: Vec<BrochurePick> = i
         .picks
@@ -363,7 +374,7 @@ fn clean(i: Brochure) -> Result<Brochure, E> {
 }
 
 async fn find(a: &A, c: &Ctx) -> Result<Brochure, E> {
-    a.db.collection("brochures").find_one_as::<Brochure>(doc! {"_id": c.param("id"), "tid": c.tenant()}, FindOpts::new()).await?.ok_or_else(|| E::Http(404, "This link was deleted".into()))
+    a.db.collection("brochures").find_one_as::<Brochure>(doc! {"_id": c.param("id"), "tid": c.tenant()}, FindOpts::new()).await?.map(called_now).ok_or_else(|| E::Http(404, "This link was deleted".into()))
 }
 
 fn title_of(b: &Brochure) -> &str {
@@ -578,7 +589,7 @@ async fn view(a: &A, token: &str) -> Result<Arc<View>, Response> {
     }
     let round = NONE.round(token);
     // The token is looked up across companies: it is the whole right to the link.
-    let found = a.db.collection("brochures").find_one_as::<Brochure>(doc! {"tok": token}, FindOpts::new()).await?.filter(|b| !b.off);
+    let found = a.db.collection("brochures").find_one_as::<Brochure>(doc! {"tok": token}, FindOpts::new()).await?.filter(|b| !b.off).map(called_now);
     let made = match &found {
         Some(b) => build(a, b).await,
         None => Err(gone()),
@@ -977,7 +988,7 @@ impl Maker<'_> {
             facts: self.facts(vec![
                 ("code", "Code", r.code.clone()),
                 ("category", "Category", r.category.clone()),
-                ("touch", "Touch", touch),
+                ("touch", "Purity", touch),
                 ("ranges", if by_size { "Sizes" } else { "Weight" }, r.weight_ranges.iter().map(|w| range_text(&m, w, by_size)).collect::<Vec<_>>().join("\n")),
                 ("stock", "In stock", stock),
                 ("rate", "Rate", if r.sale_rate_paise != 0 { format!("{} / {per}", money(r.sale_rate_paise)) } else { String::new() }),

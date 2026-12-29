@@ -10,7 +10,7 @@
  async function unlock(e:SubmitEvent){e.preventDefault();busy=true;try{const s=await unlockRoot(password);password='';if(s.unlocked)onopen(s)}catch(err){toast.error((err as Error).message)}finally{busy=false}}
 </script>
 
-<form class="grid max-w-md gap-3 rounded-2xl border p-5" onsubmit={unlock}>
+<form class="grid max-w-md gap-3 rounded-lg border p-5" onsubmit={unlock}>
  <div class="flex items-center gap-2"><LockKeyhole class="size-5"/><h3 class="font-semibold">Confirm it is you</h3></div>
  <p class="label">{what} Enter your account's password to open it on this device for a while.</p>
  <label class="field"><span class="label">Password</span><Input type="password" bind:value={password} required maxlength={72} autocomplete="current-password"/></label>

@@ -228,12 +228,12 @@
   {#if asked.near && total}<span class="label">Nobody has all of these, so the nearest show first.</span>{/if}
  </div>{/if}
 
- {#snippet failed()}<div class="grid justify-items-center gap-2 rounded-2xl border px-4 py-6 text-center text-sm" role="alert"><p class="text-destructive">{loadError}</p><Button size="sm" variant="outline" onclick={() => { loadError = ''; void read(asks); }}>Try again</Button></div>{/snippet}
+ {#snippet failed()}<div class="grid justify-items-center gap-2 rounded-lg border px-4 py-6 text-center text-sm" role="alert"><p class="text-destructive">{loadError}</p><Button size="sm" variant="outline" onclick={() => { loadError = ''; void read(asks); }}>Try again</Button></div>{/snippet}
  {#if !shown}{#if loadError}{@render failed()}{:else}<PageSkeleton rows={8}/>{/if}
  {:else if !total}
-  <div class="grid justify-items-center gap-2 rounded-2xl border bg-white px-4 py-10 text-center"><BookUser class="text-muted-foreground size-6"/><p class="label">{q.trim() ? 'Nobody matches your search.' : tab === 'added' ? 'No contacts added yet.' : 'Nobody here yet.'}</p>{#if writable}<Button size="sm" variant="outline" onclick={() => openForm()}><Plus data-icon="inline-start"/>Add contact</Button>{/if}</div>
+  <div class="grid justify-items-center gap-2 rounded-lg border bg-white px-4 py-10 text-center"><BookUser class="text-muted-foreground size-6"/><p class="label">{q.trim() ? 'Nobody matches your search.' : tab === 'added' ? 'No contacts added yet.' : 'Nobody here yet.'}</p>{#if writable}<Button size="sm" variant="outline" onclick={() => openForm()}><Plus data-icon="inline-start"/>Add contact</Button>{/if}</div>
  {:else}
-  <div class={['hidden overflow-x-auto rounded-2xl border bg-white transition-opacity md:block', waiting && 'opacity-60']} aria-busy={waiting}><Table.Root class="data-table w-full"><thead><tr><th>Name</th><th>Kind</th><th>Phone</th><th>Email</th><th>City</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>
+  <div class={['hidden overflow-x-auto rounded-lg border bg-white transition-opacity md:block', waiting && 'opacity-60']} aria-busy={waiting}><Table.Root class="data-table w-full"><thead><tr><th>Name</th><th>Kind</th><th>Phone</th><th>Email</th><th>City</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>
    {#each rows as r (r.who)}<tr>
     <td>{@render named(r)}{#if r.businessName || r.about}<div class="label" translate="no">{[r.businessName, r.about].filter(Boolean).join(' · ')}</div>{/if}{@render worn(r)}</td>
     <td>{@render badge(r)}</td>
@@ -243,13 +243,13 @@
     <td class="text-right whitespace-nowrap">{@render reach(r)}</td>
    </tr>{/each}
   </tbody></Table.Root></div>
-  <ul class={['grid gap-2 transition-opacity md:hidden', waiting && 'opacity-60']} aria-busy={waiting}>{#each rows as r (r.who)}<li class="grid gap-1.5 rounded-2xl border bg-white p-3">
+  <ul class={['grid gap-2 transition-opacity md:hidden', waiting && 'opacity-60']} aria-busy={waiting}>{#each rows as r (r.who)}<li class="grid gap-1.5 rounded-lg border bg-white p-3">
    <div class="flex items-start justify-between gap-2"><div class="min-w-0">{@render named(r)}{#if r.businessName || r.about}<div class="label truncate" translate="no">{[r.businessName, r.about].filter(Boolean).join(' · ')}</div>{/if}{@render worn(r)}</div>{@render badge(r)}</div>
    {#if r.phones.length}<div class="flex flex-wrap gap-x-3 text-sm tabular-nums" translate="no">{#each r.phones as p, i (i)}<a class="hover:underline" href={tel(p)}>{p}</a>{/each}</div>{/if}
    <div class="flex items-center justify-between gap-2"><span class="label flex min-w-0 items-center gap-1 truncate" translate="no">{#if place(r)}<MapPin class="size-3 shrink-0"/>{place(r)}{/if}</span><span class="flex shrink-0 gap-1">{@render reach(r)}</span></div>
   </li>{/each}</ul>
   {#if loadError}{@render failed()}
-  {:else if rows.length < total}<div class="grid gap-2" role="status" aria-label="Loading…" {@attach end}><Skeleton class="h-12 rounded-2xl"/><Skeleton class="h-12 rounded-2xl"/></div>{/if}
+  {:else if rows.length < total}<div class="grid gap-2" role="status" aria-label="Loading…" {@attach end}><Skeleton class="h-12 rounded-lg"/><Skeleton class="h-12 rounded-lg"/></div>{/if}
   {#if total > size}<p class="label text-center tabular-nums">{rows.length} of {total}</p>{/if}
  {/if}
 </div>
@@ -281,7 +281,7 @@
 
 <Dialog.Root open={!!tidying} onOpenChange={o => { if (!o && !busy) tidying = null; }}><Dialog.Content class="sm:max-w-md">
  <Dialog.Header><Dialog.Title>Tidy numbers</Dialog.Title><Dialog.Description>{tidying && tidying.numbers + tidying.contacts ? 'The contacts added here are put right. Customers and employees are not changed.' : 'Every number is written one way, and nobody is in the list twice.'}</Dialog.Description></Dialog.Header>
- {#if tidying}{const n = $derived(tidying)}{#if n.numbers + n.contacts}<dl class="grid divide-y overflow-hidden rounded-2xl border text-sm">
+ {#if tidying}{const n = $derived(tidying)}{#if n.numbers + n.contacts}<dl class="grid divide-y overflow-hidden rounded-lg border text-sm">
    {#each [['Numbers to write without +91, 0 or spaces', n.numbers], ['Duplicate contacts to remove', n.contacts]] as [label, count] (label)}<div class="flex items-center justify-between gap-3 px-3 py-2"><dt>{label}</dt><dd class="font-semibold tabular-nums">{count}</dd></div>{/each}
   </dl>
   {#if n.contacts}<p class="label">Of the contacts with the same number the oldest stays, with the numbers, details and tags of the others. The activity log keeps a copy of those removed.</p>{/if}{/if}
@@ -291,7 +291,7 @@
 <Dialog.Root open={!!bringing} onOpenChange={o => { if (!o && !busy) bringing = null; }}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg">
  <Dialog.Header><Dialog.Title>Add the contacts of this file?</Dialog.Title><Dialog.Description class="break-all" translate="no">{bringing?.file}</Dialog.Description></Dialog.Header>
  {#if bringing}{const n = $derived(bringing.counts)}
-  <dl class="grid divide-y overflow-hidden rounded-2xl border text-sm">
+  <dl class="grid divide-y overflow-hidden rounded-lg border text-sm">
    {#each [['New contacts', n.created, ''], ['Already here, new number or details added', n.updated, ''], ['Already here, nothing new', n.same, ''], ['Left out: no phone number or email', n.skipped, 'text-muted-foreground']] as [label, count, tone] (label)}{#if count || label === 'New contacts'}<div class={['flex items-center justify-between gap-3 px-3 py-2', tone]}><dt>{label}</dt><dd class="font-semibold tabular-nums">{count}</dd></div>{/if}{/each}
   </dl>
   <p class="label">Someone you already have is not added twice: a second number is added to the same person.</p>

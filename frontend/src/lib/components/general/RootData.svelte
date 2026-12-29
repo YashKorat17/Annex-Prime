@@ -62,7 +62,7 @@
  <aside class="grid content-start gap-2 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto">
   <label class="relative"><Search class="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><span class="sr-only">Find a company</span><Input class="pl-8" bind:value={q} oninput={searchCompanies} placeholder="Company, owner, company ID or GSTIN"/></label>
   <ul class="grid gap-1">
-   {#each companies as c (c.id)}<li><button type="button" class={['grid w-full gap-0.5 rounded-2xl border px-3 py-2 text-left transition hover:bg-muted',chosen?.id===c.id&&'border-black bg-muted']} onclick={()=>choose(c)}>
+   {#each companies as c (c.id)}<li><button type="button" class={['grid w-full gap-0.5 rounded-lg border px-3 py-2 text-left transition hover:bg-muted',chosen?.id===c.id&&'border-black bg-muted']} onclick={()=>choose(c)}>
     <span class="truncate font-medium">{c.name}</span><span class="label truncate text-xs">{c.owner}{c.city?` · ${c.city}`:''}{c.gstin?` · ${c.gstin}`:''}</span></button></li>{/each}
   </ul>
   {#if finding}<p class="label flex items-center justify-center gap-2 py-4"><Spinner class="size-4"/>Finding companies…</p>

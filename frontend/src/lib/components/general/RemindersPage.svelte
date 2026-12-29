@@ -126,7 +126,7 @@
  </div>
 
  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-  {#each tiles as [label, big, small] (label)}<div class="rounded-2xl border bg-white p-3 sm:p-4"><div class="label">{label}</div><div {@attach fit} class="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{big}</div><div class="label">{small}</div></div>{/each}
+  {#each tiles as [label, big, small] (label)}<div class="rounded-lg border bg-white p-3 sm:p-4"><div class="label">{label}</div><div {@attach fit} class="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{big}</div><div class="label">{small}</div></div>{/each}
  </div>
 
  <div class="flex flex-wrap items-center gap-2">
@@ -139,7 +139,7 @@
   <NativeSelect class="w-auto" aria-label="Type" bind:value={type}><option value="all">All types</option><optgroup label="To do"><option value="todo">Everything to do</option>{#each [...taskReminderTypes, 'order', 'milestone', 'work'] as const as value (value)}<option {value}>{reminderTypes[value]}</option>{/each}</optgroup><optgroup label="Payments"><option value="payments">All payments</option>{#each ownReminderTypes as value (value)}<option {value}>{reminderTypes[value]}</option>{/each}</optgroup></NativeSelect>
  </div>
 
- <ul class="divide-y overflow-hidden rounded-2xl border bg-white">
+ <ul class="divide-y overflow-hidden rounded-lg border bg-white">
   {#each shown as r (r.id)}
    {const st=$derived(reminderState(r))}{const Icon=$derived(icons[r.type]??CalendarClock)}{const open=$derived(opened.includes(r.id))}{const todo=$derived(isTodo(r))}
    <li class="grid gap-2 p-3 sm:p-4">

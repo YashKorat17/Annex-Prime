@@ -16,7 +16,7 @@
  <h2 class="rise text-3xl font-semibold tracking-tight">More apps</h2>
  <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
   {#each sections as s,n (s.title)}
-   <section class="rise grid content-start gap-3 rounded-2xl bg-muted p-4" style:--n={n+1} aria-label={s.title}>
+   <section class="rise grid content-start gap-3 rounded-lg bg-muted p-4" style:--n={n+1} aria-label={s.title}>
     <h3 class="text-sm font-semibold">{s.title}</h3>
     <div class="flex flex-wrap gap-1.5">
      {#each s.items as item (item.href)}

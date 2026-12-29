@@ -423,7 +423,7 @@ model! {
 }
 
 model! {
-    /// TouchTest is a sample of an invoice's line given to a touch place, and what the place answered (commodities/touch.rs).
+    /// TouchTest is a sample of an invoice's line given to a purity place, and what the place answered (commodities/touch.rs).
     /// done is the day the answer came: a test without it waits, and one with it and no touch was closed without an answer.
     pub struct TouchTest {
         id: String => "id" o, "id";
@@ -440,6 +440,9 @@ model! {
         done: String => "done" o, "done" o;
         /// the touch the line had before its tests changed it, −1 when it had none; blank while they have not
         was_bps: i64 => "was" o, "wasBps" o;
+        /// what else the line had then: the touch stock kept its goods at, when that was another, and its points for stock
+        was_stock_bps: i64 => "was_s" o, "wasStockBps" o;
+        was_plus_bps: i64 => "was_p" o, "wasPlusBps" o;
     }
 }
 
@@ -482,6 +485,8 @@ model! {
         range_remove_count: i64 => "rng_rm" o, "rangeRemoveCount" o;
         /// invoices of a metal with touch: the samples of the line given for a touch test
         tests: Vec<TouchTest> => "tests" o, "tests" o;
+        /// goods that come in with samples: how far above (or below, minus) their touch stock keeps them
+        stock_plus_bps: i64 => "s_plus" o, "stockPlusBps" o;
     }
 }
 
@@ -492,7 +497,7 @@ impl Line {
         self.tests.iter().filter(|t| t.before == before).map(|t| t.weight_mg).sum()
     }
 
-    /// waits says a touch place has not answered for the line yet.
+    /// waits says a purity place has not answered for the line yet.
     pub fn waits(&self) -> bool {
         self.tests.iter().any(|t| t.done.is_empty())
     }
@@ -734,7 +739,7 @@ model! {
         notes: String => "notes" o, "notes" o;
         lines: Vec<Line> => "lines" o, "lines" o;
         /// invoices given for touch: how many of their tests wait for an answer and how many there are, for the Pending
-        /// touch page's indexes; after_touch holds a Pending invoice until the last answer, which confirms it by itself
+        /// Purity Counter's indexes; after_touch holds a Pending invoice until the last answer, which confirms it by itself
         touch_wait: i64 => "t_wait" o, "touchWait" o;
         touch_tests: i64 => "t_n" o, "touchTests" o;
         after_touch: bool => "aft_t" o, "afterTouch" o;

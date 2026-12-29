@@ -35,7 +35,7 @@
  function openForm(g:RangeGroup|null,inside=''){editing=g;parent=inside;formOpen=true}
  let products=$derived(records.filter(r=>r.kind==='products'&&r.metal===metal));
 </script>
-{#snippet group(v:RangeView)}{const open=$derived(!!query||!shut.includes(v.group.id))}<section class={['min-w-0 overflow-hidden rounded-2xl border',v.depth&&'border-l-4']}>
+{#snippet group(v:RangeView)}{const open=$derived(!!query||!shut.includes(v.group.id))}<section class={['min-w-0 overflow-hidden rounded-lg border',v.depth&&'border-l-4']}>
  <div class="flex flex-wrap items-center justify-between gap-2 bg-muted px-4 py-2.5">
   <h3 class="min-w-0"><button type="button" class="flex min-w-0 items-center gap-2 text-left" aria-expanded={open} disabled={!!query} onclick={()=>toggle(v.group.id)}><ChevronRight class={`no-print size-4 shrink-0 transition-transform${open?' rotate-90':''}`}/><span class="min-w-0"><span class="block font-semibold">{v.group.name}</span><span class="label block tabular-nums">{v.depth?`${v.path} · `:''}{imitation?'Whole stock':groupRangeLabel(groups,v.group)} · {v.members.length} product{v.members.length===1?'':'s'}{v.kids.length?` · ${v.kids.length} group${v.kids.length===1?'':'s'} inside`:''}</span></span></button></h3>
   <div class="flex flex-wrap items-center gap-2">
@@ -48,7 +48,7 @@
   </div>
  </div>
  {#if open}
-  {#if v.members.length}<div class="overflow-x-auto border-t px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th><th>{imitation?'Stock':'Touches it counts'}</th><th class="num">In stock</th><th class="num">Minimum</th><th>Low stock</th></tr></thead><tbody>
+  {#if v.members.length}<div class="overflow-x-auto border-t px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th><th>{imitation?'Stock':'Purities it counts'}</th><th class="num">In stock</th><th class="num">Minimum</th><th>Low stock</th></tr></thead><tbody>
    {#each v.members as m (m.product.id)}<tr data-menu={at.get(m.product.id)}><td><a class="font-medium hover:underline" href={`/products/${m.product.id}`}>{m.product.name}</a><div class="label">{m.product.code}</div></td>
     <td class="min-w-48">{#each m.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{stockChip(s)}</span>{:else}<span class="label">No stock it counts</span>{/each}</td><td class="num">{grams(m.held)}</td><td class="num">{m.min?grams(m.min):'No alert'}</td><td>{#if isShort(m)}<span class="flex flex-wrap items-center gap-1.5"><PriorityBadge held={m.held} min={m.min}/><span class="label tabular-nums">short {grams(m.min-m.held)}</span></span>{:else}<span class="label">{m.min?'In stock':'—'}</span>{/if}</td></tr>{/each}
   </tbody></Table.Root></div>
@@ -58,10 +58,10 @@
 </section>{/snippet}
 <TableMenu {rows} {menu} class="grid gap-4">
  <div class="no-print flex flex-wrap items-center justify-between gap-2">
-  <p class="label max-w-2xl">A group holds the products you choose, such as Chain, and groups can sit inside groups. Give a group a touch range, such as Chain 50–60, and it counts only stock at those touches; without one it counts the range of the group it sits in, else every touch. Many groups can share a range under other names. Each product has a minimum in a group: its stock there, added together, at that or less is low stock, shown group by group under Low stock and by email.</p>
+  <p class="label max-w-2xl">A group holds the products you choose, such as Chain, and groups can sit inside groups. Give a group a purity range, such as Chain 50–60, and it counts only stock at those purities; without one it counts the range of the group it sits in, else every purity. Many groups can share a range under other names. Each product has a minimum in a group: its stock there, added together, at that or less is low stock, shown group by group under Low stock and by email.</p>
   <div class="flex gap-2">{#if tree.length}<Button variant="outline" size="sm" disabled={!!query} onclick={()=>shut=[]}><ChevronsUpDown data-icon="inline-start"/>Expand all</Button><Button variant="outline" size="sm" disabled={!!query} onclick={()=>shut=flatViews(tree).map(v=>v.group.id)}><ChevronsDownUp data-icon="inline-start"/>Collapse all</Button>{/if}
    {#if writable}<Button size="sm" onclick={()=>openForm(null)}><Plus data-icon="inline-start"/>New group</Button>{/if}</div>
  </div>
- {#each views as v (v.group.id)}{@render group(v)}{:else}<p class="rounded-2xl border px-4 py-12 text-center font-medium">{query?'No matching groups':`No ${metal.toLowerCase()} groups yet`}</p>{/each}
+ {#each views as v (v.group.id)}{@render group(v)}{:else}<p class="rounded-lg border px-4 py-12 text-center font-medium">{query?'No matching groups':`No ${metal.toLowerCase()} groups yet`}</p>{/each}
 </TableMenu>
 {#if formOpen}<RangeGroupForm bind:open={formOpen} group={editing} {parent} {metal} {imitation} {groups} {products} {store}/>{/if}

@@ -105,7 +105,7 @@ export async function printRackSheets(racks: ERPRecord[], products: ERPRecord[] 
   const small = byProduct.size > 8 ? ' small' : '';
   return `<section class="s${small}"><h1>${esc(r.name)}</h1>${codes[i]}<p class="code">${esc(r.qrCode || r.code)}</p>
 <div class="sum"><span>${byProduct.size} product${byProduct.size === 1 ? '' : 's'}</span><span>${r.boxWeightMg ? `Box ${esc(grams(r.boxWeightMg))} · ` : ''}Total ${esc(grams(r.weightMg))}</span></div>
-<table><thead><tr><th>Product type · touch</th><th>Weight</th></tr></thead><tbody>${rows || '<tr><td colspan="2">Empty rack</td></tr>'}</tbody></table></section>`;
+<table><thead><tr><th>Product type · purity</th><th>Weight</th></tr></thead><tbody>${rows || '<tr><td colspan="2">Empty rack</td></tr>'}</tbody></table></section>`;
  }).join('');
  printPage('Rack labels', `@page{size:${size.w}mm ${size.h}mm;margin:0}*{box-sizing:border-box;margin:0}body{font:9pt Inter,Arial,sans-serif;color:#000}
 .s{width:${size.w}mm;height:${size.h}mm;padding:${size.m}mm;display:flex;flex-direction:column;align-items:center;overflow:hidden;break-after:page}

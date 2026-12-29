@@ -17,7 +17,7 @@
  // waits to be played. Phones get the 960-pixel files; a browser without H.264 gets the WebM.
  const clips = [
   { name: 'Make a bill', icon: ReceiptText, length: '0:43', path: 'one.anxme.in/invoices', small: billSmall, large: billLarge, webm: billWebm, poster: billPoster,
-    about: "A real recording of AnnexOne, 43 seconds, nothing cut or sped up: Joshi Jewellers picked by name, three gold lines entered by weight, touch and wastage while each line's fine and the customer's balance work themselves out, the rate filled from the last sale, then the bill saved with Alt+S and opened." },
+    about: "A real recording of AnnexOne, 43 seconds, nothing cut or sped up: Joshi Jewellers picked by name, three gold lines entered by weight, purity and wastage while each line's fine and the customer's balance work themselves out, the rate filled from the last sale, then the bill saved with Alt+S and opened." },
   { name: 'Take a payment', icon: Wallet, length: '0:28', path: 'one.anxme.in/payments', small: paySmall, large: payLarge, webm: payWebm, poster: payPoster,
     about: 'A real recording of AnnexOne, 28 seconds, nothing cut or sped up: Kothari Jewels picked with F4, 15.240 g of old gold at 99.5% taken as fine, the 2.572 g of fine still owed cut at ₹7,640 a gram, and the rupee balance that leaves paid by UPI. Both balances show nil before the payment is saved with Alt+S.' },
  ];

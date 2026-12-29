@@ -74,7 +74,7 @@
 </script>
 
 <div class="grid gap-4">
- <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-white p-4">
+ <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-white p-4">
   <div class="flex min-w-0 items-center gap-3"><span class="grid size-10 shrink-0 place-items-center rounded-lg bg-black text-white"><Stamp class="size-5"/></span><div class="min-w-0"><h2 class="text-lg font-semibold">Dies</h2><p class="label">{many(dies.length,'die')}</p></div></div>
   <div class="flex flex-wrap gap-2">
    <Button variant="outline" size="sm" onclick={()=>scanning=true}><ScanLine data-icon="inline-start"/>Scan a die</Button>
@@ -88,13 +88,13 @@
   <CadCategoryPicker categories={counted} bind:value={category} placeholder="All categories" of={['die','dies']}/>
  </div>
 
- {#if failed}<div class="grid justify-items-center gap-2 rounded-2xl border py-10 text-center"><p>{failed}</p><Button size="sm" variant="outline" onclick={()=>void load()}>Try again</Button></div>
+ {#if failed}<div class="grid justify-items-center gap-2 rounded-lg border py-10 text-center"><p>{failed}</p><Button size="sm" variant="outline" onclick={()=>void load()}>Try again</Button></div>
  {:else if loading}<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">{#each Array(8) as _,i (i)}<Skeleton class="aspect-square rounded-lg"/>{/each}</div>
- {:else if !found.length}<div class="grid justify-items-center gap-2 rounded-2xl border border-dashed px-4 py-14 text-center"><Stamp class="text-muted-foreground size-8"/><p class="font-medium">{dies.length?'No die matches':'No dies yet'}</p>
+ {:else if !found.length}<div class="grid justify-items-center gap-2 rounded-lg border border-dashed px-4 py-14 text-center"><Stamp class="text-muted-foreground size-8"/><p class="font-medium">{dies.length?'No die matches':'No dies yet'}</p>
   {#if !dies.length}<p class="label max-w-md">Each die gets a code of its own. Link its CAD files and the products it makes, stick its QR code on it, and a scan shows them all.</p>{#if writable}<Button size="sm" class="mt-1" onclick={()=>form={die:null,designs:[]}}><Plus data-icon="inline-start"/>Add a die</Button>{/if}{/if}</div>
  {:else}
   <TableMenu rows={found} {menu} class="grid grid-cols-2 gap-3 lg:grid-cols-4">{#each found.slice(0,limit) as d,i (d.id)}
-   <button type="button" data-menu={i} class="hover:border-foreground flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-2xl border bg-white text-left" aria-label={`Open ${d.code} ${d.name}`} onclick={()=>void openCode(d.code)}>
+   <button type="button" data-menu={i} class="hover:border-foreground flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-lg border bg-white text-left" aria-label={`Open ${d.code} ${d.name}`} onclick={()=>void openCode(d.code)}>
     {#if d.images?.length}<img src={imageSrc(d.images[0],true)} alt="" loading="lazy" decoding="async" class="bg-muted aspect-square w-full object-cover"/>{:else}<span class="bg-muted text-muted-foreground grid aspect-square w-full place-items-center"><Stamp class="size-9"/></span>{/if}
     <span class="grid w-full gap-1 p-2.5"><span class="truncate font-medium" translate="no">{d.name}</span><span class="label truncate" translate="no"><span class="font-mono text-xs">{d.code}</span>{#if d.category} · {d.category}{/if}</span>
      <span class="flex flex-wrap gap-1 empty:hidden">{#if d.designIds?.length}<Badge variant="outline"><FileBox/>{d.designIds.length} CAD</Badge>{/if}{#if d.productIds?.length}<Badge variant="outline"><Package/>{many(d.productIds.length,'product')}</Badge>{/if}</span></span>

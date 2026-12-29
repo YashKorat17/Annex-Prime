@@ -36,7 +36,7 @@
  type Frame = { name: ShotName; path: string; note: string; focus: [number, number] };
  const perFrame = 3; // seconds
  const raw: { key: string; title: string; about: string; frames: Frame[] }[] = [
-  { key: 'bill', title: 'Make the bill', about: 'Customer with F4, products with F2, then weight, touch and wastage: each line’s fine and the customer’s balance work themselves out.', frames: [
+  { key: 'bill', title: 'Make the bill', about: 'Customer with F4, products with F2, then weight, purity and wastage: each line’s fine and the customer’s balance work themselves out.', frames: [
    { name: 'bill-1', path: 'invoices/new', note: 'Joshi Jewellers picked; the second line typed in', focus: [0.25, 0.75] },
    { name: 'bill-2', path: 'invoices/new', note: 'Three lines: 57.853 g of fine and ₹27,489', focus: [0.45, 0.6] },
    { name: 'bill-3', path: 'invoices/inv-2efe73f6', note: 'Saved: the stock and the customer’s balance moved', focus: [0.55, 0.8] },
@@ -45,9 +45,9 @@
    { name: 'pay-1', path: 'payments/new/inv-2efe73f6', note: '₹27,489 by UPI and 58.140 g of gold at 99.5%', focus: [0.5, 0.75] },
    { name: 'pay-2', path: 'customers/joshi-jewellers', note: 'The customer’s page: balance, credit score and dues', focus: [0.6, 0.5] },
   ] },
-  { key: 'stock', title: 'Check the stock', about: 'Racks by weight at every touch, a product’s stock and the racks that hold it, and low stock ranked by what runs out first.', frames: [
-   { name: 'stock-1', path: 'racks', note: 'Every rack with what sits on it, by touch and weight', focus: [0.5, 0.3] },
-   { name: 'stock-2', path: 'products/chain-22k', note: 'Chain 22k: its stock at each touch and its racks', focus: [0.6, 0.8] },
+  { key: 'stock', title: 'Check the stock', about: 'Racks by weight at every purity, a product’s stock and the racks that hold it, and low stock ranked by what runs out first.', frames: [
+   { name: 'stock-1', path: 'racks', note: 'Every rack with what sits on it, by purity and weight', focus: [0.5, 0.3] },
+   { name: 'stock-2', path: 'products/chain-22k', note: 'Chain 22k: its stock at each purity and its racks', focus: [0.6, 0.8] },
    { name: 'stock-3', path: 'products?tab=low', note: 'Low stock, the most urgent first, with an order to the vendor', focus: [0.4, 0.35] },
   ] },
   { key: 'print', title: 'Print it', about: 'Print, Instant Print through AnnexOne Desktop, or save the PDF, with the logo sized under Settings → Business.', frames: [
@@ -96,7 +96,7 @@
    'GST worked out per line: CGST and SGST inside your state, IGST outside it',
    'Each customer’s and vendor’s ledger, in rupees and in fine metal, with a statement to print or share',
   ] },
-  { title: 'The stock room', icon: Warehouse, lead: 'Stock by product, rack and, for metal, by touch.', items: [
+  { title: 'The stock room', icon: Warehouse, lead: 'Stock by product, rack and, for metal, by purity.', items: [
    'Products with their stock by weight or pieces, and racks that show what sits on each tray',
    'Range groups such as Chain 40–50%, nested inside each other, each with its own minimum',
    'A low stock list ranked by how soon each product runs out, and an order to your vendor from the same list',
@@ -112,16 +112,16 @@
  let f = $state(0);
  const storyAt = (_p: number, q: number) => { f = Math.min(areas.length - 1, Math.max(0, q * areas.length - 0.5)); };
  let active = $derived(Math.round(f));
- const storyShots: [ShotName, string, string][] = [['invoices', 'invoices', 'The invoices list: each bill’s fine, amount, the balance before and after, and whether it is paid'], ['stock-1', 'racks', 'Racks: what sits on each, by product, touch and weight'], ['works', 'works', 'Works: metal given to karigars and brought back, late work first']];
+ const storyShots: [ShotName, string, string][] = [['invoices', 'invoices', 'The invoices list: each bill’s fine, amount, the balance before and after, and whether it is paid'], ['stock-1', 'racks', 'Racks: what sits on each, by product, purity and weight'], ['works', 'works', 'Works: metal given to karigars and brought back, late work first']];
 
  // The marquee: what the books keep, in two rows that run opposite ways.
- const rowA: [typeof Coins, string][] = [[ReceiptText, 'GST invoices'], [Coins, 'Fine on every line'], [Scale, 'Touch and wastage'], [QrCode, 'Racks with QR codes'], [Hammer, 'Karigar work'], [Boxes, 'Metal stock book'], [Scissors, 'Fine cut at the day’s rate'], [Bell, 'Low stock alerts']];
+ const rowA: [typeof Coins, string][] = [[ReceiptText, 'GST invoices'], [Coins, 'Fine on every line'], [Scale, 'Purity and wastage'], [QrCode, 'Racks with QR codes'], [Hammer, 'Karigar work'], [Boxes, 'Metal stock book'], [Scissors, 'Fine cut at the day’s rate'], [Bell, 'Low stock alerts']];
  const rowB: [typeof Coins, string][] = [[Network, 'Bills between companies'], [Store, 'Your own online shop'], [KeyRound, 'An M-Pin on each device'], [Printer, 'Instant Print'], [Smartphone, 'Phone as a scanner'], [Sparkles, 'Insights on what sells'], [Users, 'Team roles'], [ChartColumn, 'Statements in rupees and fine']];
 
  // Who it is for: any trade on General, and gold and silver with everything a jeweller needs on top.
  const trades: { key: string; title: string; lead: string; items: string[] }[] = [
   { key: 'general', title: 'General trade', lead: 'Any goods, sold by piece or by weight.', items: ['GST invoices, estimates, orders and payments', 'Stock by product and rack, with low stock alerts', 'Customer and vendor ledgers with statements'] },
-  { key: 'gold', title: 'Gold', lead: 'Jewellery and bullion, to the milligram.', items: ['Stock at every touch, and bills worked out in fine', 'Payments in cash, fine gold or a fine cut at the day’s rate', 'Karigar work by weight, pieces or difference'] },
+  { key: 'gold', title: 'Gold', lead: 'Jewellery and bullion, to the milligram.', items: ['Stock at every purity, and bills worked out in fine', 'Payments in cash, fine gold or a fine cut at the day’s rate', 'Karigar work by weight, pieces or difference'] },
   { key: 'silver', title: 'Silver', lead: 'Ornaments and articles, by gram or by kilo.', items: ['Rates a kilo or a gram, as your trade quotes them', 'Fine silver balances for every customer and vendor', 'Metal stock book of fine silver in and out'] },
  ];
  const more: [typeof Coins, string, string][] = [
@@ -174,7 +174,7 @@
  <div class="mx-auto grid max-w-6xl gap-7 px-4 pt-28 sm:px-6 md:pt-16 lg:pt-24">
   <div class="intro grid max-w-2xl gap-6">
    <h1 class="text-[2.7rem] leading-[1.02] font-semibold tracking-[-0.04em] text-balance sm:text-[4.4rem]">Your books, kept right to the last gram.</h1>
-   <p class="max-w-[36rem] text-lg leading-relaxed text-pretty text-muted-foreground">Billing, stock, payments and the workshop for jewellers, bullion dealers and any trade. Gold and silver get touch, fine and the day’s rate on every line; the counter PC, the owner’s phone and the printer at the back share one set of books.</p>
+   <p class="max-w-[36rem] text-lg leading-relaxed text-pretty text-muted-foreground">Billing, stock, payments and the workshop for jewellers, bullion dealers and any trade. Gold and silver get purity, fine and the day’s rate on every line; the counter PC, the owner’s phone and the printer at the back share one set of books.</p>
    <div class="flex flex-wrap gap-3">
     <Button href="/register" size="lg" class="h-12 px-6 text-base">Create your company</Button>
     <Button href="/login" size="lg" variant="outline" class="h-12 bg-white/70 px-6 text-base backdrop-blur">Sign in</Button>
@@ -236,7 +236,7 @@
     </div>
     <div class="relative aspect-[1440/900] overflow-hidden bg-white">
      {#each frames as fr, n (fr.name)}{const img = $derived(shot(fr.name))}<div class={['frame absolute inset-0', n === at && 'on']} style:--k={n < at ? 1 : n === at ? k : 0} style:--fx={fr.focus[0]} style:--fy={fr.focus[1]} aria-hidden={n !== at}>
-      {#if fr.name === 'invoice-pdf'}<div class="grid size-full justify-items-center overflow-hidden bg-neutral-200 pt-[4%]"><img src={img.src} srcset={img.srcset} sizes="(min-width: 1200px) 520px, 45vw" width="1240" height="1753" loading="lazy" decoding="async" alt={n === at ? 'The saved bill as a PDF: the logo, business details, three lines with weight, touch, wastage and fine, totals and the party balance.' : ''} class="paper w-[46%] shadow-2xl"/></div>
+      {#if fr.name === 'invoice-pdf'}<div class="grid size-full justify-items-center overflow-hidden bg-neutral-200 pt-[4%]"><img src={img.src} srcset={img.srcset} sizes="(min-width: 1200px) 520px, 45vw" width="1240" height="1753" loading="lazy" decoding="async" alt={n === at ? 'The saved bill as a PDF: the logo, business details, three lines with weight, purity, wastage and fine, totals and the party balance.' : ''} class="paper w-[46%] shadow-2xl"/></div>
       {:else}<img src={img.src} srcset={img.srcset} sizes="(min-width: 1200px) 1100px, 92vw" width="1440" height="900" loading="lazy" decoding="async" alt={n === at ? fr.note : ''} class="kb block size-full object-cover object-top"/>{/if}
      </div>{/each}
      {#key at}<p class="note absolute bottom-2 left-2 z-10 max-w-[80%] rounded-md bg-black/80 px-2 py-1 text-[11px] text-white backdrop-blur sm:bottom-4 sm:left-4 sm:px-3 sm:py-1.5 sm:text-sm" aria-live="off">{frames[at].note}</p>{/key}
@@ -288,7 +288,7 @@
 <section id="trades" class="scroll-mt-16 border-t" {@attach seen()}>
  <div class="mx-auto max-w-6xl px-4 py-20 sm:px-6">
   <h2 class="max-w-2xl text-3xl font-semibold tracking-tight text-balance sm:text-4xl">Choose what you trade in. The books follow.</h2>
-  <p class="mt-4 max-w-2xl text-muted-foreground">Pick General, Gold or Silver when you register. Gold and silver open with touch, fine and metal rates ready; add more metals later in Settings.</p>
+  <p class="mt-4 max-w-2xl text-muted-foreground">Pick General, Gold or Silver when you register. Gold and silver open with purity, fine and metal rates ready; add more metals later in Settings.</p>
   <div class="mt-12 grid gap-4 md:grid-cols-3">
    {#each trades as t, i (t.key)}<div class="trade group relative grid content-start gap-3 overflow-hidden rounded-2xl border p-6" style:--i={i}>
     <span class={['metal grid size-14 place-items-center rounded-full', t.key]} aria-hidden="true">{#if t.key === 'general'}<Package class="size-6"/>{:else}<span class="text-sm font-bold">{t.key === 'gold' ? 'Au' : 'Ag'}</span>{/if}</span>
@@ -305,13 +305,13 @@
  <div class="mx-auto grid max-w-6xl gap-10 px-4 py-20 sm:px-6 lg:grid-cols-[1fr_1.1fr] lg:items-center">
   <div class="grid max-w-md content-start gap-4">
    <h2 class="text-3xl font-semibold tracking-tight sm:text-4xl">Work out the fine.</h2>
-   <p class="text-muted-foreground">Every gold and silver line of an invoice, estimate or order does this sum: the net weight times touch plus wastage. Change the numbers to see it.</p>
+   <p class="text-muted-foreground">Every gold and silver line of an invoice, estimate or order does this sum: the net weight times purity plus wastage. Change the numbers to see it.</p>
    <p class="text-sm text-muted-foreground">Rates and GST come on top in the app, as your company sets them.</p>
   </div>
   <form class="grid gap-6 rounded-2xl border bg-white p-6 sm:p-8" onsubmit={e=>e.preventDefault()} aria-label="Fine calculator">
    <div class="grid gap-4 sm:grid-cols-3">
     <label class="grid gap-1.5"><span class="text-sm text-muted-foreground">Net weight (g)</span><input class="calc" type="number" inputmode="decimal" min="0" step="0.001" bind:value={weight}/></label>
-    <label class="grid gap-1.5"><span class="text-sm text-muted-foreground">Touch (%)</span><input class="calc" type="number" inputmode="decimal" min="0" max="100" step="0.01" bind:value={touch}/></label>
+    <label class="grid gap-1.5"><span class="text-sm text-muted-foreground">Purity (%)</span><input class="calc" type="number" inputmode="decimal" min="0" max="100" step="0.01" bind:value={touch}/></label>
     <label class="grid gap-1.5"><span class="text-sm text-muted-foreground">Wastage (%)</span><input class="calc" type="number" inputmode="decimal" min="0" step="0.01" bind:value={wastage}/></label>
    </div>
    <output class="grid gap-1 border-t pt-5" aria-live="polite">
@@ -332,7 +332,7 @@
    <p class="max-w-md text-white/65 lg:justify-self-end">The same books open in any browser. A phone becomes a scanner, and one Windows PC prints everything without a print dialog.</p>
   </div>
   <div class="collage relative mx-auto mb-10 w-full max-w-5xl sm:mb-16" aria-hidden="true">
-   <div class="layer pc relative w-[80%]"><Shot name="bill-2" path="invoices/new" dark alt="Billing on the counter PC: three lines of a gold bill with weight, touch, wastage, fine and the customer's balance." sizes="(min-width: 1200px) 820px, 80vw"/></div>
+   <div class="layer pc relative w-[80%]"><Shot name="bill-2" path="invoices/new" dark alt="Billing on the counter PC: three lines of a gold bill with weight, purity, wastage, fine and the customer's balance." sizes="(min-width: 1200px) 820px, 80vw"/></div>
    <div class="layer win absolute right-[2%] bottom-[-10%] w-[30%]"><img src={shot('invoice-pdf').src} srcset={shot('invoice-pdf').srcset} sizes="(min-width: 1200px) 320px, 30vw" width="1240" height="1753" loading="lazy" decoding="async" class="block h-auto w-full rounded-sm shadow-[0_40px_80px_-20px_rgba(0,0,0,.8)]" alt="The same bill printed as a PDF, with the business's logo."/></div>
    <div class="layer ph absolute right-[34%] bottom-[-16%] w-[16%] min-w-[78px]"><Phone name="phone-rack" sizes="170px" alt="A rack on a phone: its weight, products and QR code."/></div>
   </div>

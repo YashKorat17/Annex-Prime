@@ -2048,7 +2048,7 @@ fn eval_model(d: &IntelData<'_>, spec: &ModelEntry) -> ModelEvalOut {
             let touch_sold = d.sold_touch.values().filter(|&&v| v > 0.0).count() as f64;
             let (recent, before) = d.bill_windows();
             let needs = vec![
-                Need("touches both stocked and sold", touch_sold.min(d.stock_touch.len() as f64), 1.0),
+                Need("purities both stocked and sold", touch_sold.min(d.stock_touch.len() as f64), 1.0),
                 Need("bills in the last 30 days", recent.len() as f64, 5.0),
                 Need("bills in the 90 before", before.len() as f64, 5.0),
             ];
@@ -2074,10 +2074,10 @@ fn eval_model(d: &IntelData<'_>, spec: &ModelEntry) -> ModelEvalOut {
                     .collect();
                 let w = wasserstein1(&a, &b);
                 s.push(format!(
-                    "The stock's purity sits {} points of touch from what sells (earth mover's distance).",
+                    "The stock's purity sits {} points from what sells (earth mover's distance).",
                     num(w.w1, 2)
                 ));
-                facts.push(fact("Touch gap (W1)", format!("{} points", num(w.w1, 2))));
+                facts.push(fact("Purity gap (W1)", format!("{} points", num(w.w1, 2))));
                 if let Some(m) = w.moves.first() {
                     s.push(format!(
                         "The biggest leg: {} of stock at {}% would better be {}%.",
@@ -2425,8 +2425,8 @@ const SPECS: &[ModelEntry] = &[
         id: "wasserstein",
         name: "Optimal transport (Wasserstein distance)",
         covers: &["Optimal Transport & Wasserstein Metrics"],
-        reads: "Stock weights across touches versus the last 90 days sold; last month's bill amounts versus the three before",
-        answers: "What minimum touch-weight shift turns what sits in stock into what sells, and how has the bill-size shape moved?",
+        reads: "Stock weights across purities versus the last 90 days sold; last month's bill amounts versus the three before",
+        answers: "What minimum purity-weight shift turns what sits in stock into what sells, and how has the bill-size shape moved?",
         never: "",
         any_gate: true,
     },
@@ -2454,7 +2454,7 @@ const SPECS: &[ModelEntry] = &[
         covers: &["Groebner Basis & SAT Solvers"],
         reads: "",
         answers: "",
-        never: "Gröbner bases solve systems of polynomial equations. Every relation in the books is linear and solved directly (fine = net weight × (touch + wastage); amount = weight × rate + labour), so there is no polynomial system to solve. The SAT side of this item is the payment matching above.",
+        never: "Gröbner bases solve systems of polynomial equations. Every relation in the books is linear and solved directly (fine = net weight × (purity + wastage); amount = weight × rate + labour), so there is no polynomial system to solve. The SAT side of this item is the payment matching above.",
         any_gate: false,
     },
     ModelEntry {

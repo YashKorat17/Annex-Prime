@@ -99,7 +99,7 @@
    <h1 class="text-4xl leading-tight font-semibold tracking-tight">Your whole business in one place: jewellery, clothing, catering and every trade.</h1>
    <ul class="grid gap-4 text-sm text-white/80">
     <li class="flex gap-3"><ReceiptText class="size-5 shrink-0"/>Invoices, estimates, orders, payments and stock for any trade, by weight or by piece.</li>
-    <li class="flex gap-3"><Gem class="size-5 shrink-0"/>Gold and silver built in: stock by touch, fine metal, fine cuts and live rates.</li>
+    <li class="flex gap-3"><Gem class="size-5 shrink-0"/>Gold and silver built in: stock by purity, fine metal, fine cuts and live rates.</li>
     <li class="flex gap-3"><Warehouse class="size-5 shrink-0"/>Racks with QR labels at your paper size; scan a product to stock a rack.</li>
     <li class="flex gap-3"><ShieldCheck class="size-5 shrink-0"/>Email-verified accounts, roles, daily backups and a full activity log.</li>
    </ul>
@@ -162,7 +162,7 @@
        <label class="grid gap-1.5"><span class="label">PAN (optional)</span><Input bind:value={biz.pan} oninput={upper} pattern={patterns.pan} maxlength={10} placeholder="ABCDE1234F"/></label>
        <label class="grid gap-1.5"><span class="label">PIN code</span><Input bind:value={biz.pincode} required pattern={patterns.pincode} inputmode="numeric" maxlength={6} autocomplete="postal-code"/></label>
       </div>
-      {#if industry}<fieldset class="grid gap-2 rounded-2xl border p-3" onchangecapture={()=>gstTouched=true} onclickcapture={e=>{if((e.target as HTMLElement).closest('button'))gstTouched=true}}><legend class="px-1 text-sm font-medium">GST setup</legend><GstSetupFields bind:gst {industry} gstin={biz.gstin}/></fieldset>{/if}
+      {#if industry}<fieldset class="grid gap-2 rounded-lg border p-3" onchangecapture={()=>gstTouched=true} onclickcapture={e=>{if((e.target as HTMLElement).closest('button'))gstTouched=true}}><legend class="px-1 text-sm font-medium">GST setup</legend><GstSetupFields bind:gst {industry} gstin={biz.gstin}/></fieldset>{/if}
       <label class="grid gap-1.5"><span class="label">Address</span><Input bind:value={biz.address} required minlength={5} maxlength={500} autocomplete="street-address"/></label>
       <div class="grid gap-4 sm:grid-cols-2">
        <label class="grid gap-1.5"><span class="label">City</span><Input bind:value={biz.city} oninput={title} required minlength={2} maxlength={80} autocomplete="address-level2"/></label>

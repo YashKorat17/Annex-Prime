@@ -80,11 +80,11 @@
   </Dialog.Header>
   <form class="grid gap-4" onsubmit={submit}>
    <RadioGroup.Root class="grid gap-2 sm:grid-cols-2" bind:value={mode} aria-label="Customer price">
-    <label class={['flex cursor-pointer items-start gap-3 rounded-2xl border p-3', mode === 'rate' && 'border-primary bg-primary/5 ring-1 ring-primary']}>
+    <label class={['flex cursor-pointer items-start gap-3 rounded-lg border p-3', mode === 'rate' && 'border-primary bg-primary/5 ring-1 ring-primary']}>
      <RadioGroup.Item class="mt-1" value="rate"/>
      <span class="grid gap-0.5"><span class="flex items-center gap-1.5 font-medium"><Workflow class="size-4 text-muted-foreground"/>Process rate</span><span class="label">{rateLine}</span><span class="font-semibold tabular-nums">{money(ratePaise)}</span></span>
     </label>
-    <label class={['flex cursor-pointer items-start gap-3 rounded-2xl border p-3', mode === 'entry' && 'border-primary bg-primary/5 ring-1 ring-primary']}>
+    <label class={['flex cursor-pointer items-start gap-3 rounded-lg border p-3', mode === 'entry' && 'border-primary bg-primary/5 ring-1 ring-primary']}>
      <RadioGroup.Item class="mt-1" value="entry"/>
      <span class="grid gap-0.5"><span class="flex items-center gap-1.5 font-medium"><ListChecks class="size-4 text-muted-foreground"/>Price each entry</span><span class="label">{rows.length ? 'Its own ₹ a piece for each row' : 'Pieces × ₹ a piece'}, plus {diff ? 'weight' : 'net weight'} × ₹ a gram</span><span class="font-semibold tabular-nums">{money(ownPaise)}</span></span>
     </label>
@@ -97,7 +97,7 @@
        <Button type="button" variant="outline" size="sm" class="h-9" disabled={allRate === undefined || allRate < 0} onclick={applyAll}><CopyCheck data-icon="inline-start"/>Apply to all {rows.length}</Button>
       </div>
      {/if}
-     <div class="max-h-[45dvh] overflow-auto rounded-2xl border">
+     <div class="max-h-[45dvh] overflow-auto rounded-lg border">
       <Table.Root class="w-full text-sm">
        <thead class="sticky top-0 bg-muted text-left"><tr><th class="px-3 py-2 font-medium">Entry</th><th class="px-3 py-2 text-right font-medium">Pieces</th><th class="px-3 py-2 text-right font-medium max-sm:hidden">Employee</th><th class="px-3 py-2 text-right font-medium">Customer ₹/pc</th><th class="px-3 py-2 text-right font-medium">Amount</th></tr></thead>
        <tbody>

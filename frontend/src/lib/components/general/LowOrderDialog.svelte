@@ -57,8 +57,8 @@
   if(!lines.length){error='Keep at least one line.';return}
   for(const l of lines){
    if(!(Number(l.weight)>0)&&!(imitation&&Number(l.pieces)>0)){error=`Enter the required weight of ${l.name}.`;return}
-   if(!imitation&&!(Number(l.from)>0&&Number(l.from)<=100)){error=`Enter a touch from 0.01–100% for ${l.name}.`;return}
-   if(!imitation&&filled(l.to)&&!(Number(l.to)>=Number(l.from)&&Number(l.to)<=100)){error=`The touch range of ${l.name} runs from low to high, up to 100%; leave "to" blank for one touch.`;return}
+   if(!imitation&&!(Number(l.from)>0&&Number(l.from)<=100)){error=`Enter a purity from 0.01–100% for ${l.name}.`;return}
+   if(!imitation&&filled(l.to)&&!(Number(l.to)>=Number(l.from)&&Number(l.to)<=100)){error=`The purity range of ${l.name} runs from low to high, up to 100%; leave "to" blank for one purity.`;return}
   }
   busy=true;
   try{const reply=await sendReorder(metal,[{vendorId,dueDate:dueDate||undefined,remind:canRemind&&remind&&!!dueDate,notes:notes.trim(),lines:lines.map(l=>({productId:l.productId,touchBps:imitation?0:Math.round(Number(l.from)*100),touchToBps:!imitation&&filled(l.to)?Math.round(Number(l.to)*100):undefined,weightMg:fromUnit(Number(l.weight)||0,wUnit),pieces:filled(l.pieces)?Math.round(Number(l.pieces)):undefined,label:l.label.trim()||undefined,note:l.note.trim()||undefined,lowFor:l.places}))}]);
@@ -66,7 +66,7 @@
   catch(err){error=(err as Error).message}finally{busy=false}
  }
 </script>
-<Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-3xl"><Dialog.Header><Dialog.Title>Order {lines.length} low stock line{lines.length===1?'':'s'}</Dialog.Title><Dialog.Description>One purchase order to a vendor or a customer. Each line has the name your vendor knows it by, the required weight, a comment for them{imitation?'':' and the touch range, from its range group'}; all of it is printed on the order slip. Lines start as AnnexOne AI suggests; change any of them.</Dialog.Description></Dialog.Header>
+<Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-3xl"><Dialog.Header><Dialog.Title>Order {lines.length} low stock line{lines.length===1?'':'s'}</Dialog.Title><Dialog.Description>One purchase order to a vendor or a customer. Each line has the name your vendor knows it by, the required weight, a comment for them{imitation?'':' and the purity range, from its range group'}; all of it is printed on the order slip. Lines start as AnnexOne AI suggests; change any of them.</Dialog.Description></Dialog.Header>
  <form class="grid gap-4" onsubmit={submit}>
   <div class="grid gap-3 sm:grid-cols-[2fr_1fr]">
    <div class="field"><span class="label">Order to (vendor or customer)</span><Combobox options={parties} bind:value={vendorId} label="Order to" placeholder="Search name, phone or city…"/>
@@ -81,7 +81,7 @@
     <label class="field sm:col-span-2"><span class="label">Name for the vendor (blank: its own)</span><Input maxlength={120} placeholder={l.name} bind:value={l.label}/></label>
     <label class="field"><span class="label">Required weight ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} required={!imitation} bind:value={l.weight}/></label>
     {#if imitation}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={l.pieces}/></label>
-    {:else}<div class="field"><span class="label">Touch range (%)</span><div class="flex items-center gap-1"><Input type="number" min="0.01" max="100" step="0.01" required aria-label={`${l.name}: touch from (%)`} placeholder="From" bind:value={l.from}/><span aria-hidden="true">–</span><Input type="number" min="0.01" max="100" step="0.01" aria-label={`${l.name}: touch to (%), blank for one touch`} placeholder="To" bind:value={l.to}/></div></div>{/if}
+    {:else}<div class="field"><span class="label">Purity range (%)</span><div class="flex items-center gap-1"><Input type="number" min="0.01" max="100" step="0.01" required aria-label={`${l.name}: purity from (%)`} placeholder="From" bind:value={l.from}/><span aria-hidden="true">–</span><Input type="number" min="0.01" max="100" step="0.01" aria-label={`${l.name}: purity to (%), blank for one purity`} placeholder="To" bind:value={l.to}/></div></div>{/if}
     <label class="field sm:col-span-4"><span class="label">Comment for the vendor</span><Input maxlength={300} placeholder="e.g. plain finish, 18 inch, hallmark" bind:value={l.note}/></label>
    </div>
   </li>{/each}</ul>

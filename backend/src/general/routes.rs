@@ -130,10 +130,12 @@ pub fn router(a: &A) -> axum::Router {
     r.api(patch.clone(), "/api/dies/:id", vec![G::Permit("dies")], h(dies::save_die));
     r.api(delete.clone(), "/api/dies/:id", vec![G::Permit("dies")], h(dies::delete_die));
 
-    // Touch (commodities/touch.rs): samples of invoices' lines out at touch places, and what these answered. It is part of
-    // the invoices, so their right opens it.
+    // Purity (commodities/touch.rs): samples of invoices' lines, and pieces on no invoice, out at purity places, and what these
+    // answered. It is part of the invoices, so their right opens it.
     r.api(get.clone(), "/api/touch", vec![G::Permit("invoices")], h(touch::list_tests));
     r.api(post.clone(), "/api/touch/results", vec![G::Permit("invoices")], h(touch::save_answers));
+    r.api(post.clone(), "/api/touch/pieces", vec![G::Permit("invoices")], h(touch::add_piece));
+    r.api(delete.clone(), "/api/touch/pieces/:id", vec![G::Permit("invoices")], h(touch::drop_piece));
     r.api(get.clone(), "/api/touch/places", vec![G::Permit("invoices")], h(touch::list_places));
     r.api(post.clone(), "/api/touch/places", vec![G::Permit("invoices")], h(touch::save_place));
     r.api(patch.clone(), "/api/touch/places/:id", vec![G::Permit("invoices")], h(touch::save_place));

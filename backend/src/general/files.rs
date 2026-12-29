@@ -196,7 +196,7 @@ pub async fn serve_content(c: &Ctx, path: &Path, kind: &str, modified: Option<Ti
 
 /// image_use is what an image is for, and the module whose write access uploading one needs (signatures and logos
 /// belong to print settings, which administrators change). A picture on a file's details in
-/// Storage (cad) is for whoever adds files there, a die's own photo for whoever changes dies, and a photo of a touch sample
+/// Storage (cad) is for whoever adds files there, a die's own photo for whoever changes dies, and a photo of a purity sample
 /// or of the place's slip for whoever changes invoices.
 fn image_use(u: &str) -> Option<&'static str> {
     match u {
@@ -214,7 +214,7 @@ fn image_use(u: &str) -> Option<&'static str> {
 pub async fn upload_image(a: A, c: Ctx) -> Res {
     let form = c.form().await;
     let used_for = if form.fields.iter().any(|(k, _)| k == "use") { form.value("use").to_string() } else { "products".to_string() };
-    let Some(module) = image_use(&used_for) else { return Err(fail(400, "Images are for products, links, dies, touch samples, files in Storage, signatures or logos")) };
+    let Some(module) = image_use(&used_for) else { return Err(fail(400, "Images are for products, links, dies, purity samples, files in Storage, signatures or logos")) };
     let who = Who::new(&c.actor().id, &c.actor().role, c.actor().root);
     if module != "storage" || !shelf::adds(&a.old, c.tenant(), &who).await {
         require_write(&c, module)?;
@@ -306,7 +306,7 @@ pub async fn get_image(a: A, c: Ctx) -> Res {
         }
     }
     let Some(img) = img else { return Err(super::web::db_error(&crate::db::DbError::NoDocuments)) };
-    // A photo of a touch sample belongs to the invoice it was given from.
+    // A photo of a purity sample belongs to the invoice it was given from.
     if img.used_for == "touch" && !can_read(&c.actor().role, "invoices") {
         return Err(super::web::db_error(&crate::db::DbError::NoDocuments));
     }

@@ -46,7 +46,7 @@
   </Tabs.List>
  </Tabs.Root>
  {#if part === 'products'}
-  <section class="grid gap-3 rounded-2xl border bg-white p-4">
+  <section class="grid gap-3 rounded-lg border bg-white p-4">
    <div class="flex flex-wrap items-end gap-3">
     <div class="field min-w-64 flex-1"><span class="label">Product ({store.metal})</span><Combobox label="Product" placeholder="Name, code or QR code" {options} search={q => searchRecords(q, 'products').then(rows => rows.map(x => x.id))} bind:value={pick} onchange={open}/></div>
     {#if product}<Button variant="outline" href={`/products/${product.id}`}><ExternalLink data-icon="inline-start"/>Open product</Button>{/if}
@@ -59,7 +59,7 @@
   {#if product}{#key product.id}<section class="grid min-w-0 gap-3"><h2 class="text-lg font-semibold">{product.name} <span class="label text-sm font-normal">· {product.code}{product.category ? ` · ${product.category}` : ''}</span></h2><Marginer {product} records={store.records} {store} {writable}/></section>{/key}
   {:else if chosen}<p>This product was not found in {store.metal.toLowerCase()}. It may be of another metal or deleted.</p>{/if}
  {:else}
-  <section class="grid gap-3 rounded-2xl border bg-white p-4">
+  <section class="grid gap-3 rounded-lg border bg-white p-4">
    <div class="flex flex-wrap items-end gap-3">
     <div class="field min-w-64 flex-1"><span class="label">Employee</span><Combobox label="Employee" placeholder="Name, code or phone" options={people} bind:value={pickPerson} onchange={openPerson}/></div>
     {#if person}<Button variant="outline" href={`/employees/${person.id}`}><ExternalLink data-icon="inline-start"/>Open employee</Button>{/if}

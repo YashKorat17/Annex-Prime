@@ -30,7 +30,7 @@
   {#if kinds.length > 1}<Button type="button" size="sm" variant={kind ? 'outline' : 'default'} aria-pressed={!kind} onclick={() => kind = ''}>All</Button>{#each kinds as k (k.name)}<Button type="button" size="sm" variant={kind === k.name ? 'default' : 'outline'} aria-pressed={kind === k.name} onclick={() => kind = kind === k.name ? '' : k.name}>{k.name}</Button>{/each}{/if}
   {#if tags.length}<div class="min-w-44 flex-1"><CadCategoryPicker label="Tag" categories={tags} bind:value={tag} placeholder="Any tag" of={['contact', 'contacts']}/></div>{/if}
  </div>{/if}
- <div class="overflow-hidden rounded-2xl border">
+ <div class="overflow-hidden rounded-lg border">
   <label class="bg-muted/50 flex cursor-pointer items-center gap-2.5 border-b px-3 py-2 text-sm font-medium"><Checkbox checked={!!shown.length && on === shown.length} indeterminate={on > 0 && on < shown.length} disabled={!shown.length} onCheckedChange={tick => put(shown.map(p => p.key), tick)}/><span class="flex-1">Tick all {shown.length}</span><span class="label tabular-nums">{value.size} chosen</span></label>
   <div class="max-h-[40vh] overflow-y-auto">
    {#each shown.slice(0, limit) as p (p.key)}<label class="hover:bg-muted flex min-w-0 cursor-pointer items-center gap-2.5 border-b px-3 py-1.5 last:border-b-0"><Checkbox checked={value.has(p.key)} onCheckedChange={tick => put([p.key], tick)}/><span class="min-w-0 flex-1" translate="no"><span class="block truncate text-sm font-medium">{p.name}</span>{#if p.about}<span class="label block truncate text-xs">{p.about}</span>{/if}</span><span class="label shrink-0 text-xs tabular-nums" translate="no">{p.phone}</span></label>

@@ -275,7 +275,7 @@
   const days=rackTime==='days';if(rackClear&&(!((rackGrams||0)>=0.001)||(days&&!(Number.isInteger(rackDays)&&rackDays!>=1&&rackDays!<=3650)))){stop('Enter a weight above zero and, for days, 1 to 3650.');return}
   if((rackLow||0)<0){stop('Enter a low rack weight of zero or more.');return}
   const rfPct=refillRange==null||String(refillRange)===''?3:Number(refillRange);
-  if(!Number.isFinite(rfPct)||rfPct<=0||rfPct>50){stop('Nearest touch range must be between 0.01% and 50%.');return}
+  if(!Number.isFinite(rfPct)||rfPct<=0||rfPct>50){stop('Nearest purity range must be between 0.01% and 50%.');return}
   const pDays=prodTime==='days';if(prodClear&&(!((prodGrams||0)>=0.001)||(pDays&&!(Number.isInteger(prodDays)&&prodDays!>=1&&prodDays!<=3650)))){stop('Product auto-remove: enter a weight above zero and, for days, 1 to 3650.');return}
   if(dueOn&&!(Number.isInteger(dueDays)&&dueDays!>=1&&dueDays!<=3650)){stop('Customer dues: enter 1 to 3650 days.');return}
   if((dueRupees||0)<0||(dueGrams||0)<0){stop('Customer dues: enter an amount and fine of zero or more.');return}
@@ -409,8 +409,8 @@
 <!-- A section with a menu of its own (Printing's pages) narrows this menu to its icons, as the app's sidebar narrows on Settings
      (App.svelte): one menu at a time keeps its words, and the cards keep their room. -->
 <Tabs.Root value={tab} onValueChange={open} class={cn('grid w-full grid-cols-1 items-start gap-4',narrow?'md:grid-cols-[3.25rem_minmax(0,1fr)] md:gap-3':'md:grid-cols-[11.5rem_minmax(0,1fr)] md:gap-4 xl:grid-cols-[13rem_minmax(0,1fr)] xl:gap-5')}>
- <Tabs.List {@attach slideMark} class={cn('mark-list mark-wide no-print flex h-auto w-full flex-col items-stretch justify-start gap-1 bg-transparent p-0 md:sticky md:top-[calc(var(--header-h)+1rem)]',chosen?'max-md:hidden':'max-md:gap-0 max-md:divide-y max-md:overflow-hidden max-md:rounded-2xl max-md:border max-md:bg-white','[--mark-radius:0.75rem]')} aria-label="Settings">
-  {#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} title={narrow?label:undefined} onclick={()=>{if(!chosen&&value===tab)open(value)}} class={cn('flex h-auto w-full flex-none shrink-0 items-center justify-start gap-2 rounded-xl px-3 py-2 text-left text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=inactive]:hover:bg-muted max-md:gap-3 max-md:rounded-none max-md:px-4 max-md:py-3.5 max-md:text-[15px] max-md:text-black md:data-active:text-black',narrow&&'md:justify-center md:px-0')}><Icon class="size-4 shrink-0 max-md:size-5 max-md:text-muted-foreground"/><span class={cn(narrow&&'md:sr-only')}>{label}</span><ChevronRight class="text-muted-foreground ml-auto size-4 md:hidden"/></Tabs.Trigger>{/each}
+ <Tabs.List {@attach slideMark} class={cn('mark-list mark-wide no-print flex h-auto w-full flex-col items-stretch justify-start gap-1 bg-transparent p-0 md:sticky md:top-[calc(var(--header-h)+1rem)]',chosen?'max-md:hidden':'max-md:gap-0 max-md:divide-y max-md:overflow-hidden max-md:rounded-lg max-md:border max-md:bg-white','[--mark-radius:0.75rem]')} aria-label="Settings">
+  {#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} title={narrow?label:undefined} onclick={()=>{if(!chosen&&value===tab)open(value)}} class={cn('flex h-auto w-full flex-none shrink-0 items-center justify-start gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=inactive]:hover:bg-muted max-md:gap-3 max-md:rounded-none max-md:px-4 max-md:py-3.5 max-md:text-[15px] max-md:text-black md:data-active:text-black',narrow&&'md:justify-center md:px-0')}><Icon class="size-4 shrink-0 max-md:size-5 max-md:text-muted-foreground"/><span class={cn(narrow&&'md:sr-only')}>{label}</span><ChevronRight class="text-muted-foreground ml-auto size-4 md:hidden"/></Tabs.Trigger>{/each}
  </Tabs.List>
  <div class={cn('grid min-w-0 gap-3',!chosen&&'max-md:hidden')}>
  <a href="/settings" class="no-print label flex items-center gap-1.5 justify-self-start py-1 text-sm hover:text-black md:hidden" aria-label={`All settings (now ${tabLabel})`}><ArrowLeft class="size-4"/>All settings</a>
@@ -506,7 +506,7 @@
       <label class="grid gap-1.5 sm:col-span-2"><span class="label">Address</span><Input name="address" required minlength={5} maxlength={500} value={c.address??''}/></label>
       <label class="grid gap-1.5"><span class="label">City</span><Input name="city" required minlength={2} maxlength={80} oninput={title} value={c.city??''}/></label>
       <div class="grid gap-1.5"><span class="label">State</span><StatePicker name="state" bind:value={firmState}/></div>
-      {#if firmInd}<div class="grid gap-2 rounded-2xl border p-3 sm:col-span-2" role="group" aria-label="GST setup" onchangecapture={()=>firmGstTouched=true} onclickcapture={e=>{if((e.target as HTMLElement).closest('button'))firmGstTouched=true}}><span class="text-sm font-medium">GST setup</span><GstSetupFields bind:gst={firmGst} industry={firmInd} gstin={firmGstin}/></div>{/if}
+      {#if firmInd}<div class="grid gap-2 rounded-lg border p-3 sm:col-span-2" role="group" aria-label="GST setup" onchangecapture={()=>firmGstTouched=true} onclickcapture={e=>{if((e.target as HTMLElement).closest('button'))firmGstTouched=true}}><span class="text-sm font-medium">GST setup</span><GstSetupFields bind:gst={firmGst} industry={firmInd} gstin={firmGstin}/></div>{/if}
       <label class="grid gap-1.5"><span class="label">Password of this company</span><Input name="password" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
       <label class="grid gap-1.5"><span class="label">The same again</span><Input name="again" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
       <p class="label sm:col-span-2">It cannot be your account’s password or another company’s: each company needs its own.</p>
@@ -524,7 +524,7 @@
   {@render top('Metal and weights','How the business works, for everyone in it.')}
   <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queueSettings}>
    <SettingsCard>
-    {@render head('Metals','Add precious metals, or imitation ones such as Brass. Each metal is kept apart: its own products, racks, bills, payments, customer balances and metal stock, and nothing of one metal shows in another; a new metal starts empty. An imitation metal has no touch: no fine, no stock per touch and no range groups; its stock and racks hold weight and pieces. Any metal, Gold and Silver too, can be removed while nothing holds it; one in use cannot be renamed, removed or change type. At least one metal stays.')}
+    {@render head('Metals','Add precious metals, or imitation ones such as Brass. Each metal is kept apart: its own products, racks, bills, payments, customer balances and metal stock, and nothing of one metal shows in another; a new metal starts empty. An imitation metal has no purity: no fine, no stock per purity and no range groups; its stock and racks hold weight and pieces. Any metal, Gold and Silver too, can be removed while nothing holds it; one in use cannot be renamed, removed or change type. At least one metal stays.')}
     <div class="grid gap-2 xl:hidden">{#each metalRows as m,i (i)}{const used=$derived(inUse(m.name))}
      <div class="grid gap-3 rounded-md border p-3">
       <div class="flex items-center gap-2"><span class={['metal-dot',m.name.toLowerCase()]}></span>{#if builtIn(m)||used}<span class="font-medium">{m.name}</span>{:else}<Input class="min-w-0 flex-1" aria-label="Metal name" maxlength={30} bind:value={m.name} placeholder="Brass"/>{/if}<span class="label ml-auto shrink-0 tabular-nums">{m.type==='imitation'?'No fine':`Stock ${grams(metalStock(c,m.name))}`}</span></div>
@@ -546,13 +546,13 @@
       <td>{#if used}<span class="label" title="Products, racks, bills, payments, balances or metal stock hold it">In use</span>{:else}<Button type="button" size="sm" variant="ghost" disabled={metalRows.length<2} title={metalRows.length<2?'At least one metal stays':''} onclick={()=>{metalRows.splice(i,1);queueSettings()}}>Remove</Button>{/if}</td>
      </tr>{/each}
     </tbody></Table.Root></div>
-    <div class="flex flex-wrap gap-2"><Button type="button" variant="outline" onclick={()=>addMetal()}>Add metal</Button>{#each ['Gold','Silver'].filter(n=>!metalNames.includes(n)) as n (n)}<Button type="button" variant="outline" onclick={()=>{addMetal(n);queueSettings()}}>Add {n}</Button>{/each}{#if !metalNames.some(x=>x.toLowerCase()==='general')}<Button type="button" variant="outline" title="Any goods, with no touch or fine: bills take a weight or pieces" onclick={()=>{addMetal('General','imitation');queueSettings()}}>Add General</Button>{/if}<Button type="button" variant="outline" onclick={()=>{addImitation();queueSettings()}} disabled={imitationMetals.every(n=>metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))}>Add imitation metals ({imitationMetals.join(', ')})</Button></div>
+    <div class="flex flex-wrap gap-2"><Button type="button" variant="outline" onclick={()=>addMetal()}>Add metal</Button>{#each ['Gold','Silver'].filter(n=>!metalNames.includes(n)) as n (n)}<Button type="button" variant="outline" onclick={()=>{addMetal(n);queueSettings()}}>Add {n}</Button>{/each}{#if !metalNames.some(x=>x.toLowerCase()==='general')}<Button type="button" variant="outline" title="Any goods, with no purity or fine: bills take a weight or pieces" onclick={()=>{addMetal('General','imitation');queueSettings()}}>Add General</Button>{/if}<Button type="button" variant="outline" onclick={()=>{addImitation();queueSettings()}} disabled={imitationMetals.every(n=>metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))}>Add imitation metals ({imitationMetals.join(', ')})</Button></div>
     <span class="label">Decimals and unit set how weights show on screen. Weights as weighed and stock keep every milligram.</span>
     <span class="label">Fine is kept to these decimals: each bill line and payment row rounds its fine, so bills, statements and balances add up to what they show. Changing them works out the fine of open bills and payments again from their weights, and balances follow; settled ones stay as they were.</span>
     {#if canEdit}{const fine=$derived(store.settings.metals.filter(m=>m.type!=='imitation'))}{#if fine.length}<div class="flex flex-wrap items-center gap-2"><span class="label">Bills and payments made before this kept fine to the milligram:</span>{#each fine as m (m.name)}<Button type="button" size="sm" variant="outline" disabled={rounding!==''} onclick={()=>roundFine(m.name)}>{rounding===m.name?'Rounding…':`Round open ${m.name} entries to ${m.decimals} decimal${m.decimals===1?'':'s'}`}</Button>{/each}</div>{/if}{/if}
    </SettingsCard>
    <SettingsCard>
-    {@render head('Default profit rate and wastage','Statistics counts these as the profit of a bill line whose product is not among your products: net weight × profit wastage (fine; in money at a retail bill’s fine rate) plus net weight × profit rate. A product in your products counts its own touch, wastage and rates.')}
+    {@render head('Default profit rate and wastage','Statistics counts these as the profit of a bill line whose product is not among your products: net weight × profit wastage (fine; in money at a retail bill’s fine rate) plus net weight × profit rate. A product in your products counts its own purity, wastage and rates.')}
     <div class="grid gap-3">
      {#each metalRows as m,i (i)}
       <div class="grid items-end gap-3 rounded-md border p-3 sm:grid-cols-3">
@@ -651,10 +651,10 @@
     <span class="label">A rack with its own low weight, set on its form, uses that one instead.</span>
    </SettingsCard>
    <SettingsCard>
-    {@render head('Nearest touch range (refills)','When a rack is low, AnnexOne suggests refilling it from a temporary rack holding the same product at the same touch, or at one within this range. When none is, it offers the same product at any touch.')}
-    <label class="grid max-w-56 gap-1.5"><span class="label">Nearest touch range (± %)</span><Input type="number" min="0.01" max="50" step="0.1" bind:value={refillRange} placeholder="3"/></label>
+    {@render head('Nearest purity range (refills)','When a rack is low, AnnexOne suggests refilling it from a temporary rack holding the same product at the same purity, or at one within this range. When none is, it offers the same product at any purity.')}
+    <label class="grid max-w-56 gap-1.5"><span class="label">Nearest purity range (± %)</span><Input type="number" min="0.01" max="50" step="0.1" bind:value={refillRange} placeholder="3"/></label>
     {const rfVal=$derived(refillRange&&refillRange>0&&refillRange<=50?refillRange:3)}
-    <p class="rounded-md bg-muted px-3 py-2">Example: for 55% touch with range {rfVal}, looks for temporary rack stock between {(Math.max(0,55-rfVal)).toFixed(2).replace(/\.?0+$/,'')}% and {(Math.min(100,55+rfVal)).toFixed(2).replace(/\.?0+$/,'')}% ({(Math.max(0,55-rfVal)).toFixed(2).replace(/\.?0+$/,'')} &le; 55 &le; {(Math.min(100,55+rfVal)).toFixed(2).replace(/\.?0+$/,'')}). Default is 3%.</p>
+    <p class="rounded-md bg-muted px-3 py-2">Example: for 55% purity with range {rfVal}, looks for temporary rack stock between {(Math.max(0,55-rfVal)).toFixed(2).replace(/\.?0+$/,'')}% and {(Math.min(100,55+rfVal)).toFixed(2).replace(/\.?0+$/,'')}% ({(Math.max(0,55-rfVal)).toFixed(2).replace(/\.?0+$/,'')} &le; 55 &le; {(Math.min(100,55+rfVal)).toFixed(2).replace(/\.?0+$/,'')}). Default is 3%.</p>
    </SettingsCard>
    <SettingsCard>
     {@render head('Rack auto-remove','Takes small lines nobody uses off the racks. Only the rack changes: the product keeps its stock, and you can place the weight on a rack again.')}
@@ -663,7 +663,7 @@
     <div class="grid gap-1.5"><span class="label">Not used for</span>
      <div class="flex flex-wrap items-center gap-2"><ToggleGroup.Root type="single" variant="outline" size="sm" value={rackTime} disabled={!rackClear} onValueChange={v=>{if(v){rackTime=v as typeof rackTime;queueSettings()}}} aria-label="Not used for">{#each rackTimes as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>{#if rackTime==='days'}<Input class="w-24" type="number" min="1" max="3650" step="1" aria-label="Number of days" disabled={!rackClear} bind:value={rackDays}/>{/if}</div>
     </div>
-    {#if rackClear}<p class="rounded-md bg-muted px-3 py-2">A rack line of {rackGrams?grams(fromUnit(rackGrams,rackUnit)):'the weight above'} or less comes off its rack when its weight has not changed and no issued bill has that product at that touch for {rackWait}.</p>{/if}
+    {#if rackClear}<p class="rounded-md bg-muted px-3 py-2">A rack line of {rackGrams?grams(fromUnit(rackGrams,rackUnit)):'the weight above'} or less comes off its rack when its weight has not changed and no issued bill has that product at that purity for {rackWait}.</p>{/if}
     <span class="label">A change applies at once when it saves, then it is checked every hour. Each removal is in the activity log.</span>
    </SettingsCard>
    <SettingsCard>
@@ -673,7 +673,7 @@
     <div class="grid gap-1.5"><span class="label">Not used for</span>
      <div class="flex flex-wrap items-center gap-2"><ToggleGroup.Root type="single" variant="outline" size="sm" value={prodTime} disabled={!prodClear} onValueChange={v=>{if(v){prodTime=v;queueSettings()}}} aria-label="Product stock not used for">{#each rackTimes as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>{#if prodTime==='days'}<Input class="w-24" type="number" min="1" max="3650" step="1" aria-label="Number of days" disabled={!prodClear} bind:value={prodDays}/>{/if}</div>
     </div>
-    {#if prodClear}<p class="rounded-md bg-muted px-3 py-2">A product’s stock line of {prodGrams?grams(fromUnit(prodGrams,rackUnit)):'the weight above'} or less (or the product’s own weight, set on its form) comes off when no stock came onto it and no issued bill sold it at that touch for {prodWait}.</p>{/if}
+    {#if prodClear}<p class="rounded-md bg-muted px-3 py-2">A product’s stock line of {prodGrams?grams(fromUnit(prodGrams,rackUnit)):'the weight above'} or less (or the product’s own weight, set on its form) comes off when no stock came onto it and no issued bill sold it at that purity for {prodWait}.</p>{/if}
     <span class="label">A change applies at once when it saves, then it is checked every hour.</span>
    </SettingsCard>
   </fieldset>
@@ -692,8 +692,8 @@
   </SettingsCard>
   {#if way==='print'||ps.pdf.own}
   <div class="grid min-w-0 items-start gap-4 lg:grid-cols-[13rem_minmax(0,1fr)]">
-   <nav {@attach slideMark} class="mark-list no-scrollbar relative flex min-w-0 gap-1 overflow-x-auto rounded-2xl border bg-white p-1 [--mark-radius:0.75rem] lg:sticky lg:top-4 lg:flex-col lg:overflow-visible" aria-label="Print pages">
-    {#each pagesShown as [key,label,note] (key)}{const own=$derived(key!=='general'&&!!(pset.pages[key as PrintPage]?.own||pset.pages[key as PrintPage]?.layoutId))}<button type="button" class={['flex shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-medium whitespace-nowrap transition-colors',printPage===key?'text-black':'text-muted-foreground hover:bg-muted hover:text-black']} aria-current={printPage===key?'page':undefined} title={note} onclick={()=>openPage(key)}>{#if key==='general'}<Printer class="size-4"/>{/if}{label}{#if own}<span class={['ml-auto size-1.5 shrink-0 rounded-full bg-primary']} title="Has its own settings"></span>{/if}</button>{/each}
+   <nav {@attach slideMark} class="mark-list no-scrollbar relative flex min-w-0 gap-1 overflow-x-auto rounded-lg border bg-white p-1 lg:sticky lg:top-4 lg:flex-col lg:overflow-visible" aria-label="Print pages">
+    {#each pagesShown as [key,label,note] (key)}{const own=$derived(key!=='general'&&!!(pset.pages[key as PrintPage]?.own||pset.pages[key as PrintPage]?.layoutId))}<button type="button" class={['flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium whitespace-nowrap transition-colors',printPage===key?'text-black':'text-muted-foreground hover:bg-muted hover:text-black']} aria-current={printPage===key?'page':undefined} title={note} onclick={()=>openPage(key)}>{#if key==='general'}<Printer class="size-4"/>{/if}{label}{#if own}<span class={['ml-auto size-1.5 shrink-0 rounded-full bg-primary']} title="Has its own settings"></span>{/if}</button>{/each}
    </nav>
    <div class="grid min-w-0 gap-4">
     {#if printPage==='general'}

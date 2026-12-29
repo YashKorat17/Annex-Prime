@@ -279,7 +279,7 @@
  $effect(()=>{if(!canLiveRate(user))ratesOpen=false});
  let shortcuts=$derived<[string,[string,string][]][]>([
   ['Anywhere',[['Ctrl+K','Search'],...(desktop?[['Ctrl+,','Desktop settings (this computer)'] as [string,string]]:[]),[printKeys.print,'Print (any printable page)'],[`${printKeys.direct} Alt+Shift+I`,'Direct print (Instant Print, any printable page)'],['Esc','Go back'],...(canLiveRate(user)?[['Alt+R','Live rates (MCX and bullion feeds)'] as [string,string],['Alt+Shift+G','MCX Gold rate into the field (a g or kg)'] as [string,string],['Alt+Shift+S','MCX Silver rate into the field (a g or kg)'] as [string,string]]:[]),['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],...(gates.metalStock?[['Alt+M','Metal stock'] as [string,string]]:[]),['/','Search this list'],['?','These shortcuts']]],
-  ['Invoices, orders and estimates',[['F2','Product search'],['F4','Customer or supplier'],['Alt+F','See customer fine & previous fine changes'],['F9 / Alt+W','Scale weight directly'],[printKeys.print,'Print'],[printKeys.direct,'Direct print'],['Ctrl+Shift+S','Save PDF'],['Enter','Add the line (in weight, touch, wastage or rate)'],['Alt+L','Add the line'],['Alt+C','Retail: price at touch + wastage into the fine rate'],['F8','Scan with phone'],['Alt+S Ctrl+Enter','Save']]],
+  ['Invoices, orders and estimates',[['F2','Product search'],['F4','Customer or supplier'],['Alt+F','See customer fine & previous fine changes'],['F9 / Alt+W','Scale weight directly'],[printKeys.print,'Print'],[printKeys.direct,'Direct print'],['Ctrl+Shift+S','Save PDF'],['Enter','Add the line (in weight, purity, wastage or rate)'],['Alt+L','Add the line'],['Alt+C','Retail: price at purity + wastage into the fine rate'],['F8','Scan with phone'],['Alt+S Ctrl+Enter','Save']]],
   ['Payments',[['F4','Customer or vendor'],['Alt+F','See party fine & previous fine changes'],[printKeys.print,'Print'],[printKeys.direct,'Direct print'],['Ctrl+Shift+S','Save PDF'],['Alt+1','Cash row'],['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+Shift+R','Received or paid'],['Alt+S','Record payment']]],
   ['Metal stock',[['Alt+Shift+R','Add or remove'],['Alt+S','Save']]],
  ]);
@@ -319,7 +319,7 @@
   <nav aria-label="Breadcrumb" class="min-w-0"><ol class="flex min-w-0 items-center gap-1">{#each crumbs as c,i}<li class={['flex min-w-0 items-center gap-1',i<crumbs.length-1&&'hidden sm:flex']}>{#if i>0}<ChevronRight class="text-muted-foreground size-4 shrink-0"/>{/if}{#if c.href&&i<crumbs.length-1}<a href={c.href} class="label truncate text-sm hover:text-black">{c.label}</a>{:else}<h1 class="truncate text-base font-semibold">{c.label}</h1>{/if}</li>{/each}</ol></nav>
   <div class="ml-auto flex items-center gap-2">
    <!-- A company that works in one metal (Settings) has no switch, only its metal. -->
-   {#if store.settings.oneMetal}<span class="flex shrink-0 items-center gap-1.5 rounded-full bg-accent px-3 py-1.5 text-xs font-semibold sm:text-sm" title={`This business works in ${store.metal.toLowerCase()} (Settings)`}><span class={['metal-dot',store.metal.toLowerCase()]}></span>{store.metal}</span>
+   {#if store.settings.oneMetal}<span class="flex shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold sm:text-sm" title={`This business works in ${store.metal.toLowerCase()} (Settings)`}><span class={['metal-dot',store.metal.toLowerCase()]}></span>{store.metal}</span>
    <!-- Up to three metals fit as buttons; more (imitation metals added in Settings) go in a list. -->
    {:else if store.settings.metals.length>3}<div class="flex shrink-0 items-center gap-1.5"><span class={['metal-dot',store.metal.toLowerCase()]}></span><NativeSelect size="sm" class="font-semibold" aria-label="Commodity" value={store.metal} onchange={e=>chooseMetal(e.currentTarget.value)}>{#each store.settings.metals as m (m.name)}<option value={m.name}>{m.name}{m.type==='imitation'?' · imitation':''}</option>{/each}</NativeSelect></div>
    {:else}<ToggleGroup.Root type="single" variant="outline" size="sm" value={store.metal} onValueChange={v=>{if(v)chooseMetal(v as Metal)}} aria-label="Commodity">{#each store.settings.metals.map(x=>x.name) as m (m)}<ToggleGroup.Item value={m} title={`Work in ${m.toLowerCase()}`} class="px-2 text-xs font-semibold sm:px-2.5 sm:text-sm"><span class={['metal-dot',m.toLowerCase()]}></span><span class="sm:hidden">{m.slice(0,1)}</span><span class="hidden sm:inline">{m}</span></ToggleGroup.Item>{/each}</ToggleGroup.Root>{/if}
@@ -329,12 +329,12 @@
    {#if NoticesView.current}{const C=$derived(NoticesView.current)}<C {store}/>{/if}
    <details class="relative hidden sm:block" {@attach outside(()=>{if(account)account.open=false})} bind:this={account} onfocusout={closeOnTabOut}>
     <summary class="grid size-9 cursor-pointer list-none place-items-center rounded-full border bg-muted text-xs font-semibold [&::-webkit-details-marker]:hidden" aria-label="Account menu">{user.name.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase()}</summary>
-    <div class="drop absolute right-0 mt-2 w-64 origin-top-right rounded-2xl border bg-white p-1.5 shadow-xl">
+    <div class="drop absolute right-0 mt-2 w-64 origin-top-right rounded-md border bg-white p-1.5 shadow-xl">
      <div class="border-b px-2.5 py-2"><div class="truncate font-medium">{user.name}</div><div class="label truncate">{user.email}</div><div class="label capitalize">{roleLabel(user.role)} · {store.company.name}</div>{#if store.access}<div class="label truncate">Plan: {accessLabel(store.access)}</div>{/if}</div>
-     <a href="/settings" class="flex items-center gap-2 rounded-xl px-2.5 py-2 hover:bg-accent" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><SettingsIcon class="size-4"/>Settings</a>
-     {#if desktop}<a href="/desktop" class="flex items-center gap-2 rounded-xl px-2.5 py-2 hover:bg-accent" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><MonitorCog class="size-4"/>Desktop settings<kbd class="label ml-auto">Ctrl ,</kbd></a>{/if}
-     <button class="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-accent" onclick={e=>{(e.currentTarget.closest('details') as HTMLDetailsElement).open=false;keysOpen=true}}><Keyboard class="size-4"/>Keyboard shortcuts<kbd class="label ml-auto">?</kbd></button>
-     <button class="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-accent" onclick={logout}><LogOut class="size-4"/>Log out</button>
+     <a href="/settings" class="flex items-center gap-2 rounded px-2.5 py-2 hover:bg-accent" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><SettingsIcon class="size-4"/>Settings</a>
+     {#if desktop}<a href="/desktop" class="flex items-center gap-2 rounded px-2.5 py-2 hover:bg-accent" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><MonitorCog class="size-4"/>Desktop settings<kbd class="label ml-auto">Ctrl ,</kbd></a>{/if}
+     <button class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left hover:bg-accent" onclick={e=>{(e.currentTarget.closest('details') as HTMLDetailsElement).open=false;keysOpen=true}}><Keyboard class="size-4"/>Keyboard shortcuts<kbd class="label ml-auto">?</kbd></button>
+     <button class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left hover:bg-accent" onclick={logout}><LogOut class="size-4"/>Log out</button>
     </div>
    </details>
   </div>
@@ -363,12 +363,12 @@
    </div>
   {:else if view.page==='detail'}
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(listHome.href)}><ArrowLeft data-icon="inline-start"/>Back</Button>
-    <section class="rounded-2xl border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if RecordDetailView.current}{const C=$derived(RecordDetailView.current)}{#key record.id}<C {record} records={store.near} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>record?.kind==='retail'?store.payRetail(record,p):store.pay(p))} {store} settleable={canSettle(user.role,record.kind)} settle={r=>run(()=>store.settle(r))}/>{/key}{/if}</section></div>
+    <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if RecordDetailView.current}{const C=$derived(RecordDetailView.current)}{#key record.id}<C {record} records={store.near} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>record?.kind==='retail'?store.payRetail(record,p):store.pay(p))} {store} settleable={canSettle(user.role,record.kind)} settle={r=>run(()=>store.settle(r))}/>{/key}{/if}</section></div>
    {:else if !store.recordsLoaded||bundleDone!==bundleKey}<PageSkeleton shape="detail"/>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This record was not found. It may have been deleted.</p><Button variant="outline" href={`/${kindPath(view.kind)}`}>Back to {kindLabels[view.kind].many.toLowerCase()}</Button></div>{/if}
   {:else if view.page==='generate-code'}
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(`/products/${record.id}`)}><ArrowLeft data-icon="inline-start"/>Back</Button>
-    <section class="rounded-2xl border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if ProductLabelsView.current}{const C=$derived(ProductLabelsView.current)}{#key record.id}<C product={record} {store} touchAt={Number(route.query.get('touch'))||0}/>{/key}{/if}</section></div>
+    <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if ProductLabelsView.current}{const C=$derived(ProductLabelsView.current)}{#key record.id}<C product={record} {store} touchAt={Number(route.query.get('touch'))||0}/>{/key}{/if}</section></div>
    {:else if !store.recordsLoaded||bundleKey&&bundleDone!==bundleKey}<PageSkeleton shape="detail"/>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This product was not found. It may have been deleted.</p><Button variant="outline" href="/products">Back to products</Button></div>{/if}
   {:else if view.page==='contacts'}{#if ContactsPageView.current}{const C=$derived(ContactsPageView.current)}{#key store.company.id}<C {store} writable={canWrite(user.role,'customers')}/>{/key}{/if}
@@ -377,12 +377,12 @@
   {:else if view.page==='storage'}{#if StoragePageView.current}{const C=$derived(StoragePageView.current)}<C {store}/>{/if}
   {:else if view.page==='cad'}{#if CadDesignerView.current}{const C=$derived(CadDesignerView.current)}<C {store}/>{/if}
   {:else if view.page==='dies'}{#if DiesPageView.current}{const C=$derived(DiesPageView.current)}{#key store.company.id}<C {store} writable={canWrite(user.role,'dies')}/>{/key}{/if}
-  {:else if view.page==='touch'}{#if TouchPageView.current}{const C=$derived(TouchPageView.current)}{#key `${store.company.id}/${store.metal}`}<C {store} writable={canWrite(user.role,'invoices')}/>{/key}{/if}
+  {:else if view.page==='purity'}{#if TouchPageView.current}{const C=$derived(TouchPageView.current)}{#key `${store.company.id}/${store.metal}`}<C {store} writable={canWrite(user.role,'invoices')}/>{/key}{/if}
   {:else if view.page==='pdf-maker'}{#if PdfMakerView.current}{const C=$derived(PdfMakerView.current)}{#key store.company.id}<C {store}/>{/key}{/if}
   {:else if view.page==='links'}{#if LinksPageView.current}{const C=$derived(LinksPageView.current)}{#key store.company.id}<C {store} writable={canWrite(user.role,'products')}/>{/key}{/if}
   {:else if view.page==='ai'}{#if StatisticsPageView.current}{const C=$derived(StatisticsPageView.current)}{#key `${store.company.id}/${store.metal}`}<C {store}/>{/key}{/if}
-  {:else if view.page==='predictions'}<p class="label rounded-2xl border px-4 py-10 text-center">Predictions are now on the Statistics page…</p>
-  {:else if view.page==='liverates'}{#if canLiveRate(user)}{#if LiveRatesView.current}{const C=$derived(LiveRatesView.current)}<C/>{/if}{:else}<p class="label rounded-2xl border px-4 py-10 text-center">Live rates are for the root account and the people it lets in.</p>{/if}
+  {:else if view.page==='predictions'}<p class="label rounded-lg border px-4 py-10 text-center">Predictions are now on the Statistics page…</p>
+  {:else if view.page==='liverates'}{#if canLiveRate(user)}{#if LiveRatesView.current}{const C=$derived(LiveRatesView.current)}<C/>{/if}{:else}<p class="label rounded-lg border px-4 py-10 text-center">Live rates are for the root account and the people it lets in.</p>{/if}
   {:else if view.page==='scanner'}{#if ScannerView.current}{const C=$derived(ScannerView.current)}<C records={store.records} dies={canRead(user.role,'dies')}/>{/if}
   {:else if view.page==='marginer'}{#if MarginerPageView.current}{const C=$derived(MarginerPageView.current)}<C {store} writable={canWrite(user.role,'products')}/>{/if}
   {:else if view.page==='processes'}{#if ProcessesPageView.current}{const C=$derived(ProcessesPageView.current)}<C {store} writable={canWrite(user.role,'products')}/>{/if}
@@ -392,7 +392,7 @@
   {:else if view.page==='planner'}{#if PlannerPageView.current}{const C=$derived(PlannerPageView.current)}<C {store} writable={canWrite(user.role,'planner')}/>{/if}
   {:else if view.page==='reminders'}{#if canRead(user.role,'expenses')}{#if RemindersPageView.current}{const C=$derived(RemindersPageView.current)}<C {store} writable={canWrite(user.role,'expenses')}/>{/if}{:else}<p>Your role does not allow this.</p>{/if}
   <!-- The root console and backups are the master console's own service (master.<DOMAIN>, backend root.rs); this address has neither. -->
-  {:else if (view.page==='backups'||view.page==='root')&&user.root}<div class="grid max-w-xl gap-2 rounded-2xl border p-5"><p class="font-medium">The root console moved to its own address</p><p class="label">The root console and backups open only on the master console, with its own sign-in.</p><div><Button size="sm" href={masterUrl}>Open the master console</Button></div></div>
+  {:else if (view.page==='backups'||view.page==='root')&&user.root}<div class="grid max-w-xl gap-2 rounded-lg border p-5"><p class="font-medium">The root console moved to its own address</p><p class="label">The root console and backups open only on the master console, with its own sign-in.</p><div><Button size="sm" href={masterUrl}>Open the master console</Button></div></div>
   {:else if view.page==='backups'}<p>Only the root account of AnnexOne can use backups.</p>
   {:else if view.page==='team'}{#if isAdmin}{#if TeamView.current}{const C=$derived(TeamView.current)}<C {store} current={user}/>{/if}{:else}<p>Ask your company owner to manage team access.</p>{/if}
   {:else if view.page==='activity'}{#if ActivityLogView.current}{const C=$derived(ActivityLogView.current)}<C canRead={isAdmin}/>{/if}
@@ -431,7 +431,7 @@
    <Dialog.Title class="flex items-center gap-2"><ShieldAlert class="size-5 text-amber-600"/>Device login request</Dialog.Title>
    <Dialog.Description>A new device entered valid credentials for <strong>{req.companyName}</strong>, which is restricted to selected devices.{store.privacyRequests.length>1?` (${store.privacyRequests.length} waiting)`:''}</Dialog.Description>
   </Dialog.Header>
-  <div class="flex items-center gap-3 rounded-2xl border bg-muted/40 p-3">
+  <div class="flex items-center gap-3 rounded-lg border bg-muted/40 p-3">
    <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary"><Monitor class="size-5"/></span>
    <div class="min-w-0">
     <p class="truncate text-sm font-semibold">{req.deviceName}</p>
@@ -456,8 +456,8 @@
  <Dialog.Content class="max-h-[85vh] overflow-y-auto sm:max-w-xl">
   <Dialog.Header>
    <!-- A confirmed purchase whose stock is on later bills cannot change its touch (the API refuses and names them). -->
-   <Dialog.Title>{affectedBlocked?'This touch cannot change':'Affected invoices updated'}</Dialog.Title>
-   <Dialog.Description>{affectedBlocked?'This confirmed purchase’s stock at that touch is already on these bills. Change or delete them first, then change the purchase.':'Because stock touch changed on this invoice, the in-store touch and stock of these bills were automatically updated to match.'}</Dialog.Description>
+   <Dialog.Title>{affectedBlocked?'This purity cannot change':'Affected invoices updated'}</Dialog.Title>
+   <Dialog.Description>{affectedBlocked?'This confirmed purchase’s stock at that purity is already on these bills. Change or delete them first, then change the purchase.':'Because stock purity changed on this invoice, the in-store purity and stock of these bills were automatically updated to match.'}</Dialog.Description>
   </Dialog.Header>
   {#if affectedPopup?.length}
    <div class="grid gap-2">

@@ -40,8 +40,8 @@ const LOW_RANGES: LowNotice = LowNotice {
     name: "low-ranges",
     title: "Range group low",
     noun: "product",
-    intro: "These products hold their minimum stock or less in a range group, their touches in its range added together:",
-    after: "Products, Range groups shows each group's products and touches. You get one email each time a product goes low in a group.",
+    intro: "These products hold their minimum stock or less in a range group, their purities in its range added together:",
+    after: "Products, Range groups shows each group's products and purities. You get one email each time a product goes low in a group.",
 };
 
 /// low_stock says why a product is low, or nothing: its total stock at or under its minimum. The same test as the

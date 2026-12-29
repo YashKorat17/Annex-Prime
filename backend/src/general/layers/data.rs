@@ -27,7 +27,7 @@ pub static METHODS: &[Method] = &[
     own("top_categories", "Top selling categories", "What each category sold in the last 7, 30, 90 and 365 days, and in all.", top_categories),
     own("months", "Best months", "Sales, purchases and profit of every month, with the highest sale and the highest purchase marked.", months),
     own("profit", "Profit", "Sales, cost and profit of today, the last 7, 30, 90 and 365 days, the financial years, and in all.", profit),
-    own("stock_gaps", "Out of stock and refills", "When each product ran out at a touch, how many days it stayed empty, and at which nearest touch it was filled again.", stock_gaps),
+    own("stock_gaps", "Out of stock and refills", "When each product ran out at a purity, how many days it stayed empty, and at which nearest purity it was filled again.", stock_gaps),
     Method { how: How::Shared, reads: &[], ..own("prices", "Prices every minute", "MCX and world prices, stored every minute. Outside trading hours they are stored too, marked as not trading.", none) },
     Method { how: How::Shared, reads: &[], ..own("market_days", "Market holidays", "The days MCX and the world's metal markets are closed or open for a part of the day.", none) },
     Method { how: How::Shared, reads: &[], ..own("news", "News", "Headlines read every hour: gold, silver, MCX, markets, business and politics, of India and the world.", none) },
@@ -323,7 +323,7 @@ fn behaviour(cx: &Cx) -> Sheet {
         col("time", "Usual time", "time"),
         col("bill", "Usual bill", cx.main_kind()),
         col("trend", "Last 3 bills against before", "ratio"),
-        col("touch", "Usual touch", "percent"),
+        col("touch", "Usual purity", "percent"),
         col("lines", "Lines a bill", "decimal"),
         col("ret", "Returned", "percent"),
     ]);
@@ -636,7 +636,7 @@ fn top_categories(cx: &Cx) -> Sheet {
 fn stock_gaps(cx: &Cx) -> Sheet {
     let mut s = Sheet::new(vec![
         col("pro", "Product", "product"),
-        col("touch", "Touch", "percent"),
+        col("touch", "Purity", "percent"),
         col("st", "Now", "status"),
         col("out", "Empty for", "days"),
         col("left", "In stock", "weight"),
@@ -645,8 +645,8 @@ fn stock_gaps(cx: &Cx) -> Sheet {
         col("long", "Longest empty", "days"),
         col("last", "Last ran out", "date"),
         col("fill", "Last refill", "date"),
-        col("near", "Refilled at touch", "percent"),
-        col("off", "Away from the touch", "move"),
+        col("near", "Refilled at purity", "percent"),
+        col("off", "Away from the purity", "move"),
         col("wt", "Refill weight", "weight"),
         col("fills", "Refills", "count"),
     ]);
@@ -691,12 +691,12 @@ fn stock_gaps(cx: &Cx) -> Sheet {
         return s.not_yet("No product has run out or been filled again yet.");
     }
     s.rows.sort_by_key(|(_, d)| (Reverse(d.contains_key("out")), Reverse(num(d, "outs") as i64), Reverse(num(d, "fills") as i64)));
-    s.facts.push(fact("Out of stock now", out_now, "count", "product and touch"));
+    s.facts.push(fact("Out of stock now", out_now, "count", "product and purity"));
     if !gaps_all.is_empty() {
         s.facts.push(fact("Usual days empty", median(gaps_all.clone()).round() as i64, "days", format!("over {}", counted(gaps_all.len(), "refill", "refills"))));
     }
     if !offs.is_empty() {
-        s.facts.push(fact("Refilled this near", (offs.iter().sum::<f64>() / offs.len() as f64).round() as i64, "percent", "touch away from the one that ran out, on average"));
+        s.facts.push(fact("Refilled this near", (offs.iter().sum::<f64>() / offs.len() as f64).round() as i64, "percent", "purity away from the one that ran out, on average"));
     }
     s
 }

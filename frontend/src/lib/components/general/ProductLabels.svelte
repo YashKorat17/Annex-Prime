@@ -173,7 +173,7 @@
  let visibleBatches = $derived(batchFilterTouch === 'all' || imit || !touchBps ? batches : batches.filter(b => b.touchBps === touchBps));
  async function createBatch() {
   if (!picked.id || !batchEligibleRows.length || batchSaving) return;
-  if (!batchTargetId && !imit && !touchBps) { toast.error('Pick or type a touch for this batch'); return; }
+  if (!batchTargetId && !imit && !touchBps) { toast.error('Pick or type a purity for this batch'); return; }
   batchSaving = true;
   try {
    const labelsPayload = batchEligibleRows.map(r => ({
@@ -280,7 +280,7 @@
   const netMgVal = Math.max(0, grossMgVal - bagMgVal);
   if (netMgVal <= 0) { toast.error('Net weight must be greater than zero'); return; }
   const touchVal = imit ? 0 : Math.round((editLblTouch || 0) * 100);
-  if (touchVal < 0 || touchVal > 10000) { toast.error('Touch must be 0–100%'); return; }
+  if (touchVal < 0 || touchVal > 10000) { toast.error('Purity must be 0–100%'); return; }
   editLblBusy = true;
   try {
    const res = await api<Reply<ProductLabel>>(`/labels/${encodeURIComponent(lbl.id)}`, 'PATCH', {
@@ -433,7 +433,7 @@
  function linesOf(r: Row): string[] {
   const u = unitOf(settings, r.metal), d = r.precision ?? prec;
   const out = [r.code];
-  if (r.touchBps && (r.mode === 'weight' || prefs.showTouch)) out.push(`Touch ${percent(r.touchBps)}`);
+  if (r.touchBps && (r.mode === 'weight' || prefs.showTouch)) out.push(`Purity ${percent(r.touchBps)}`);
   if (r.mode === 'weight') { out.push(`G ${w(r.grossMg, u, d)}${r.bagMg ? ` · Bag ${w(r.bagMg, u, d)}` : ''}`); out.push(`Net ${w(r.netMg, u, d)}`); }
   if (r.rangeLabel) out.push(`Range ${r.rangeLabel}`);
   if (r.size && (r.mode === 'weight' || prefs.showSize)) out.push(`Size ${r.size}`);
@@ -443,7 +443,7 @@
 
  let nextTag = $state(newLabelTag());
  let draft = $derived<Row>({ key: 'draft', productId: picked.id, name: picked.name, code: picked.qrCode || picked.code, metal: picked.metal, touchBps, grossMg, bagMg, netMg, precision: prec, size: size.trim(), copies: prefs.mode === 'weight' ? 1 : Math.max(1, Math.round(copies || 1)), mode: prefs.mode, tag: nextTag, rangeId: matchedDraftRange?.id, rangeLabel: rangeLabelFor(matchedDraftRange), printed: 'no', stocked: false, boxed: false });
- let problem = $derived(!picked.id ? 'Pick a product' : !imit && draft.mode === 'weight' && !touchBps ? 'Pick or type a touch' : touchBps > 10000 ? 'A touch is up to 100%' : draft.mode === 'weight' && netMg <= 0 ? 'The net weight must be more than zero' : rangeMissingSize ? 'Pick a size to match one of this product’s weight ranges' : outOfWeightRange ? `Net weight (${w(netMg)}) is outside this product’s weight ranges — create a new product or add a weight range` : '');
+ let problem = $derived(!picked.id ? 'Pick a product' : !imit && draft.mode === 'weight' && !touchBps ? 'Pick or type a purity' : touchBps > 10000 ? 'A purity is up to 100%' : draft.mode === 'weight' && netMg <= 0 ? 'The net weight must be more than zero' : rangeMissingSize ? 'Pick a size to match one of this product’s weight ranges' : outOfWeightRange ? `Net weight (${w(netMg)}) is outside this product’s weight ranges — create a new product or add a weight range` : '');
 
  // Layouts: show ALL non-hidden layouts (product & non-preset first, then all other layouts).
  let layouts = $state<LabelLayout[]>([]);
@@ -824,7 +824,7 @@
  async function addStock() {
   if (!stockApplyStock && !stockApplyRack) { toast.error('Select Add to stock, Add to rack, or both'); return; }
   for (const s of stockRows) {
-   if (!s.imit && (!s.touch || s.touch <= 0 || s.touch > 100)) { toast.error(`Enter the touch of ${s.name} (0.01–100%)`); return; }
+   if (!s.imit && (!s.touch || s.touch <= 0 || s.touch > 100)) { toast.error(`Enter the purity of ${s.name} (0.01–100%)`); return; }
    if (!s.imit && !(s.weight && s.weight > 0)) { toast.error(`Enter the weight of ${s.name} to add`); return; }
    if (s.imit && !(s.weight && s.weight > 0) && s.pieces < 1) { toast.error(`Enter the weight or pieces of ${s.name}`); return; }
   }
@@ -948,7 +948,7 @@
     <div class="grid content-start gap-3">
      <div class="grid gap-3 sm:grid-cols-[1fr_10rem]">
       <div class="field"><span class="label">Product</span><Combobox label="Product" placeholder="Name, code or QR code" {options} bind:value={productId}/></div>
-      {#if !imit}<label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" list="label-touches" bind:value={touch}/><datalist id="label-touches">{#each touches as t (t)}<option value={t / 100}></option>{/each}</datalist></label>{/if}
+      {#if !imit}<label class="field"><span class="label">Purity (%)</span><Input type="number" min="0.01" max="100" step="0.01" list="label-touches" bind:value={touch}/><datalist id="label-touches">{#each touches as t (t)}<option value={t / 100}></option>{/each}</datalist></label>{/if}
      </div>
      {#if touches.length > 1}<div class="flex flex-wrap items-center gap-1.5"><span class="label">In stock at:</span>{#each touches as t (t)}<Button type="button" size="sm" variant={touchBps === t ? 'default' : 'outline'} class="h-7 tabular-nums" onclick={() => touch = t / 100}>{percent(t)}</Button>{/each}</div>{/if}
 
@@ -999,10 +999,10 @@
      {:else}
       <div class="flex flex-wrap items-end gap-x-4 gap-y-2">
        <label class="field w-28"><span class="label">Labels</span><Input type="number" min="1" max="500" step="1" bind:value={copies}/></label>
-       {#if !imit}<label class="flex h-9 items-center gap-2"><Checkbox bind:checked={prefs.showTouch}/>Touch</label>{/if}
+       {#if !imit}<label class="flex h-9 items-center gap-2"><Checkbox bind:checked={prefs.showTouch}/>Purity</label>{/if}
        <label class="flex h-9 items-center gap-2"><Checkbox bind:checked={prefs.showSize}/>Size</label>
       </div>
-      <p class="label">The code, name and QR code{prefs.showTouch && !imit ? ', with the touch' : ''}; no weight, bags or net weight.</p>
+      <p class="label">The code, name and QR code{prefs.showTouch && !imit ? ', with the purity' : ''}; no weight, bags or net weight.</p>
      {/if}
 
      <!-- Range Type & Create Weight Range -->
@@ -1164,13 +1164,13 @@
       <Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('pdf')}><FileDown data-icon="inline-start"/>PDF</Button>
       <Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('print')}><Printer data-icon="inline-start"/>Print all</Button>
       {#if !instantReason}<Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('instant')}><Zap data-icon="inline-start"/>Instant print all</Button>{/if}
-      {#if canStock}<Button size="sm" variant="outline" disabled={!unsavedLabels.length || busy || savingLabels} onclick={addLabels} title="Add all generated weighed labels to the database (and match weight ranges when set)"><Tag data-icon="inline-start"/>{savingLabels ? 'Adding…' : 'Add labels'}</Button><Button size="sm" variant="outline" disabled={!batchEligibleRows.length || busy || batchSaving} onclick={() => { batchTargetId = ''; batchCreateOpen = true; }} title="Save this touch’s weighed barcodes as a batch (or add to an existing batch)"><Box data-icon="inline-start"/>Save Batch</Button><Button size="sm" variant="outline" disabled={!unstockedOnly.length || busy} onclick={() => openStock('stock')} title="Add weight to product stock only"><PackagePlus data-icon="inline-start"/>Add to stock</Button>{#if prefs.storeInBox && selectedRack}<Button size="sm" disabled={!unboxedOnly.length || busy} onclick={() => openStock('rack')} title="Place into selected rack/box (can leave product stock unchanged)"><Box data-icon="inline-start"/>Add to {selectedRack.name}</Button>{/if}{/if}
+      {#if canStock}<Button size="sm" variant="outline" disabled={!unsavedLabels.length || busy || savingLabels} onclick={addLabels} title="Add all generated weighed labels to the database (and match weight ranges when set)"><Tag data-icon="inline-start"/>{savingLabels ? 'Adding…' : 'Add labels'}</Button><Button size="sm" variant="outline" disabled={!batchEligibleRows.length || busy || batchSaving} onclick={() => { batchTargetId = ''; batchCreateOpen = true; }} title="Save this purity’s weighed barcodes as a batch (or add to an existing batch)"><Box data-icon="inline-start"/>Save Batch</Button><Button size="sm" variant="outline" disabled={!unstockedOnly.length || busy} onclick={() => openStock('stock')} title="Add weight to product stock only"><PackagePlus data-icon="inline-start"/>Add to stock</Button>{#if prefs.storeInBox && selectedRack}<Button size="sm" disabled={!unboxedOnly.length || busy} onclick={() => openStock('rack')} title="Place into selected rack/box (can leave product stock unchanged)"><Box data-icon="inline-start"/>Add to {selectedRack.name}</Button>{/if}{/if}
       <Button size="sm" variant="ghost" disabled={!rows.length} onclick={clearRows}><Trash2 data-icon="inline-start"/>Clear</Button>
      </span>
     </div>
     <div class="overflow-x-auto rounded-md border">
      <Table.Root>
-      <Table.Header><Table.Row><Table.Head class="w-8"><Checkbox aria-label="Select all labels" checked={rows.length > 0 && selectedKeys.length === rows.length} onCheckedChange={v => selectedKeys = v ? rows.map(r => r.key) : []}/></Table.Head><Table.Head>#</Table.Head><Table.Head>Product</Table.Head><Table.Head>Touch</Table.Head><Table.Head class="text-right">Gross</Table.Head><Table.Head class="text-right">Bag</Table.Head><Table.Head class="text-right">Net</Table.Head><Table.Head>Size</Table.Head>{#if showRangeCol}<Table.Head>Weight range</Table.Head>{/if}<Table.Head>Holds</Table.Head><Table.Head>Status</Table.Head><Table.Head class="text-right">Labels</Table.Head><Table.Head></Table.Head></Table.Row></Table.Header>
+      <Table.Header><Table.Row><Table.Head class="w-8"><Checkbox aria-label="Select all labels" checked={rows.length > 0 && selectedKeys.length === rows.length} onCheckedChange={v => selectedKeys = v ? rows.map(r => r.key) : []}/></Table.Head><Table.Head>#</Table.Head><Table.Head>Product</Table.Head><Table.Head>Purity</Table.Head><Table.Head class="text-right">Gross</Table.Head><Table.Head class="text-right">Bag</Table.Head><Table.Head class="text-right">Net</Table.Head><Table.Head>Size</Table.Head>{#if showRangeCol}<Table.Head>Weight range</Table.Head>{/if}<Table.Head>Holds</Table.Head><Table.Head>Status</Table.Head><Table.Head class="text-right">Labels</Table.Head><Table.Head></Table.Head></Table.Row></Table.Header>
       <Table.Body>
        {#each rows as r, i (r.key)}<Table.Row>
         <Table.Cell><Checkbox aria-label={`Select row ${i + 1}`} checked={selectedKeys.includes(r.key)} onCheckedChange={v => selectedKeys = v ? [...selectedKeys, r.key] : selectedKeys.filter(k => k !== r.key)}/></Table.Cell>
@@ -1207,12 +1207,12 @@
      <div class="flex flex-wrap items-center gap-2">
       <span class="font-medium">Batches</span>
       <Badge variant="secondary">{visibleBatches.length}</Badge>
-      {#if !imit && touchBps}<span class="label text-xs">for {percent(touchBps)} touch (one touch can have many batches)</span>{/if}
+      {#if !imit && touchBps}<span class="label text-xs">for {percent(touchBps)} purity (one purity can have many batches)</span>{/if}
      </div>
      {#if !imit && touchBps}
-      <ToggleGroup.Root type="single" variant="outline" size="sm" value={batchFilterTouch} onValueChange={v => { if (v) batchFilterTouch = v as 'current' | 'all'; }} aria-label="Filter batches by touch">
-       <ToggleGroup.Item value="current" class="px-2.5">This touch ({percent(touchBps)})</ToggleGroup.Item>
-       <ToggleGroup.Item value="all" class="px-2.5">All touches</ToggleGroup.Item>
+      <ToggleGroup.Root type="single" variant="outline" size="sm" value={batchFilterTouch} onValueChange={v => { if (v) batchFilterTouch = v as 'current' | 'all'; }} aria-label="Filter batches by purity">
+       <ToggleGroup.Item value="current" class="px-2.5">This purity ({percent(touchBps)})</ToggleGroup.Item>
+       <ToggleGroup.Item value="all" class="px-2.5">All purities</ToggleGroup.Item>
       </ToggleGroup.Root>
      {/if}
     </div>
@@ -1311,7 +1311,7 @@
    {#if activeBatchLabels.length}
     <div class="overflow-x-auto rounded-md border">
      <Table.Root>
-      <Table.Header><Table.Row>{#if canStock}<Table.Head class="w-8"><Checkbox aria-label="Select all batch labels" checked={activeBatchLabels.length > 0 && selectedBatchLabelIds.length === activeBatchLabels.length} onCheckedChange={v => selectedBatchLabelIds = v ? activeBatchLabels.map(x => x.id) : []}/></Table.Head>{/if}<Table.Head>#</Table.Head><Table.Head>Tag / Code</Table.Head>{#if !imit}<Table.Head class="text-right">Touch</Table.Head>{/if}<Table.Head class="text-right">Gross</Table.Head><Table.Head class="text-right">Bag</Table.Head><Table.Head class="text-right">Net</Table.Head><Table.Head>Size</Table.Head>{#if canStock}<Table.Head></Table.Head>{/if}</Table.Row></Table.Header>
+      <Table.Header><Table.Row>{#if canStock}<Table.Head class="w-8"><Checkbox aria-label="Select all batch labels" checked={activeBatchLabels.length > 0 && selectedBatchLabelIds.length === activeBatchLabels.length} onCheckedChange={v => selectedBatchLabelIds = v ? activeBatchLabels.map(x => x.id) : []}/></Table.Head>{/if}<Table.Head>#</Table.Head><Table.Head>Tag / Code</Table.Head>{#if !imit}<Table.Head class="text-right">Purity</Table.Head>{/if}<Table.Head class="text-right">Gross</Table.Head><Table.Head class="text-right">Bag</Table.Head><Table.Head class="text-right">Net</Table.Head><Table.Head>Size</Table.Head>{#if canStock}<Table.Head></Table.Head>{/if}</Table.Row></Table.Header>
       <Table.Body>
        {#each activeBatchLabels as lbl, i (lbl.id)}
         <Table.Row>
@@ -1367,9 +1367,9 @@
     {/if}
    </div>
    {#each stockRows as s, i (s.productId + ':' + i)}
-    <div class="grid gap-3 rounded-2xl border p-3 sm:grid-cols-[1fr_7rem_8rem_6rem] sm:items-end">
+    <div class="grid gap-3 rounded-lg border p-3 sm:grid-cols-[1fr_7rem_8rem_6rem] sm:items-end">
      <div class="min-w-0"><div class="truncate font-medium" translate="no">{s.name}</div><div class="label">{s.labels} label{s.labels === 1 ? '' : 's'} · {s.metal}{s.allStocked ? ' · already added to stock' : ''}</div></div>
-     {#if !s.imit}<label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" bind:value={s.touch}/></label>{:else}<div></div>{/if}
+     {#if !s.imit}<label class="field"><span class="label">Purity (%)</span><Input type="number" min="0.01" max="100" step="0.01" bind:value={s.touch}/></label>{:else}<div></div>{/if}
      <label class="field"><span class="label">Weight ({s.unit})</span><Input type="number" min="0" step={stepFor(s.precision)} bind:value={s.weight} placeholder={s.imit ? 'Optional' : 'Weight'}/></label>
      {#if s.imit}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={s.pieces}/></label>{:else}<div class="label pb-2 text-right tabular-nums">{s.pieces} pc{s.pieces === 1 ? '' : 's'}</div>{/if}
     </div>

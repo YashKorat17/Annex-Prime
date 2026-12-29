@@ -369,7 +369,7 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
         // v1.79: each bag row as its number of bags and the weight of one bag, not only the bags' total weight.
         ...(show.has('bags') && !imitation ? [[`Bags (no. x ${unit})`, 20, l => bagRows(l, unit)] as Column] : []),
         ...(imitation ? [] : [[`Net (${unit})`, 18, l => wu(l.netWeightMg || l.weightMg)] as Column]),
-        ...(imitation ? [['Pieces', 18, l => l.pieces ? String(l.pieces) : '-'] as Column] : [['Touch + wstg', 24, l => `${l.touchBps ? pct(l.touchBps) : 'Awaited'}${l.touchToBps ? ` - ${pct(l.touchToBps)}` : ''} + ${pct(l.wastageBps)}`], [`Fine (${unit})`, 18, l => wu(l.fineMg)]] as Column[]),
+        ...(imitation ? [['Pieces', 18, l => l.pieces ? String(l.pieces) : '-'] as Column] : [['Purity + wstg', 24, l => `${l.touchBps ? pct(l.touchBps) : 'Awaited'}${l.touchToBps ? ` - ${pct(l.touchToBps)}` : ''} + ${pct(l.wastageBps)}`], [`Fine (${unit})`, 18, l => wu(l.fineMg)]] as Column[]),
         [noWeight ? 'Rate (INR)' : `Rate (INR / ${unit})`, 22, l => l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : unitRateText(l.ratePaise, unit)], ['Amount (INR)', 20, l => amount(l.amountPaise)],
       ];
       columns[0][1] += 176 - columns.reduce((t, c) => t + c[1], 0);
@@ -414,7 +414,7 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
       // A payment's rows (cash, fine, fine cut), then the total of each kind that has several rows, which stands out.
       const several = (mode: string) => partsOf(record).filter(p => p.mode === mode).length > 1;
       const verb = record.direction === 'paid' ? 'paid' : 'received';
-      const rows = partsOf(record).map(p => p.mode === 'cash' ? [`Cash ${verb} · ${safeText(p.method)} (INR)`, amount(p.amountPaise)] : p.mode === 'fine' ? [`Fine ${record.metal.toLowerCase()} ${verb}${p.weightMg && p.touchBps ? `: ${wu(p.weightMg)} ${unit} x ${(p.touchBps / 100).toFixed(2)}% touch` : ''} (${unit})`, wu(p.fineMg)] : [`Fine cut: ${p.weightMg && p.touchBps ? `${wu(p.weightMg)} ${unit} x ${(p.touchBps / 100).toFixed(2)}% = ` : ''}${wu(p.fineMg)} ${unit} x ${unitRateText(cutKgPaise(p), unit)} / ${unit} (INR)`, amount(p.amountPaise)]);
+      const rows = partsOf(record).map(p => p.mode === 'cash' ? [`Cash ${verb} · ${safeText(p.method)} (INR)`, amount(p.amountPaise)] : p.mode === 'fine' ? [`Fine ${record.metal.toLowerCase()} ${verb}${p.weightMg && p.touchBps ? `: ${wu(p.weightMg)} ${unit} x ${(p.touchBps / 100).toFixed(2)}% purity` : ''} (${unit})`, wu(p.fineMg)] : [`Fine cut: ${p.weightMg && p.touchBps ? `${wu(p.weightMg)} ${unit} x ${(p.touchBps / 100).toFixed(2)}% = ` : ''}${wu(p.fineMg)} ${unit} x ${unitRateText(cutKgPaise(p), unit)} / ${unit} (INR)`, amount(p.amountPaise)]);
       const totals = [
         ...(several('cash') ? [[`Total cash ${verb} (INR)`, amount(record.amountPaise)]] : []),
         ...(several('fine') ? [[`Total fine ${record.metal.toLowerCase()} ${verb} (${unit})`, wu(record.fineMg)]] : []),
@@ -433,7 +433,7 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
       const details = record.kind === 'products' ? [
         ['Product', safeText(record.name)], ['Category / metal', safeText(`${record.category || '-'} / ${record.metal}`)], ['HSN / QR code', safeText(`${record.hsn || '-'} / ${record.qrCode || '-'}`)], ['Tax slab', pct(record.taxBps)],
         ['Sale rate / g (INR)', amount(record.saleRatePaise)], ['Purchase rate / g (INR)', amount(record.purchaseRatePaise)], ['Sale / purchase wastage', `${pct(record.saleWastageBps)} / ${pct(record.purchaseWastageBps)}`], ['Minimum stock (g)', weight(record.minStockMg)],
-        ...(record.stocks || []).flatMap(stock => imitation ? [['Stock (g)', weight(stock.weightMg)], ['Stock (pieces)', String(stock.pieces ?? 0)]] : [[`Stock at ${pct(stock.touchBps)} touch (g)`, weight(stock.weightMg)]]), ['Total stock (g)', weight((record.stocks || []).reduce((sum, stock) => sum + stock.weightMg, 0))],
+        ...(record.stocks || []).flatMap(stock => imitation ? [['Stock (g)', weight(stock.weightMg)], ['Stock (pieces)', String(stock.pieces ?? 0)]] : [[`Stock at ${pct(stock.touchBps)} purity (g)`, weight(stock.weightMg)]]), ['Total stock (g)', weight((record.stocks || []).reduce((sum, stock) => sum + stock.weightMg, 0))],
       ] : record.direction === 'check' ? [
         ['Metal', safeText(record.metal)], ['Physical stock (g)', weight(record.weightMg)], ['Computer stock (g)', weight(record.bookMg)], ['Difference (g)', signedWeight(record.weightMg - record.bookMg)], ['Date', date(record.date)],
       ] : record.kind === 'commodities' ? [
@@ -610,7 +610,7 @@ async function drawRackSheetsPDFPages(racks: ERPRecord[], records: ERPRecord[], 
     const metalOf = (id: string) => products.get(id)?.metal || '';
     const rows = [...byProduct.entries()].map(([id, p]) => [safeText(`${p.name}${metalOf(id) ? ` (${metalOf(id)})` : ''}\n${p.touches.length ? p.touches.join(', ') : `${p.pieces} pcs`}`), `${weight(p.weight)} g`]);
     autoTable(doc, {
-      startY: y + 8, theme: 'plain', margin: { left: pad, right: pad, top: pad, bottom: pad }, head: [['Product type · touch', 'Weight']],
+      startY: y + 8, theme: 'plain', margin: { left: pad, right: pad, top: pad, bottom: pad }, head: [['Product type · purity', 'Weight']],
       body: rows.length ? rows : [[{ content: 'Empty rack', colSpan: 2 }]],
       styles: { font: 'Inter', fontSize: byProduct.size > 8 ? 7 : 8, textColor: 0, cellPadding: { top: 1, right: 0, bottom: 1, left: 0 }, lineColor: 150, lineWidth: { bottom: .2 }, valign: 'top' },
       headStyles: { font: 'Inter', fontStyle: 'bold', fontSize: 7.5, lineColor: 0, lineWidth: { bottom: .3 } },
@@ -684,7 +684,7 @@ async function drawCustomerStatementPDFPages(customer: ERPRecord, company: Compa
         for (const l of statementLines(e, unit)) body.push(cut([`${plain(l.name)}${l.note ? `\n${plain(l.note)}` : ''}`, [l.weightMg ? weight(l.weightMg) : '', l.pieces ? `${l.pieces} pc` : ''].filter(Boolean).join('\n'), l.touch, l.fineMg ? signedWeight(l.fineMg) : '', plain(l.rate), l.paise ? signed(l.paise) : '', '']));
       }
       entry([`Closing balance${range.to ? `\n${date(range.to)}` : ''}`, '', '', signedWeight(statement.closingFine - statement.openingFine), '', signed(statement.closingPaise - statement.openingPaise), balance(statement.closingFine, statement.closingPaise)]);
-      y = table({ startY: y + gap(10), head: [cut(['Particulars', 'Net weight (g)', 'Touch + wstg', `Fine ${metal.toLowerCase()} (g)`, 'Rate (INR)', 'Amount (INR)', 'Balance'])], body,
+      y = table({ startY: y + gap(10), head: [cut(['Particulars', 'Net weight (g)', 'Purity + wstg', `Fine ${metal.toLowerCase()} (g)`, 'Rate (INR)', 'Amount (INR)', 'Balance'])], body,
         columnStyles: Object.fromEntries(widths.map((mm, i) => [i, { cellWidth: w(mm), halign: i ? 'right' as const : 'left' as const }])),
         styles: { fontSize: f(7.4), textColor: 70, cellPadding: { top: gap(1.7), right: 1.6, bottom: gap(1.7), left: 1.6 } },
         didParseCell: ({ section, row, column, cell }) => {
@@ -856,7 +856,7 @@ async function drawLowStockPDFPages(company: Company, records: ERPRecord[], meta
         doc.setFont('Inter', 'normal'); doc.setTextColor(40);
         return h;
       };
-      y = table({ startY: y + gap(10), head: [[{ content: heading, colSpan: 7, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], ['Priority', 'Product', 'Touches it counts (g)', 'Minimum (g)', 'In stock (g)', 'Short (g)', 'Ordered']],
+      y = table({ startY: y + gap(10), head: [[{ content: heading, colSpan: 7, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], ['Priority', 'Product', 'Purities it counts (g)', 'Minimum (g)', 'In stock (g)', 'Short (g)', 'Ordered']],
         body: rows.map((r, i) => {
           if ('group' in r) return [{ content: safeText(r.group), colSpan: 7, styles: { fontStyle: 'bold', fillColor: 245, textColor: 30 } }];
           const n = need(r.row), x = r.row;
@@ -887,10 +887,10 @@ async function drawLowStockPDFPages(company: Company, records: ERPRecord[], meta
       ...(g.rows.length ? [{ group: `${g.view.path} - ${viewRange(g.view)} - ${g.rows.length} of ${plural(g.view.members.length, 'product')} low` }, ...byNeed(g.rows, need).map(productRow)] : []),
       ...((g?.kids ?? []).flatMap(rowsOf))];
     for (const g of (tree?.groups ?? [])) section(`${g.view.path.toUpperCase()} - ${plural(g.count, 'product')} low`, rowsOf(g));
-    if (tree.own.length) section('PRODUCTS AT OR UNDER THEIR OWN MINIMUM (EVERY TOUCH)', byNeed(tree.own, need).map(productRow));
+    if (tree.own.length) section('PRODUCTS AT OR UNDER THEIR OWN MINIMUM (EVERY PURITY)', byNeed(tree.own, need).map(productRow));
     if (!tree.all.length) y = table({ startY: y + gap(10), body: [[{ content: 'Nothing is at or under its minimum stock.', styles: { halign: 'center', textColor: 100, cellPadding: gap(8) } }]] });
     table({ startY: y + gap(8), body: [[usePlan
-      ? `Priority comes from AnnexOne AI's demand forecast: what each product sells a day at the touches its row counts, so the days its stock lasts, against the time an order takes (${Math.round(usePlan.lead.days)} days unless a supplier's own is known). High: runs out before an order would arrive; Medium: within that and ${usePlan.cover} days more; Low: later, or no demand lately. A product never sold is judged by how much of its minimum is missing (half or more High, a fifth or more Medium). ORDERED: on an open purchase order, until it is filled or cancelled.`
+      ? `Priority comes from AnnexOne AI's demand forecast: what each product sells a day at the purities its row counts, so the days its stock lasts, against the time an order takes (${Math.round(usePlan.lead.days)} days unless a supplier's own is known). High: runs out before an order would arrive; Medium: within that and ${usePlan.cover} days more; Low: later, or no demand lately. A product never sold is judged by how much of its minimum is missing (half or more High, a fifth or more Medium). ORDERED: on an open purchase order, until it is filled or cancelled.`
       : 'Priority is how much of the minimum is missing: High at half or more, Medium at a fifth or more, Low below that (AnnexOne AI could not be reached). ORDERED: on an open purchase order, until it is filled or cancelled.']],
       styles: { fontSize: f(7.8), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
   });
@@ -918,7 +918,7 @@ async function drawOrderSlipPDFPages(order: ERPRecord, company: Company, records
       columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } } });
     const total = order.lines.reduce((t, l) => t + l.weightMg, 0), pieces = order.lines.reduce((t, l) => t + (l.pieces || 0), 0);
     const counted = imitation || pieces > 0, numeric = ['Required weight (g)', 'Pieces'];
-    const head = ['#', 'Name', ...(imitation ? [] : ['Touch']), 'Required weight (g)', ...(counted ? ['Pieces'] : []), 'Comment'];
+    const head = ['#', 'Name', ...(imitation ? [] : ['Purity']), 'Required weight (g)', ...(counted ? ['Pieces'] : []), 'Comment'];
     const body = order.lines.map((l, i) => {
       const own = products.get(l.productId);
       const name = l.label ? l.label : `${l.description || own?.name || 'Item'}${own?.code ? `\n${own.code}` : ''}`;
@@ -977,7 +977,7 @@ async function drawDeliverySlipPDFPages(record: ERPRecord, company: Company, rec
       ...(show.has('bags') && !imitation ? [[`Bags (no. x ${unit})`, 22, l => bagRows(l, unit), String(sum(l => l.bagCount) || '-')] as Column] : []),
       ...(noWeight || imitation ? [] : [[`Net (${unit})`, 22, l => wu(l.netWeightMg || l.weightMg), wu(sum(l => l.netWeightMg || l.weightMg))] as Column]),
       ...(counted ? [['Pieces', 16, l => l.pieces ? countFormat.format(l.pieces) : '-', sum(l => l.pieces) ? countFormat.format(sum(l => l.pieces)) : '-'] as Column] : []),
-      ...(touch ? [['Touch', 18, l => l.touchBps ? pct(l.touchBps) : '-', '']] as Column[] : []),
+      ...(touch ? [['Purity', 18, l => l.touchBps ? pct(l.touchBps) : '-', '']] as Column[] : []),
       // Retail and With Tax lines are in rupees and carry no fine, so the column shows only when a line has some.
       ...(touch && lines.some(l => l.fineMg) ? [[`Fine (${unit})`, 20, l => wu(l.fineMg), wu(sum(l => l.fineMg))]] as Column[] : []),
       ...(rates ? [['Rate (INR)', 22, l => l.rateType === 'retail' ? (l.retailUnit === 'fixed' ? `${l.pieces} x ${amount(l.ratePaise)}` : amount(retailRate(l))) : l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : amount(l.ratePaise), ''], ['Amount (INR)', 24, l => amount(l.amountPaise), amount(sum(l => l.amountPaise))]] as Column[] : []),

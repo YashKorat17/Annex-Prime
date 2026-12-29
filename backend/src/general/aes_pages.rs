@@ -115,6 +115,7 @@ fn shared_copy(r: &Record) -> Record {
         l.rack_id.clear();
         l.rack_name.clear();
         l.stock_touch_bps = 0;
+        l.stock_plus_bps = 0;
         l.low_for = Vec::new();
         l.tests = Vec::new();
     }

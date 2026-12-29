@@ -12,7 +12,7 @@ description: Add or change AnnexOne API endpoints (backend/, Rust, Axum) — rou
 - `backend/src/general/routes.rs` — the routes of the newer modules, grouped by module, with the guards each passes.
   Read it first; add a route beside its module's others so it takes the same guards.
 - One file a module in `backend/src/general` (what every business uses) and `backend/src/commodities` (Gold and Silver
-  alone: `metals.rs`, `market.rs`, `mcx.rs`, `metalrates.rs`, `melting.rs`, `touch.rs`, `models.rs`) (`records.rs`, `record_ops.rs`, `ledger.rs`, `payments.rs`, `aes.rs`,
+  alone: `metals.rs`, `market.rs`, `mcx.rs`, `metalrates.rs`, `melting.rs`, `touch.rs` for samples given for purity, `models.rs`) (`records.rs`, `record_ops.rs`, `ledger.rs`, `payments.rs`, `aes.rs`,
   `contacts.rs`…). Models in `backend/src/mdl.rs` (`model!`: field, short BSON name, JSON name, `o` for
   omitempty), store helpers in `store.rs`, guards in `guard.rs` / `block.rs` / `risk.rs`, the request
   context and replies in `web.rs`, config in `config.rs`.

@@ -154,7 +154,7 @@ pub const AFTER: i32 = 14;
 fn refill_effect(cx: &Cx) -> Sheet {
     let mut s = Sheet::new(vec![
         col("pro", "Product", "product"),
-        col("touch", "Touch", "percent"),
+        col("touch", "Purity", "percent"),
         col("link", "How strong", "status"),
         col("x", "After a refill, against usual", "ratio"),
         col("after", "Sold in the 14 days after", cx.main_kind()),

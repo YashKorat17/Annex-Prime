@@ -2,7 +2,7 @@
 // touch holding less than its lines take, or a line's rack holding less of it. Issuing such a bill is refused by the API ("Insufficient
 // stock for …", "Rack … holds …"), so the invoice form warns line by line and lets stock or the rack be filled from there (StockShortages).
 // A work that takes its products off stock is checked the same way (workShortages), by product and touch alone: it names no rack.
-// Mirrors the API's applyInvoice: stock moves by net weight at the line's stock touch, with the samples of it given for touch
+// Mirrors the API's applyInvoice: stock moves by net weight at the line's stock purity, with the samples of it given for purity
 // (inStockMg), an imitation metal's by pieces too; a rack moves
 // what it counts (rackHolds), and a precious metal's pieces on a rack are its own count, which a bill takes no more of than it holds.
 import { inStockMg, invoiceSign, rackHolds, type ERPRecord, type Line } from './types';

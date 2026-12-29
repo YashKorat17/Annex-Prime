@@ -66,7 +66,7 @@
  </div>
  <Tabs.Content value="members" class="mt-3 grid gap-3">
   <p class="label">The API checks permissions on every request. Deactivated members lose access at once; a changed role opens its pages at once.</p>
-  <TableMenu rows={users} {menu} class="overflow-x-auto rounded-2xl border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Member</th><th>Role</th><th>Opens</th><th>Status</th><th></th></tr></thead><tbody>
+  <TableMenu rows={users} {menu} class="overflow-x-auto rounded-lg border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Member</th><th>Role</th><th>Opens</th><th>Status</th><th></th></tr></thead><tbody>
    {#each users as u,i (u.id)}<tr data-menu={i}>
     <td><div class="font-medium" translate="no">{u.name}{u.id===current.id?' (you)':''}</div><div class="label" translate="no">{u.email}{u.username?` · ${u.username}`:' · no username yet'}</div></td>
     <td class="min-w-40">{#if canChange(u)}<NativeSelect size="sm" aria-label={`Role of ${u.name}`} value={u.roleId||u.role} disabled={busy} onchange={e=>setRole(u,e)}>{#each builtIn.filter(x=>x[0]!=='admin'||current.role==='owner') as [value,label] (value)}<option {value}>{label}</option>{/each}{#each roles as r (r.id)}<option value={r.id}>{r.name}</option>{/each}</NativeSelect>{:else}<span class="capitalize">{u.role==='owner'?`Owner · main account${u.root?' · root':''}`:roleLabel(u.role)}</span>{/if}</td>
@@ -79,12 +79,12 @@
  <Tabs.Content value="roles" class="mt-3 grid gap-3">
   <p class="label">A role of your own opens only what you tick: a CAD designer with the CAD Designer alone, a cashier with retail bills. Files and designs are given to a person by name, in Storage and the CAD Designer. Give it to a member under Members.</p>
   {#if roles.length}<div class="grid gap-3 md:grid-cols-2">{#each roles as r (r.id)}
-   <div class="grid content-start gap-2 rounded-2xl border bg-white p-4">
+   <div class="grid content-start gap-2 rounded-lg border bg-white p-4">
     <div class="flex items-start justify-between gap-2"><div class="min-w-0"><p class="truncate font-medium" translate="no">{r.name}</p><p class="label">{members(r)===1?'1 member':`${members(r)} members`}</p></div>
      <div class="flex gap-1"><Button variant="ghost" size="icon-sm" aria-label={`Edit ${r.name}`} onclick={()=>start(r)}><Pencil/></Button><Button variant="ghost" size="icon-sm" aria-label={`Delete ${r.name}`} onclick={()=>deleting=r}><Trash2/></Button></div></div>
     {#if r.about}<p class="text-sm">{r.about}</p>{/if}<p class="label">{permsText(r.perms)}</p>
    </div>{/each}</div>
-  {:else}<p class="label rounded-2xl border border-dashed px-4 py-10 text-center">No roles of your own yet.</p>{/if}
+  {:else}<p class="label rounded-lg border border-dashed px-4 py-10 text-center">No roles of your own yet.</p>{/if}
  </Tabs.Content>
 </Tabs.Root>
 

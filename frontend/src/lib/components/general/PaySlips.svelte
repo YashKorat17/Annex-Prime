@@ -77,7 +77,7 @@
  <Dialog.Header><Dialog.Title>Pay slips</Dialog.Title><Dialog.Description>A slip an employee: their works in the period, what was paid in it and what is to pay now. Tick the employees and print them together.</Dialog.Description></Dialog.Header>
  <div class="grid gap-4">
   <div class="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Printer">
-   {#each slipPrinters as p (p.id)}<button type="button" role="radio" aria-checked={printer === p.id} class={['grid gap-0.5 rounded-2xl border p-3 text-left', printer === p.id ? 'border-black ring-1 ring-black' : 'hover:bg-muted']} onclick={() => printer = p.id}><span class="font-medium">{p.label}</span><span class="label">{p.note}</span></button>{/each}
+   {#each slipPrinters as p (p.id)}<button type="button" role="radio" aria-checked={printer === p.id} class={['grid gap-0.5 rounded-lg border p-3 text-left', printer === p.id ? 'border-black ring-1 ring-black' : 'hover:bg-muted']} onclick={() => printer = p.id}><span class="font-medium">{p.label}</span><span class="label">{p.note}</span></button>{/each}
   </div>
   {#if printer === 'thermal'}<label class="grid gap-1.5 sm:max-w-xs"><span class="text-sm font-medium">Roll width</span><NativeSelect class="w-full" bind:value={roll}><option value={80}>80 mm (3 inch)</option><option value={58}>58 mm (2 inch)</option></NativeSelect></label>
   {:else if printer === 'label'}<label class="grid gap-1.5 sm:max-w-sm"><span class="text-sm font-medium">Label size</span><NativeSelect class="w-full" value={labelPresets.find(p => p.w === label.w && p.h === label.h)?.name ?? 'custom'} onchange={e => pickLabel(e.currentTarget.value)}>{#each labelPresets as p (p.name)}<option value={p.name}>{p.name}</option>{/each}<option value="custom" disabled>Custom: {label.w} × {label.h} mm</option></NativeSelect><span class="label">Kept for this browser; Settings → Labels sets a custom size and the margin.</span></label>
@@ -87,7 +87,7 @@
    {#if period === 'dates'}<label class="grid gap-1.5"><span class="text-sm font-medium">From</span><Input type="date" bind:value={from} max={to || undefined}/></label><label class="grid gap-1.5"><span class="text-sm font-medium">To</span><Input type="date" bind:value={to} min={from || undefined}/></label>{/if}
   </div>
   {#if period === 'dates'}<DatePresets bind:from bind:to/>{/if}
-  <section class="@container grid gap-3 rounded-xl border p-4" aria-label="What the slip shows">
+  <section class="@container grid gap-3 rounded-lg border p-4" aria-label="What the slip shows">
    <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-medium">What the slip shows</h3>{#if !usual}<Button variant="ghost" size="sm" onclick={() => { fields = [...usualFields]; keep(); }}>Back to usual</Button>{/if}</div>
    <div class="grid grid-cols-1 gap-x-4 gap-y-3 @xs:grid-cols-2 @2xl:grid-cols-4">
     {#each slipFields as g (g.group)}<fieldset class="grid content-start gap-2"><legend class="label mb-1.5 font-medium">{g.group}</legend>

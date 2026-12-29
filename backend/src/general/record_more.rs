@@ -273,7 +273,7 @@ pub async fn settle_party(a: A, c: Ctx) -> Res {
         let mut out = open.clone();
         out.insert("t_wait", doc! {"$gt": 0});
         if let Some(x) = if kind == "customers" { find_records(a, "invoices", out, FindOpts::new().limit(1)).await?.pop() } else { None } {
-            return Err(biz(format!("{} has samples out for touch: enter their touch on Pending touch, or close them, before settling", x.code)));
+            return Err(biz(format!("{} has samples out for purity: enter their purity on the Purity Counter, or close them, before settling", x.code)));
         }
         let mut closed: Vec<Record> = Vec::new();
         for d in docs {

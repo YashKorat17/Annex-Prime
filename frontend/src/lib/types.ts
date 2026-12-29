@@ -10,10 +10,11 @@ export type Page = 'overview' | Kind | 'backups' | 'team' | 'activity' | 'settin
 // With Tax bills (rateType 'qty'): amount = net × rate per gram, with the line's own HSN and GST. Retail (rateType 'retail'):
 // rate of the quantity per gram = fine rate × (touch + wastage), and amount = net × that rate + net × labour per gram (ratePaise). Neither carries fine.
 export interface Bag { count: number; bagWeightMg: number }
-// A sample of a line given to a touch place to find its purity (touch.svelte.ts, the API's touch.rs). before: its weight came off what
-// the bill charges too (Before Remove); else the bill keeps its weight and only stock is less by it (After Remove). touchBps: what the
-// place found; done: the day it answered, blank while it is waited for (done with no touch: closed without one). wasBps: the line's touch before.
-export interface TouchTest { id: string; placeId: string; weightMg: number; before?: boolean; given: string; note?: string; images?: string[]; touchBps?: number; done?: string; wasBps?: number }
+// A sample of a line given to a place to find its purity (touch.svelte.ts, the API's touch.rs). before: its weight came off what the bill
+// charges too (Before Remove); else the bill keeps its weight and only stock is less by it (After Remove). touchBps: what the place found;
+// done: the day it answered, blank while it is waited for (done with no touch: closed without one). wasBps, wasStockBps, wasPlusBps: the
+// line's touch before, what stock kept it at when that was another, and its points for stock.
+export interface TouchTest { id: string; placeId: string; weightMg: number; before?: boolean; given: string; note?: string; images?: string[]; touchBps?: number; done?: string; wasBps?: number; wasStockBps?: number; wasPlusBps?: number }
 // stockTouchBps: the touch the stock moves at when it differs from the billed touch: bought at 50, stored at 50.50; sold at 51, taken from 50.50.
 // discountPaise: the line's share of the bill's discount; tax falls on what is left.
 export interface Line { productId: string; description: string; hsn: string; metal: string; touchBps: number; weightMg: number; bags: Bag[]; bagCount: number; bagWeightMg: number; netWeightMg: number; wastageBps: number; fineMg: number; rateType: 'weight'|'piece'|'qty'|'retail'; pieces: number; ratePaise: number; rateMilli?: number; taxBps: number; amountPaise: number; taxPaise: number; rackId: string; rackName: string; stockTouchBps?: number; fineRatePaise?: number; fineRateMilli?: number; discountPaise?: number;
@@ -26,8 +27,9 @@ export interface Line { productId: string; description: string; hsn: string; met
  // The product label the line was scanned from (scan.ts labelCode *N): one label goes on a bill once.
  // tags holds multiple picked labels; rangeId and rangeRemoveCount remove labels by weight range when not scanned.
  tag?: string; tags?: string[]; rangeId?: string; rangeRemoveCount?: number;
- // Invoices: the line's samples given for touch.
- tests?: TouchTest[] }
+ // Invoices: the line's samples given for purity; and, on goods that come in, how far above or below it stock is to keep them, kept
+ // apart only while the purity is not known (pointsOf, touch.svelte.ts).
+ tests?: TouchTest[]; stockPlusBps?: number }
 export interface Comment { id: string; text: string; by: string; at: string }
 // A product's retail price (backend records.rs): wastage on the touch, and a rate by the gram ('', labour on the metal's
 // value), by the piece ('pc', labour a piece on it) or a fixed price a piece ('fixed', no metal value); variants have their own.
@@ -112,8 +114,8 @@ export interface ERPRecord {
  type: string; noTax: boolean; igst: boolean; discountPaise: number; direction: string; parts: PayPart[]; cash?: NoteCount[]; returnPaise?: number; fineMg: number; cutFineMg: number; cutPaise: number; comments: Comment[];
  // rev: a tag that changes with every save (the API sends no save times); is_delete is only ever set here, on a record just deleted.
  date: string; dueDate: string; notes: string; lines: Line[]; rev?: string; is_delete?: boolean;
- // Invoices: how many samples of its lines were given for touch, and how many are waited for; afterTouch: a Pending invoice that is
- // confirmed by itself once the last of them has its touch (Save after touch).
+ // Invoices: how many samples of its lines were given for purity, and how many are waited for; afterTouch: a Pending invoice that is
+ // confirmed by itself once the last of them has its purity (Save after purity).
  touchTests?: number; touchWait?: number; afterTouch?: boolean;
  // part: a cut row, only the fields a page shows of a record beside its own (the server's related.rs); it is never saved.
  part?: boolean;
@@ -493,7 +495,7 @@ export type LinkPay = ''|'online'|'both'|'later';
 // What a shopping link can show of a product, as the API's linkFields; the category always shows, as a shop is laid out by category.
 // Purchase rates, racks and minimums are not on the list and cannot be shown. A retail link shows a price a piece, never weight,
 // touch, rate or wastage (retailFields).
-export const linkFields: [key: string, label: string][] = [['photos','Photos'],['code','Product code'],['group','Range group'],['purity','Purity'],['available','In stock or not'],['weight','Stock weight'],['touches','Touches to choose from'],['rate','Sale rate'],['wastage','Wastage'],['hsn','HSN code'],['tax','GST'],['notes','Notes']];
+export const linkFields: [key: string, label: string][] = [['photos','Photos'],['code','Product code'],['group','Range group'],['purity','Purity (text)'],['available','In stock or not'],['weight','Stock weight'],['touches','Purities to choose from'],['rate','Sale rate'],['wastage','Wastage'],['hsn','HSN code'],['tax','GST'],['notes','Notes']];
 export const retailFields = ['photos','code','group','purity','available','hsn','notes'];
 export const linkState = (l: Pick<Link,'active'|'expiresAt'>) => !l.active ? 'paused' : l.expiresAt && new Date(l.expiresAt) <= new Date() ? 'expired' : 'active';
 export const linkPath = (l: Pick<Link,'type'|'token'>) => l.type === 'shop' ? `/w/${l.token}/` : `/c/${l.token}`;
@@ -531,7 +533,7 @@ export const hasFeature = (f: string): boolean => {
 // The feature each kind of record (or module) needs; customers, products and metal stock are in every plan. Mirrors the API's kindFeatures.
 export const kindFeatures: Record<string,string> = { planner:'reminders', invoices:'invoices', retail:'retail', estimates:'estimates', payments:'payments', orders:'orders', racks:'racks', expenses:'expenses', employees:'work', works:'work', wages:'work' };
 // The feature each page needs, by its address.
-export const pageFeatures: Record<string,string> = { '/planner':'reminders', '/invoices':'invoices', '/touch':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/ai':'ai', '/predictions':'ai', '/scanner':'scanner', '/apis':'layouts' };
+export const pageFeatures: Record<string,string> = { '/planner':'reminders', '/invoices':'invoices', '/purity':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/ai':'ai', '/predictions':'ai', '/scanner':'scanner', '/apis':'layouts' };
 export const pageOpens = (href: string) => hasFeature(pageFeatures[href] ?? '');
 // The features' names, as the root console lists them (the API's featureList).
 export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses & Incomes', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', care:'Customer care', ai:'Statistics', scanner:'Phone scanner', printing:'AnnexOne Desktop', instant:'Instant Print', layouts:'Print layouts', scale:'Weighing scale', barcode:'Barcode scanner', team:'Team members', firms:'More companies' };
@@ -658,7 +660,7 @@ export const printParts: [group: string, parts: [key: string, label: string][]][
  ['Business', [['businessType','Business type'],['companyAddress','Address, city, state, PIN'],['companyPhone','Phone'],['companyEmail','Email'],['companyGstin','GSTIN'],['companyPan','PAN']]],
  ['Customer or supplier', [['partyBusiness','Business name'],['partyAddress','Address'],['partyPhone','Phone numbers'],['partyEmail','Email'],['partyGstin','GSTIN']]],
  ['Document', [['hsn','HSN codes'],['bags','Bag details'],['balance','Balance before and after'],['notes','Notes'],['comments','Comments'],['signature','Authorised signature'],['amountWords','Total in words'],['upiQr','UPI QR code to pay what is due']]],
- ['Delivery slip', [['slipTouch','Touch and fine'],['slipRates','Rates and amounts'],['slipReceiver','Receiver’s signature']]],
+ ['Delivery slip', [['slipTouch','Purity and fine'],['slipRates','Rates and amounts'],['slipReceiver','Receiver’s signature']]],
 ];
 // What a delivery slip shows while its page follows General (General has no delivery slip details): the receiver's signature.
 export const slipDefaults = ['slipReceiver'];
@@ -1038,7 +1040,7 @@ export const inGroupRange = (groups: RangeGroup[], g: RangeGroup, touchBps: numb
 // A group's place among groups, "Chain / Rope 50–60".
 export const groupPath = (groups: RangeGroup[], g: RangeGroup) => [...groupAncestors(groups, g)].reverse().map(x => x.name).concat(g.name).join(' / ');
 // What a group counts: "50% – 60%", "50% – 60% (as Chain)" when taken from a group above it, or "Every touch".
-export const groupRangeLabel = (groups: RangeGroup[], g: RangeGroup) => { const r = groupRange(groups, g); return !r ? 'Every touch' : r === g ? rangeLabel(r) : `${rangeLabel(r)} (as ${r.name})`; };
+export const groupRangeLabel = (groups: RangeGroup[], g: RangeGroup) => { const r = groupRange(groups, g); return !r ? 'Every purity' : r === g ? rangeLabel(r) : `${rangeLabel(r)} (as ${r.name})`; };
 // Groups side by side: those without a range first (A to Z), then by range, the lowest first (40–50 before 50–60), a narrower one
 // first when two start alike, then A to Z.
 const byRange = (a: RangeGroup, b: RangeGroup) => Number(hasRange(a)) - Number(hasRange(b)) || a.minTouchBps - b.minTouchBps || a.maxTouchBps - b.maxTouchBps || a.name.localeCompare(b.name);
@@ -1074,7 +1076,7 @@ export function rangeTree(c: Company, records: ERPRecord[], metal: Metal): Range
 export const flatViews = (tree: RangeView[]): RangeView[] => (tree ?? []).flatMap(v => [v, ...flatViews(v?.kids ?? [])]);
 export const rangeViews = (c: Company, records: ERPRecord[], metal: Metal) => flatViews(rangeTree(c, records, metal));
 // What a view counts, in words: "touch 50% – 60%" or "every touch".
-export const viewRange = (v: RangeView) => v?.range ? `touch ${rangeLabel(v.range)}` : 'every touch';
+export const viewRange = (v: RangeView) => v?.range ? `purity ${rangeLabel(v.range)}` : 'every purity';
 // How urgent a low row is: the share of its minimum that is missing. Half or more is High, a fifth or more Medium, less Low.
 export type Priority = 'high' | 'medium' | 'low';
 export const priorityLabels: Record<Priority, string> = { high: 'High', medium: 'Medium', low: 'Low' };
@@ -1146,7 +1148,7 @@ export const fineOf = (c: Pick<ERPRecord,'openingFineGoldMg'|'openingFineSilverM
 export const amountOf = (c: Pick<ERPRecord,'kind'|'openingPaise'|'closingPaise'|'openingAmounts'|'closingAmounts'>, metal: string, opening = false) => c.kind === 'customers' ? ((opening ? c.openingAmounts : c.closingAmounts)?.[metal] ?? 0) : opening ? c.openingPaise : c.closingPaise;
 // The company's metal stock of one metal.
 export const metalStock = (c: Company, metal: string) => (metal === 'Gold' ? c.goldMg : metal === 'Silver' ? c.silverMg : c.metalsMg?.[metal]) ?? 0;
-export type LineInput = Pick<Line, 'touchBps'|'weightMg'|'bags'|'wastageBps'|'rateType'|'pieces'|'ratePaise'|'rateMilli'|'stockTouchBps'|'fineRatePaise'|'fineRateMilli'|'retailUnit'|'tests'> & { rackId?: string; rackName?: string; hsn?: string; taxBps?: number; description?: string; metal?: Metal };
+export type LineInput = Pick<Line, 'touchBps'|'weightMg'|'bags'|'wastageBps'|'rateType'|'pieces'|'ratePaise'|'rateMilli'|'stockTouchBps'|'fineRatePaise'|'fineRateMilli'|'retailUnit'|'tests'|'stockPlusBps'> & { rackId?: string; rackName?: string; hsn?: string; taxBps?: number; description?: string; metal?: Metal };
 // Retail: what one gram costs before labour, and a line's labour. Mirrors the API's retailRateMilli.
 export const retailRateMilli = (l: Pick<Line,'fineRatePaise'|'fineRateMilli'|'touchBps'|'wastageBps'>) => !l.touchBps ? 0 : Math.round(rateMilliOf(l.fineRatePaise, l.fineRateMilli) * (l.touchBps + l.wastageBps) / 10000);
 export const retailRate = (l: Pick<Line,'fineRatePaise'|'fineRateMilli'|'touchBps'|'wastageBps'>) => Math.round(retailRateMilli(l) / 10);

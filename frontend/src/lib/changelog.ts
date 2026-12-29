@@ -5,6 +5,17 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.14', date: '2026-12-29',
+  changes: [
+   'Touch is now called Purity everywhere: on invoices, stock, racks, labels and PDFs, in Hindi and Gujarati too. Pending touch is the Purity Counter, in the same place in the menu under Sales.',
+   'Purity Counter: type two purities for goods that come in, the invoice purity and the one they are stored in stock at. Stock follows the invoice purity by itself until you type another.',
+   'Give for purity: add points for stock with the sample. With 0.50 points, a purity of 50.50 goes on the invoice as 50.50 and into stock at 51.00; a minus takes points off. Leave it blank and stock takes the same purity.',
+   'Purity Counter: Add sample is for a piece that is on no invoice, such as a customer’s piece or something from your stock. Enter its purity when it comes, or at once when you know it; goods from stock then move to that purity.',
+   'Purity places keep a phone number and a location beside the name, and a tap on the number calls the place.',
+   'Small corners again: buttons, fields, boxes, menus and windows have the corners they had before 2.13, and buttons are as wide as before. The new colours and the soft motion stay, and your links keep their own round look.',
+  ],
+ },
+ {
   version: '2.13', date: '2026-12-29',
   changes: [
    'A new look for the whole app, as on your links: blue round buttons, soft cards, and pages, windows and menus that glide in and settle with a small spring. Pages stay white with dark text, and nothing moves if your device is set to less motion.',

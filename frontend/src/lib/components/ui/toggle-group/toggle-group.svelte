@@ -120,7 +120,7 @@ get along, so we shut typescript up by casting `value` to `never`.
 	data-wrapped={wrapped || undefined}
 	style={`--gap: ${gap}`}
 	class={cn(
-		track ? "bg-accent rounded-2xl p-[3px]" : "rounded-2xl",
+		track ? "bg-accent rounded-lg p-[3px]" : "rounded-md",
 		"group/toggle-group flex w-fit max-w-full flex-row flex-wrap items-center gap-[--spacing(var(--gap))] data-vertical:flex-col data-vertical:items-stretch",
 		className
 	)}

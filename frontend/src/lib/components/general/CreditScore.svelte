@@ -16,7 +16,7 @@
 {#if compact}
  <span class="inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums" {title}><span class="size-2.5 shrink-0 rounded-full" style:background={colours[score.tone]}></span>{score.tone === 'none' ? '—' : `${shown} d`}</span>
 {:else}
- <div class="grid justify-items-center gap-1 rounded-2xl border p-3 text-center" role="img" aria-label={title} {title}>
+ <div class="grid justify-items-center gap-1 rounded-lg border p-3 text-center" role="img" aria-label={title} {title}>
   <svg viewBox="0 0 120 72" class="w-40" aria-hidden="true">
    <path d={arc(0, creditDays.green)} stroke={colours.green} stroke-width="10" fill="none"/>
    <path d={arc(creditDays.green, creditDays.black)} stroke={colours.black} stroke-width="10" fill="none"/>

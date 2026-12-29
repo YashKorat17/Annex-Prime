@@ -56,7 +56,7 @@
 <div class="grid gap-4">
  <Button variant="ghost" size="sm" class="no-print justify-self-start" href="/processes"><ArrowLeft data-icon="inline-start"/>Processes</Button>
  {#if !product || !job}
-  <div class="grid justify-items-center gap-3 rounded-2xl border bg-white py-16 text-center"><Workflow class="text-muted-foreground size-6"/><p class="font-medium">{product ? `${product.name} has no process for this customer.` : 'This process was not found. Its product may have been deleted.'}</p><Button variant="outline" href="/processes">Back to processes</Button></div>
+  <div class="grid justify-items-center gap-3 rounded-lg border bg-white py-16 text-center"><Workflow class="text-muted-foreground size-6"/><p class="font-medium">{product ? `${product.name} has no process for this customer.` : 'This process was not found. Its product may have been deleted.'}</p><Button variant="outline" href="/processes">Back to processes</Button></div>
  {:else}
   <!-- The process: what it is, for whom, how far it got and what it comes to. -->
   <section class="overflow-hidden rounded-xl border bg-white">
@@ -111,7 +111,7 @@
     <!-- The steps in order; the picked one opens beside. -->
     <ol class="grid gap-1.5 lg:sticky lg:top-[calc(var(--header-h,3.5rem)+1rem)]">
      {#each job.steps as s, i (s.id)}{const f=$derived(job.figures.get(s.id))}{const team=$derived(stepEmployees(s))}
-      <li><button type="button" class={['flex w-full items-start gap-3 rounded-2xl border bg-white p-3 text-left hover:border-black/40', current?.id === s.id && 'border-black ring-1 ring-black']} aria-current={current?.id === s.id ? 'step' : undefined} onclick={() => picked = s.id}>
+      <li><button type="button" class={['flex w-full items-start gap-3 rounded-lg border bg-white p-3 text-left hover:border-black/40', current?.id === s.id && 'border-black ring-1 ring-black']} aria-current={current?.id === s.id ? 'step' : undefined} onclick={() => picked = s.id}>
        <span class={['grid size-6 shrink-0 place-items-center rounded-full border-2 text-xs font-semibold', bullet[s.status]]}>{#if s.status === 'done'}<Check class="size-3.5"/>{:else}{i + 1}{/if}</span>
        <span class="min-w-0 flex-1">
         <span class="block truncate font-medium">{s.name}</span>

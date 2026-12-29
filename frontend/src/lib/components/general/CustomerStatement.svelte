@@ -157,7 +157,7 @@
   {const shown = $derived(s.entries.slice(0, limit))}
   <div class="grid gap-3">
     <div class="hidden overflow-hidden rounded-xl border @2xl:block"><Table.Root class="tabular-nums">
-      <Table.Header><Table.Row class="hover:bg-transparent"><Table.Head class="w-full ps-4">Particulars</Table.Head><Table.Head class="text-right">Net weight</Table.Head>{#if fineShown}<Table.Head class="text-right">Touch</Table.Head><Table.Head class="text-right">Fine {metal.toLowerCase()}</Table.Head>{/if}<Table.Head class="text-right">Rate</Table.Head><Table.Head class="pe-4 text-right">Amount</Table.Head></Table.Row></Table.Header>
+      <Table.Header><Table.Row class="hover:bg-transparent"><Table.Head class="w-full ps-4">Particulars</Table.Head><Table.Head class="text-right">Net weight</Table.Head>{#if fineShown}<Table.Head class="text-right">Purity</Table.Head><Table.Head class="text-right">Fine {metal.toLowerCase()}</Table.Head>{/if}<Table.Head class="text-right">Rate</Table.Head><Table.Head class="pe-4 text-right">Amount</Table.Head></Table.Row></Table.Header>
       {#each shown as entry (entry.id)}
         <Table.Body class="border-b last:border-b-0" data-entry={entry.reference}>
           <Table.Row class="border-0 bg-muted/60 font-semibold hover:bg-muted/60"><Table.Cell class="ps-4 whitespace-normal" colspan={fineShown ? 3 : 2}><span translate="no">{entry.reference}</span><span class="label ms-3 text-sm font-normal">{dateLabel(entry.date)}</span><span class="label ms-3 text-sm font-normal">{entry.description}</span></Table.Cell>{#if fineShown}<Table.Cell class="text-right">{signed(entry.fineMg)}</Table.Cell>{/if}<Table.Cell></Table.Cell><Table.Cell class="pe-4 text-right">{signedMoney(entry.debitPaise - entry.creditPaise)}</Table.Cell></Table.Row>

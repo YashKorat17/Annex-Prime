@@ -704,7 +704,7 @@ impl Tally {
 fn refill_forecast(cx: &Cx) -> Sheet {
     let mut s = Sheet::new(vec![
         col("pro", "Product", "product"),
-        col("touch", "Touch", "percent"),
+        col("touch", "Purity", "percent"),
         col("st", "Stock", "status"),
         col("cus", "Customer", "customer"),
         col("way", "In 14 days", "status"),
@@ -825,7 +825,7 @@ fn refill_forecast(cx: &Cx) -> Sheet {
     if let Some((v, i)) = best.into_iter().filter(|x| x.0 > 0.0).max_by(|a, b| a.0.total_cmp(&b.0)) {
         let f = &cx.shelves[i];
         let first = |note: &str| fact("Fill this first", cx.book().products[f.product].id.clone(), "product", note).with(v.round() as i64, cx.main_kind());
-        s.facts.push(if f.touch > 0 { first("at {1} touch, about {0} in 14 days").with(f.touch, "percent") } else { first("about {0} in 14 days") });
+        s.facts.push(if f.touch > 0 { first("at {1} purity, about {0} in 14 days").with(f.touch, "percent") } else { first("about {0} in 14 days") });
     }
     s.facts.push(fact("Customers waiting", waiting.len() as i64, "count", "more likely to buy than not"));
     s.facts.push(fact("Come for a refill", bps(all.rate(0.3)), "chance", format!("{} of {} times so far", all.came, all.n)));

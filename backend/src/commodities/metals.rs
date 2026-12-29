@@ -140,7 +140,7 @@ pub fn touch_at(touch: i64) -> String {
     if touch == 0 {
         String::new()
     } else {
-        format!(" at {} touch", touch_label(touch))
+        format!(" at {} purity", touch_label(touch))
     }
 }
 
@@ -174,9 +174,9 @@ pub async fn check_metal(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
 
 pub fn touch_error(m: &str, imitation: bool) -> E {
     if imitation {
-        biz(format!("{m} has no touch; enter weight and pieces only"))
+        biz(format!("{m} has no purity; enter weight and pieces only"))
     } else {
-        biz("Each stock and rack line needs a touch of 0.01–100%")
+        biz("Each stock and rack line needs a purity of 0.01–100%")
     }
 }
 
@@ -205,10 +205,10 @@ pub fn purity_rules(s: &Settings, r: &mut Record) -> Result<(), E> {
         "products" => {
             if imitation {
                 if !r.stock_groups.is_empty() {
-                    return Err(biz(format!("{m} has no touch, so its products have no stock groups")));
+                    return Err(biz(format!("{m} has no purity, so its products have no stock groups")));
                 }
                 if r.stocks.len() > 1 {
-                    return Err(biz(format!("{m} has no touch, so a product holds one stock of weight and pieces")));
+                    return Err(biz(format!("{m} has no purity, so a product holds one stock of weight and pieces")));
                 }
                 r.sale_wastage_bps = 0;
                 r.purchase_wastage_bps = 0;
@@ -337,8 +337,8 @@ pub fn group_path_of(groups: &[RangeGroup], g: &RangeGroup) -> String {
 /// range_label_of says what a group counts: "touch 50%–60%", or "every touch".
 pub fn range_label_of(groups: &[RangeGroup], g: &RangeGroup) -> String {
     match group_range(groups, g) {
-        Some((lo, hi)) => format!("touch {}–{}", touch_label(lo), touch_label(hi)),
-        None => "every touch".into(),
+        Some((lo, hi)) => format!("purity {}–{}", touch_label(lo), touch_label(hi)),
+        None => "every purity".into(),
     }
 }
 

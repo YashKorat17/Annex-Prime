@@ -24,8 +24,9 @@ description: Build or change AnnexOne web app UI (frontend/, Svelte 5 runes, sha
   name)` (`waiting.svelte.ts`), which show the loader and the Downloaded toast; never a hand-made `<a download>`.
 - `src/lib/validate.ts` — `titleWords`, `title` (input handler that title-cases), `validPhone`, `patterns`.
 - `src/app.css` — the look (v2.13, Apple's): white page, near-black words, `--primary` blue, soft grey `--muted`, thin
-  `--border`; buttons are pills, fields `rounded-lg`, boxes `rounded-2xl` (18px), windows `rounded-4xl`. Use these tokens, not
-  colours of your own. The page stays white: a grey one was tried in v1.33 and taken back.
+  `--border`. Corners are small (`--radius: 0.5rem`): buttons, fields and choices `rounded-md`, boxes `rounded-lg`, windows and
+  floating bars `rounded-xl`; round ones only on small status chips. Use these tokens, not colours of your own. Two things were
+  tried and taken back: a grey page (v1.33), and pills with 18–26px corners across the app (v2.13). Links' pages alone are round.
 - Its shared classes: `label` (muted small text), `field` (label + input stack), `form-card`, `surface` (a card on its own),
   `grid-form`, `data-table` (with `th.num` / `td.num` for figures), `no-print`. The night theme turns the whole palette
   round by itself: write `text-amber-800` alone, never a `dark:` colour beside it.

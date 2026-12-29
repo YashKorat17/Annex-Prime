@@ -501,11 +501,11 @@ fn low_list_summary(book: &AiBook, live_products: &[&Record]) -> Vec<LowSummaryR
         let path = crate::general::book::group_path_of(&owned_groups, g);
         let range_text = match range {
             Some(r) => format!(
-                "touch {:.2}% – {:.2}%",
+                "purity {:.2}% – {:.2}%",
                 r.min_touch_bps as f64 / 100.0,
                 r.max_touch_bps as f64 / 100.0
             ),
-            None => "every touch".into(),
+            None => "every purity".into(),
         };
         for pid in &g.product_ids {
             let Some(&p) = prod_map.get(pid.as_str()) else {
@@ -747,7 +747,7 @@ pub fn build_statistics_summary(book: &AiBook, params: &SummaryParams) -> Statis
                             }
                             // Fine profit counts on every line with a touch; a missing purchase wastage counts as none.
                             if !lp.wastage {
-                                push_tag(&mut uncounted_tags, p.id.as_str(), "Touch");
+                                push_tag(&mut uncounted_tags, p.id.as_str(), "Purity");
                             }
                         }
                         if lp.own_buy_rate == 0 {

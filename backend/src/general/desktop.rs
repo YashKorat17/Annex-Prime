@@ -288,7 +288,7 @@ fn preset_layouts_json() -> Vec<Value> {
             "elements": [
                 { "id": "k1", "type": "field", "field": "name", "x": 2, "y": 1.5, "width": 46, "height": 5, "fontSize": 9, "fontWeight": "bold", "align": "center" },
                 { "id": "k2", "type": "field", "field": "netWeight", "label": "Net ", "x": 2, "y": 7.5, "width": 22, "height": 4, "fontSize": 7, "align": "left" },
-                { "id": "k4", "type": "field", "field": "touch", "label": "Touch ", "x": 26, "y": 7.5, "width": 22, "height": 4, "fontSize": 7, "align": "right" },
+                { "id": "k4", "type": "field", "field": "touch", "label": "Purity ", "x": 26, "y": 7.5, "width": 22, "height": 4, "fontSize": 7, "align": "right" },
                 { "id": "k3", "type": "barcode", "field": "qrCode", "x": 3, "y": 14, "width": 44, "height": 9, "barcodeType": "CODE128", "showValue": true }
             ]
         }),

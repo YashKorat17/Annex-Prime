@@ -170,7 +170,7 @@ pub async fn change_stock(a: &A, c: &Ctx, r: Record, touch: i64, delta: i64, pcs
     let tid = c.tenant();
     let current = match r.stocks.iter().find(|s| s.touch_bps == touch) {
         Some(s) => s.clone(),
-        None if r.stocks.len() >= 100 => return Err(biz("A product can hold up to 100 touches")),
+        None if r.stocks.len() >= 100 => return Err(biz("A product can hold up to 100 purities")),
         None => Stock::default(),
     };
     if current.weight_mg + delta < 0 || current.pieces + pcs < 0 {
@@ -727,7 +727,7 @@ pub async fn apply_invoice(a: &A, c: &Ctx, r: &Record, dir: i64) -> Result<Optio
         if net == 0 && !imitation {
             net = line.weight_mg; // drafts saved before bags existed
         }
-        // What was given to a touch place left the stock, billed or not.
+        // What was given to a purity place left the stock, billed or not.
         net = line.in_stock(net, invoice_sign(type_of(&r.kind_type)) > 0);
         let pcs = if imitation { line.pieces } else { 0 };
         let touch = line.stock_touch();
@@ -1228,7 +1228,7 @@ pub async fn work_stock(a: &A, c: &Ctx, r: &Record, dir: i64) -> Result<(), E> {
         if dir > 0 && take > 0 {
             let i = product.stocks.iter().position(|s| s.touch_bps == p.touch_bps);
             if i.is_none() && p.touch_bps == 0 {
-                return Err(biz(format!("Enter the touch of {} to take it off stock", product.name)));
+                return Err(biz(format!("Enter the purity of {} to take it off stock", product.name)));
             }
             let held = i.map(|i| product.stocks[i].weight_mg).unwrap_or(0);
             if i.is_none() || held < take {

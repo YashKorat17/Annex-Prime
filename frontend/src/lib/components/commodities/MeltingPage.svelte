@@ -245,7 +245,7 @@
 
  function describeNextNeed(c: MeltCalc, targetTouchBps: number): string {
   const s = c.suggestion;
-  if (targetTouchBps <= 0) return 'Set target touch % to calculate fine / alloy requirements';
+  if (targetTouchBps <= 0) return 'Set target purity % to calculate fine / alloy requirements';
   if (s.mode === 'balanced') return c.totalInputMg > 0 ? `Balanced at ${percent(targetTouchBps)}${s.targetWeightMg ? ` (${grams(s.targetWeightMg)})` : ''}` : 'Enter metal weight to calculate requirements';
   const f = s.fineNeededMg || s.minFineForTouchMg;
   const a = s.alloyNeededMg || s.alloyForTouchMg;
@@ -601,7 +601,7 @@
  <div class="mx-auto grid max-w-xl justify-items-center gap-3 rounded-xl border bg-white px-6 py-14 text-center">
   <Flame class="text-muted-foreground size-8"/>
   <p class="text-lg font-semibold">Melting Process is for precious metals</p>
-  <p class="label">{store.metal} has no fine touch or metal stock. Switch to Gold or Silver in the header to plan melting batches.</p>
+  <p class="label">{store.metal} has no purity, fine or metal stock. Switch to Gold or Silver in the header to plan melting batches.</p>
  </div>
 {:else if draft}
  <!-- Batch Detail / its two tabs -->
@@ -639,7 +639,7 @@
       <option value="completed">Completed</option>
      </NativeSelect>
     </label>
-    <label class="grid gap-1 text-xs font-medium">Target touch (%)
+    <label class="grid gap-1 text-xs font-medium">Target purity (%)
      <Input type="number" step="0.01" min="0" max="100" value={bpsToStr(draft.targetTouchBps)} oninput={e => { if (draft) { draft.targetTouchBps = strToBps(e.currentTarget.value); dirty = true; } }} disabled={!writable}/>
     </label>
     <label class="grid gap-1 text-xs font-medium">Manual target wt ({unitLabel}, opt)
@@ -647,7 +647,7 @@
     </label>
    </div>
    <div class="flex flex-wrap items-center gap-1.5 text-xs">
-    <span class="text-muted-foreground mr-1">Touch presets:</span>
+    <span class="text-muted-foreground mr-1">Purity presets:</span>
     {#each touchPresets as tp (tp)}
      <button type="button" class={['rounded-full border px-2 py-0.5 font-medium transition', draft.targetTouchBps === tp ? 'border-black bg-black text-white' : 'hover:bg-muted']} onclick={() => { if (draft && writable) { draft.targetTouchBps = tp; dirty = true; } }}>{percent(tp)}</button>
     {/each}
@@ -672,7 +672,7 @@
    <div class="rounded-xl border bg-white p-3">
     <div class="label text-xs">Input weight</div>
     <div class="mt-0.5 text-lg font-semibold tabular-nums">{grams(liveCalc.totalInputMg)}</div>
-    <div class="label text-xs">Mix touch {percent(liveCalc.mixTouchBps)}</div>
+    <div class="label text-xs">Mix purity {percent(liveCalc.mixTouchBps)}</div>
    </div>
    <div class="rounded-xl border bg-white p-3">
     <div class="label text-xs">Planning total</div>
@@ -713,11 +713,11 @@
      </div>
 
      <!-- Fine Suggestion Banner -->
-     <div class={['grid gap-2 rounded-2xl border p-3 text-sm', sugCalc.mode === 'alloy_over' || sugCalc.mode === 'fine_over' ? 'border-amber-300 bg-amber-50/70' : sugCalc.mode === 'balanced' ? 'border-emerald-200 bg-emerald-50/70' : 'border-zinc-200 bg-zinc-50']}>
+     <div class={['grid gap-2 rounded-lg border p-3 text-sm', sugCalc.mode === 'alloy_over' || sugCalc.mode === 'fine_over' ? 'border-amber-300 bg-amber-50/70' : sugCalc.mode === 'balanced' ? 'border-emerald-200 bg-emerald-50/70' : 'border-zinc-200 bg-zinc-50']}>
       <div class="flex items-center gap-2 font-medium">
        {#if sugCalc.mode === 'balanced'}
         <CheckCircle2 class="size-4 text-emerald-600"/>
-        <span>Mix matches target touch {percent(draft.targetTouchBps)}{sugCalc.targetWeightMg ? ` and weight ${grams(sugCalc.targetWeightMg)}` : ''}</span>
+        <span>Mix matches target purity {percent(draft.targetTouchBps)}{sugCalc.targetWeightMg ? ` and weight ${grams(sugCalc.targetWeightMg)}` : ''}</span>
        {:else if sugCalc.mode === 'exact_possible'}
         <Wand2 class="size-4 text-zinc-700"/>
         <span>Add <b>{grams(sugCalc.fineNeededMg)}</b> fine ({percent(sugCalc.fineTouchBps)}){sugCalc.alloyNeededMg > 0 ? ` + ${grams(sugCalc.alloyNeededMg)} alloy` : ''} to hit {grams(sugCalc.targetWeightMg)} @ {percent(draft.targetTouchBps)}</span>
@@ -729,7 +729,7 @@
         <span>Add <b>{grams(sugCalc.alloyNeededMg)}</b> alloy to bring mix down to {percent(draft.targetTouchBps)} (total {grams(sugCalc.resultingWeightMg)})</span>
        {:else if sugCalc.mode === 'alloy_over'}
         <AlertTriangle class="size-4 text-amber-700"/>
-        <span>Existing alloy exceeds {grams(sugCalc.targetWeightMg)} @ {percent(draft.targetTouchBps)} by {grams(sugCalc.excessAlloyMg)}. To hit touch, add <b>{grams(sugCalc.minFineForTouchMg)}</b> fine → {grams(sugCalc.resultingWeightMg)} total.</span>
+        <span>Existing alloy exceeds {grams(sugCalc.targetWeightMg)} @ {percent(draft.targetTouchBps)} by {grams(sugCalc.excessAlloyMg)}. To hit the purity, add <b>{grams(sugCalc.minFineForTouchMg)}</b> fine → {grams(sugCalc.resultingWeightMg)} total.</span>
        {:else}
         <AlertTriangle class="size-4 text-amber-700"/>
         <span>Existing fine exceeds target by {grams(sugCalc.excessFineMg)}. Add <b>{grams(sugCalc.alloyForTouchMg)}</b> alloy to reach {percent(draft.targetTouchBps)} ({grams(sugCalc.resultingWeightMg)} total).</span>
@@ -767,9 +767,9 @@
 
      <!-- Input rows: a line each where there is room, else a card with a name over every field. -->
      <div class="@container">
-      <div class="overflow-hidden rounded-2xl border">
+      <div class="overflow-hidden rounded-lg border">
        <div class={['hidden gap-2 border-b bg-zinc-50 px-3 py-2 text-xs font-medium @3xl:grid', meltCols]}>
-        <span>Type</span><span>Label</span><span class="text-right">Weight ({unitLabel})</span><span class="text-right">Touch %</span><span class="text-right">Fine</span><span class="text-center" title="Auto remove fine from company metal stock">Stock</span><span></span>
+        <span>Type</span><span>Label</span><span class="text-right">Weight ({unitLabel})</span><span class="text-right">Purity %</span><span class="text-right">Fine</span><span class="text-center" title="Auto remove fine from company metal stock">Stock</span><span></span>
        </div>
        <div class="divide-y">
         {#each draft.inputs as row, ri (row.id)}
@@ -796,7 +796,7 @@
           <label class="grid content-start gap-1 text-xs font-medium"><span class="@3xl:sr-only">Weight ({unitLabel})</span>
            <Input class="text-right font-medium tabular-nums" type="number" step="any" min="0" inputmode="decimal" placeholder="0" value={mgToStr(row.weightMg)} oninput={e => { row.weightMg = strToMg(e.currentTarget.value); dirty = true; updateRowHint(row); }} disabled={!writable}/>
           </label>
-          <label class="grid content-start gap-1 text-xs font-medium"><span class="@3xl:sr-only">Touch %</span>
+          <label class="grid content-start gap-1 text-xs font-medium"><span class="@3xl:sr-only">Purity %</span>
            <Input class="text-right font-medium tabular-nums" type="number" step="0.01" min="0" max="100" inputmode="decimal" value={row.kind === 'alloy' ? '0' : bpsToStr(row.touchBps)} oninput={e => { row.touchBps = strToBps(e.currentTarget.value); dirty = true; updateRowHint(row); }} disabled={!writable || row.kind === 'alloy'}/>
           </label>
           <div class="flex items-center gap-1.5 text-sm font-medium tabular-nums @3xl:h-9 @3xl:justify-end"><span class="text-muted-foreground text-xs font-normal @3xl:sr-only">Fine</span>{grams(rowFine)}</div>
@@ -830,7 +830,7 @@
      </div>
      {#if byKind.length}
       <!-- The melt's inputs by kind, and the whole mix. -->
-      <div class="grid gap-1 rounded-2xl border p-3 text-xs">
+      <div class="grid gap-1 rounded-lg border p-3 text-xs">
        {#each byKind as x (x.k)}<div class="flex flex-wrap justify-between gap-x-3 tabular-nums"><span class="font-medium">{x.label} · {x.rows} row{x.rows === 1 ? '' : 's'}</span><span>{grams(x.wt)}{x.k === 'alloy' ? ' (no fine)' : ` · ${grams(x.fine)} fine${x.wt ? ` @ ${percent(Math.round(x.fine * 10000 / x.wt))}` : ''}`}{x.fromStock ? ` · ${grams(x.fromStock)} from stock` : ''}</span></div>{/each}
        <div class="flex flex-wrap justify-between gap-x-3 border-t pt-1 font-semibold tabular-nums"><span>Mix</span><span>{grams(liveCalc.totalInputMg)} @ {percent(liveCalc.mixTouchBps)} · {grams(liveCalc.totalInputFineMg)} fine{draft.targetTouchBps ? ` · target ${percent(draft.targetTouchBps)}` : ''}</span></div>
        {#if liveCalc.totalStockDeductedMg}<div class="label tabular-nums">Fine stock {grams(liveStockMg)} − {grams(liveCalc.totalStockDeductedMg)} on save = {grams(liveStockMg - liveCalc.totalStockDeductedMg)}</div>{/if}
@@ -838,12 +838,12 @@
      {/if}
 
      <!-- Post-Melt Weight & Differences -->
-     <div class="grid gap-3 rounded-2xl border bg-zinc-50/70 p-3 sm:grid-cols-3">
+     <div class="grid gap-3 rounded-lg border bg-zinc-50/70 p-3 sm:grid-cols-3">
       <label class="grid gap-1 text-xs font-medium">Post-melt weight ({unitLabel})
        <Input type="number" step="any" min="0" placeholder="After melting" value={mgToStr(draft.postMeltMg)} oninput={e => { if (draft) { draft.postMeltMg = strToMg(e.currentTarget.value); dirty = true; } }} disabled={!writable}/>
       </label>
-      <label class="grid gap-1 text-xs font-medium">Actual assayed touch (%)
-       <Input type="number" step="0.01" min="0" max="100" placeholder="Lab touch" value={bpsToStr(draft.actualTouchBps)} oninput={e => { if (draft) { draft.actualTouchBps = strToBps(e.currentTarget.value); dirty = true; } }} disabled={!writable}/>
+      <label class="grid gap-1 text-xs font-medium">Actual assayed purity (%)
+       <Input type="number" step="0.01" min="0" max="100" placeholder="Lab purity" value={bpsToStr(draft.actualTouchBps)} oninput={e => { if (draft) { draft.actualTouchBps = strToBps(e.currentTarget.value); dirty = true; } }} disabled={!writable}/>
       </label>
       <div class="grid content-center gap-0.5 text-xs">
        <span class="text-muted-foreground">Weight difference</span>
@@ -853,7 +853,7 @@
 
      <!-- Is the difference OK? The answer, what is usual at this weight, and the earlier meltings nearest in weight beside this one. -->
      {#if check}
-      <div class={['grid gap-3 rounded-2xl border p-3 text-xs', checkBox[check.state]]}>
+      <div class={['grid gap-3 rounded-lg border p-3 text-xs', checkBox[check.state]]}>
        <div class="flex items-start gap-2">
         {#if check.state === 'ok'}<CheckCircle2 class="mt-0.5 size-4 shrink-0 text-emerald-700"/>{:else if check.state === 'few'}<Scale class="mt-0.5 size-4 shrink-0"/>{:else}<AlertTriangle class={['mt-0.5 size-4 shrink-0', checkText[check.state]]}/>{/if}
         <div class="grid min-w-0 gap-0.5">
@@ -916,8 +916,8 @@
      <div class="@container grid gap-3">
       {#each draft.groups as g (g.id)}
        {const tot = $derived(groupTotals.get(g.id) ?? { wt: 0, pcs: 0, count: 0 })}
-       <div class="rounded-2xl border">
-        <div class="flex flex-wrap items-center gap-2 rounded-t-2xl border-b bg-zinc-50 px-3 py-2">
+       <div class="rounded-lg border">
+        <div class="flex flex-wrap items-center gap-2 rounded-t-lg border-b bg-zinc-50 px-3 py-2">
          <Input class="max-w-72 min-w-40 flex-1 font-medium" aria-label="Group name" bind:value={g.name} oninput={() => dirty = true} disabled={!writable}/>
          <span class="rounded-full border bg-white px-2.5 py-1 text-sm font-semibold tabular-nums">{grams(tot.wt)}</span>
          <span class="label">{tot.count} item{tot.count === 1 ? '' : 's'}{tot.pcs ? ` · ${tot.pcs} pcs` : ''}</span>
@@ -937,8 +937,8 @@
 
       <!-- Ungrouped Plan Items -->
       {#if ungrouped.length || !draft.groups.length}
-       <div class="rounded-2xl border">
-        <div class="flex items-center justify-between rounded-t-2xl border-b bg-zinc-50 px-3 py-2 text-sm font-medium">
+       <div class="rounded-lg border">
+        <div class="flex items-center justify-between rounded-t-lg border-b bg-zinc-50 px-3 py-2 text-sm font-medium">
          <span>{draft.groups.length ? 'Ungrouped items' : 'Plan items'}</span>
          <span class="font-semibold tabular-nums">{grams(ungrouped.reduce((s, x) => s + x.weightMg, 0))}</span>
         </div>
@@ -953,7 +953,7 @@
      </div>
 
      <!-- Grand Total Footer -->
-     <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border bg-zinc-950 px-4 py-3 text-white">
+     <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-zinc-950 px-4 py-3 text-white">
       <div class="flex items-center gap-2 text-sm"><Scale class="size-4"/><span>Total planned weight</span></div>
       <div class="text-right">
        <div class="text-lg font-semibold tabular-nums">{grams(liveCalc.planTotalMg)}</div>
@@ -1017,7 +1017,7 @@
    </div>
   </div>
 
-  {#if loadErr}<p class="rounded-2xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{loadErr}</p>{/if}
+  {#if loadErr}<p class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{loadErr}</p>{/if}
 
   <div class="overflow-x-auto rounded-xl border bg-white">
    <Table.Root>
@@ -1026,7 +1026,7 @@
       <Table.Head>Batch</Table.Head>
       <Table.Head>Date</Table.Head>
       <Table.Head>Status</Table.Head>
-      <Table.Head class="text-right">Target Touch</Table.Head>
+      <Table.Head class="text-right">Target Purity</Table.Head>
       <Table.Head class="text-right">Input Wt</Table.Head>
       <Table.Head class="text-right">Plan Total</Table.Head>
       <Table.Head class="text-right">Fine Needed</Table.Head>
@@ -1117,7 +1117,7 @@
    <div class="grid gap-2">
     <h4 class="text-sm font-semibold">Suggested groups</h4>
     {#each filteredSugGroups.slice(0, 12) as sg (`${sg.source}:${sg.name}`)}
-     <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border p-3">
+     <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
       <div class="min-w-0 flex-1">
        <div class="flex items-center gap-2 font-medium text-sm">
         <span class="truncate">{sg.name}</span>
@@ -1136,7 +1136,7 @@
    <div class="grid gap-2">
     <h4 class="text-sm font-semibold">Most-used dies by product</h4>
     {#each filteredProdDies.slice(0, 15) as pd (pd.productName)}
-     <div class="rounded-2xl border p-3">
+     <div class="rounded-lg border p-3">
       <div class="flex items-center justify-between text-sm font-medium">
        <span>{pd.productName}</span>
        <span class="label text-xs">{pd.totalUses}× total</span>

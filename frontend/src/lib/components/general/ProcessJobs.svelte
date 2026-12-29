@@ -50,7 +50,7 @@
 <div class="grid gap-4">
  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
   {#each [['Jobs', String(found.length), `${count('done')} done · ${stepsDone} / ${steps} steps`], ['Customers pay', money(value), `${money(valueDone)} of it on finished steps`], ['Works cost', money(cost), `${works} work entr${works === 1 ? 'y' : 'ies'} by employees`], ['Actual profit', money(profit), 'What customers pay less the works']] as [label, big, small] (label)}
-   <div class="rounded-2xl border bg-white p-4"><div class="label">{label}</div><div {@attach fit} class={['mt-1 text-xl font-semibold tabular-nums', label === 'Actual profit' && profit < 0 && 'text-red-700']}>{big}</div><div class="label">{small}</div></div>
+   <div class="rounded-lg border bg-white p-4"><div class="label">{label}</div><div {@attach fit} class={['mt-1 text-xl font-semibold tabular-nums', label === 'Actual profit' && profit < 0 && 'text-red-700']}>{big}</div><div class="label">{small}</div></div>
   {/each}
  </div>
  <div class="flex flex-wrap items-center gap-2">

@@ -218,7 +218,7 @@ pub static BAG: [F; 2] = [
     F { b: "cnt", j: "count", t: T::Plain },
     F { b: "bag_wt", j: "bagWeightMg", t: T::Plain },
 ];
-pub static TOUCHTEST: [F; 10] = [
+pub static TOUCHTEST: [F; 12] = [
     F { b: "id", j: "id", t: T::Plain },
     F { b: "plc", j: "placeId", t: T::Plain },
     F { b: "wt", j: "weightMg", t: T::Plain },
@@ -229,8 +229,10 @@ pub static TOUCHTEST: [F; 10] = [
     F { b: "touch", j: "touchBps", t: T::Plain },
     F { b: "done", j: "done", t: T::Plain },
     F { b: "was", j: "wasBps", t: T::Plain },
+    F { b: "was_s", j: "wasStockBps", t: T::Plain },
+    F { b: "was_p", j: "wasPlusBps", t: T::Plain },
 ];
-pub static LINE: [F; 34] = [
+pub static LINE: [F; 35] = [
     F { b: "pro_id", j: "productId", t: T::Plain },
     F { b: "desc", j: "description", t: T::Plain },
     F { b: "hsn", j: "hsn", t: T::Plain },
@@ -265,6 +267,7 @@ pub static LINE: [F; 34] = [
     F { b: "rng_id", j: "rangeId", t: T::Plain },
     F { b: "rng_rm", j: "rangeRemoveCount", t: T::Plain },
     F { b: "tests", j: "tests", t: T::Arr(&TOUCHTEST) },
+    F { b: "s_plus", j: "stockPlusBps", t: T::Plain },
 ];
 pub static PARTYBALANCE: [F; 5] = [
     F { b: "b_amt", j: "beforePaise", t: T::Plain },

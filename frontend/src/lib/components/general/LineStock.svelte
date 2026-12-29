@@ -96,7 +96,7 @@
   {#if picks.latest}<span class="label">· Latest</span>{@render chip(picks.latest, undefined, tag(picks.latest).replace(/^Latest( · )?/, ''), undefined, '')}{/if}
   {#if picks.heaviest && picks.heaviest !== picks.latest}<span class="label">· Highest weight</span>{@render chip(picks.heaviest, undefined, '', undefined, '')}{/if}
   {#if !open && taken}<span class="label">· Taken</span>{#if taken.h}{const h = $derived(taken.h)}{@render chip(h.line, h.rack.id, h.rack.name, canRack ? () => dropRackLine(h.rack, h.line) : undefined, `Delete from rack ${h.rack.name} and stock`)}{:else if taken.s}{@render chip(taken.s, undefined, '', undefined, '')}{/if}{/if}
-  <Collapsible.Trigger type="button" class="label ml-auto inline-flex cursor-pointer items-center gap-1 hover:text-foreground"><ChevronDown class="size-3.5 transition-transform {open ? 'rotate-180' : ''}"/>{open ? 'Show less' : rackCount ? `Racks and all touches (${rackCount} rack${rackCount === 1 ? '' : 's'})` : 'All touches'}</Collapsible.Trigger>
+  <Collapsible.Trigger type="button" class="label ml-auto inline-flex cursor-pointer items-center gap-1 hover:text-foreground"><ChevronDown class="size-3.5 transition-transform {open ? 'rotate-180' : ''}"/>{open ? 'Show less' : rackCount ? `Racks and all purities (${rackCount} rack${rackCount === 1 ? '' : 's'})` : 'All purities'}</Collapsible.Trigger>
  </div>
  <Collapsible.Content class="grid gap-2">
  {#each groups as g, gi (g.name)}
@@ -116,7 +116,7 @@
  {#if rackCount > 6}<Button type="button" variant="link" size="sm" class="h-auto justify-self-start p-0" onclick={() => all = !all}>{all ? 'Show fewer racks' : `Show all ${rackCount} racks`}</Button>{/if}
  {#if loose.length}
   <div class="grid gap-1">
-   <span class="label">{held.length ? 'On no rack' : 'Stock by touch'}</span>
+   <span class="label">{held.length ? 'On no rack' : 'Stock by purity'}</span>
    <div class="flex flex-wrap items-center gap-1.5 {held.length ? 'pl-5' : ''}">{#each loose.slice(0, all ? loose.length : 8) as s (s.touchBps)}{@render chip(s, held.length ? '' : undefined, '', canStock && held.length ? () => dropLoose(s) : undefined, 'Delete what is on no rack from stock')}{/each}{#if !all && loose.length > 8}<Button type="button" variant="link" size="sm" class="h-auto p-0" onclick={() => all = true}>+{loose.length - 8} more</Button>{/if}</div>
   </div>
  {/if}

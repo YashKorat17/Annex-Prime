@@ -324,7 +324,7 @@
  // A product scanned with this device's camera or a paired phone.
  function scanned(s:Scan){if(!s.productId)return;error='';if(pickId&&pickId!==s.productId){scanQueue.push(s.productId);return}pickId=s.productId;pickProduct()}
  async function addToRack(e:SubmitEvent){e.preventDefault();if(!picked){error='Choose a product: search by name or scan its barcode.';return}const touchBps=imit?0:Math.round((scanTouch||0)*100),weightMg=holds.weight?fromUnit(scanWeight,wUnit):0,pieces=holds.pieces?Math.round(scanPieces||0):0;
-  if(!imit&&(touchBps<1||touchBps>10000)){error='Enter a touch of 0.01–100%.';return}
+  if(!imit&&(touchBps<1||touchBps>10000)){error='Enter a purity of 0.01–100%.';return}
   if(weightMg<0||pieces<0||weightMg+pieces<1||(holds.weight&&!holds.pieces&&weightMg<1)||(holds.pieces&&!holds.weight&&pieces<1)){error=`Enter ${holds.weight&&holds.pieces?'a weight or pieces':holds.weight?'a weight':'a number of pieces'} above zero.`;return}
   const name=picked.name;await run('stock',{productId:picked.id,touchBps,weightMg,pieces,keepStock:placeOnly});if(!error){scanDone=`${placeOnly?'Placed':'Added'} ${qtyLabel(weightMg,pieces)} of ${name}. Add the next product.`;pickId='';scanTouch=undefined;scanWeight=undefined;scanPieces=undefined;const next=scanQueue.shift();if(next){pickId=next;pickProduct()}}}
  async function shift(e:SubmitEvent){e.preventDefault();const weightMg=holds.weight?fromUnit(shiftWeight,wUnit):0,pieces=holds.pieces?Math.round(shiftPieces||0):0;
@@ -332,12 +332,12 @@
   await run('shift',{toRackId:shiftTo,productId:shiftItem.productId,touchBps:shiftItem.touchBps,weightMg,pieces});if(!error){shiftLine=0;shiftWeight=r.rackItems[0]?toUnit(r.rackItems[0].weightMg,wUnit):undefined;shiftPieces=r.rackItems[0]?.pieces||undefined;shiftTo=''}}
  const next:Record<string,string>={open:'in_progress',in_progress:'ready',ready:'completed'};
 </script>
-{#snippet stat(label:string,value:string,sub?:string,dot?:string)}<div class="rounded-2xl border p-4"><div class="label flex items-center gap-1.5">{#if dot}<span class={['metal-dot',dot.toLowerCase()]}></span>{/if}{label}</div><div {@attach fit} class="mt-1 text-xl font-semibold tabular-nums break-words">{value}</div>{#if sub}<div class="label mt-1">{sub}</div>{/if}</div>{/snippet}
+{#snippet stat(label:string,value:string,sub?:string,dot?:string)}<div class="rounded-lg border p-4"><div class="label flex items-center gap-1.5">{#if dot}<span class={['metal-dot',dot.toLowerCase()]}></span>{/if}{label}</div><div {@attach fit} class="mt-1 text-xl font-semibold tabular-nums break-words">{value}</div>{#if sub}<div class="label mt-1">{sub}</div>{/if}</div>{/snippet}
 {#snippet balanceFacts()}{const b=$derived(r.balance!)}<section class="grid gap-3"><h3 class="font-medium">{r.direction==='paid'||r.type.startsWith('purchase')?'Supplier':'Customer'} balance{party?` · ${party.name}`:''}</h3>
  <BalanceChange wide fine={!imit} entry={r.kind==='payments'?'This payment':'This bill'} metal={r.metal} beforePaise={b.beforePaise} afterPaise={b.afterPaise} beforeFineMg={b.beforeFineMg} afterFineMg={b.afterFineMg} at={b.at}/>
  {#if !imit&&r.customerId}<FineActivity kind={r.kind} id={r.id} metal={r.metal} fallbackFineMg={party?fineOf(party,r.metal):b.afterFineMg} docFineAt={b.at??''} refreshKey={r.rev??''}/>{/if}</section>{/snippet}
 {#snippet partyTabs(tabs:string[][])}<Tabs.List {@attach slideMark} class="mark-list no-print no-scrollbar relative flex gap-1 overflow-x-auto overflow-y-hidden" aria-label={`${r.name}: open and settled data`}>
- {#each tabs as [value,label] (value)}<Tabs.Trigger {value} class="shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+ {#each tabs as [value,label] (value)}<Tabs.Trigger {value} class="shrink-0 rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
 </Tabs.List>{/snippet}
 {#snippet settledTab()}<Tabs.Content value="settled">{#if partyView==='settled'}{#key r.rev}<Settlements {store} type={r.kind==='employees'?'employees':'customers'} party={r} writable={settleable}/>{/key}{/if}</Tabs.Content>{/snippet}
 <svelte:window onkeydown={adjustKey}/>
@@ -363,9 +363,9 @@
     </div>
    </div>
    <div class="grid gap-3 sm:grid-cols-3">
-    <div class="rounded-2xl border bg-background p-4"><div class="label flex items-center gap-1.5"><span class={['metal-dot',metal.toLowerCase()]}></span>Amount · {metal.toLowerCase()}</div><Owed class="mt-1 justify-items-start" amount="text-2xl" value={balance} format={money}/><div class="label mt-1">Opening {money(amountOf(r,metal,true))}</div></div>
-    {#if !imit}<div class="rounded-2xl border bg-background p-4"><div class="label flex items-center gap-1.5"><span class={['metal-dot',metal.toLowerCase()]}></span>Fine · {metal.toLowerCase()}</div><Owed class="mt-1 justify-items-start" amount="text-2xl" value={fineNow} format={grams}/><div class="label mt-1">Opening {grams(fineOf(r,metal,true))}</div></div>{/if}
-    <div class="grid content-start gap-2 rounded-2xl border bg-background p-4"><div class="label">Credit score · {metal.toLowerCase()}</div>{#if credit}<CreditScore score={credit}/>{:else}<Skeleton class="h-36 w-full"/>{/if}<p class="label text-xs">Average days from a sales bill to its last rupee and gram paid. Green 30 days or less, black up to 60, red more.</p></div>
+    <div class="rounded-lg border bg-background p-4"><div class="label flex items-center gap-1.5"><span class={['metal-dot',metal.toLowerCase()]}></span>Amount · {metal.toLowerCase()}</div><Owed class="mt-1 justify-items-start" amount="text-2xl" value={balance} format={money}/><div class="label mt-1">Opening {money(amountOf(r,metal,true))}</div></div>
+    {#if !imit}<div class="rounded-lg border bg-background p-4"><div class="label flex items-center gap-1.5"><span class={['metal-dot',metal.toLowerCase()]}></span>Fine · {metal.toLowerCase()}</div><Owed class="mt-1 justify-items-start" amount="text-2xl" value={fineNow} format={grams}/><div class="label mt-1">Opening {grams(fineOf(r,metal,true))}</div></div>{/if}
+    <div class="grid content-start gap-2 rounded-lg border bg-background p-4"><div class="label">Credit score · {metal.toLowerCase()}</div>{#if credit}<CreditScore score={credit}/>{:else}<Skeleton class="h-36 w-full"/>{/if}<p class="label text-xs">Average days from a sales bill to its last rupee and gram paid. Green 30 days or less, black up to 60, red more.</p></div>
    </div>
   </div>
 
@@ -485,10 +485,10 @@
   </div>
   <Tabs.Root bind:value={productView} class="grid gap-3">
    <Tabs.List {@attach slideMark} class="mark-list no-print no-scrollbar relative flex gap-1 overflow-x-auto overflow-y-hidden" aria-label={`${r.name}: stocks, racks, range groups, weight ranges and history`}>
-    {#each [['overview','Stocks & details'],['racks','Racks'],['ranges','Range groups'],['weight','Weight ranges'],['batches','Batches'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+    {#each [['overview','Stocks & details'],['racks','Racks'],['ranges','Range groups'],['weight','Weight ranges'],['batches','Batches'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="shrink-0 rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>
    <Tabs.Content value="overview" class="grid gap-4">
-    {#if onlyTouch}<div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm"><span>Scanned code: showing the {percent(onlyTouch)} stock only{shownStocks.length?'':' (none left at that touch)'}</span><Button variant="link" size="sm" class="h-auto p-0" onclick={()=>go(route.path,true)}>Show all touches</Button></div>{/if}
+    {#if onlyTouch}<div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm"><span>Scanned code: showing the {percent(onlyTouch)} stock only{shownStocks.length?'':' (none left at that purity)'}</span><Button variant="link" size="sm" class="h-auto p-0" onclick={()=>go(route.path,true)}>Show all purities</Button></div>{/if}
     {#if imit}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Stock</th><th class="num">Weight</th><th class="num">Pieces</th><th class="no-print w-0"><span class="sr-only">Print</span></th></tr></thead><tbody>
      {#each shownStocks as s}<tr><td>{s.unfinished?'Unfinished goods':'In stock'}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{(s.pieces??0).toLocaleString('en-IN')}</td><td class="no-print whitespace-nowrap text-right">
       <DropdownMenu.Root>
@@ -507,7 +507,7 @@
       </DropdownMenu.Root>
      </td></tr>{:else}<tr><td colspan="4" class="label">No stock. Use “Adjust stock” to add weight and pieces.</td></tr>{/each}
     </tbody></Table.Root></div>
-    {:else}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Touch</th><th class="num">Weight</th><th class="num">Fine (weight × touch)</th><th class="no-print w-0"><span class="sr-only">Print</span></th></tr></thead><tbody>
+    {:else}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Purity</th><th class="num">Weight</th><th class="num">Fine (weight × purity)</th><th class="no-print w-0"><span class="sr-only">Print</span></th></tr></thead><tbody>
      {#snippet touchRow(s:Stock)}<tr class={s.unfinished?'text-muted-foreground':''}><td class="tabular-nums">{percent(s.touchBps)}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{grams(Math.round(s.weightMg*s.touchBps/10000))}</td><td class="no-print whitespace-nowrap text-right">
       <DropdownMenu.Root>
        <DropdownMenu.Trigger>{#snippet child({props})}<Button {...props} type="button" size="sm" variant="ghost" class="h-7 gap-1"><Printer class="size-3.5"/>Print · {percent(s.touchBps)}</Button>{/snippet}</DropdownMenu.Trigger>
@@ -526,7 +526,7 @@
        </DropdownMenu.Content>
       </DropdownMenu.Root>
      </td></tr>{/snippet}
-     {#each finishedStocks as s (s.touchBps)}{@render touchRow(s)}{:else}<tr><td colspan="4" class="label">{unfinishedStocks.length?'No finished stock: all of it is still being made.':'No stock. Use “Adjust stock” to add weight at a touch.'}</td></tr>{/each}
+     {#each finishedStocks as s (s.touchBps)}{@render touchRow(s)}{:else}<tr><td colspan="4" class="label">{unfinishedStocks.length?'No finished stock: all of it is still being made.':'No stock. Use “Adjust stock” to add weight at a purity.'}</td></tr>{/each}
      {#if unfinishedStocks.length}<tr><td colspan="4" class="pt-4 font-medium">Unfinished goods <span class="label font-normal">· {qtyLabel(unfinishedStocks.reduce((t,x)=>t+x.weightMg,0),0)}, kept off bills and racks until marked finished</span></td></tr>
      {#each unfinishedStocks as s (s.touchBps)}{@render touchRow(s)}{/each}{/if}
     </tbody></Table.Root></div>{/if}
@@ -535,12 +535,12 @@
    </Tabs.Content>
    <Tabs.Content value="racks" class="grid gap-2">
     <h3 class="font-medium">Kept on racks{#if racks.length}<span class="label font-normal"> · {qtyLabel(onRacks,onRackPieces)} of {qtyLabel(stockTotal(r),piecesOf(r.stocks))} in stock</span>{/if}</h3>
-    <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Rack</th><th>{imit?'Pieces':'Touch'}</th><th class="num">Weight</th></tr></thead><tbody>
+    <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Rack</th><th>{imit?'Pieces':'Purity'}</th><th class="num">Weight</th></tr></thead><tbody>
      {#each racks as x}<tr><td><a class="hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name}</a><div class="label">{x.rack.code}</div></td><td class="tabular-nums">{imit?(x.pieces??0):percent(x.touchBps)}</td><td class="num">{grams(x.weightMg)}</td></tr>{:else}<tr><td colspan="3" class="label">Not on any rack.</td></tr>{/each}
     </tbody></Table.Root></div>
    </Tabs.Content>
    <Tabs.Content value="ranges" class="grid gap-2">
-    <h3 class="font-medium">Range groups<span class="label font-normal"> · {imit?'each counts the whole stock':'stock at a touch counts in each group whose range holds it; a group without one counts every touch'}</span></h3>
+    <h3 class="font-medium">Range groups<span class="label font-normal"> · {imit?'each counts the whole stock':'stock at a purity counts in each group whose range holds it; a group without one counts every purity'}</span></h3>
     <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Group</th><th>Counts</th><th class="num">This product</th><th class="num">Whole group</th><th class="num">Minimum</th><th>Status</th></tr></thead><tbody>
      {#each ownRanges as v (v.group.id)}{const mine=$derived(v.members.find(m=>m.product.id===r.id))}<tr><td><a class="hover:underline" href="/products?tab=range">{v.path}</a><div class="label">{v.members.length} product{v.members.length===1?'':'s'}</div></td><td class="tabular-nums">{imit?'Whole stock':viewRange(v)}</td><td class="num">{grams(mine?.held??0)}</td><td class="num">{grams(v.held)}</td><td class="num">{mine?.min?grams(mine.min):'No alert'}</td><td>{#if mine&&isShort(mine)}<PriorityBadge held={mine.held} min={mine.min}/>{:else}<span class="label">In stock</span>{/if}</td></tr>{:else}<tr><td colspan="6" class="label">Not in a group. Make one under Products → Range groups, such as Chain or Chain 50–60, and tick this product.</td></tr>{/each}
     </tbody></Table.Root></div>
@@ -598,7 +598,7 @@
     {:else if batchesByTouch.length}
      {#each batchesByTouch as [tb, list] (tb)}
       <div class="grid gap-2 rounded-md border p-3">
-       <div class="flex items-center justify-between gap-2"><span class="font-medium text-sm">{tb?`Touch ${percent(tb)}`:'All stock'}</span><span class="label text-xs">{list.length} batch{list.length===1?'':'es'}</span></div>
+       <div class="flex items-center justify-between gap-2"><span class="font-medium text-sm">{tb?`Purity ${percent(tb)}`:'All stock'}</span><span class="label text-xs">{list.length} batch{list.length===1?'':'es'}</span></div>
        <div class="grid gap-1.5">
         {#each list as b (b.id)}
          <div class="rounded border bg-white">
@@ -662,7 +662,7 @@
       </div>
      {/each}
     {:else}
-     <p class="label rounded-md border px-3 py-4">No batches yet. Open Generate Barcode and click Save Batch to group barcodes by touch.</p>
+     <p class="label rounded-md border px-3 py-4">No batches yet. Open Generate Barcode and click Save Batch to group barcodes by purity.</p>
     {/if}
    </Tabs.Content>
    <Tabs.Content value="history" class="grid gap-5">
@@ -681,12 +681,12 @@
   </div>
   <!-- The rack is low: what to refill it with, above its stock. -->
   {#if rackRefill}<RackRefill {store} rack={r} info={rackRefill} view="low" {writable} {imit} onall={()=>rackView='refill'}/>{/if}
-  {#if addOpen}<section class="no-print grid gap-3 rounded-2xl border p-4">
-   <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-medium">Add stock to this rack</h3><span class="label">{placeOnly?'It goes onto this rack; the product’s stock stays as it is.':imit?'The weight and pieces go onto this rack and into the product’s stock.':holds.weight?`The weight goes onto this rack and into the product’s stock at that touch${holds.pieces?'; pieces are counted on the rack only':''}.`:'The pieces are counted on this rack; the product’s stock (weight) stays as it is.'}</span></div>
+  {#if addOpen}<section class="no-print grid gap-3 rounded-lg border p-4">
+   <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-medium">Add stock to this rack</h3><span class="label">{placeOnly?'It goes onto this rack; the product’s stock stays as it is.':imit?'The weight and pieces go onto this rack and into the product’s stock.':holds.weight?`The weight goes onto this rack and into the product’s stock at that purity${holds.pieces?'; pieces are counted on the rack only':''}.`:'The pieces are counted on this rack; the product’s stock (weight) stays as it is.'}</span></div>
    {#if scanDone}<p class="rounded-md bg-muted px-3 py-2">{scanDone}</p>{/if}
    <form class="grid gap-3 sm:grid-cols-[1fr_7rem_8rem_auto] sm:items-end" onsubmit={addToRack}>
     <div class="field"><span class="label">Product: search by name, or type or scan its barcode</span><Combobox label="Product" placeholder="Product name, code or barcode" options={productOptions} search={q=>searchRecords(q,'products').then(rows=>rows.map(x=>x.id))} bind:value={pickId} onchange={pickProduct}/></div>
-    {#if !imit}<label class="field"><span class="label">Touch (%)</span><Input id="rack-touch" type="number" min="0.01" max="100" step="0.01" required list="scan-touches" bind:value={scanTouch} onkeydown={touchKey}/></label><datalist id="scan-touches">{#each picked?.stocks??[] as s}<option value={s.touchBps/100}></option>{/each}</datalist>{/if}
+    {#if !imit}<label class="field"><span class="label">Purity (%)</span><Input id="rack-touch" type="number" min="0.01" max="100" step="0.01" required list="scan-touches" bind:value={scanTouch} onkeydown={touchKey}/></label><datalist id="scan-touches">{#each picked?.stocks??[] as s}<option value={s.touchBps/100}></option>{/each}</datalist>{/if}
     {#if holds.weight}<label class="field"><span class="label">Weight ({wUnit})</span><Input id="rack-weight" type="number" min={holds.pieces?0:unitStep(wUnit)} step={unitStep(wUnit)} required={!holds.pieces} bind:value={scanWeight}/></label>{/if}
     {#if holds.pieces}<label class="field"><span class="label">Pieces</span><Input id="rack-pieces" type="number" min={holds.weight?0:1} step="1" required={!holds.weight} bind:value={scanPieces}/></label>{/if}
     <Button type="submit" disabled={busy}><Plus data-icon="inline-start"/>Add</Button>
@@ -696,7 +696,7 @@
    {#if scanQueue.length}<p class="label">Waiting: {scanQueue.map(id=>products.find(p=>p.id===id)?.name).join(', ')} <Button variant="link" size="sm" class="h-auto p-0 text-current underline" onclick={()=>scanQueue=[]}>clear</Button></p>{/if}
    <ScanPanel target="rack" label={`rack ${r.name}`} {records} onscan={scanned}/>
   </section>{/if}
-  {#if shiftOpen}<form class="no-print grid gap-3 rounded-2xl border p-4 sm:grid-cols-[1fr_8rem_1fr_auto] sm:items-end" onsubmit={shift}>
+  {#if shiftOpen}<form class="no-print grid gap-3 rounded-lg border p-4 sm:grid-cols-[1fr_8rem_1fr_auto] sm:items-end" onsubmit={shift}>
    <h3 class="font-medium sm:col-span-4">Shift stock to another rack <span class="label font-normal">· product stock stays the same</span></h3>
    <label class="field"><span class="label">Line on this rack</span><NativeSelect class="w-full" bind:value={shiftLine} onchange={()=>{shiftWeight=shiftItem?toUnit(shiftItem.weightMg,wUnit):undefined;shiftPieces=shiftItem?.pieces||undefined}}>{#each r.rackItems as i,n}<option value={n}>{liveName(i.productId,i.productName)} · {stockChip(i)}</option>{/each}</NativeSelect></label>
    {#if holds.weight}<label class="field"><span class="label">Weight ({wUnit})</span><Input type="number" min={holds.pieces?0:unitStep(wUnit)} max={shiftItem?toUnit(shiftItem.weightMg,wUnit):undefined} step={unitStep(wUnit)} required={!holds.pieces} bind:value={shiftWeight}/></label>{/if}
@@ -706,24 +706,24 @@
   </form>{/if}
   <Tabs.Root bind:value={rackView} class="grid gap-3">
    {#if !imit&&holds.weight}<Tabs.List {@attach slideMark} class="mark-list no-print no-scrollbar relative flex gap-1 overflow-x-auto overflow-y-hidden" aria-label="Rack stock and history">
-    {#each [['single','In rack now'],['group','Group wise'],...(refillable?[['refill','Re-fill']]:[]),['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+    {#each [['single','In rack now'],['group','Group wise'],...(refillable?[['refill','Re-fill']]:[]),['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="shrink-0 rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>{:else}<Tabs.List {@attach slideMark} class="mark-list no-print no-scrollbar relative flex gap-1 overflow-x-auto overflow-y-hidden" aria-label="Rack stock and history">
-    {#each [['single','In rack now'],...(refillable?[['refill','Re-fill']]:[]),['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+    {#each [['single','In rack now'],...(refillable?[['refill','Re-fill']]:[]),['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="shrink-0 rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>{/if}
    <!-- Product, its touch on a precious metal, and what the rack counts: weight, pieces or both. -->
-   <Tabs.Content value="single"><div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th>{#if !imit}<th>Touch</th>{/if}{#if holds.weight}<th class="num">Weight</th>{/if}{#if holds.pieces}<th class="num">Pieces</th>{/if}</tr></thead><tbody>
+   <Tabs.Content value="single"><div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th>{#if !imit}<th>Purity</th>{/if}{#if holds.weight}<th class="num">Weight</th>{/if}{#if holds.pieces}<th class="num">Pieces</th>{/if}</tr></thead><tbody>
     {#each r.rackItems as i}{const p=$derived(records.find(x=>x.id===i.productId))}<tr><td><a class="hover:underline" href={`/products/${i.productId}`}>{p?.name??i.productName}</a><div class="label">{[p?.code,p?.metal].filter(Boolean).join(' · ')}</div></td>{#if !imit}<td class="tabular-nums">{percent(i.touchBps)}</td>{/if}{#if holds.weight}<td class="num">{grams(i.weightMg)}</td>{/if}{#if holds.pieces}<td class="num">{(i.pieces??0).toLocaleString('en-IN')}</td>{/if}</tr>{:else}<tr><td colspan="4" class="label">Nothing on this rack yet. Use “Add stock”.</td></tr>{/each}
    </tbody></Table.Root></div></Tabs.Content>
-   <Tabs.Content value="group" class="grid gap-2"><div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th><th>Group</th><th>Touch</th><th class="num">Weight</th></tr></thead><tbody>
+   <Tabs.Content value="group" class="grid gap-2"><div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th><th>Group</th><th>Purity</th><th class="num">Weight</th></tr></thead><tbody>
     {#each grouped as x}<tr><td><a class="hover:underline" href={`/products/${x.productId}`}>{liveName(x.productId,x.lines[0].productName)}</a></td><td>{x.group?groupPath(company.rangeGroups??[],x.group):'No group'}</td><td class="tabular-nums">{x.group?groupRangeLabel(company.rangeGroups??[],x.group):x.lines.map(i=>percent(i.touchBps)).join(', ')}</td><td class="num">{grams(x.lines.reduce((s,i)=>s+i.weightMg,0))}</td></tr>{:else}<tr><td colspan="4" class="label">Nothing on this rack yet. Use “Add stock”.</td></tr>{/each}
    </tbody></Table.Root></div>
    {#if grouped.length&&!grouped.some(x=>x.group)}<p class="label">Groups are range groups: tick these products in one under Products → Range groups.</p>{/if}</Tabs.Content>
-   {#if refillable}<Tabs.Content value="refill">{#if rackRefill}<RackRefill {store} rack={r} info={rackRefill} view="all" {writable} {imit}/>{:else}<p class="label rounded-2xl border px-3 py-10 text-center">The refills could not be loaded. Open the page again.</p>{/if}</Tabs.Content>{/if}
+   {#if refillable}<Tabs.Content value="refill">{#if rackRefill}<RackRefill {store} rack={r} info={rackRefill} view="all" {writable} {imit}/>{:else}<p class="label rounded-lg border px-3 py-10 text-center">The refills could not be loaded. Open the page again.</p>{/if}</Tabs.Content>{/if}
    <Tabs.Content value="history" class="grid gap-4">
     {#if rackHistoryError}<p class="text-destructive text-sm" role="alert">{rackHistoryError}</p>{/if}
     <div class="grid gap-2">
      <h3 class="font-medium">Past & current products</h3>
-     <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th>{#if !imit}<th>Touch</th>{/if}<th>Status</th><th class="num">{holds.pieces?'Last / now qty':'Last / now weight'}</th><th>Last change</th></tr></thead><tbody>
+     <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th>{#if !imit}<th>Purity</th>{/if}<th>Status</th><th class="num">{holds.pieces?'Last / now qty':'Last / now weight'}</th><th>Last change</th></tr></thead><tbody>
       {#each rackHistory.products as p (p.productId+':'+p.touchBps)}
        <tr>
         <td><a class="hover:underline" href={`/products/${p.productId}`}>{liveName(p.productId,p.productName)}</a>{#if p.productCode}<div class="label">{p.productCode}</div>{/if}</td>
@@ -753,7 +753,7 @@
   {#if r.aesTo&&store&&(r.kind==='invoices'||r.kind==='orders')}<AesAccept {store} id={r.id} code={r.code} accept={r.aesAccept} buyer={false} other={r.aesName||r.customerName} {writable}/>{/if}
   {#if r.kind==='invoices'&&r.touchTests}<TouchCard {r} {writable}/>{/if}
   {#if hasLines}{#if toRack&&rackLines.length}<div class="no-print grid gap-2 rounded-md border bg-muted/50 p-2">
-   <div class="flex flex-wrap items-center gap-2"><span class="text-sm font-medium">{rackLines.length} selected</span><span class="label text-sm">{r.status==='draft'?'Pending: the rack is noted now; stock and rack change when you confirm the invoice.':'Confirmed: their stock moves to the rack now, at the touch it is stored at.'}</span><Button type="button" size="sm" variant="ghost" class="ml-auto" onclick={()=>rackLines=[]}>Clear</Button></div>
+   <div class="flex flex-wrap items-center gap-2"><span class="text-sm font-medium">{rackLines.length} selected</span><span class="label text-sm">{r.status==='draft'?'Pending: the rack is noted now; stock and rack change when you confirm the invoice.':'Confirmed: their stock moves to the rack now, at the purity it is stored at.'}</span><Button type="button" size="sm" variant="ghost" class="ml-auto" onclick={()=>rackLines=[]}>Clear</Button></div>
    {#key rackAll}<GoToRack racks={billRacks} busy={busy||rackBusy} onmove={goToRack} create={mayRack?createRack:undefined} startNew={rackAll} suggest={r.code}/>{/key}</div>
   {:else if rackable}<div class="no-print flex flex-wrap items-center gap-2"><Button type="button" size="sm" variant="outline" disabled={busy||rackBusy} onclick={rackFromBill}><Warehouse data-icon="inline-start"/>Create a rack from this invoice</Button><span class="label text-sm">All its products go on the new rack. Tick lines below to move only some.</span></div>{/if}
   <div class="overflow-x-auto rounded-md border px-2"><LineTable lines={r.lines} style={lineStyle(r)} unit={unitOf(settings,r.metal)} touched={!imit} bind:selected={()=>toRack?rackLines:undefined,v=>rackLines=v??[]}/></div>
@@ -793,7 +793,7 @@
    {@render stat('Fine cut',r.cutFineMg?money(r.cutPaise):'—',r.cutFineMg?`${grams(r.cutFineMg)} of fine`:undefined)}{/if}
   </div>
   <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Row</th><th>Type</th><th>Detail</th><th class="num">Fine</th><th class="num">Amount</th></tr></thead><tbody>
-   {#each partsOf(r) as p,i}<tr><td class="tabular-nums">{i+1}</td><td>{payModes[p.mode]}</td><td>{p.mode==='cash'?p.method:p.mode==='cut'?`${p.weightMg&&p.touchBps?`${grams(p.weightMg)} × ${percent(p.touchBps)} = `:''}${grams(p.fineMg)} × ${unitRate(cutKgPaise(p),shownUnit())}`:`${p.weightMg&&p.touchBps?`${grams(p.weightMg)} × ${percent(p.touchBps)} touch · `:''}${r.direction==='paid'?'Removed from':'Added to'} metal stock`}</td><td class="num">{p.fineMg?grams(p.fineMg):'—'}</td><td class="num">{p.amountPaise?money(p.amountPaise):'—'}</td></tr>{/each}
+   {#each partsOf(r) as p,i}<tr><td class="tabular-nums">{i+1}</td><td>{payModes[p.mode]}</td><td>{p.mode==='cash'?p.method:p.mode==='cut'?`${p.weightMg&&p.touchBps?`${grams(p.weightMg)} × ${percent(p.touchBps)} = `:''}${grams(p.fineMg)} × ${unitRate(cutKgPaise(p),shownUnit())}`:`${p.weightMg&&p.touchBps?`${grams(p.weightMg)} × ${percent(p.touchBps)} purity · `:''}${r.direction==='paid'?'Removed from':'Added to'} metal stock`}</td><td class="num">{p.fineMg?grams(p.fineMg):'—'}</td><td class="num">{p.amountPaise?money(p.amountPaise):'—'}</td></tr>{/each}
   </tbody></Table.Root></div>
   {#if r.cash?.length}<p class="rounded-md bg-muted px-3 py-2">Cash counter: {notesLabel(r.cash)}{r.returnPaise?` · ${money(r.returnPaise)} returned`:''}</p>{/if}
   <dl class="facts"><div><dt>{r.direction==='paid'?'Paid to':'Received from'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Parts</dt><dd>{paymentParts(r).map(p=>p.label).join(' + ')||'—'}</dd></div>
@@ -833,13 +833,13 @@
    {:else}
     {#if r.kind==='products'}
      <DropdownMenu.Root>
-      <DropdownMenu.Trigger>{#snippet child({props})}<Button {...props} disabled={instantBusy||!instantReady} title={instantReason||'Instant print whole product or one touch (Ctrl+Shift+P)'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}<ChevronDown class="size-3.5 opacity-70"/></Button>{/snippet}</DropdownMenu.Trigger>
+      <DropdownMenu.Trigger>{#snippet child({props})}<Button {...props} disabled={instantBusy||!instantReady} title={instantReason||'Instant print whole product or one purity (Ctrl+Shift+P)'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}<ChevronDown class="size-3.5 opacity-70"/></Button>{/snippet}</DropdownMenu.Trigger>
       <DropdownMenu.Content align="start" class="min-w-56">
        <DropdownMenu.Item onSelect={()=>instantNow('qr')}><QrCode/>Whole product · QR code</DropdownMenu.Item>
        <DropdownMenu.Item onSelect={()=>instantNow('barcode')}><Barcode/>Whole product · Barcode</DropdownMenu.Item>
        {#if !imit&&r.stocks.length}
         <DropdownMenu.Separator/>
-        <div class="label px-2 py-1 text-[11px] font-medium uppercase">One stock touch</div>
+        <div class="label px-2 py-1 text-[11px] font-medium uppercase">One stock purity</div>
         {#each r.stocks as s (s.touchBps)}
          <DropdownMenu.Item onSelect={()=>instantNow('qr',s)}><QrCode/>{percent(s.touchBps)} · QR code</DropdownMenu.Item>
          <DropdownMenu.Item onSelect={()=>instantNow('barcode',s)}><Barcode/>{percent(s.touchBps)} · Barcode</DropdownMenu.Item>
@@ -890,7 +890,7 @@
     <DropdownMenu.Item class="justify-start" onSelect={()=>printBarcodeLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Printer/>Print barcode label</DropdownMenu.Item>
     {#if !imit&&r.stocks.length}
      <DropdownMenu.Separator/>
-     <div class="label px-2 py-1 text-[11px] font-medium uppercase">Print single touch</div>
+     <div class="label px-2 py-1 text-[11px] font-medium uppercase">Print single purity</div>
      {#each r.stocks as s (s.touchBps)}
       <DropdownMenu.Item class="justify-start" onSelect={()=>printLabels([productLabel(r,s.touchBps)]).catch(e=>error=(e as Error).message)}><QrCode/>Print QR · {percent(s.touchBps)}</DropdownMenu.Item>
       <DropdownMenu.Item class="justify-start" onSelect={()=>printBarcodeLabels([productLabel(r,s.touchBps)]).catch(e=>error=(e as Error).message)}><Barcode/>Print barcode · {percent(s.touchBps)}</DropdownMenu.Item>
@@ -908,7 +908,7 @@
   {#if hasFeature('printing')}<div class="sm:col-span-3"><ScaleBar onF9={applyAdjustScale} unit={wUnit} allowPieces={imit}/></div>{/if}
   <div class="flex flex-wrap items-center gap-2 sm:col-span-3"><ToggleGroup.Root type="single" variant="outline" size="sm" value={adjOut?'out':'in'} onValueChange={v=>{if(v)adjOut=v==='out'}} aria-label="Add to or remove from stock">{#each [['in','Add to stock'],['out','Remove from stock']] as [v,text] (v)}<ToggleGroup.Item value={v}>{text}</ToggleGroup.Item>{/each}</ToggleGroup.Root><span class="label">A minus number removes too.</span></div>
   {#if imit}<label class="grid gap-1.5"><span class="label">Pieces to {adjOut?'remove':'add'}</span><Input type="number" step="1" inputmode="numeric" placeholder={adjOut?'e.g. 3 or -3':'e.g. 12'} bind:value={adjPieces} oninput={minusPicksRemove}/></label>
-  {:else}<label class="grid gap-1.5"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" required list="stock-touches" bind:value={adjTouch}/></label><datalist id="stock-touches">{#each r.stocks as s}<option value={s.touchBps/100}>{grams(s.weightMg)}</option>{/each}</datalist>{/if}
+  {:else}<label class="grid gap-1.5"><span class="label">Purity (%)</span><Input type="number" min="0.01" max="100" step="0.01" required list="stock-touches" bind:value={adjTouch}/></label><datalist id="stock-touches">{#each r.stocks as s}<option value={s.touchBps/100}>{grams(s.weightMg)}</option>{/each}</datalist>{/if}
   <label class="grid gap-1.5"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>Weight ({wUnit}) to {adjOut?'remove':'add'}</span>{#if adjScaleWeight!==null}<button type="button" class="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyAdjustScale} title="Scale: {adjScaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {adjScaleWeight}g (F9)</button>{/if}</span><Input type="number" step={unitStep(wUnit)} required={!imit} placeholder={wUnit==='kg'?(adjOut?'e.g. 1.25 or -1.25':'e.g. 2.5'):adjOut?'e.g. 12.5 or -12.5':'e.g. 250'} bind:value={adjWeight} oninput={minusPicksRemove}/></label>
   <label class="grid gap-1.5"><span class="label">Reason</span><Input name="reason" minlength={3} maxlength={500} required placeholder={adjOut?'e.g. Broken piece sent for melting':'e.g. New stock received'}/></label>
   {#if adjDelta||adjPcs}<p class={['text-sm tabular-nums sm:col-span-3',adjShort?'text-destructive':adjOut?'text-amber-700':'label']} role={adjShort?'alert':undefined}>{#if adjShort}Only {qtyLabel(adjHeld?.weightMg??0,adjHeld?.pieces??0)} in stock{adjAt}: removing {qtyLabel(-adjDelta,-adjPcs)} would put it below zero.{onRacks>0?` (${qtyLabel(onRacks,onRackPieces)} is currently placed on racks; bills or works may have already taken the rest.)`:''}{:else}{adjOut?'Removes':'Adds'} {qtyLabel(Math.abs(adjDelta),Math.abs(adjPcs))}{adjAt}: {qtyLabel(adjHeld?.weightMg??0,adjHeld?.pieces??0)} → {qtyLabel(adjAfter.mg,adjAfter.pcs)} in stock.{adjOut?' Racks holding more than that give up the difference.':''}{adjRanges.length?` Range group${adjRanges.length===1?'':'s'}: ${adjRanges.join(', ')}.`:''}{/if}</p>{/if}
@@ -919,10 +919,10 @@
 {#if payOpen}<PayDialog bind:open={payOpen} invoice={r} {pay} {company}/>{/if}
 {#if convertOpen}<OrderConvert {store} order={r} bind:open={convertOpen}/>{/if}
 <!-- Which touch a product's QR code (or barcode) is printed or downloaded for. -->
-<Dialog.Root open={!!codeAsk} onOpenChange={o=>{if(!o)codeAsk=''}}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>{codeAsk==='print'?'Print':'Download'} the code of which touch?</Dialog.Title><Dialog.Description>A touch’s code opens that touch alone when scanned; the whole product’s opens all of its stock.</Dialog.Description></Dialog.Header>
+<Dialog.Root open={!!codeAsk} onOpenChange={o=>{if(!o)codeAsk=''}}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>{codeAsk==='print'?'Print':'Download'} the code of which purity?</Dialog.Title><Dialog.Description>A purity’s code opens that purity alone when scanned; the whole product’s opens all of its stock.</Dialog.Description></Dialog.Header>
  <ToggleGroup.Root type="single" variant="outline" size="sm" class="justify-start" value={codeType} onValueChange={v=>{if(v)codeType=v as 'qr'|'barcode'}} aria-label="Code type"><ToggleGroup.Item value="qr">QR code</ToggleGroup.Item><ToggleGroup.Item value="barcode">Barcode</ToggleGroup.Item></ToggleGroup.Root>
  <div class="grid gap-2">{#each r.stocks.filter(x=>x.touchBps) as s (s.touchBps)}<Button variant="outline" class="justify-between" onclick={()=>codeFor(s.touchBps)}><span class="tabular-nums">{percent(s.touchBps)}</span><span class="label tabular-nums">{qtyLabel(s.weightMg,s.pieces??0)}</span></Button>{/each}
-  <Button variant="outline" class="justify-between" onclick={()=>codeFor()}><span>Whole product</span><span class="label">every touch</span></Button></div>
+  <Button variant="outline" class="justify-between" onclick={()=>codeFor()}><span>Whole product</span><span class="label">every purity</span></Button></div>
 </Dialog.Content></Dialog.Root>
 {#if settleOpen}<SettleDialog bind:open={settleOpen} party={r} docs={r.kind==='customers'?page?.sums.docs:paysIn?{works:works.length,wages:wages.length}:undefined} {settle}/>{/if}
 {#if slipOpen}<PaySlips bind:open={slipOpen} {store} employees={[r.id]}/>{/if}

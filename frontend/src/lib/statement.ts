@@ -159,7 +159,7 @@ export function statementLines(entry: StatementEntry, unit: WeightUnit): Stateme
     const sign = invoiceSign[r.type || 'sales'] ?? 1;
     // A rate counted in pieces says how many itself.
     for (const l of r.lines) add({ name: l.label || l.description, weightMg: l.netWeightMg || l.weightMg, pieces: l.rateType === 'piece' ? 0 : l.pieces, rate: lineRate(l, unit), paise: sign * l.amountPaise,
-      note: l.bagWeightMg || samplesMg(l, true) ? [`Gross ${grams(l.weightMg)}`, l.bagWeightMg && `bags ${grams(l.bagWeightMg)}`, samplesMg(l, true) && `touch sample ${grams(samplesMg(l, true))}`].filter(Boolean).join(' · ') : '', touch: l.touchBps ? `${percent(l.touchBps)}${l.wastageBps ? ` + ${percent(l.wastageBps)}` : ''}` : '',
+      note: l.bagWeightMg || samplesMg(l, true) ? [`Gross ${grams(l.weightMg)}`, l.bagWeightMg && `bags ${grams(l.bagWeightMg)}`, samplesMg(l, true) && `purity sample ${grams(samplesMg(l, true))}`].filter(Boolean).join(' · ') : '', touch: l.touchBps ? `${percent(l.touchBps)}${l.wastageBps ? ` + ${percent(l.wastageBps)}` : ''}` : '',
       fineMg: l.metal === r.metal ? sign * l.fineMg : 0 });
     if (r.discountPaise) add({ name: 'Discount', paise: -sign * r.discountPaise });
     if (!r.noTax) for (const t of gstRows(r.lines, r.igst)) add({ name: t.label, paise: sign * t.paise });

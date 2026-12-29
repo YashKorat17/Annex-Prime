@@ -143,8 +143,9 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
     // Dies by code, which is one die's alone in a company; those that make a product, those made from a design (an old
     // sticker names it), and the one that shows a photo, which the image API asks before it opens a design's picture.
     put("dies", vec![m(key(&[("code", 1)])).unique(), m(key(&[("pro_ids", 1), ("code", 1)])), m(key(&[("dsgn_ids", 1), ("code", 1)])), m(key(&[("imgs", 1)]))]);
-    // Touch places, a name once in a company.
+    // Purity places, a name once in a company; and the samples on no invoice, those that wait and those that came back, by day.
     put("touch_places", vec![m(key(&[("low", 1)])).unique()]);
+    put("touch_pieces", vec![m(key(&[("wait", 1), ("date", -1), ("_id", 1)]))]);
     // The PDF Maker's links: a company's, and the one a visitor's address names.
     put("brochures", vec![m(key(&[("c_at", -1)])), once("tok")]);
     // Uploads in parts: a company's open ones, and the clean-up of old ones.
@@ -308,7 +309,7 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
     );
     put("racks", vec![party_if_any(), names(), qr(), qr_find(), m(key(&[("r_items.pro_id", 1)])), minimum()]);
     // A shop's top sellers count the bills of its products over the last year.
-    // Pending touch lists the few invoices with samples out, and those that have answers, newest first.
+    // The Purity Counter lists the few invoices with samples out, and those that have answers, newest first.
     put(
         "invoices",
         vec![

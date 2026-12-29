@@ -80,12 +80,12 @@
      figure wider than its tile still breaks onto a second line rather than running over the next tile. -->
 {#if ovError&&!ov}<p class="mb-4 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive" role="alert">{ovError}</p>{/if}
 <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-busy={loading}>
- {#each stats as s,i (i)}<a href={s.href} class="rise lift min-w-0 rounded-2xl bg-muted p-4 hover:bg-accent sm:p-5" style:--n={i}><div class="label">{s.label}</div>{#if loading}<Skeleton class="mt-2 h-7 w-3/5"/><Skeleton class="mt-2.5 h-4 w-4/5"/>{:else}<div {@attach fit} class="come mt-1 text-2xl font-semibold tracking-tight tabular-nums [overflow-wrap:anywhere]">{s.value}</div><div class="come label mt-1">{s.sub}</div>{/if}</a>{/each}
+ {#each stats as s,i (i)}<a href={s.href} class="rise lift min-w-0 rounded-lg bg-muted p-4 hover:bg-accent sm:p-5" style:--n={i}><div class="label">{s.label}</div>{#if loading}<Skeleton class="mt-2 h-7 w-3/5"/><Skeleton class="mt-2.5 h-4 w-4/5"/>{:else}<div {@attach fit} class="come mt-1 text-2xl font-semibold tracking-tight tabular-nums [overflow-wrap:anywhere]">{s.value}</div><div class="come label mt-1">{s.sub}</div>{/if}</a>{/each}
 </div>
 {#if liveRate&&!general}
 <!-- The expiry dates are the same for every company: AnnexOne fetches them by itself and root manages them on the master
      console, so there is no button here to fetch them again. -->
-<section class="mt-6 rounded-2xl border p-4">
+<section class="mt-6 rounded-lg border p-4">
  <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
   <div><h2 class="font-semibold">MCX Futures</h2><p class="label">Live Gold futures a 10 grams and Silver a kilogram, as MCX quotes them, from Moneycontrol; the expiry is the same for every business and rolls over by itself. Press Alt+R on any page for these rates.</p></div>
   <Button variant="outline" size="sm" class="shrink-0" disabled={mcxBusy} onclick={loadMCX}><RefreshCw data-icon="inline-start" class={mcxBusy?'animate-spin':''}/>Refresh</Button>
@@ -97,25 +97,25 @@
 {/if}
 <div class="mt-6 grid gap-6 lg:grid-cols-[2fr_1fr]">
  <div class="grid content-start gap-6">
-  <section class="min-w-0 overflow-hidden rounded-2xl border">
+  <section class="min-w-0 overflow-hidden rounded-lg border">
    <div class="flex items-center justify-between border-b px-4 py-3"><h2 class="font-semibold">Recent invoices</h2><Button variant="ghost" size="sm" href="/invoices">View all<ArrowRight data-icon="inline-end"/></Button></div>
    <TableMenu rows={invoices.slice(0,few)} {menu} class="overflow-x-auto px-2"><Table.Root class="data-table w-full"><thead><tr><th>Invoice</th><th>Customer</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
     {#each invoices.slice(0,few) as inv,i}<tr data-menu={i}><td><a class="font-medium hover:underline" href={`/invoices/${inv.id}`}>{inv.code}</a><div class="label">{dateLabel(inv.date)}</div></td><td>{inv.customerName}</td><td class="num">{money(inv.amountPaise)}</td><td><Status value={inv.payState??payState(inv,records)}/></td></tr>{:else}{#if loading}{#each {length:few} as _,i (i)}<tr><td colspan="4"><Skeleton class="h-5 w-full"/></td></tr>{/each}{:else}<tr><td colspan="4" class="label">No invoices yet.</td></tr>{/if}{/each}
    </tbody></Table.Root></TableMenu>
   </section>
-  {#if due.length}<section class="min-w-0 overflow-hidden rounded-2xl border">
+  {#if due.length}<section class="min-w-0 overflow-hidden rounded-lg border">
    <div class="flex items-center justify-between border-b px-4 py-3"><h2 class="flex items-center gap-2 font-semibold"><BellRing class="size-4"/>Reminders due</h2><Button variant="ghost" size="sm" href="/reminders">Annex Reminder<ArrowRight data-icon="inline-end"/></Button></div>
    <ul>{#each cap('reminders',due) as r (r.id)}<li><a href="/reminders" class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{r.title}</span><span class={['label',reminderState(r)==='overdue'&&'text-red-700']}>{reminderWhen(r)} · {dateLabel(r.dueDate)}</span></span><span class="num text-sm">{r.amountPaise?money(r.amountPaise):''}</span></a></li>{/each}</ul>
    {@render more('reminders',due.length)}
   </section>{/if}
  </div>
  <div class="grid content-start gap-6">
-  <section class="min-w-0 overflow-hidden rounded-2xl border">
+  <section class="min-w-0 overflow-hidden rounded-lg border">
    <div class="flex items-center justify-between border-b px-4 py-3"><h2 class="font-semibold">Orders due</h2><Button variant="ghost" size="sm" href="/orders">All<ArrowRight data-icon="inline-end"/></Button></div>
    <TableMenu rows={orders} {menu}><ul>{#each orders as o,i (o.id)}<li data-menu={i}><a href={`/orders/${o.id}`} class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{o.customerName}</span><span class="label">{o.code}{o.dueDate?` · due ${dateLabel(o.dueDate)}`:''}</span></span><Status value={o.status}/></a></li>{:else}<li class="label px-4 py-3">{#if loading}<Skeleton class="h-5 w-full"/>{:else}No open orders.{/if}</li>{/each}</ul></TableMenu>
    {#if orderCount>orders.length}<a href="/orders" class="label block border-t px-4 py-2 text-center hover:text-black">All {orderCount} open orders</a>{/if}
   </section>
-  <section class="min-w-0 overflow-hidden rounded-2xl border">
+  <section class="min-w-0 overflow-hidden rounded-lg border">
    <div class="flex items-start justify-between gap-2 border-b px-4 py-3"><div><h2 class="font-semibold">Low stock</h2><p class="label">Products at or below their minimum in a group or on their own, the most urgent first.</p></div><span class="flex shrink-0 gap-1"><Button variant="ghost" size="sm" disabled={!low.length} onclick={lowPDF}><FileDown data-icon="inline-start"/>PDF</Button><Button variant="ghost" size="sm" href="/products?tab=low" title="Low stock with AI priorities and ordering">All<ArrowRight data-icon="inline-end"/></Button></span></div>
    <ul>{#each cap('low',low) as r (r.key)}<li><a href={r.href} class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{r.name}</span><span class="label">{r.label}</span></span><span class="flex shrink-0 flex-col items-end gap-1"><PriorityBadge held={r.held} min={r.min}/><span class="num text-xs">{grams(r.held)} of {grams(r.min)}</span></span></a></li>{:else}<li class="label px-4 py-3">{#if loading}<Skeleton class="h-5 w-full"/>{:else}All stock is above its minimum.{/if}</li>{/each}</ul>
    {@render more('low',low.length)}

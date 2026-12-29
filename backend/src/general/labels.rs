@@ -793,7 +793,7 @@ pub async fn create_product_label(
         return fail_resp(400, "Enter a valid label weight");
     }
     if !(0..=10_000).contains(&body.touch_bps) {
-        return fail_resp(400, "Enter a touch up to 100%");
+        return fail_resp(400, "Enter a purity up to 100%");
     }
     let tid = &actor.tenant_id;
     let Some(prod) = (match get_live_doc(&state, tid, "products", pid).await {
@@ -872,7 +872,7 @@ pub async fn create_product_labels_bulk(
         if !(1..=MAX_WEIGHT).contains(&l.net_mg) || !(0..=MAX_WEIGHT).contains(&l.gross_mg) || !(0..=MAX_WEIGHT).contains(&l.bag_mg) {
             return fail_resp(400, "Enter valid label weights");
         }
-        if !(0..=10_000).contains(&l.touch_bps) { return fail_resp(400, "Enter a touch up to 100%"); }
+        if !(0..=10_000).contains(&l.touch_bps) { return fail_resp(400, "Enter a purity up to 100%"); }
         tags.push(l.tag.clone());
     }
     let existing = find_labels_by_tags(&state, tid, &tags).await;
@@ -938,7 +938,7 @@ pub async fn update_product_label(
     let actor = match auth_labels(&state, &Method::PATCH, &headers, true).await { Ok(a) => a, Err(r) => return r };
     let tid = &actor.tenant_id;
     let id = id.trim();
-    if let Some(t) = body.touch_bps { if !(0..=10_000).contains(&t) { return fail_resp(400, "Enter a touch up to 100%"); } }
+    if let Some(t) = body.touch_bps { if !(0..=10_000).contains(&t) { return fail_resp(400, "Enter a purity up to 100%"); } }
     if let Some(g) = body.gross_mg { if !(0..=MAX_WEIGHT).contains(&g) { return fail_resp(400, "Enter a valid gross weight"); } }
     if let Some(b) = body.bag_mg { if !(0..=MAX_WEIGHT).contains(&b) { return fail_resp(400, "Enter a valid bag weight"); } }
     if let Some(n) = body.net_mg { if !(1..=MAX_WEIGHT).contains(&n) { return fail_resp(400, "Enter a valid net weight"); } }
@@ -1204,7 +1204,7 @@ async fn upsert_batch_labels(
         if !(1..=MAX_WEIGHT).contains(&l.net_mg) || !(0..=MAX_WEIGHT).contains(&l.gross_mg) || !(0..=MAX_WEIGHT).contains(&l.bag_mg) {
             return Err(AppErr::Biz("Each label needs a valid net weight".into()));
         }
-        if !(0..=10_000).contains(&l.touch_bps) { return Err(AppErr::Biz("Enter a touch up to 100%".into())); }
+        if !(0..=10_000).contains(&l.touch_bps) { return Err(AppErr::Biz("Enter a purity up to 100%".into())); }
         tags.push(l.tag.clone());
     }
     let existing = find_labels_by_tags(state, tid, &tags).await;
@@ -1289,7 +1289,7 @@ pub async fn create_label_batch(
     let actor = match auth_labels(&state, &Method::POST, &headers, true).await { Ok(a) => a, Err(r) => return r };
     let pid = body.product_id.trim().to_string();
     if pid.is_empty() || body.labels.is_empty() || body.labels.len() > 500 || !(0..=10_000).contains(&body.touch_bps) {
-        return fail_resp(400, "Choose a product, touch, and 1–500 labels for the batch");
+        return fail_resp(400, "Choose a product, purity, and 1–500 labels for the batch");
     }
     let tid = &actor.tenant_id;
     let Some(prod) = (match get_live_doc(&state, tid, "products", &pid).await {

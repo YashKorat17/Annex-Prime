@@ -4,8 +4,8 @@
 @import "@fontsource-variable/inter";
 
 /* One plain theme, the same in the whole app and on the links' pages: a white page, near-black words, soft greys, and blue for what is
-   pressed. Buttons are pills, cards have corners of 18px (rounded-2xl) and what opens over the page 26px (rounded-4xl). Inter; night
-   mode turns it round (html.dark, below) and paper gets plain black (print, below). */
+   pressed. Corners are small: buttons and fields rounded-md, cards rounded-lg, what opens over the page rounded-xl. The links' pages alone
+   have round ones of their own (v2.13 had them everywhere, and they were too much for a page of work). Inter; night mode turns it round (html.dark, below) and paper gets plain black (print, below). */
 :root {
 	--background: #ffffff;
 	--foreground: #1d1d1f;
@@ -25,7 +25,7 @@
 	--border: #e3e3e8;
 	--input: #d2d2d7;
 	--ring: #0071e3;
-	--radius: 0.625rem;
+	--radius: 0.5rem;
 	/* What is written black by hand (bg-black, text-black) is the words' near-black. */
 	--color-black: #1d1d1f;
 	/* A dot that tells the two metals apart. */
@@ -180,7 +180,7 @@ html.desktop-frame {
 @layer components {
 	/* 16px text on phones: iOS zooms into any field with smaller text when it is tapped. */
 	.select {
-		@apply border-input h-9 w-full rounded-lg border bg-white px-2.5 text-base outline-none focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:text-muted-foreground pointer-coarse:h-10 md:text-sm;
+		@apply border-input h-9 w-full rounded-md border bg-white px-2.5 text-base outline-none focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:text-muted-foreground pointer-coarse:h-10 md:text-sm;
 	}
 	.grid-form {
 		@apply grid grid-cols-1 gap-4 sm:grid-cols-2;
@@ -217,11 +217,11 @@ html.desktop-frame {
 	}
 	/* Forms: a titled card per group of fields, and a save bar that stays in view. */
 	.form-card {
-		@apply grid min-w-0 grid-cols-1 content-start gap-4 rounded-2xl border bg-white p-4 md:p-5;
+		@apply grid min-w-0 grid-cols-1 content-start gap-4 rounded-lg border bg-white p-4 md:p-5;
 	}
 	/* A card of a page: a list, a group of figures, a record. */
 	.surface {
-		@apply rounded-2xl border bg-card;
+		@apply rounded-lg border bg-card;
 	}
 	.form-card-head {
 		@apply flex flex-wrap items-center justify-between gap-x-3 gap-y-1;
@@ -237,7 +237,7 @@ html.desktop-frame {
 	}
 	/* Pill radio buttons: an input inside a label; the checked one is black. */
 	.choice {
-		@apply flex cursor-pointer items-center gap-1.5 rounded-4xl border bg-white px-3.5 py-1.5 text-sm transition-colors has-[:checked]:border-black has-[:checked]:bg-black has-[:checked]:text-white has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-black/30 pointer-coarse:py-2.5;
+		@apply flex cursor-pointer items-center gap-1.5 rounded-md border bg-white px-3 py-1.5 text-sm transition-colors has-[:checked]:border-black has-[:checked]:bg-black has-[:checked]:text-white has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-black/30 pointer-coarse:py-2.5;
 	}
 	.sum-row {
 		@apply flex items-baseline justify-between gap-3 tabular-nums;
@@ -277,7 +277,7 @@ html.desktop-frame {
 	/* A list's ticked rows: how many, what they add up to and what to do with them, floating above the page (and the tab bar
 	   and add button below lg), so ticking a row never moves the rows under the pointer. */
 	.select-bar {
-		@apply fixed z-30 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-3xl border border-red-500/40 bg-white/85 px-4 py-2 shadow-2xl backdrop-blur-xl backdrop-saturate-150;
+		@apply fixed z-30 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-red-500/40 bg-white/85 px-3 py-2 shadow-2xl backdrop-blur-xl backdrop-saturate-150;
 		left: calc(0.75rem + env(safe-area-inset-left, 0px));
 		right: calc(5.5rem + env(safe-area-inset-right, 0px));
 		bottom: calc(var(--tabbar-h) + 1rem);
@@ -297,7 +297,7 @@ html.desktop-frame {
 	}
 	/* Records on a phone: a card per row in place of the wide table. */
 	.record-card {
-		@apply relative grid min-w-0 grid-cols-1 gap-2 rounded-2xl border bg-white p-3.5 active:bg-muted/60;
+		@apply relative grid min-w-0 grid-cols-1 gap-2 rounded-lg border bg-white p-3 active:bg-muted/60;
 	}
 	/* A row that scrolls sideways (tabs, chips) without showing a scrollbar. */
 	.no-scrollbar {
@@ -359,7 +359,7 @@ html.desktop-frame {
 	padding: 12px 40px 12px 14px;
 	gap: 10px;
 	align-items: flex-start;
-	border-radius: 1.125rem;
+	border-radius: var(--radius);
 	border-color: var(--border);
 	background: color-mix(in oklab, var(--popover) 86%, transparent);
 	backdrop-filter: blur(24px) saturate(1.5);
@@ -395,7 +395,7 @@ html.desktop-frame {
 	height: 24px;
 	transform: none;
 	border: 0;
-	border-radius: 9999px;
+	border-radius: calc(var(--radius) * 0.8);
 	background: transparent;
 	color: var(--muted-foreground);
 }
@@ -404,7 +404,7 @@ html.desktop-frame {
 	color: var(--foreground);
 }
 [data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-styled='true'] [data-button]:not([data-cancel]) {
-	border-radius: 9999px;
+	border-radius: calc(var(--radius) * 0.8);
 	background: var(--primary);
 	color: var(--primary-foreground);
 }
@@ -828,7 +828,7 @@ html.desktop-frame {
 img[data-lost] {
 	opacity: 0;
 }
-/* The mark of the chosen one (slidemark.ts), which slides to the one chosen next: a white pill in the grey track of tabs and of a row
+/* The mark of the chosen one (slidemark.ts), which slides to the one chosen next: a white tile in the grey track of tabs and of a row
    of choices, and a grey one on the page itself, behind a page's tabs and the menus (mark-list), as behind a link's categories. */
 [data-mark]::before {
 	content: '';
@@ -838,7 +838,7 @@ img[data-lost] {
 	top: var(--my);
 	width: var(--mw);
 	height: var(--mh);
-	border-radius: var(--mark-radius, 9999px);
+	border-radius: var(--radius-md);
 	background: var(--background);
 	box-shadow: 0 1px 4px rgb(0 0 0 / 0.14), 0 0 1px rgb(0 0 0 / 0.12);
 	pointer-events: none;
@@ -957,10 +957,6 @@ html[data-boot-narrow] .boot-app > aside {
 }
 .boot-tiles > u {
 	height: 6.25rem;
-}
-#boot .boot-tiles > u,
-#boot .boot-big {
-	border-radius: 1.125rem;
 }
 #boot .boot-big {
 	height: 18rem;

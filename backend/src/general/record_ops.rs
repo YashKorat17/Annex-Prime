@@ -647,7 +647,7 @@ async fn touch_pre_unpost(a: &A, c: &Ctx, plans: &[TouchPlan]) -> Result<(), E> 
             if !lp.rack_id.is_empty() {
                 if let Ok(rack) = get_record(a, tid, "racks", &lp.rack_id).await {
                     if !rack.is_delete {
-                        let _ = super::ledger::move_rack(a, c, &lp.rack_id, &lp.product_id, lp.old_touch, lp.net_mg, 0, &format!("{} touch shift reversal", dp.before.code)).await;
+                        let _ = super::ledger::move_rack(a, c, &lp.rack_id, &lp.product_id, lp.old_touch, lp.net_mg, 0, &format!("{} purity shift reversal", dp.before.code)).await;
                     }
                 }
             }
@@ -667,7 +667,7 @@ async fn touch_post_repost(a: &A, c: &Ctx, plans: Vec<TouchPlan>, from: &Record,
             if !super::ledger::move_stock(a, tid, &lp.product_id, lp.new_touch, -lp.net_mg, 0).await? {
                 return Err(biz(format!("Insufficient stock for {}{} when updating {}", names.get(&lp.product_id).cloned().unwrap_or_default(), crate::commodities::metals::touch_at(lp.new_touch), dp.before.code)));
             }
-            let shifted = format!("{} touch shifted", dp.before.code);
+            let shifted = format!("{} purity shifted", dp.before.code);
             if !lp.rack_id.is_empty() {
                 if let Ok(rack) = get_record(a, tid, "racks", &lp.rack_id).await {
                     let held = super::ledger::held_on(&rack, &lp.product_id, lp.new_touch);
@@ -683,7 +683,7 @@ async fn touch_post_repost(a: &A, c: &Ctx, plans: Vec<TouchPlan>, from: &Record,
         }
         dp.after.updated_at = at;
         save_record(a, &dp.after).await?;
-        ch(a, c, "updated in-store touch", &dp.after.kind, &dp.after.id, &format!("{} · from {}", dp.after.code, from.code), Some(&dp.before), Some(&dp.after)).await?;
+        ch(a, c, "updated in-store purity", &dp.after.kind, &dp.after.id, &format!("{} · from {}", dp.after.code, from.code), Some(&dp.before), Some(&dp.after)).await?;
         out.push(dp.after);
     }
     Ok(out)
@@ -826,7 +826,7 @@ pub async fn update_record(a: A, c: Ctx) -> Res {
                 for m in &input.stock_moves {
                     let pcs = if imitation { m.pieces } else { 0 };
                     if !valid_touch(imitation, m.touch_bps) || (m.weight_mg == 0 && pcs == 0) || past(m.weight_mg, MAX_WEIGHT) || past(pcs, 1_000_000) {
-                        return Err(biz(if imitation { "Each stock change needs a weight or pieces" } else { "Each stock change needs a touch of 0.01–100% and a weight" }));
+                        return Err(biz(if imitation { "Each stock change needs a weight or pieces" } else { "Each stock change needs a purity of 0.01–100% and a weight" }));
                     }
                     r = change_stock(a, c, r, m.touch_bps, m.weight_mg, pcs, &input.stock_reason).await?;
                 }
@@ -889,7 +889,7 @@ pub async fn update_record(a: A, c: Ctx) -> Res {
                     // change is refused and those bills are listed (affectedInvoices), instead of rewriting them. A
                     // Pending one changes freely.
                     if !aff.is_empty() {
-                        let words = format!("The stock of {} at that touch is already on {} bill(s), so its touch cannot change", r.code, aff.len());
+                        let words = format!("The stock of {} at that purity is already on {} bill(s), so its purity cannot change", r.code, aff.len());
                         *blockedr.lock() = aff;
                         return Err(biz(words));
                     }
@@ -1253,7 +1253,7 @@ pub async fn issue_invoice(a: A, c: Ctx) -> Res {
     super::web::done(200, "Invoice issued. Stock and the customer balance are posted.")
 }
 
-/// issue confirms a Pending invoice: its stock and the party's balance post. The last answer of a touch place confirms an
+/// issue confirms a Pending invoice: its stock and the party's balance post. The last answer of a purity place confirms an
 /// invoice saved after touch with it too (commodities/touch.rs).
 pub async fn issue(a: &A, c: &Ctx, id: &str) -> Result<(), E> {
     let (issued, commission) = audit::tx(a, || async move {
@@ -1262,10 +1262,10 @@ pub async fn issue(a: &A, c: &Ctx, id: &str) -> Result<(), E> {
         if r.status != "draft" {
             return Err(biz("Only a draft invoice can be issued"));
         }
-        // A touch left blank for a touch place must be known before anything posts at it.
+        // A touch left blank for a purity place must be known before anything posts at it.
         if !is_imitation(&settings_for(a, tid).await?, r.metal.as_str()) {
             if let Some(l) = r.lines.iter().find(|l| l.touch_bps < 1) {
-                return Err(biz(format!("{} has no touch yet: enter what the touch place answered on Pending touch, or type a touch on the invoice", l.description)));
+                return Err(biz(format!("{} has no purity yet: enter what the purity place answered on the Purity Counter, or type a purity on the invoice", l.description)));
             }
         }
         let at = now();
@@ -1547,7 +1547,7 @@ pub async fn adjust_stock(a: A, c: Ctx) -> Res {
         {
             i
         }
-        _ => return Err(fail(400, "Enter a non-zero weight, a touch of 0.01–100% and a reason of at least 3 characters")),
+        _ => return Err(fail(400, "Enter a non-zero weight, a purity of 0.01–100% and a reason of at least 3 characters")),
     };
     let (ar, cr, ir) = (&a, &c, &input);
     audit::tx(&a, || async move {
@@ -1580,14 +1580,14 @@ pub async fn finish_stock(a: A, c: Ctx) -> Res {
         touch_bps: i64,
         finished: bool,
     }
-    let input: In = c.json::<In>().map_err(|_| fail(400, "Choose the touch to mark"))?;
+    let input: In = c.json::<In>().map_err(|_| fail(400, "Choose the purity to mark"))?;
     let (ar, cr, ir) = (&a, &c, &input);
     let r = audit::tx(&a, || async move {
         let (a, c) = (ar, cr);
         let tid = c.tenant();
         let r = get_record(a, tid, "products", c.param("id")).await?;
         if !r.stocks.iter().any(|s| s.touch_bps == ir.touch_bps) {
-            return Err(biz("That touch holds no stock now; refresh and try again"));
+            return Err(biz("That purity holds no stock now; refresh and try again"));
         }
         let filter = doc! {"_id": &r.id, "tid": tid, "is_delete": {"$ne": true}, "stk.touch": ir.touch_bps};
         let at = now().bson();

@@ -119,7 +119,7 @@
   </form>
  {/if}
 
- <div class="overflow-x-auto rounded-2xl border px-2">
+ <div class="overflow-x-auto rounded-lg border px-2">
   {#if list && list.length > 0}
    <Table.Root class="data-table w-full">
     <thead>

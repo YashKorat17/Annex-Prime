@@ -41,7 +41,7 @@
  let helpPage=$derived(`${location.origin}/help`);
 </script>
 
-{#snippet tile(label:string,value:number,note:string,warn=false)}<div class={['grid gap-0.5 rounded-2xl border p-3',warn&&value>0&&'border-black']}><div class="label">{label}</div><div {@attach fit} class="text-2xl font-semibold tabular-nums">{value}</div><div class="label">{note}</div></div>{/snippet}
+{#snippet tile(label:string,value:number,note:string,warn=false)}<div class={['grid gap-0.5 rounded-lg border p-3',warn&&value>0&&'border-black']}><div class="label">{label}</div><div {@attach fit} class="text-2xl font-semibold tabular-nums">{value}</div><div class="label">{note}</div></div>{/snippet}
 <div class="grid gap-3">
  <div class="flex flex-wrap items-center justify-between gap-2">{#if team}<p class="label">Customers reach you from the Customer care link on your shared pages, or at <a class="underline underline-offset-2" href={`/help`} target="_blank" rel="noopener">{helpPage}</a> with your company ID, {store.company.slug}.</p>{:else}<p class="label">Something not working in AnnexOne? Report it here; AnnexOne answers under Problems.</p>{/if}
   <div class="flex flex-wrap gap-2">{#if team}<Button variant="outline" size="sm" onclick={()=>copy(helpPage)}><Copy data-icon="inline-start"/>Copy page address</Button>{/if}<Button size="sm" onclick={()=>reporting=true}><MessageSquareWarning data-icon="inline-start"/>Report a problem</Button></div></div>
@@ -50,7 +50,7 @@
   <Tabs.List variant="line" class="no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Customer care">
    {#each [...(team?[['reports',`Reports${waiting?` (${waiting} open)`:''}`],['safety','Safety report']]:[]),['problems',`Problems${problemsWaiting?` (${problemsWaiting} open)`:''}`]] as [value,label] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{label}</Tabs.Trigger>{/each}
   </Tabs.List>
-  <Tabs.Content value="reports"><TableMenu rows={list} menu={reportMenu} class="overflow-x-auto rounded-2xl border px-2">{#if list.length}<Table.Root class="data-table w-full"><thead><tr><th>Report</th><th>From</th><th>About</th><th>Date</th><th>Status</th></tr></thead><tbody>
+  <Tabs.Content value="reports"><TableMenu rows={list} menu={reportMenu} class="overflow-x-auto rounded-lg border px-2">{#if list.length}<Table.Root class="data-table w-full"><thead><tr><th>Report</th><th>From</th><th>About</th><th>Date</th><th>Status</th></tr></thead><tbody>
    {#each list as t,i (t.id)}<tr data-menu={i}><td><Button variant="link" class="h-auto p-0 text-left font-medium text-foreground" onclick={()=>{openId=t.id;reply=''}}>{t.code}</Button>{#if t.linkName}<div class="label">{t.linkName}</div>{/if}</td><td><div class="font-medium">{t.name}</div><div class="label">{t.phone||t.email}</div></td><td><span class="inline-flex items-center gap-1.5">{#if safetyTopic(t.topic)}<ShieldAlert class="size-4 shrink-0" aria-label="Safety report"/>{/if}{careTopics[t.topic]||t.topic}</span></td><td class="whitespace-nowrap">{dateLabel(t.createdAt)}</td><td><Status value={t.status}/></td></tr>{/each}
   </tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'No reports yet. What customers send from your links shows here.'}</p>{/if}</TableMenu></Tabs.Content>
   <Tabs.Content value="safety" class="grid gap-3">
@@ -61,7 +61,7 @@
     </div>
    {:else}<p class="label py-8 text-center">{loading?'Loading…':'The safety report is unavailable.'}</p>{/if}
   </Tabs.Content>
-  <Tabs.Content value="problems"><TableMenu rows={store.problems} menu={problemMenu} class="overflow-x-auto rounded-2xl border px-2">{#if store.problems.length}<Table.Root class="data-table w-full"><thead><tr><th>Report</th><th>About</th><th>By</th><th>Date</th><th>Status</th></tr></thead><tbody>
+  <Tabs.Content value="problems"><TableMenu rows={store.problems} menu={problemMenu} class="overflow-x-auto rounded-lg border px-2">{#if store.problems.length}<Table.Root class="data-table w-full"><thead><tr><th>Report</th><th>About</th><th>By</th><th>Date</th><th>Status</th></tr></thead><tbody>
    {#each store.problems as p,i (p.id)}<tr data-menu={i}><td><Button variant="link" class="h-auto p-0 text-left font-medium text-foreground" onclick={()=>{problemId=p.id;more=''}}>{p.code}</Button>{#if p.page}<div class="label">{p.page}</div>{/if}</td><td>{problemTopics[p.topic]||p.topic}{#if p.messages?.some(m=>m.from==='root')}<div class="label">AnnexOne answered</div>{/if}</td><td>{p.by}</td><td class="whitespace-nowrap">{dateLabel(p.createdAt)}</td><td><Status value={p.status}/></td></tr>{/each}
   </tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'No problems reported. Use Report a problem when something in AnnexOne does not work.'}</p>{/if}</TableMenu></Tabs.Content>
  </Tabs.Root>

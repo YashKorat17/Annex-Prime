@@ -10,7 +10,8 @@ businesses) and contacts. Live at https://one.anxme.in; the root console is http
   Entry point `src/main.rs`. The API's modules are in `src/general` (what every business uses, one file per module:
   `records.rs`, `record_ops.rs`, `settings.rs`, `roles.rs`, `contacts.rs`…, routes in `general/routes.rs`, guards in
   `general/guard.rs`) and `src/commodities` (Gold and Silver alone: metal stock, rates, MCX, melting,
-  samples given for touch, with their models).
+  samples given for purity, with their models). What people read as **Purity** is `touch` in the code, the API and the
+  stored data (`touchBps`, `touch.rs`, `/api/touch`): write Purity in every text that is shown.
   Other models in `src/mdl.rs`. Redis (sessions, rate limits, pub/sub) is optional (`USE_REDIS`); events and
   background emails are jobs kept in MongoDB (`general/jobs.rs`).
 - `frontend/` — Svelte 5 (runes) + Vite 8 + Tailwind CSS 4 + shadcn-svelte (bits-ui 2). Not SvelteKit: a single-page

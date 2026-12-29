@@ -29,7 +29,7 @@
 
 <Dialog.Root bind:open={()=>true,v=>{if(!v)onclose()}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-xl"><Dialog.Header><Dialog.Title>Upload files</Dialog.Title><Dialog.Description>{cad?'CAD files, pictures or any other, up to 2 GB each. A 3D file gets its pictures by itself.':'Any files, up to 2 GB each.'}</Dialog.Description></Dialog.Header>
  <div class="grid gap-4">
-  <div {@attach droparea(add,on=>over=on)} class={['grid justify-items-center gap-3 rounded-2xl border-2 border-dashed px-4 py-7 text-center',over&&'border-foreground bg-muted']}>
+  <div {@attach droparea(add,on=>over=on)} class={['grid justify-items-center gap-3 rounded-lg border-2 border-dashed px-4 py-7 text-center',over&&'border-foreground bg-muted']}>
    <Upload class="text-muted-foreground size-7"/><p class="font-medium">Drop files or folders here</p>
    <div class="flex flex-wrap justify-center gap-2"><Button type="button" size="sm" variant="outline" onclick={()=>pickFiles?.click()}><FilePlus2 data-icon="inline-start"/>Choose files</Button><Button type="button" size="sm" variant="outline" class="pointer-coarse:hidden" onclick={()=>pickFolder?.click()}><FolderUp data-icon="inline-start"/>Choose a folder</Button></div>
    <input bind:this={pickFiles} type="file" multiple class="hidden" aria-hidden="true" tabindex="-1" onchange={picked}/><input bind:this={pickFolder} type="file" webkitdirectory class="hidden" aria-hidden="true" tabindex="-1" onchange={picked}/>

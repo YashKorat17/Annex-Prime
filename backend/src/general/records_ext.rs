@@ -1041,10 +1041,10 @@ async fn fill_rack_items(state: &AppState, tid: &str, metal: &str, imitation: bo
         let wt = v.get("weightMg").and_then(Value::as_i64).unwrap_or(0);
         let pcs = v.get("pieces").and_then(Value::as_i64).unwrap_or(0);
         if !(0..=10_000).contains(&touch) || !(0..=MAX_WEIGHT).contains(&wt) || !(0..=1_000_000).contains(&pcs) || wt + pcs == 0 {
-            return Err(AppErr::Biz("Each rack line needs a touch of 0.01–100% and a weight".into()));
+            return Err(AppErr::Biz("Each rack line needs a purity of 0.01–100% and a weight".into()));
         }
         if !valid_touch(imitation, touch) {
-            return Err(AppErr::Biz(if imitation { format!("{metal} has no touch") } else { "Each rack line needs a touch of 0.01–100%".into() }));
+            return Err(AppErr::Biz(if imitation { format!("{metal} has no purity") } else { "Each rack line needs a purity of 0.01–100%".into() }));
         }
         let Some(p) = prods.get(pid) else {
             return Err(AppErr::Biz("A product on this rack is unavailable".into()));
@@ -1905,7 +1905,7 @@ pub async fn rack_stock(State(state): State<Arc<AppState>>, headers: HeaderMap, 
     let keep_stock = body.get("keepStock").and_then(Value::as_bool).unwrap_or(false);
     let remove = body.get("remove").and_then(Value::as_bool).unwrap_or(false);
     if pid.is_empty() || !(0..=10_000).contains(&touch) || !(0..=MAX_WEIGHT).contains(&wt) || !(0..=1_000_000).contains(&pcs) || wt + pcs == 0 {
-        return fail_resp(400, "Scan a product, then enter a touch of 0.01–100% and a weight");
+        return fail_resp(400, "Scan a product, then enter a purity of 0.01–100% and a weight");
     }
     let Some(rack) = (match get_live_doc(&state, tid, "racks", &id).await { Ok(v) => v, Err(e) => return e.into_response("rack_stock") }) else {
         return fail_resp(404, "Record not found");
@@ -1924,7 +1924,7 @@ pub async fn rack_stock(State(state): State<Arc<AppState>>, headers: HeaderMap, 
         return fail_resp(422, &format!("Rack {} holds {metal}, not {own}", gstr(&rack, "name")));
     }
     if !valid_touch(imitation, touch) {
-        return fail_resp(422, &if imitation { format!("{metal} has no touch") } else { "Each line needs a touch of 0.01–100%".into() });
+        return fail_resp(422, &if imitation { format!("{metal} has no purity") } else { "Each line needs a purity of 0.01–100%".into() });
     }
     let (use_wt, use_pcs) = rack_holds(&rack, imitation);
     if !use_wt { wt = 0; }
@@ -2588,7 +2588,7 @@ async fn price_order_or_invoice_lines(
             }
             touch = 0; wst = 0; s_touch = 0;
         } else if !(1..=MAX_WEIGHT).contains(&wt) || !(1..=10_000).contains(&touch) {
-            return Err(AppErr::Biz("Each line needs a weight and a touch of 0.01–100%".into()));
+            return Err(AppErr::Biz("Each line needs a weight and a purity of 0.01–100%".into()));
         }
         let raw_pid = v.get("productId").and_then(Value::as_str).unwrap_or("").trim();
         let prod = prods.get(raw_pid);

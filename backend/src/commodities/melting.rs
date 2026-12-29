@@ -506,7 +506,7 @@ fn resolve_precious_metal(co: &Company, requested: Option<&str>) -> Result<Strin
         return Err(AppErr::Biz("Choose a metal from Settings → Metal and weights".into()));
     }
     if co.is_imitation(&m) {
-        return Err(AppErr::Biz(format!("{m} has no touch or fine, so it has no melting process")));
+        return Err(AppErr::Biz(format!("{m} has no purity or fine, so it has no melting process")));
     }
     Ok(m)
 }
@@ -528,7 +528,7 @@ fn clean_batch_fields(b: &mut MeltBatch, before: Option<&MeltBatch>) -> Result<(
         b.status = "planning".into();
     }
     if b.target_touch_bps < 1 || b.target_touch_bps > 10_000 {
-        return Err(AppErr::Biz("Target touch must be between 0.01% and 100%".into()));
+        return Err(AppErr::Biz("Target purity must be between 0.01% and 100%".into()));
     }
     if b.fine_touch_bps == 0 {
         b.fine_touch_bps = 10_000;
@@ -539,7 +539,7 @@ fn clean_batch_fields(b: &mut MeltBatch, before: Option<&MeltBatch>) -> Result<(
         return Err(AppErr::Biz("Weights are outside the supported range".into()));
     }
     if b.actual_touch_bps < 0 || b.actual_touch_bps > 10_000 {
-        return Err(AppErr::Biz("Actual touch must be between 0% and 100%".into()));
+        return Err(AppErr::Biz("Actual purity must be between 0% and 100%".into()));
     }
     if b.inputs.len() > MAX_INPUTS {
         return Err(AppErr::Biz(format!("Up to {MAX_INPUTS} melting weight rows per batch")));
@@ -588,7 +588,7 @@ fn clean_batch_fields(b: &mut MeltBatch, before: Option<&MeltBatch>) -> Result<(
             }
         }
         if inp.weight_mg < 0 || inp.weight_mg > MAX_WEIGHT || inp.touch_bps < 0 || inp.touch_bps > 10_000 {
-            return Err(AppErr::Biz("Each melting row needs a valid weight and touch (0–100%)".into()));
+            return Err(AppErr::Biz("Each melting row needs a valid weight and purity (0–100%)".into()));
         }
         inp.fine_mg = if inp.kind == "alloy" {
             0
@@ -704,7 +704,7 @@ async fn sync_fine_stock(
         };
         let make_note = |row: &MeltInput| {
             format!(
-                "Auto-deducted for Melting Process {}{} ({} @ {} touch)",
+                "Auto-deducted for Melting Process {}{} ({} @ {} purity)",
                 b_code,
                 if b_name.is_empty() { String::new() } else { format!(" · {b_name}") },
                 grams_label(row.weight_mg),

@@ -137,24 +137,24 @@ pub fn validate_record(r: &Record) -> Result<(), E> {
     }
     for v in [r.tax_bps, r.sale_wastage_bps, r.purchase_wastage_bps, r.profit_sale_wastage_bps, r.profit_purchase_wastage_bps, r.min_touch_bps, r.max_touch_bps] {
         if !(0..=10000).contains(&v) {
-            return Err(biz("Tax, wastage and touch must be between 0 and 100 percent"));
+            return Err(biz("Tax, wastage and purity must be between 0 and 100 percent"));
         }
     }
     // Touch 0 is an imitation metal's stock; purity_rules holds each metal to its own.
     let mut touches = BTreeSet::new();
     for s in &r.stocks {
         if s.touch_bps < 0 || s.touch_bps > 10000 || s.weight_mg < 0 || s.weight_mg > MAX_WEIGHT || s.pieces < 0 || s.pieces > 1_000_000 || !touches.insert(s.touch_bps) {
-            return Err(biz("Each stock line needs a different touch of 0.01–100% and a valid weight"));
+            return Err(biz("Each stock line needs a different purity of 0.01–100% and a valid weight"));
         }
     }
     for g in &r.stock_groups {
         if g.name.trim().is_empty() || g.name.len() > 80 || g.min_touch_bps < 0 || g.max_touch_bps < 1 || g.max_touch_bps > 10000 || g.min_touch_bps > g.max_touch_bps || g.min_stock_mg < 0 || g.min_stock_mg > MAX_WEIGHT {
-            return Err(biz("Each stock group needs a name, a touch range from low to high within 0–100% and a valid minimum"));
+            return Err(biz("Each stock group needs a name, a purity range from low to high within 0–100% and a valid minimum"));
         }
     }
     for i in &r.rack_items {
         if i.touch_bps < 0 || i.touch_bps > 10000 || i.weight_mg < 0 || i.weight_mg > MAX_WEIGHT || i.pieces < 0 || i.pieces > 1_000_000 || i.weight_mg + i.pieces == 0 {
-            return Err(biz("Each rack line needs a touch of 0.01–100% and a weight"));
+            return Err(biz("Each rack line needs a purity of 0.01–100% and a weight"));
         }
     }
     if ["customers", "products", "racks", "expenses", "commodities", "employees", "works"].contains(&r.kind.as_str()) && r.name.len() < 2 {
@@ -280,17 +280,17 @@ pub fn price_line(line: &mut Line, p: &Record, imitation: bool, step: i64, g_ste
     }
     if imitation {
         if line.rate_type == "retail" {
-            return Err(biz(format!("{} has no touch, so it has no retail lines; use a sales invoice", line.metal)));
+            return Err(biz(format!("{} has no purity, so it has no retail lines; use a sales invoice", line.metal)));
         }
         (line.touch_bps, line.wastage_bps, line.stock_touch_bps) = (0, 0, 0);
     }
     // A sample taken for a touch test before billing is no part of what is billed.
     line.net_weight_mg = line.weight_mg - line.bag_weight_mg - line.samples(true);
     if line.net_weight_mg < 0 || (line.net_weight_mg == 0 && (!imitation || line.pieces < 1)) {
-        return Err(biz(if line.tests.is_empty() { "Net weight must be more than zero; check the bags and bag weight" } else { "Net weight must be more than zero; check the bags, the bag weight and the touch samples" }));
+        return Err(biz(if line.tests.is_empty() { "Net weight must be more than zero; check the bags and bag weight" } else { "Net weight must be more than zero; check the bags, the bag weight and the purity samples" }));
     }
     if line.samples(false) > line.net_weight_mg {
-        return Err(biz(format!("The touch samples of {} weigh more than the line itself", line.description)));
+        return Err(biz(format!("The purity samples of {} weigh more than the line itself", line.description)));
     }
     line.fine_mg = raw_fine(line);
     if line.rate_type != "retail" {
@@ -451,7 +451,7 @@ pub async fn price_lines(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
     let metal = r.metal.to_string();
     let (imitation, step, g_step) = (is_imitation(&s, &metal), fine_step(&s, &metal), gram_step(&s, &metal));
     if imitation && r.kind_type == "retail" {
-        return Err(biz(format!("{metal} has no touch, so it has no retail invoices; use a sales invoice")));
+        return Err(biz(format!("{metal} has no purity, so it has no retail invoices; use a sales invoice")));
     }
     // One query for all of a bill's products and racks, not one for each of up to 100 lines inside a transaction.
     let product_ids: Vec<String> = r.lines.iter().filter(|l| !l.product_id.is_empty()).map(|l| l.product_id.clone()).collect();
@@ -460,7 +460,7 @@ pub async fn price_lines(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
     let racks = records_by_id(a, tid, "racks", &rack_ids).await?;
     let mut subtotal = 0i64;
     let mut labels = 0usize;
-    // A Pending invoice may leave a touch blank that a touch place is to give (commodities/touch.rs); it posts nothing yet.
+    // A Pending invoice may leave a touch blank that a purity place is to give (commodities/touch.rs); it posts nothing yet.
     let held = r.kind == "invoices" && r.status == "draft";
     for i in 0..r.lines.len() {
         let (done, rest) = r.lines.split_at_mut(i);
@@ -472,7 +472,7 @@ pub async fn price_lines(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
             }
             line.touch_bps = 0;
         } else if line.weight_mg < 1 || line.weight_mg > MAX_WEIGHT || line.touch_bps < i64::from(!(held && line.waits())) || line.touch_bps > 10000 {
-            return Err(biz("Each line needs a weight and a touch of 0.01–100%"));
+            return Err(biz("Each line needs a weight and a purity of 0.01–100%"));
         }
         let p = match products.get(&line.product_id) {
             Some(p) => {
@@ -507,7 +507,7 @@ pub async fn price_lines(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
             line.touch_to_bps = 0;
         }
         if line.touch_to_bps != 0 && (line.touch_to_bps < line.touch_bps || line.touch_to_bps > 10000) {
-            return Err(biz("A touch range runs from the line's touch up to at most 100%"));
+            return Err(biz("A purity range runs from the line's purity up to at most 100%"));
         }
         if r.kind != "orders" {
             line.low_for.clear();
@@ -723,10 +723,10 @@ fn clean_variants(vs: &mut [SellVariant]) -> Result<(), String> {
         }
         ids.insert(x.id.clone());
         if x.name.is_empty() || x.name.len() > 80 {
-            return Err("Name each variant in 1–80 characters, such as 92.5 touch · 10 g".into());
+            return Err("Name each variant in 1–80 characters, such as 92.5 purity · 10 g".into());
         }
         if !(0..=10000).contains(&x.touch_bps) || !(0..=10000).contains(&x.wastage_bps) {
-            return Err(format!("{}: touch and wastage run 0–100%", x.name));
+            return Err(format!("{}: purity and wastage run 0–100%", x.name));
         }
         if !(0..=MAX_MONEY).contains(&x.rate_paise) || !(0..=MAX_MONEY).contains(&x.price_paise) {
             return Err(format!("{}: the rate or price is outside the supported range", x.name));

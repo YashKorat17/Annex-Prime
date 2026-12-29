@@ -55,7 +55,7 @@
   {:else}
    <Tabs.Root bind:value={tab} class="grid gap-3">
     <Tabs.List {@attach slideMark} class="mark-list no-scrollbar relative flex gap-1 overflow-x-auto overflow-y-hidden" aria-label="Customer care">
-     {#each sections as [value,label,Icon] (value)}<Tabs.Trigger {value} class="flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=active]:text-black"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
+     {#each sections as [value,label,Icon] (value)}<Tabs.Trigger {value} class="flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=active]:text-black"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
     </Tabs.List>
     <Tabs.Content value="report"><form class="grid gap-3 rounded-lg border bg-white p-4 md:p-6" onsubmit={report}>
      <label class="field"><span class="label">Business's company ID (ask them for it)</span><Input bind:value={form.company} required maxlength={50} autocapitalize="none"/></label>

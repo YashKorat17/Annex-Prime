@@ -44,7 +44,7 @@
  const value=(x:ERPRecord)=>x.kind==='payments'?paymentParts(x).map(p=>p.short).join(' + '):money(x.amountPaise);
 </script>
 {#if error}<p class="text-destructive mb-2" role="alert">{error}</p>{/if}
-<TableMenu {rows} menu={settleMenu} class="overflow-x-auto rounded-2xl border px-2">
+<TableMenu {rows} menu={settleMenu} class="overflow-x-auto rounded-lg border px-2">
  {#if rows.length}<Table.Root class="data-table w-full"><thead><tr><th>Settlement</th>{#if !party}<th>{customers?'Customer':'Employee'}</th>{/if}<th class="num">Opening</th><th class="num">Carried forward</th><th class="num">Closed</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
   {#each rows as s,i (s.id)}<tr data-menu={i}>
    <td><div class="font-medium">{s.code}</div><div class="label">{dateLabel(s.date)}</div></td>

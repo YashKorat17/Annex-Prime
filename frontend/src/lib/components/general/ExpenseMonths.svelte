@@ -66,7 +66,7 @@
  let more=$state(false);
 </script>
 
-{#snippet tile(label:string,sign:string,paise:number,note:string,up:boolean,loss=false)}<div class="min-w-0 rounded-2xl border bg-white p-3">
+{#snippet tile(label:string,sign:string,paise:number,note:string,up:boolean,loss=false)}<div class="min-w-0 rounded-lg border bg-white p-3">
  <div class="label">{label}</div>
  <div {@attach fit} class={['text-lg font-semibold tabular-nums sm:text-xl',loss&&'text-red-700']}>{sign}{money(paise)}</div>
  {#if note}<div class="label flex items-center gap-1 text-xs">{#if up}<TrendingUp class="size-3 shrink-0"/>{:else}<TrendingDown class="size-3 shrink-0"/>{/if}<span class="truncate">{note}</span></div>{/if}
@@ -97,7 +97,7 @@
   </div>
  </div>
  <div class="grid gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-  <div class="min-w-0 rounded-2xl border bg-white p-3 sm:p-4">
+  <div class="min-w-0 rounded-lg border bg-white p-3 sm:p-4">
    <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
     <div class="flex items-center gap-3 text-sm"><span class="font-medium">Month by month</span>
      <span class="label flex items-center gap-1.5 text-xs"><i class="size-2.5 rounded-sm bg-emerald-600"></i>Incomes</span><span class="label flex items-center gap-1.5 text-xs"><i class="size-2.5 rounded-sm bg-red-600"></i>Expenses</span></div>
@@ -121,7 +121,7 @@
     </tbody><tfoot><tr class="border-t font-semibold"><td>Total</td><td class="num">{money(whole.inPaise)}</td><td class="num">{money(whole.outPaise)}</td><td class={['num',whole.inPaise<whole.outPaise&&'text-red-700']}>{money(whole.inPaise-whole.outPaise)}</td><td class="num max-sm:hidden">{whole.count.toLocaleString('en-IN')}</td></tr></tfoot></Table.Root></div>
    {/if}
   </div>
-  <div class="min-w-0 rounded-2xl border bg-white p-3 sm:p-4">
+  <div class="min-w-0 rounded-lg border bg-white p-3 sm:p-4">
    <div class="mb-3 flex flex-wrap items-center justify-between gap-2"><span class="text-sm font-medium">By category <span class="label font-normal">· {name}</span></span>
     <ToggleGroup.Root type="single" variant="outline" size="sm" class="no-print" value={side} onValueChange={v=>{if(v)side=v as typeof side}} aria-label="Categories of"><ToggleGroup.Item value="out">Expenses</ToggleGroup.Item><ToggleGroup.Item value="in">Incomes</ToggleGroup.Item></ToggleGroup.Root></div>
    {#if cats.length}<ul class="grid gap-2.5">{#each more?cats:cats.slice(0,7) as c (c.name.toLowerCase())}<li class="grid gap-1 text-sm">

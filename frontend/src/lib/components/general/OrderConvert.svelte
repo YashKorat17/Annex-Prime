@@ -98,7 +98,7 @@
   for(const i of kept){const r=rows[i],l=priced[i]!,n=`Line ${i+1}`;
    if(r.productId===none&&!r.description.trim())return `${n}: choose your product.`;
    if(imit?l.weightMg<0||l.weightMg+l.pieces<1:l.weightMg<1)return `${n}: enter a ${r.rateType==='qty'?'quantity':'weight'}${imit?' or pieces':''}.`;
-   if(!imit&&(l.touchBps<1||l.touchBps>10000))return `${n}: enter a touch of 0.01–100%.`;
+   if(!imit&&(l.touchBps<1||l.touchBps>10000))return `${n}: enter a purity of 0.01–100%.`;
    if(l.wastageBps<0||l.wastageBps>10000||l.ratePaise<0)return `${n}: wastage and rate cannot be negative.`;
    if(r.rateType==='piece'&&l.pieces<1)return `${n}: enter the number of pieces for a per-piece rate.`;
    if(r.rateType==='qty'&&(l.ratePaise<1||l.taxBps<0||l.taxBps>10000||!new RegExp(`^(?:${patterns.hsn})?$`).test(l.hsn)))return `${n}: enter a rate, an HSN code of 4–8 digits and a GST of 0–100%.`;
@@ -170,7 +170,7 @@
        <Combobox label={`Product for line ${i+1}`} placeholder="Search your products" options={productOptions} search={productSearch} bind:value={row.productId}/>
        <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <label class="field"><span class="label">{row.rateType==='qty'?'Qty (g)':`Weight (${u})`}</span><Input type="number" min="0" step={unitStep(u)} bind:value={row.weight}/></label>
-        {#if !imit}<label class="field"><span class="label">{row.rateType==='qty'?'Stock touch (%)':'Touch (%)'}</span><Input type="number" min="0" max="100" step="0.01" list={`touches-${i}`} bind:value={row.touch}/>{#if stock.length}<datalist id={`touches-${i}`}>{#each stock as s (s.touchBps)}<option value={s.touchBps/100}>{grams(s.weightMg)} in stock</option>{/each}</datalist>{/if}</label>{/if}
+        {#if !imit}<label class="field"><span class="label">{row.rateType==='qty'?'Stock purity (%)':'Purity (%)'}</span><Input type="number" min="0" max="100" step="0.01" list={`touches-${i}`} bind:value={row.touch}/>{#if stock.length}<datalist id={`touches-${i}`}>{#each stock as s (s.touchBps)}<option value={s.touchBps/100}>{grams(s.weightMg)} in stock</option>{/each}</datalist>{/if}</label>{/if}
         {#if row.rateType==='qty'}
          <RateInput label="Rate (₹)" min="0" places={2} bind:value={row.rate}/>
          <label class="field"><span class="label">HSN</span><Input inputmode="numeric" maxlength={8} bind:value={row.hsn}/></label>

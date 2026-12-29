@@ -58,7 +58,7 @@
   busy=looseKey(x);try{const r=await store.after(api<Reply>(`/records/racks/${to}/stock`,'POST',{productId:x.productId,touchBps:x.touchBps,weightMg:x.freeWeightMg,pieces:x.freePieces,keepStock:true}));toast.success(r.message)}catch(e){toast.error((e as Error).message)}finally{busy=''}}
 </script>
 
-{#snippet none(title:string,text:string)}<div class="no-print mt-4 grid justify-items-center gap-1 rounded-2xl border px-4 py-12 text-center"><p class="font-medium">{title}</p><p class="label max-w-prose">{text}</p></div>{/snippet}
+{#snippet none(title:string,text:string)}<div class="no-print mt-4 grid justify-items-center gap-1 rounded-lg border px-4 py-12 text-center"><p class="font-medium">{title}</p><p class="label max-w-prose">{text}</p></div>{/snippet}
 
 {#if show}{const err=$derived(show==='refill'?loadErr:looseErr)}
 {#if err}<p class="no-print mt-4 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">{err}</p>
@@ -68,9 +68,9 @@
 {/if}
 
 {#if show==='refill'&&visibleRows.length}
-<section class="no-print mt-4 grid gap-2 rounded-2xl border border-amber-500/40 bg-amber-500/5 p-3" aria-label="Refill from temporary racks">
+<section class="no-print mt-4 grid gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3" aria-label="Refill from temporary racks">
  <div class="flex flex-wrap items-center justify-between gap-2">
-  <h3 class="flex items-center gap-2 font-medium"><PackageCheck class="size-4"/>Refill from temporary racks <span class="label font-normal">· {visibleRows.length} line{visibleRows.length===1?'':'s'} on low racks; same product, nearest touch first (±{percent(rangeBps)}), product stock stays the same</span></h3>
+  <h3 class="flex items-center gap-2 font-medium"><PackageCheck class="size-4"/>Refill from temporary racks <span class="label font-normal">· {visibleRows.length} line{visibleRows.length===1?'':'s'} on low racks; same product, nearest purity first (±{percent(rangeBps)}), product stock stays the same</span></h3>
  </div>
  <ul class="grid gap-2">
   {#each visibleRows.slice(0,shown) as x (key(x))}
@@ -78,7 +78,7 @@
     <div class="min-w-0 text-sm">
      <div class="truncate"><a class="font-medium hover:underline" href={`/racks/${x.rackId}`} translate="no">{rackName(x.rackId,x.rackName)}</a> · <a class="hover:underline" href={`/products/${x.productId}`} translate="no">{productName(x.productId,x.productName)}</a>{x.touchBps?` · ${percent(x.touchBps)}`:''}</div>
      <div class="label tabular-nums">Holds {qtyLabel(x.nowWeightMg,x.nowPieces)} of {qtyLabel(x.markWeightMg,x.markPieces)} · short {qtyLabel(x.shortWeightMg,x.shortPieces)}</div>
-     <div class="tabular-nums">Take from <a class="font-medium hover:underline" href={`/racks/${x.fromRackId}`} translate="no">{rackName(x.fromRackId,x.fromRackName)}</a> <span class="label">· it holds {qtyLabel(x.fromWeightMg,x.fromPieces)}{fromTouch(x)?` at ${percent(fromTouch(x))}`:''}</span>{#if fromTouch(x)!==x.touchBps}<span class="ml-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs text-amber-700">{x.near?'nearest':'other'} touch: {percent(fromTouch(x))} for {percent(x.touchBps)}</span>{/if}{#if x.more}<a class="label ml-1 text-xs hover:underline" href={`/racks/${x.rackId}`}>{x.more} more to choose from</a>{/if}</div>
+     <div class="tabular-nums">Take from <a class="font-medium hover:underline" href={`/racks/${x.fromRackId}`} translate="no">{rackName(x.fromRackId,x.fromRackName)}</a> <span class="label">· it holds {qtyLabel(x.fromWeightMg,x.fromPieces)}{fromTouch(x)?` at ${percent(fromTouch(x))}`:''}</span>{#if fromTouch(x)!==x.touchBps}<span class="ml-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs text-amber-700">{x.near?'nearest':'other'} purity: {percent(fromTouch(x))} for {percent(x.touchBps)}</span>{/if}{#if x.more}<a class="label ml-1 text-xs hover:underline" href={`/racks/${x.rackId}`}>{x.more} more to choose from</a>{/if}</div>
     </div>
     {#if writable}<div class="flex gap-2">
      <Button size="sm" disabled={!!busy} onclick={()=>openRefill(x)}><ArrowRightLeft data-icon="inline-start"/>Refill {qtyLabel(x.moveWeightMg,x.movePieces)}</Button>
@@ -92,7 +92,7 @@
 {/if}
 
 {#if show==='loose'&&visibleLoose.length}
-<section class="no-print mt-4 grid gap-2 rounded-2xl border border-sky-500/40 bg-sky-500/5 p-3" aria-label="Stock on no rack">
+<section class="no-print mt-4 grid gap-2 rounded-lg border border-sky-500/40 bg-sky-500/5 p-3" aria-label="Stock on no rack">
  <h3 class="flex items-center gap-2 font-medium"><PackagePlus class="size-4"/>Stock on no rack <span class="label font-normal">· {visibleLoose.length} product line{visibleLoose.length===1?'':'s'} in stock but on no rack, temporary rack or box</span></h3>
  <ul class="grid gap-2">
   {#each visibleLoose.slice(0,shownLoose) as x (looseKey(x))}

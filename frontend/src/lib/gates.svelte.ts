@@ -1,7 +1,7 @@
 import { api, type Reply } from './api';
 import type { IndustryKey } from './industry';
 // Pages that show or hide by what the business works in and by the site's switches, read wherever menus and links are drawn.
-// metalStock: the metal the app is in has fine, so it has metal stock and samples given for touch (an imitation metal, such as General,
+// metalStock: the metal the app is in has fine, so it has metal stock and samples given for purity (an imitation metal, such as General,
 // has neither);
 // plans: root shows the Plans page (root console → Plans; off until root turns it on). loaded: the
 // site's switches came back, so a hidden page can be turned away rather than flash.
@@ -14,4 +14,4 @@ export function loadSiteFlags(again = false) {
  return asked;
 }
 // A page that one of the switches hides: off the menus, search and footers, and turned away when opened.
-export const gatedOff = (href: string) => ((href === '/metal-stock' || href === '/touch') && !gates.metalStock) || (href === '/plans' && !gates.plans);
+export const gatedOff = (href: string) => ((href === '/metal-stock' || href === '/purity') && !gates.metalStock) || (href === '/plans' && !gates.plans);

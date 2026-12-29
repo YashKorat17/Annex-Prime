@@ -41,7 +41,7 @@
  const bills = (n: number) => `${n.toLocaleString('en-IN')} bill${n === 1 ? '' : 's'}`;
  let most = $derived(Math.max(1, ...(first?.top ?? []).map(t => t.weightMg || t.pieces)));
 </script>
-{#snippet side(label: string, m: Moved | undefined, out: boolean)}<div class="rounded-2xl border p-4">
+{#snippet side(label: string, m: Moved | undefined, out: boolean)}<div class="rounded-lg border p-4">
  <div class="label flex items-center gap-1.5">{#if out}<ArrowUpRight class="size-4 text-emerald-700"/>{:else}<ArrowDownLeft class="size-4 text-blue-700"/>{/if}{label}</div>
  {#if m}<div class="mt-1 text-xl font-semibold tabular-nums">{moved(m)}</div><div class="label tabular-nums">{bills(m.bills)} · {money(m.amountPaise)}{!imit && m.fineMg ? ` · ${grams(m.fineMg)} fine` : ''}</div>
  {:else}<Skeleton class="mt-2 h-6 w-28"/><Skeleton class="mt-2 h-4 w-40"/>{/if}
@@ -54,17 +54,17 @@
  {#if error}<p class="text-destructive text-sm" role="alert">{error}</p>{:else}
  <div class="grid grid-cols-2 gap-3">{@render side('Went out', first?.out, true)}{@render side('Came in', first?.in, false)}</div>
  {#if first?.cut}<p class="label">The totals add up the latest 2,000 bills.</p>{/if}
- {#if first?.top?.length}<div class="grid gap-2 rounded-2xl border p-4">
+ {#if first?.top?.length}<div class="grid gap-2 rounded-lg border p-4">
   <h4 class="label">Most of it went to</h4>
   <ul class="grid gap-2.5">{#each first.top as t (t.id)}<li class="grid gap-1">
    <div class="flex items-baseline justify-between gap-3 text-sm"><a class="min-w-0 truncate font-medium hover:underline" href={`/customers/${t.id}`} translate="no">{t.name || 'A removed customer'}</a><span class="shrink-0 tabular-nums">{moved(t)} <span class="label">· {bills(t.bills)}</span></span></div>
    <div class="h-1.5 overflow-hidden rounded-full bg-muted"><div class="h-full rounded-full bg-emerald-600" style:width={`${Math.max(2, (t.weightMg || t.pieces) * 100 / most)}%`}></div></div>
   </li>{/each}</ul></div>{/if}
  {#if rows.length}
- <ul class="divide-y rounded-2xl border md:hidden">{#each rows as r (keyOf(r))}<li class="grid grid-cols-[1fr_auto] gap-x-3 px-3 py-2.5 text-sm">
+ <ul class="divide-y rounded-lg border md:hidden">{#each rows as r (keyOf(r))}<li class="grid grid-cols-[1fr_auto] gap-x-3 px-3 py-2.5 text-sm">
   <span class="min-w-0 truncate">{@render party(r)}</span><span class={['text-right font-semibold tabular-nums', r.out ? 'text-emerald-700' : 'text-blue-700']}>{r.out ? '−' : '+'}{moved(r)}</span>
   <span class="label min-w-0 truncate">{@render bill(r)} · {what(r)} · {dateLabel(r.date)}</span><span class="label text-right tabular-nums">{!imit && r.touchBps ? `${percent(r.touchBps)} · ` : ''}{money(r.amountPaise)}</span></li>{/each}</ul>
- <div class="hidden overflow-x-auto rounded-md border px-2 md:block"><Table.Root class="data-table w-full"><thead><tr><th>Date</th><th>Bill</th><th>Customer</th><th>Type</th>{#if !imit}<th class="num">Touch</th>{/if}<th class="num">Weight</th>{#if !imit}<th class="num">Fine</th>{/if}<th class="num">Amount</th></tr></thead><tbody>
+ <div class="hidden overflow-x-auto rounded-md border px-2 md:block"><Table.Root class="data-table w-full"><thead><tr><th>Date</th><th>Bill</th><th>Customer</th><th>Type</th>{#if !imit}<th class="num">Purity</th>{/if}<th class="num">Weight</th>{#if !imit}<th class="num">Fine</th>{/if}<th class="num">Amount</th></tr></thead><tbody>
   {#each rows as r (keyOf(r))}<tr><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td class="whitespace-nowrap">{@render bill(r)}</td><td class="max-w-56 truncate">{@render party(r)}</td><td><span class="inline-flex items-center gap-1 whitespace-nowrap">{#if r.out}<ArrowUpRight class="size-3.5 text-emerald-700"/>{:else}<ArrowDownLeft class="size-3.5 text-blue-700"/>{/if}{what(r)}</span></td>{#if !imit}<td class="num">{r.touchBps ? percent(r.touchBps) : '—'}</td>{/if}<td class="num">{r.out ? '−' : '+'}{moved(r)}</td>{#if !imit}<td class="num">{r.fineMg ? grams(r.fineMg) : '—'}</td>{/if}<td class="num">{money(r.amountPaise)}</td></tr>{/each}
  </tbody></Table.Root></div>
  {#if next}<Button variant="outline" size="sm" class="no-print justify-self-start" disabled={busy} onclick={() => load(at + 1)}>{busy ? 'Loading…' : 'Show more'}</Button>{/if}

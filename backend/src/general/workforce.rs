@@ -1016,7 +1016,7 @@ fn price_work(co: &Company, metal: &str, b: &mut WorkBody) -> Result<(i64, i64, 
         it.reason = it.reason.trim().to_string();
         let least = i64::from(!b.pending);
         if it.name.is_empty() || it.name.len() > 80 || !(least..=MAX_WEIGHT).contains(&it.weight_mg) || !(0..=10_000).contains(&it.touch_bps) {
-            return Err(AppErr::Biz("Each product needs a name, a weight and a touch of 0–100%".into()));
+            return Err(AppErr::Biz("Each product needs a name, a weight and a purity of 0–100%".into()));
         }
         if !it.has_return { it.return_mg = 0; it.reason.clear(); }
         else if !(0..=MAX_WEIGHT).contains(&it.return_mg) { return Err(AppErr::Biz("Each product return weight must be in the supported range".into())); }

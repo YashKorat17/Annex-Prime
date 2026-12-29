@@ -85,7 +85,7 @@
  </div>
 
  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-  {#each tiles as [label, big, small] (label)}<div class="rounded-2xl border bg-white p-3 sm:p-4"><div class="label">{label}</div><div {@attach fit} class="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{big}</div><div class="label">{small}</div></div>{/each}
+  {#each tiles as [label, big, small] (label)}<div class="rounded-lg border bg-white p-3 sm:p-4"><div class="label">{label}</div><div {@attach fit} class="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{big}</div><div class="label">{small}</div></div>{/each}
  </div>
 
  <div class="flex flex-wrap items-center gap-2">
@@ -96,7 +96,7 @@
  <ul class="grid gap-3">
   {#each shown as p (p.id)}
    {const done=$derived(p.milestones.filter(m => m.done).length)}{const total=$derived(p.milestones.length)}{const open=$derived(opened.includes(p.id))}{const next=$derived(nextOf(p))}
-   <li id={`planner-${p.id}`} class="scroll-mt-20 rounded-2xl border bg-white">
+   <li id={`planner-${p.id}`} class="scroll-mt-20 rounded-lg border bg-white">
     <div class="flex flex-wrap items-start gap-3 p-3 sm:p-4">
      <button type="button" class="grid size-10 shrink-0 place-items-center rounded-lg bg-muted hover:bg-muted/70" aria-expanded={open} aria-label={open ? `Hide the milestones of ${p.name}` : `Show the milestones of ${p.name}`} onclick={() => toggle(p.id)}>{#if open}<ChevronDown class="size-5"/>{:else}<ChevronRight class="size-5"/>{/if}</button>
      <div class="min-w-0 flex-1">
@@ -126,7 +126,7 @@
     {/if}
    </li>
   {:else}
-   <li class="grid justify-items-center gap-2 rounded-2xl border bg-white px-4 py-10 text-center"><Flag class="text-muted-foreground size-6"/><p class="label">{store.planners.length ? 'No planners here.' : 'No planners yet. Make one for a collection, a showroom, a festival season or anything with steps and dates.'}</p>{#if writable && !store.planners.length}<Button size="sm" variant="outline" onclick={() => openForm()}><Plus data-icon="inline-start"/>New planner</Button>{/if}</li>
+   <li class="grid justify-items-center gap-2 rounded-lg border bg-white px-4 py-10 text-center"><Flag class="text-muted-foreground size-6"/><p class="label">{store.planners.length ? 'No planners here.' : 'No planners yet. Make one for a collection, a showroom, a festival season or anything with steps and dates.'}</p>{#if writable && !store.planners.length}<Button size="sm" variant="outline" onclick={() => openForm()}><Plus data-icon="inline-start"/>New planner</Button>{/if}</li>
   {/each}
  </ul>
 </div>

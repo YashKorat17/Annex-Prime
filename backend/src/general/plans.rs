@@ -316,7 +316,7 @@ const ROUTE_FEATURES: [(&str, &str, &str, bool); 18] = [
     ("", "/api/reminders", "reminders", false),
     ("", "/api/planner", "reminders", false),
     ("", "/api/aes", "aes", false),
-    // Samples of an invoice's products at touch places are part of the invoice.
+    // Samples of an invoice's products at purity places are part of the invoice.
     ("", "/api/touch", "invoices", false),
     ("", "/api/care", "care", false),
     ("", "/api/ai/works", "work", true),

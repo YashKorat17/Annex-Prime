@@ -34,7 +34,7 @@
  {:else}
   <div class="grid gap-4 lg:grid-cols-2">
    {#each metals as m (m.commodity)}
-    <section class="grid min-w-0 content-start gap-3 rounded-2xl border p-4">
+    <section class="grid min-w-0 content-start gap-3 rounded-lg border p-4">
      <div class="flex flex-wrap items-start justify-between gap-2">
       <div class="min-w-0"><h3 class="flex items-center gap-1.5 font-semibold"><span class={['metal-dot',m.commodity==='GOLD'?'gold':'silver']}></span>{nameOf(m)} (MCX)</h3>
        <p class="label text-xs">Prices follow {m.shown?dateLabel(m.shown):'no contract yet'}{m.default?' (your default)':' (the nearest)'}{m.fetchedAt?` · fetched ${whenLabel(m.fetchedAt)}`:''} · {m.kept.toLocaleString('en-IN')} quotes kept</p></div>

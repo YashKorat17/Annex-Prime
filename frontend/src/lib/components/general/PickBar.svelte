@@ -10,7 +10,7 @@
  let all=$derived(items.length>0&&items.every(i=>picks.picked.has(i.id)));
 </script>
 
-{#if picks.on}<div class={['sticky bottom-[calc(var(--tabbar-h)+0.5rem)] z-20 mt-4 grid gap-2 rounded-2xl border border-black bg-white p-2.5 shadow-lg transition-opacity select-none lg:bottom-4',(picks.dragged.length>0||!!picks.over)&&'pointer-events-none opacity-0']} role="region" aria-label="What is selected">
+{#if picks.on}<div class={['sticky bottom-[calc(var(--tabbar-h)+0.5rem)] z-20 mt-4 grid gap-2 rounded-lg border border-black bg-white p-2.5 shadow-lg transition-opacity select-none lg:bottom-4',(picks.dragged.length>0||!!picks.over)&&'pointer-events-none opacity-0']} role="region" aria-label="What is selected">
  <div class="flex flex-wrap items-center gap-x-3 gap-y-1"><span class="font-medium tabular-nums">{picks.chosen.length} selected</span>{@render facts?.()}
   <Button size="sm" variant="ghost" class="ml-auto" disabled={!items.length} onclick={()=>picks.all(items,!all)}><CheckCheck data-icon="inline-start"/>{all?'Untick all':'Tick all'}</Button><Button size="icon-sm" variant="ghost" aria-label="Stop selecting" title="Stop selecting" onclick={()=>picks.stop()}><X/></Button></div>
  {#if picks.chosen.length}<div class="no-scrollbar -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5 *:shrink-0">{@render children()}</div>

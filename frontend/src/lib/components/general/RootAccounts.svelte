@@ -52,7 +52,7 @@
  const sourceNote=(x:RootAccount)=>x.root?'The root account':x.access.source==='subscription'?(x.subscription?.full?'Full access':'Subscription'):x.access.source==='default'?'Default plan':'No default plan: every feature';
 </script>
 
-{#snippet tile(label:string,value:string|number,note='')}<div class="grid gap-0.5 rounded-2xl border p-3"><div class="label">{label}</div><div {@attach fit} class="truncate text-2xl font-semibold tabular-nums">{value}</div>{#if note}<div class="label">{note}</div>{/if}</div>{/snippet}
+{#snippet tile(label:string,value:string|number,note='')}<div class="grid gap-0.5 rounded-lg border p-3"><div class="label">{label}</div><div {@attach fit} class="truncate text-2xl font-semibold tabular-nums">{value}</div>{#if note}<div class="label">{note}</div>{/if}</div>{/snippet}
 {#snippet plan(x:RootAccount)}<div class="grid gap-1"><span class="font-medium">{x.access.plan}</span><span class="flex flex-wrap gap-1">{#if x.access.free}<Badge variant="outline">Free</Badge>{/if}{#if x.access.endsAt}<Badge variant="outline">Until {dateLabel(lastDayOf(x.access.endsAt))}</Badge>{/if}{#if x.access.ended}<Badge variant="outline">Ended {dateLabel(lastDayOf(x.access.ended))}</Badge>{/if}{#if x.access.suspended}<Badge>Suspended</Badge>{/if}</span><span class="label">{sourceNote(x)}</span></div>{/snippet}
 
 <div class="grid gap-4">
@@ -72,7 +72,7 @@
   <NativeSelect class="w-48" aria-label="Show" bind:value={filter} onchange={()=>{page=0;void load()}}><option value="">Every account</option><option value="subscribed">Live subscription</option><option value="free">Free of charge</option><option value="ended">Subscription ended</option><option value="none">Never subscribed</option><option value="default">On the default plan</option><option value="suspended">Suspended</option></NativeSelect>
   <ToggleGroup.Root type="single" variant="outline" size="sm" value={view} onValueChange={v=>{if(v)view=v as typeof view}} aria-label="View">{#each [['accounts','Accounts'],['people','Everyone']] as [v,l] (v)}<ToggleGroup.Item value={v}>{l}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
  </div>
- <div class="overflow-x-auto rounded-2xl border px-2">
+ <div class="overflow-x-auto rounded-lg border px-2">
   {#if !rows.length}<p class="label px-2 py-8 text-center">{loading?'Loading…':'No account matches.'}</p>
   {:else if view==='accounts'}<Table.Root class="data-table w-full"><thead><tr><th></th><th>Account</th><th>Companies</th><th>Team</th><th>Plan</th><th>Joined</th><th class="text-right">Manage</th></tr></thead><tbody>
    {#each rows as x (x.id)}

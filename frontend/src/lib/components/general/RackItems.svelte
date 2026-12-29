@@ -35,7 +35,7 @@
  <div class="flex items-center justify-between gap-2"><strong translate="no">Rack {shownRack.name}</strong><Button type="button" variant="ghost" size="icon-sm" aria-label="Close rack" onclick={close}><X/></Button></div>
  {#each groups as g (g.id)}
   <div class="grid gap-1">
-   <div class="flex items-baseline justify-between gap-2 text-sm"><span class="min-w-0 truncate font-medium" translate="no">{g.name}</span><span class="label shrink-0 tabular-nums">{g.code ? `${g.code} · ` : ''}{g.lines.length} touch{g.lines.length === 1 ? '' : 'es'} · {qtyLabel(g.mg, g.pcs)}</span></div>
+   <div class="flex items-baseline justify-between gap-2 text-sm"><span class="min-w-0 truncate font-medium" translate="no">{g.name}</span><span class="label shrink-0 tabular-nums">{g.code ? `${g.code} · ` : ''}{g.lines.length} {g.lines.length === 1 ? 'purity' : 'purities'} · {qtyLabel(g.mg, g.pcs)}</span></div>
    <div class="grid gap-1 sm:grid-cols-2">
     {#each g.lines as i (i.touchBps)}
      <ContextMenu.Root>

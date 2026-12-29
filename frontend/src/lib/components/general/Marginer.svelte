@@ -147,11 +147,11 @@
 </script>
 
 {#snippet figure(label: string, value: string, tone: string, hint: string)}
- <div class="rounded-2xl border bg-white px-3 py-2.5"><div class="label">{label}</div><div {@attach fit} class={['text-lg font-semibold tabular-nums', tone]}>{value}</div><div class="label truncate">{hint}</div></div>
+ <div class="rounded-lg border bg-white px-3 py-2.5"><div class="label">{label}</div><div {@attach fit} class={['text-lg font-semibold tabular-nums', tone]}>{value}</div><div class="label truncate">{hint}</div></div>
 {/snippet}
 
 {#snippet priceCard(p: Price)}
- <dl class={['grid content-start gap-1.5 rounded-2xl border border-t-4 bg-white p-3 text-sm', p.edge]}>
+ <dl class={['grid content-start gap-1.5 rounded-lg border border-t-4 bg-white p-3 text-sm', p.edge]}>
   <h4 class={['mb-1 font-semibold', p.tone]}>{p.title}</h4>
   <div class="sum-row"><dt>{p.costLabel}</dt><dd class="text-rose-700">{money(p.cost)}</dd></div>
   <div class="sum-row"><dt>+ Margin {percent(p.marginBps)} <span class="label">(your profit)</span></dt><dd class="font-medium text-emerald-700">{money(p.profit)}</dd></div>
@@ -175,7 +175,7 @@
   <Button type="button" size="sm" variant="outline" disabled={!sourceVersion} onclick={copyFrom}><Copy data-icon="inline-start"/>Copy here</Button></div>{/if}
 
  {#if comparing}
-  <div class="overflow-x-auto rounded-2xl border bg-white px-2"><Table.Root class="data-table w-full"><thead><tr><th></th>{#each versions as x (x.id)}<th class="num">{x.primary ? '★ ' : ''}{x.name}</th>{/each}</tr></thead><tbody>
+  <div class="overflow-x-auto rounded-lg border bg-white px-2"><Table.Root class="data-table w-full"><thead><tr><th></th>{#each versions as x (x.id)}<th class="num">{x.primary ? '★ ' : ''}{x.name}</th>{/each}</tr></thead><tbody>
    {#each rows as [label, show, tone] (label)}<tr><td class={tone}>{label}</td>{#each apiList as m (m.id)}<td class={['num', tone]}>{show(marginTotals(m), m)}</td>{/each}</tr>{/each}
   </tbody></Table.Root></div>
  {:else if v && current && totals}
@@ -205,7 +205,7 @@
   </div>
   <datalist id="cost-book">{#each [...book.values()] as b (b.line.id)}<option value={b.line.name}>{money(b.line.ratePaise)} / {marginUnits[b.line.unit]}</option>{/each}</datalist>
   {#each v.groups as g, gi (g.id)}{const gt = $derived(totals.groups[gi])}
-   <section class={['grid min-w-0 gap-2 rounded-2xl border bg-white p-3 transition-colors', over === `g${gi}` && 'border-black bg-muted', drag?.line === undefined && drag?.group === gi && 'opacity-50']} aria-label={`Group ${g.name}`}
+   <section class={['grid min-w-0 gap-2 rounded-lg border bg-white p-3 transition-colors', over === `g${gi}` && 'border-black bg-muted', drag?.line === undefined && drag?.group === gi && 'opacity-50']} aria-label={`Group ${g.name}`}
     ondragover={e => enter(e, `g${gi}`, !!drag && (drag.line !== undefined || drag.group !== gi))} ondragleave={() => { if (over === `g${gi}`) over = ''; }} ondrop={e => dropOnGroup(e, gi)}>
     <div class="flex flex-wrap items-center gap-2">
      <Button type="button" size="icon-sm" variant="ghost" aria-expanded={!folded[g.id]} aria-label={folded[g.id] ? `Show the lines of ${g.name}` : `Fold ${g.name}`} title={folded[g.id] ? 'Show the lines' : 'Fold the group'} onclick={() => folded[g.id] = !folded[g.id]}><ChevronRight class={['transition-transform', !folded[g.id] && 'rotate-90']}/></Button>
@@ -261,7 +261,7 @@
 
   <!-- The cost sheet: cost by group (each opens to its lines), then the two prices step by step. -->
   <section class="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]" aria-label="Cost sheet">
-   <div class="min-w-0 overflow-hidden rounded-2xl border bg-white">
+   <div class="min-w-0 overflow-hidden rounded-lg border bg-white">
     <div class="flex items-center justify-between gap-2 border-b px-3 py-2"><h4 class="font-semibold">Cost by group</h4>
      {#if current.groups.length}<Button type="button" size="sm" variant="ghost" onclick={() => openAll(!allOpened)}>{#if allOpened}<ChevronsDownUp data-icon="inline-start"/>Close all{:else}<ChevronsUpDown data-icon="inline-start"/>Open all{/if}</Button>{/if}
     </div>

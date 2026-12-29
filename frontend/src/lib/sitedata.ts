@@ -43,5 +43,5 @@ export function planTerm(days: number) {
  return `${days} days`;
 }
 // The features every plan has, whatever root chose (plans.rs: they are never checked).
-export const everyPlan = ['Customers and their ledgers', 'Products and stock by touch', 'Metal stock', 'Settlements', 'Statistics', 'Settings and devices', 'Search'];
+export const everyPlan = ['Customers and their ledgers', 'Products and stock by purity', 'Metal stock', 'Settlements', 'Statistics', 'Settings and devices', 'Search'];
 export const megabytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;

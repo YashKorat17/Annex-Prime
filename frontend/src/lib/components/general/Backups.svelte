@@ -46,7 +46,7 @@
 </script>
 {#if locked}<RootUnlock what="A backup holds every company's data." onopen={()=>{locked=false;first()}}/>{:else}
 <div class="grid gap-4">
- <section class="grid gap-4 rounded-2xl border p-5 sm:grid-cols-[1fr_auto] sm:items-center">
+ <section class="grid gap-4 rounded-lg border p-5 sm:grid-cols-[1fr_auto] sm:items-center">
   <div class="flex gap-3"><DatabaseBackup class="size-6 shrink-0"/><div><h2 class="font-semibold">Backups of the whole database</h2><p class="label mt-1 max-w-2xl text-sm">A backup is made automatically every day and the newest five are kept. It holds every collection of every database (including minute prices and the backups list), except device M-Pins, request logs, and account or company password and firm M-Pin hashes. Product images and files are not in it: download them on their own.</p>
    <p class="mt-2 text-sm">{#if store.backupBucket}Kept in S3, bucket <span class="font-medium" translate="no">{store.backupBucket}</span>{:else if !loading}Kept on this server. Add the AWS keys to the server's .env to keep them in S3.{/if}</p></div></div>
   <div class="flex flex-wrap gap-2">
@@ -58,7 +58,7 @@
    <Button variant="outline" disabled={busy} onclick={()=>picker?.click()}><Upload data-icon="inline-start"/>Upload backup</Button>
   </div>
  </section>
- <TableMenu rows={store.backups} {menu} class="overflow-x-auto rounded-2xl border px-2">
+ <TableMenu rows={store.backups} {menu} class="overflow-x-auto rounded-lg border px-2">
   {#if store.backups.length}<Table.Root class="data-table w-full"><thead><tr><th>Backup</th><th>Contains</th><th class="num">Size</th><th>Status</th><th class="text-right">Actions</th></tr></thead><tbody>
    {#each store.backups as b,i (b.id)}<tr data-menu={i}>
     <td class="whitespace-nowrap"><div class="font-medium">{when(b.createdAt)}</div><div class="label">{what(b)} · {b.auto?'automatic daily backup':b.createdByName}{b.s3?' · in S3':''}</div></td>

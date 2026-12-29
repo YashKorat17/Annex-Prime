@@ -49,7 +49,7 @@
 
 {#snippet ask(l:LinkRow)}{#if removing===l.id}<div class="flex w-full flex-wrap items-center gap-2 border-t pt-2 text-sm"><p class="w-full">Delete this link? Whoever has it sees nothing any more. The products stay as they are.</p><Button size="sm" variant="destructive" disabled={deleting} onclick={()=>void drop(l)}>{deleting?'Deleting…':'Delete'}</Button><Button size="sm" variant="ghost" onclick={()=>removing=''}>Keep</Button></div>{/if}{/snippet}
 
-<section class="grid min-w-0 gap-3 rounded-2xl border bg-white p-4">
+<section class="grid min-w-0 gap-3 rounded-lg border bg-white p-4">
  <div><h3 class="font-semibold">Dynamic link</h3><p class="label text-sm">A page with everything this PDF shows, to send instead of the file or along with it. New photos, rates, stock and names show on it by themselves.</p></div>
  <Button class="justify-self-start" size="sm" variant="outline" href={joined?`/links?link=${joined.id}`:'/links'}><Globe data-icon="inline-start"/>{joined?'Banners, pages and contact':'All links'}</Button>
  {#if joined}

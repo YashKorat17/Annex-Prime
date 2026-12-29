@@ -6,8 +6,8 @@
  let cachedFor='';
  export const cacheFor=(who:string)=>{if(who!==cachedFor){cachedFor=who;pageCache.clear()}return pageCache};
 </script>
-<!-- An invoice with samples out at touch places, whose touch, stock and rack may still change. -->
-{#snippet touchMark(r:ERPRecord)}{#if r.kind==='invoices'&&r.touchWait}<a class="relative z-10 mt-1 inline-flex w-fit items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-amber-800" href={`/touch?invoice=${r.id}`} title={r.afterTouch?'Confirmed by itself once its touch comes':'Samples out for touch'}><FlaskConical class="size-3"/>{r.afterTouch?'After touch':'In touch'}</a>{/if}{/snippet}
+<!-- An invoice with samples out at purity places, whose purity, stock and rack may still change. -->
+{#snippet touchMark(r:ERPRecord)}{#if r.kind==='invoices'&&r.touchWait}<a class="relative z-10 mt-1 inline-flex w-fit items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-amber-800" href={`/purity?invoice=${r.id}`} title={r.afterTouch?'Confirmed by itself once its purity comes':'Samples out for purity'}><FlaskConical class="size-3"/>{r.afterTouch?'After purity':'Out for purity'}</a>{/if}{/snippet}
 <script lang="ts">
  import { fit } from '$lib/fit';
  import { untrack } from 'svelte';
@@ -318,7 +318,7 @@
  {#if kind!=='commodities'&&!lowTab}<NativeSelect class="w-auto shrink-0" aria-label="Filter" bind:value={filter} onchange={()=>page=1}><option value="all">All {label}</option>{#each filters as f}<option value={f}>{filterLabel(f)}</option>{/each}</NativeSelect>{/if}
   {#if kind==='customers'}<NativeSelect class="w-auto shrink-0" aria-label="Order customers" bind:value={custSort} onchange={()=>page=1}><option value="fine">{imit?'Balance':'Fine'}: biggest first</option><option value="name">Name A–Z</option></NativeSelect>{/if}
  {#if kind==='racks'&&writable}<Button variant="outline" onclick={()=>openGroup('',chosenRows.map(x=>x.id))}><Layers data-icon="inline-start"/>Rack group{chosenRows.length?` (${chosenRows.length})`:''}</Button>{/if}
- {#if kind==='invoices'&&!imit}<Button variant="outline" href="/touch"><FlaskConical data-icon="inline-start"/>Pending touch</Button><Button variant="outline" href="/retail"><Store data-icon="inline-start"/>Retail invoices</Button>{/if}
+ {#if kind==='invoices'&&!imit}<Button variant="outline" href="/purity"><FlaskConical data-icon="inline-start"/>Purity Counter</Button><Button variant="outline" href="/retail"><Store data-icon="inline-start"/>Retail invoices</Button>{/if}
  {#if kind==='works'||kind==='employees'}<Button variant="outline" onclick={()=>templatesOpen=true}><Hammer data-icon="inline-start"/>Work templates</Button>{/if}
  {#if kind==='works'||kind==='wages'||kind==='employees'}<Button variant="outline" onclick={()=>slipsOpen=true}><ReceiptText data-icon="inline-start"/>Pay slips</Button>{/if}
  {#if kind==='racks'}
@@ -367,13 +367,13 @@
 {:else}
 <!-- Phones: a card per record; tablets and wider screens: the table. Printing always prints the table. -->
 {#if rows.length}<TableMenu {rows} menu={rowMenu} class="mt-3 grid gap-2 md:hidden print:hidden">{#each rows as r,i (r.id)}{@render card(r,i)}{/each}</TableMenu>{/if}
-<div class={['mt-4 overflow-x-auto rounded-2xl border px-2',rows.length&&'hidden md:block print:block']}>
+<div class={['mt-4 overflow-x-auto rounded-lg border px-2',rows.length&&'hidden md:block print:block']}>
  {#if rows.length}
  <TableMenu {rows} menu={rowMenu}><Table.Root class="data-table w-full"><thead><tr>
   {#if ticks}<th class="no-print"><Checkbox aria-label={`Select all ${label} on this page`} checked={rows.length>0&&rows.every(x=>chosen.includes(x.id))} onCheckedChange={v=>tick(rows.map(x=>x.id),!!v)}/></th>{/if}
   {#if kind==='customers'}<th>Customer</th><th>Phone</th><th>Address</th>{#if !imit}<th class="num">Fine {metal.toLowerCase()}</th>{/if}<th class="num">Balance</th><th title="Average days to pay a bill: green 30 or less, black up to 60, red more">Pays in</th>
   {:else if kind==='employees'}<th>Employee</th><th>Phone</th><th>Address</th><th class="num">Balance</th>{#if empWeight}<th class="num">Weight ({metal.toLowerCase()})</th>{/if}
-  {:else if kind==='products'}<th>Product</th><th>Category · HSN</th><th>{imit?'Stock':'Stock by touch'}</th><th>Racks</th><th class="num">Total</th><th class="num">Sale rate / g</th>
+  {:else if kind==='products'}<th>Product</th><th>Category · HSN</th><th>{imit?'Stock':'Stock by purity'}</th><th>Racks</th><th class="num">Total</th><th class="num">Sale rate / g</th>
   {:else if kind==='racks'}<th>Rack</th><th>Group</th><th>QR code</th><th>Products</th><th class="num">Weight</th>
   {:else}<th>Reference</th><th>{kind==='expenses'?'Description':kind==='wages'?'Employee':'Customer'}</th><th>{kind==='orders'?'Due':'Date'}</th>{#if lined&&!imit}<th class="num">Fine {metal.toLowerCase()}</th>{:else if hasWageWeight}<th class="num">Weight</th>{/if}<th class="num">Amount</th>{#if posted}<th class="num">Balance before</th><th class="num">Balance after</th>{/if}{/if}
   <th>Status</th><th class="no-print text-right">Actions</th>

@@ -795,9 +795,10 @@ const PRODUCT: &[Var] = &[
     v("group", "Group", "text"),
     v("category", "Category", "text"),
     v("metal", "Metal", "text"),
-    v("purity", "Purity", "text"),
+    // The purity as a product's own words say it (22K, 916), which older products still have.
+    v("purity", "Purity (text)", "text"),
     v("hsn", "HSN", "text"),
-    v("touch", "Touch", "percent"),
+    v("touch", "Purity", "percent"),
     v("grossWeight", "Gross weight", "weight"),
     v("lessWeight", "Less weight", "weight"),
     v("netWeight", "Net weight", "weight"),
@@ -823,7 +824,7 @@ const RACK: &[Var] = &[
     v("boxWeight", "Box weight", "weight"),
     v("pieces", "Pieces", "number"),
     v("count", "Product lines", "number"),
-    v("touchRange", "Touch range", "text"),
+    v("touchRange", "Purity range", "text"),
     v("notes", "Notes", "text"),
 ];
 
@@ -934,7 +935,7 @@ const LINES: List = (
         v("no", "No.", "text"),
         v("description", "Description", "text"),
         v("hsn", "HSN", "text"),
-        v("touch", "Touch", "text"),
+        v("touch", "Purity", "text"),
         v("weight", "Weight", "text"),
         v("less", "Less", "text"),
         v("net", "Net", "text"),
@@ -946,11 +947,11 @@ const LINES: List = (
         v("tax", "Tax", "text"),
     ],
 );
-const RACK_PRODUCTS: List = ("products", "Products", &[v("no", "No.", "number"), v("name", "Product", "text"), v("code", "Code", "text"), v("qrCode", "QR code", "qr"), v("group", "Group", "text"), v("touch", "Touch %", "percent"), v("weight", "Weight", "weight"), v("pieces", "Pieces", "number")]);
-const STOCKS: List = ("stocks", "Stock by touch", &[v("touch", "Touch", "percent"), v("weight", "Weight", "weight"), v("pieces", "Pieces", "number")]);
+const RACK_PRODUCTS: List = ("products", "Products", &[v("no", "No.", "number"), v("name", "Product", "text"), v("code", "Code", "text"), v("qrCode", "QR code", "qr"), v("group", "Group", "text"), v("touch", "Purity %", "percent"), v("weight", "Weight", "weight"), v("pieces", "Pieces", "number")]);
+const STOCKS: List = ("stocks", "Stock by purity", &[v("touch", "Purity", "percent"), v("weight", "Weight", "weight"), v("pieces", "Pieces", "number")]);
 const ENTRIES: List = ("entries", "Entries", &[v("date", "Date", "text"), v("reference", "Reference", "text"), v("description", "Description", "text"), v("fine", "Fine", "text"), v("debit", "Debit", "text"), v("credit", "Credit", "text")]);
-const ITEMS: List = ("products", "Products", &[v("name", "Name", "text"), v("weight", "Weight", "text"), v("returnWeight", "Return weight", "text"), v("touch", "Touch", "text")]);
-const PARTS: List = ("parts", "Parts", &[v("kind", "Kind", "text"), v("method", "Method", "text"), v("amount", "Amount", "text"), v("fine", "Fine", "text"), v("weight", "Weight", "text"), v("touch", "Touch", "text")]);
+const ITEMS: List = ("products", "Products", &[v("name", "Name", "text"), v("weight", "Weight", "text"), v("returnWeight", "Return weight", "text"), v("touch", "Purity", "text")]);
+const PARTS: List = ("parts", "Parts", &[v("kind", "Kind", "text"), v("method", "Method", "text"), v("amount", "Amount", "text"), v("fine", "Fine", "text"), v("weight", "Weight", "text"), v("touch", "Purity", "text")]);
 const BILLS: List = ("invoices", "Invoices", &[v("number", "Number", "text"), v("date", "Date", "text"), v("status", "Status", "text"), v("weight", "Weight", "text"), v("fine", "Fine", "text"), v("total", "Total", "text"), v("due", "Due", "text")]);
 const PAYMENTS: List = ("payments", "Payments", &[v("number", "Number", "text"), v("date", "Date", "text"), v("direction", "Direction", "text"), v("amount", "Amount", "text"), v("fine", "Fine", "text"), v("method", "Method", "text")]);
 
