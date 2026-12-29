@@ -45,7 +45,7 @@
  </div>
  {#if !products.length}<p class="label">No {metal.toLowerCase()} product has an open process. Add processes on the Processes page or a product’s page.</p>{/if}
  {#if product && step}
-  <div class="grid gap-2 rounded-lg border bg-muted/30 p-3 text-sm">
+  <div class="grid gap-2 rounded-2xl border bg-muted/30 p-3 text-sm">
    <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
     <span class="font-semibold">{product.code}</span><span class="text-muted-foreground">{product.name}</span><span class="text-muted-foreground">→</span><span class="font-semibold">{step.name}</span>
     {#if templateName(step.templateId)}<span class="rounded-full border bg-white px-2 py-0.5 text-xs font-medium">{templateName(step.templateId)}</span>{/if}

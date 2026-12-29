@@ -1367,7 +1367,7 @@
     {/if}
    </div>
    {#each stockRows as s, i (s.productId + ':' + i)}
-    <div class="grid gap-3 rounded-lg border p-3 sm:grid-cols-[1fr_7rem_8rem_6rem] sm:items-end">
+    <div class="grid gap-3 rounded-2xl border p-3 sm:grid-cols-[1fr_7rem_8rem_6rem] sm:items-end">
      <div class="min-w-0"><div class="truncate font-medium" translate="no">{s.name}</div><div class="label">{s.labels} label{s.labels === 1 ? '' : 's'} · {s.metal}{s.allStocked ? ' · already added to stock' : ''}</div></div>
      {#if !s.imit}<label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" bind:value={s.touch}/></label>{:else}<div></div>{/if}
      <label class="field"><span class="label">Weight ({s.unit})</span><Input type="number" min="0" step={stepFor(s.precision)} bind:value={s.weight} placeholder={s.imit ? 'Optional' : 'Weight'}/></label>

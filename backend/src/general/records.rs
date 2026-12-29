@@ -232,17 +232,21 @@ pub fn sum_bags(line: &mut Line) -> Result<(), E> {
 }
 
 /// raw_fine is a line's fine to the milligram: net weight × (touch + wastage). With Tax and retail lines are priced in
-/// rupees and hold none, and an imitation metal's line has no touch. price_lines rounds it to the metal's decimals.
+/// rupees and hold none, and an imitation metal's line has no touch. A line whose touch is still to come from a touch
+/// place has no fine yet. price_lines rounds it to the metal's decimals.
 pub fn raw_fine(l: &Line) -> i64 {
-    if l.rate_type == "qty" || l.rate_type == "retail" {
+    if l.rate_type == "qty" || l.rate_type == "retail" || l.touch_bps == 0 {
         return 0;
     }
     (l.net_weight_mg * (l.touch_bps + l.wastage_bps) + 5000) / 10000
 }
 
 /// retail_rate_milli is what one gram of a retail line costs before labour: fine rate × (touch + wastage), in
-/// thousandths of ₹.
+/// thousandths of ₹; nothing while the touch is still to come.
 pub fn retail_rate_milli(l: &Line) -> i64 {
+    if l.touch_bps == 0 {
+        return 0;
+    }
     (rate_milli_of(l.fine_rate_paise, l.fine_rate_milli) * (l.touch_bps + l.wastage_bps) + 5000) / 10000
 }
 
@@ -280,9 +284,13 @@ pub fn price_line(line: &mut Line, p: &Record, imitation: bool, step: i64, g_ste
         }
         (line.touch_bps, line.wastage_bps, line.stock_touch_bps) = (0, 0, 0);
     }
-    line.net_weight_mg = line.weight_mg - line.bag_weight_mg;
+    // A sample taken for a touch test before billing is no part of what is billed.
+    line.net_weight_mg = line.weight_mg - line.bag_weight_mg - line.samples(true);
     if line.net_weight_mg < 0 || (line.net_weight_mg == 0 && (!imitation || line.pieces < 1)) {
-        return Err(biz("Net weight must be more than zero; check the bags and bag weight"));
+        return Err(biz(if line.tests.is_empty() { "Net weight must be more than zero; check the bags and bag weight" } else { "Net weight must be more than zero; check the bags, the bag weight and the touch samples" }));
+    }
+    if line.samples(false) > line.net_weight_mg {
+        return Err(biz(format!("The touch samples of {} weigh more than the line itself", line.description)));
     }
     line.fine_mg = raw_fine(line);
     if line.rate_type != "retail" {
@@ -389,6 +397,37 @@ pub fn inter_state(company: &Company, party: &Record) -> bool {
     !company.state.is_empty() && !party.state.is_empty() && !company.state.eq_ignore_ascii_case(&party.state)
 }
 
+/// tax_line works out a line's tax at its slab, on what is left of it after the discount.
+fn tax_line(line: &mut Line, no_tax: bool, igst: bool) {
+    let taxable = line.amount_paise - line.discount_paise;
+    if no_tax {
+        (line.tax_bps, line.tax_paise) = (0, 0);
+    } else if igst {
+        line.tax_paise = (taxable * line.tax_bps + 5000) / 10000;
+    } else {
+        // Inside the state, CGST and SGST are each half the slab, in equal rupees.
+        line.tax_paise = 2 * ((taxable * line.tax_bps + 10000) / 20000);
+    }
+}
+
+/// retotal totals a bill again after a touch test changed the amount of a line that is priced by its touch. The bill may
+/// be given out already, so its lines keep the GST they were billed at, whatever their products say today.
+pub fn retotal(r: &mut Record) -> Result<(), E> {
+    let subtotal: i64 = r.lines.iter().map(|l| l.amount_paise).sum();
+    if r.discount_paise > subtotal {
+        return Err(biz("The discount cannot be more than the bill"));
+    }
+    share_discount(&mut r.lines, r.discount_paise, subtotal);
+    let (no_tax, igst) = (r.no_tax, r.igst);
+    r.lines.iter_mut().for_each(|l| tax_line(l, no_tax, igst));
+    let total = subtotal - r.discount_paise + r.lines.iter().map(|l| l.tax_paise).sum::<i64>();
+    if total > MAX_MONEY {
+        return Err(biz("Invoice total is too large"));
+    }
+    r.amount_paise = total;
+    Ok(())
+}
+
 /// price_lines checks and prices a bill's, estimate's or order's lines and totals it: discount, tax and amount.
 pub async fn price_lines(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
     if r.lines.is_empty() || r.lines.len() > 100 {
@@ -421,6 +460,8 @@ pub async fn price_lines(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
     let racks = records_by_id(a, tid, "racks", &rack_ids).await?;
     let mut subtotal = 0i64;
     let mut labels = 0usize;
+    // A Pending invoice may leave a touch blank that a touch place is to give (commodities/touch.rs); it posts nothing yet.
+    let held = r.kind == "invoices" && r.status == "draft";
     for i in 0..r.lines.len() {
         let (done, rest) = r.lines.split_at_mut(i);
         let line = &mut rest[0];
@@ -430,7 +471,7 @@ pub async fn price_lines(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
                 return Err(biz("Each line needs a weight or pieces"));
             }
             line.touch_bps = 0;
-        } else if line.weight_mg < 1 || line.weight_mg > MAX_WEIGHT || line.touch_bps < 1 || line.touch_bps > 10000 {
+        } else if line.weight_mg < 1 || line.weight_mg > MAX_WEIGHT || line.touch_bps < i64::from(!(held && line.waits())) || line.touch_bps > 10000 {
             return Err(biz("Each line needs a weight and a touch of 0.01–100%"));
         }
         let p = match products.get(&line.product_id) {
@@ -559,14 +600,7 @@ pub async fn price_lines(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
         if !line.product_id.is_empty() && line.rate_type != "qty" {
             line.tax_bps = slab_for(&gst, line, products.get(&line.product_id).is_some_and(|p| p.tax_by_price), taxable);
         }
-        if no_tax {
-            (line.tax_bps, line.tax_paise) = (0, 0);
-        } else if igst {
-            line.tax_paise = (taxable * line.tax_bps + 5000) / 10000;
-        } else {
-            // Inside the state, CGST and SGST are each half the slab, in equal rupees.
-            line.tax_paise = 2 * ((taxable * line.tax_bps + 10000) / 20000);
-        }
+        tax_line(line, no_tax, igst);
         total += line.tax_paise;
     }
     if total > MAX_MONEY {

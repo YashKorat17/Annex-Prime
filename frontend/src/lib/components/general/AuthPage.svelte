@@ -129,7 +129,7 @@
     <div class="grid gap-4 rounded-xl border p-6 text-center">
      <div class="mx-auto grid size-12 place-items-center rounded-full bg-amber-500/10 text-amber-600"><Spinner class="size-6"/></div>
      <div class="grid gap-1">
-      <h2 class="text-xl font-semibold">Waiting for approval</h2>
+      <h2 class="text-2xl font-semibold tracking-tight">Waiting for approval</h2>
       <p class="label text-sm">This device (<strong>{pendingApproval.deviceName}</strong>) is not in the selected devices list of <strong>{pendingApproval.companyName}</strong>. Accept or Block the login request in any already signed-in tab.</p>
      </div>
      <Button type="button" variant="outline" onclick={()=>{pendingApproval=null;error=''}}>Cancel</Button>
@@ -162,7 +162,7 @@
        <label class="grid gap-1.5"><span class="label">PAN (optional)</span><Input bind:value={biz.pan} oninput={upper} pattern={patterns.pan} maxlength={10} placeholder="ABCDE1234F"/></label>
        <label class="grid gap-1.5"><span class="label">PIN code</span><Input bind:value={biz.pincode} required pattern={patterns.pincode} inputmode="numeric" maxlength={6} autocomplete="postal-code"/></label>
       </div>
-      {#if industry}<fieldset class="grid gap-2 rounded-lg border p-3" onchangecapture={()=>gstTouched=true} onclickcapture={e=>{if((e.target as HTMLElement).closest('button'))gstTouched=true}}><legend class="px-1 text-sm font-medium">GST setup</legend><GstSetupFields bind:gst {industry} gstin={biz.gstin}/></fieldset>{/if}
+      {#if industry}<fieldset class="grid gap-2 rounded-2xl border p-3" onchangecapture={()=>gstTouched=true} onclickcapture={e=>{if((e.target as HTMLElement).closest('button'))gstTouched=true}}><legend class="px-1 text-sm font-medium">GST setup</legend><GstSetupFields bind:gst {industry} gstin={biz.gstin}/></fieldset>{/if}
       <label class="grid gap-1.5"><span class="label">Address</span><Input bind:value={biz.address} required minlength={5} maxlength={500} autocomplete="street-address"/></label>
       <div class="grid gap-4 sm:grid-cols-2">
        <label class="grid gap-1.5"><span class="label">City</span><Input bind:value={biz.city} oninput={title} required minlength={2} maxlength={80} autocomplete="address-level2"/></label>

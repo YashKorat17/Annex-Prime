@@ -5,6 +5,22 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.13', date: '2026-12-29',
+  changes: [
+   'A new look for the whole app, as on your links: blue round buttons, soft cards, and pages, windows and menus that glide in and settle with a small spring. Pages stay white with dark text, and nothing moves if your device is set to less motion.',
+   'Search opens at once: its box is ready before you press the key, and the list fills in right after.',
+   'Touch: on an invoice, tick the products and press Give for touch. Choose who tests them (a new name is kept for the next time), type the weight of each sample, and add photos and a note.',
+   'Touch: say for each product how the sample’s weight comes off. After Remove leaves the invoice’s weight as it is and takes the sample off your stock alone. Before Remove takes it off both.',
+   'Pending touch (in the menu under Sales) lists every sample that is out: where it is, its weight and for how many days. Type the touches one after another and save them together. The invoice, the fine and amount of the customer, the stock and the rack change to the new touch by themselves.',
+   'Save after touch keeps an invoice Pending until its last touch is entered, then confirms it by itself at that touch. One product can go to several places: the invoice waits for all of them and takes the average, the lowest, the highest or the last touch, as you choose.',
+   'Works: Save as pending keeps a work that is not ready yet, even half filled in. Nothing is counted for it until you press Save & finish.',
+   'Pay slips: tick what the slip shows, such as the phone numbers, the works table, the total weight or the signature lines, and it is remembered. The amount to pay now always counts every payment; opened from the Works list it could leave some out.',
+   'Melting: a batch opens on its Melting tab, and saving it takes you back to the list of melting batches.',
+   'Contacts open faster: 15 people at a time, and the next 15 come as you scroll. The search still looks through everybody.',
+   'Links: a product’s photo fills its side of the window, without the empty strip on the left.',
+  ],
+ },
+ {
   version: '2.12', date: '2026-12-28',
   changes: [
    'Links: a product now opens smoothly. Its photo grows out of its card and goes back into it when you close it. Before, two pictures showed over each other for a moment.',

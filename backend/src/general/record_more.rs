@@ -269,6 +269,12 @@ pub async fn settle_party(a: A, c: Ctx) -> Res {
         let party = get_record(a, tid, kind, c.param("id")).await?;
         // Drafts have moved nothing, so they stay open.
         let open = doc! {"tid": tid, "cus_id": &party.id, "status": {"$ne": "draft"}, "is_delete": {"$ne": true}, "is_settle": {"$ne": true}};
+        // A sample still out for touch may change its bill, and the balance with it, so its answer comes first.
+        let mut out = open.clone();
+        out.insert("t_wait", doc! {"$gt": 0});
+        if let Some(x) = if kind == "customers" { find_records(a, "invoices", out, FindOpts::new().limit(1)).await?.pop() } else { None } {
+            return Err(biz(format!("{} has samples out for touch: enter their touch on Pending touch, or close them, before settling", x.code)));
+        }
         let mut closed: Vec<Record> = Vec::new();
         for d in docs {
             closed.extend(find_records(a, d, open.clone(), FindOpts::new().projection(doc! {"_id": 1})).await?);

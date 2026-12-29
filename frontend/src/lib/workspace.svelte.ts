@@ -4,6 +4,7 @@ import { stopIdle, watchIdle } from './idle';
 import { api, clearSessionHint, keepSession, sendFile, setAuth, loadWorkspace, loadChanges, loadKinds, searchRecords, sessionEnded, prepareImage, tabId, getApiLabels, getPrintingDevices, type AuthResponse, type ListCursors, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
+import { forgetPlaces } from './touch.svelte';
 import { setCodeLook } from './codes';
 import { fileSent, hearing } from './waiting.svelte';
 import type { LogoFit } from './logofit';
@@ -75,11 +76,8 @@ export class WorkspaceStore {
  reminders = $state<Reminder[]>([]);
  // Planner: the company's planners, the latest changed first; loaded when the page opens. Milestones keep reminders above.
  planners = $state<Planner[]>([]);
- // The contacts added on the Contacts page, by name; loaded when it opens.
- contacts = $state<Contact[]>([]);
- // Their tags by name, and the tags' IDs on each person who has any.
+ // The tags of the Contacts page, by name; loaded when it opens.
  contactTags = $state<ContactTag[]>([]);
- tagged = $state<Record<string, string[]>>({});
  user = $state<User | null>(null);
  // The root account of the whole server (ROOT_EMAIL): it alone sees backups, which hold the entire database, and the root console.
  root = $state(false);
@@ -347,7 +345,7 @@ export class WorkspaceStore {
   // An order's or a milestone's reminder changes with it; a reminder marked done ticks its milestone.
   if (is('reminders', 'records', 'planner')) opened('reminders', () => this.loadReminders());
   if (is('planner', 'reminders')) opened('planners', () => this.loadPlanners());
-  if (is('contacts')) opened('contacts', () => this.loadContacts());
+  if (is('contacts')) opened('contacts', () => this.loadContactTags());
   if (is('problems', 'notices')) opened('problems', () => this.loadProblems());
   if (is('printing')) { quiet(this.loadPrintingDevices()); quiet(this.loadLabels()); }
  }
@@ -429,7 +427,7 @@ export class WorkspaceStore {
   if (any && !this.onlineCheck) this.onlineCheck = setInterval(() => { if (this.user && document.visibilityState === 'visible') void this.loadPrintingDevices(); }, 120000);
   else if (!any && this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; }
  }
- signedOut() { stopIdle(); this.turn++; this.loading = null; this.again = false; this.privacyRequests = []; this.categories = []; this.categoryPrices = {}; printing.labels = []; this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.page = null; this.pageKey = ''; this.pages.clear(); this.statements.clear(); this.hinted.clear(); this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.contacts = []; this.contactTags = []; this.tagged = {}; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { stopIdle(); this.turn++; this.loading = null; this.again = false; this.privacyRequests = []; this.categories = []; this.categoryPrices = {}; printing.labels = []; forgetPlaces(); this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.page = null; this.pageKey = ''; this.pages.clear(); this.statements.clear(); this.hinted.clear(); this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.contactTags = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
  // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
  // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls
@@ -496,11 +494,11 @@ export class WorkspaceStore {
  async settled(id: string) { const { data } = await api<Reply<{ settlement: Settlement; party: ERPRecord; docs: ERPRecord[] }>>(`/settlements/${id}`); return { ...data, settlement: normalizeSettlement(data.settlement), party: normalize(data.party), docs: data.docs.map(normalize) }; }
  undoSettlement(s: Settlement) { return this.after(api(`/settlements/${s.id}`, 'DELETE')); }
  search(q: string, kind?: Kind) { return searchRecords(q, kind); }
- // Uploads one photo (product or CAD design), signature, logo or picture of a link (its banners and pages); the API stores it under
+ // Uploads one photo (product, CAD design or touch sample), signature, logo or picture of a link (its banners and pages); the API stores it under
  // uploads/<company>/<use>/ and returns its ID.
- async addImage(file: File, use: 'products' | 'signatures' | 'logos' | 'cad' | 'links' = 'products') {
+ async addImage(file: File, use: 'products' | 'signatures' | 'logos' | 'cad' | 'links' | 'touch' = 'products') {
   // Photos of products and designs also go up small: lists show that copy (?size=thumb). A die shows its designs' pictures, by their IDs.
-  const photo = use === 'products' || use === 'cad' || use === 'links', { full, thumb } = await prepareImage(file, photo, photo ? 'image/webp' : 'image/jpeg');
+  const photo = use !== 'signatures' && use !== 'logos', { full, thumb } = await prepareImage(file, photo, photo ? 'image/webp' : 'image/jpeg');
   const ext = (b: Blob) => b.type === 'image/webp' ? '.webp' : '.jpg';
   const form = new FormData(); form.append('use', use); form.append('file', full, file.name.replace(/\.[^.]*$/, '') + ext(full));
   if (thumb) form.append('thumb', thumb, `thumb${ext(thumb)}`);
@@ -629,24 +627,21 @@ export class WorkspaceStore {
  deletePlanner(p: Planner) { return this.plannersAhead(list => list.filter(x => x.id !== p.id), () => api<Reply>(`/planner/${p.id}`, 'DELETE')); }
  tickMilestone(p: Planner, milestoneId: string, done: boolean) { return this.plannersAhead(list => list.map(x => x.id === p.id ? { ...x, milestones: x.milestones.map(m => m.id === milestoneId ? { ...m, done } : m) } : x), () => api<Reply<Planner>>(`/planner/${p.id}/milestones/${milestoneId}`, 'POST', { done })); }
  private plannersAhead<T>(change: (list: Planner[]) => Planner[], call: () => Promise<Reply<T>>) { const was = this.planners; return this.withPlanners(this.ahead(() => { this.planners = change(was); }, () => this.loadPlanners(), () => { this.planners = was; }, call)); }
- // Contacts: people the company added who are none of its records.
- async loadContacts() {
-  this.opened.add('contacts');
-  const [contacts, tags] = await Promise.all([api<Reply<Contact[]>>('/contacts'), api<Reply<{ tags: ContactTag[]; tagged: TaggedContact[] }>>('/contacts/tags')]);
-  this.contacts = contacts.data ?? []; this.contactTags = tags.data.tags ?? [];
-  this.tagged = Object.fromEntries((tags.data.tagged ?? []).map(t => [t.who, t.tagIds ?? []]));
- }
- async saveContactTag(name: string, id = '') { const reply = await api<Reply<ContactTag>>(`/contacts/tags${id ? `/${id}` : ''}`, id ? 'PATCH' : 'POST', { name }); await this.loadContacts(); return reply; }
- async deleteContactTag(t: ContactTag) { const reply = await api<Reply>(`/contacts/tags/${t.id}`, 'DELETE'); await this.loadContacts(); return reply; }
+ // Contacts (contact_list.rs): the page reads its people from the server by itself, 15 at a time, and again each time changes.contacts
+ // moves, which every change here moves too. Only the company's tags are kept here, each with how many people have it.
+ async loadContactTags() { this.opened.add('contacts'); this.contactTags = (await api<Reply<{ tags: ContactTag[] }>>('/contacts/tags')).data.tags ?? []; }
+ private async contactsChange<T>(call: Promise<Reply<T>>) { const reply = await call; this.changes.contacts = (this.changes.contacts ?? 0) + 1; return reply; }
+ async saveContactTag(name: string, id = '') { const reply = await this.contactsChange(api<Reply<ContactTag>>(`/contacts/tags${id ? `/${id}` : ''}`, id ? 'PATCH' : 'POST', { name })); await this.loadContactTags(); return reply; }
+ async deleteContactTag(t: ContactTag) { const reply = await this.contactsChange(api<Reply>(`/contacts/tags/${t.id}`, 'DELETE')); await this.loadContactTags(); return reply; }
  // tagContact puts these tags on a person in place of those they had.
- async tagContact(who: string, tagIds: string[]) { const reply = await api<Reply<TaggedContact>>('/contacts/tagged', 'PUT', { who, tagIds }); await this.loadContacts(); return reply; }
- async saveContact(input: ContactInput, id = '') { const reply = await api<Reply<Contact>>(`/contacts${id ? `/${id}` : ''}`, id ? 'PATCH' : 'POST', input); await this.loadContacts(); return reply; }
+ async tagContact(who: string, tagIds: string[]) { const reply = await this.contactsChange(api<Reply<TaggedContact>>('/contacts/tagged', 'PUT', { who, tagIds })); quiet(this.loadContactTags()); return reply; }
+ saveContact(input: ContactInput, id = '') { return this.contactsChange(api<Reply<Contact>>(`/contacts${id ? `/${id}` : ''}`, id ? 'PATCH' : 'POST', input)); }
  // importContacts takes in the people of a .vcf file (vcf.ts); check only counts them. A customer can get a new number by it, so
  // the records are asked for again too.
- async importContacts(contacts: ContactInput[], check: boolean) { const reply = await api<Reply<ContactImport>>('/contacts/import', 'POST', { contacts, check }); if (!check) { quiet(this.refresh()); await this.loadContacts(); } return reply; }
+ async importContacts(contacts: ContactInput[], check: boolean) { const call = api<Reply<ContactImport>>('/contacts/import', 'POST', { contacts, check }); if (check) return call; const reply = await this.contactsChange(call); quiet(this.refresh()); return reply; }
  // tidyContacts writes every number one way and makes one of the contacts that share a number; check only counts them.
- async tidyContacts(check: boolean) { const reply = await api<Reply<ContactTidy>>('/contacts/tidy', 'POST', { check }); if (!check) await this.loadContacts(); return reply; }
- async deleteContact(c: Contact) { const was = this.contacts; const reply = await this.ahead(() => { this.contacts = was.filter(x => x.id !== c.id); }, () => this.loadContacts(), () => { this.contacts = was; }, () => api<Reply>(`/contacts/${c.id}`, 'DELETE')); await this.loadContacts(); return reply; }
+ async tidyContacts(check: boolean) { const call = api<Reply<ContactTidy>>('/contacts/tidy', 'POST', { check }); if (check) return call; const reply = await this.contactsChange(call); quiet(this.loadContactTags()); return reply; }
+ async deleteContact(id: string) { const reply = await this.contactsChange(api<Reply>(`/contacts/${id}`, 'DELETE')); quiet(this.loadContactTags()); return reply; }
  // Problem reports to AnnexOne (care.rs): the Report a problem button on Customer care, and their answers.
  async loadProblems() { this.opened.add('problems'); this.problems = (await api<Reply<Problem[]>>('/problems?limit=200')).data; }
  async reportProblem(input: { topic: string; text: string; page?: string; version?: string }) { const reply = await api<Reply<Problem>>('/problems', 'POST', input); quiet(this.loadProblems()); return reply; }

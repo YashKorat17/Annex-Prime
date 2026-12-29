@@ -138,29 +138,29 @@
 
 <div class="grid gap-4">
  <div class="flex flex-wrap items-start justify-between gap-3">
-  <div><h2 class="flex items-center gap-2 text-xl font-semibold"><Store class="size-5"/>Retail invoices</h2><p class="label">Walk-in {store.metal.toLowerCase()} sales in their own table, apart from customer invoices. The buyer is written on the bill, not added to Customers.</p></div>
+  <div><h2 class="flex items-center gap-2 text-2xl font-semibold tracking-tight"><Store class="size-5"/>Retail invoices</h2><p class="label">Walk-in {store.metal.toLowerCase()} sales in their own table, apart from customer invoices. The buyer is written on the bill, not added to Customers.</p></div>
   <div class="no-print flex flex-wrap gap-2">
    <Button variant="outline" disabled={!shown.length} onclick={exportCsv}><Download data-icon="inline-start"/>Export CSV</Button>
   </div>
  </div>
  {#if imit}<p class="label rounded-md border px-3 py-2">{store.metal} has no touch, so it has no retail invoices; bill it with a sales invoice.</p>{/if}
- {#if !ready}<p class="label rounded-lg border bg-white py-12 text-center">Loading retail invoices…</p>
- {:else if loadError && !bills.length}<p class="rounded-lg border border-destructive/40 bg-white px-4 py-10 text-center text-sm text-destructive">{loadError}</p>
+ {#if !ready}<p class="label rounded-2xl border bg-white py-12 text-center">Loading retail invoices…</p>
+ {:else if loadError && !bills.length}<p class="rounded-2xl border border-destructive/40 bg-white px-4 py-10 text-center text-sm text-destructive">{loadError}</p>
  {:else}
 
  <div class="no-print flex flex-wrap items-center gap-2">
-  <ToggleGroup.Root type="single" variant="outline" size="sm" class="no-scrollbar max-w-full flex-nowrap justify-start overflow-x-auto bg-white" value={period} onValueChange={v => { if (!v) return; period = v as typeof period; limit = 50; if (v === 'dates' && !from) { from = `${today().slice(0, 7)}-01`; to = today(); } }} aria-label="Period">{#each periods as [value, label] (value)}<ToggleGroup.Item {value} class="shrink-0">{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
+  <ToggleGroup.Root type="single" variant="outline" size="sm" class="no-scrollbar max-w-full flex-nowrap justify-start overflow-x-auto" value={period} onValueChange={v => { if (!v) return; period = v as typeof period; limit = 50; if (v === 'dates' && !from) { from = `${today().slice(0, 7)}-01`; to = today(); } }} aria-label="Period">{#each periods as [value, label] (value)}<ToggleGroup.Item {value} class="shrink-0">{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
   {#if period === 'dates'}<label class="flex items-center gap-1.5 text-sm"><span class="label">From</span><Input type="date" class="w-40" bind:value={from} max={to || undefined}/></label><label class="flex items-center gap-1.5 text-sm"><span class="label">to</span><Input type="date" class="w-40" bind:value={to} min={from || undefined}/></label>{/if}
   <span class="label">{periodLabel}</span>
  </div>
 
  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-  {#each tiles as [label, big, small] (label)}<div class="rounded-lg border bg-white p-3 sm:p-4"><div class="label">{label}</div><div {@attach fit} class="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{big}</div><div class="label truncate">{small}</div></div>{/each}
+  {#each tiles as [label, big, small] (label)}<div class="rounded-2xl border bg-white p-3 sm:p-4"><div class="label">{label}</div><div {@attach fit} class="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{big}</div><div class="label truncate">{small}</div></div>{/each}
  </div>
 
  {#if periodBills.length}
   <div class="grid min-w-0 gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-   <section class="grid min-w-0 content-start gap-2 rounded-lg border bg-white p-3 sm:p-4" aria-label={`Sales by ${trendMonthly ? 'month' : 'day'}`}>
+   <section class="grid min-w-0 content-start gap-2 rounded-2xl border bg-white p-3 sm:p-4" aria-label={`Sales by ${trendMonthly ? 'month' : 'day'}`}>
     <div class="flex items-baseline justify-between gap-2"><h3 class="font-semibold">Sales by {trendMonthly ? 'month' : 'day'}</h3><span class="label tabular-nums">{hover >= 0 && trend[hover] ? `${trend[hover].label}: ${money(trend[hover].paise)} · ${trend[hover].n} bill${trend[hover].n === 1 ? '' : 's'}` : `Best ${money(Math.max(...trend.map(t => t.paise)))}`}</span></div>
     <div class="flex h-36 items-end gap-0.5 border-b" role="list" onmouseleave={() => hover = -1}>
      {#each trend as t, i (t.key)}<div role="listitem" class="group flex h-full min-w-0 flex-1 cursor-default items-end" aria-label={`${t.label}: ${money(t.paise)}`} title={`${t.label}: ${money(t.paise)} · ${t.n} bill${t.n === 1 ? '' : 's'}`} onmouseenter={() => hover = i}>
@@ -170,13 +170,13 @@
     <div class="label flex justify-between tabular-nums"><span>{trend[0]?.label}</span><span>{trend.at(-1)?.label}</span></div>
    </section>
    <div class="grid min-w-0 content-start gap-3">
-    <section class="grid gap-2 rounded-lg border bg-white p-3 sm:p-4" aria-label="Received by method">
+    <section class="grid gap-2 rounded-2xl border bg-white p-3 sm:p-4" aria-label="Received by method">
      <h3 class="font-semibold">Received by method</h3>
      {#each byMethod as m (m.method)}<div class="grid gap-1"><div class="flex justify-between gap-2 text-sm"><span>{m.method}</span><span class="tabular-nums">{money(m.paise)} <span class="label">· {Math.round(m.share * 100)}%</span></span></div><div class="h-1.5 rounded-full bg-muted"><div class="h-full rounded-full bg-neutral-700" style={`width: ${Math.max(2, m.share * 100)}%`}></div></div></div>
      {:else}<p class="label">Nothing received in this period yet.</p>{/each}
      {#if returned}<p class="label">Change handed back: {money(returned)}</p>{/if}
     </section>
-    <section class="grid gap-1 rounded-lg border bg-white p-3 sm:p-4" aria-label="Top products">
+    <section class="grid gap-1 rounded-2xl border bg-white p-3 sm:p-4" aria-label="Top products">
      <h3 class="mb-1 font-semibold">Top products</h3>
      {#each topProducts as p (p.name)}<div class="flex items-baseline justify-between gap-2 border-b border-dashed py-1 text-sm last:border-0"><span class="min-w-0 truncate">{p.name}<span class="label"> · {grams(p.mg)} · {p.bills.size} bill{p.bills.size === 1 ? '' : 's'}</span></span><span class="shrink-0 font-medium tabular-nums">{money(p.paise)}</span></div>{/each}
     </section>
@@ -219,7 +219,7 @@
    </tbody>{#if shown.length > 1}<tfoot><tr class="font-semibold"><td colspan="3">{shown.length} bills</td><td class="num">{money(shown.reduce((s, r) => s + r.amountPaise, 0))}</td><td class="num">{money(shown.reduce((s, r) => s + Math.min(r.paidPaise, r.amountPaise), 0))}</td><td class="num text-red-700">{money(shown.reduce((s, r) => s + due(r), 0))}</td><td colspan="2"></td></tr></tfoot>{/if}</Table.Root></div>
    <ul class="grid gap-2 md:hidden">
     {#each shown.slice(0, limit) as r, i (r.id)}{const p=$derived(paidOf(r))}
-     <li data-menu={i} class="rounded-lg border bg-white p-3">
+     <li data-menu={i} class="rounded-2xl border bg-white p-3">
       <a href={`/retail/${r.id}`} class="flex items-start justify-between gap-3">
        <span class="min-w-0"><span class="block font-medium">{r.name || '—'}</span><span class="label block truncate">{r.code} · {dateLabel(r.date)}{r.phones?.length ? ` · ${r.phones.join(', ')}` : ''}</span><span class="label block truncate">{items(r)} · {grams(netOf(r))}</span></span>
        <span class="shrink-0 text-right"><span class="block font-semibold tabular-nums">{money(r.amountPaise)}</span>{#if due(r) > 0}<span class="block text-xs font-medium text-red-700 tabular-nums">{money(due(r))} due</span>{/if}</span>
@@ -229,7 +229,7 @@
        <span class="flex gap-1">{#if writable && due(r) > 0}<Button size="sm" href={`/retail/${r.id}?pay=1`}><Banknote data-icon="inline-start"/>Take payment</Button>{/if}{#if r.phones?.length}<Button size="icon-sm" variant="ghost" href={`tel:${r.phones[0].replace(/[^\d+]/g,'')}`} aria-label={`Call ${r.phones[0]}`}><Phone/></Button>{/if}<Button size="icon-sm" variant="ghost" href={`/retail/${r.id}?print=1`} aria-label={`Print ${r.code}`}><Printer/></Button></span>
       </div>
      </li>
-    {:else}<li class="label rounded-lg border py-10 text-center">{bills.length ? (periodBills.length ? 'No retail bills match.' : `No retail bills in ${periodLabel}.`) : 'No retail bills yet.'}</li>{/each}
+    {:else}<li class="label rounded-2xl border py-10 text-center">{bills.length ? (periodBills.length ? 'No retail bills match.' : `No retail bills in ${periodLabel}.`) : 'No retail bills yet.'}</li>{/each}
    </ul>
    </TableMenu>
    {#if shown.length > limit}<div class="mt-3 flex justify-center"><Button variant="outline" onclick={() => limit += 50}>Show {Math.min(50, shown.length - limit)} more of {shown.length - limit}</Button></div>{/if}

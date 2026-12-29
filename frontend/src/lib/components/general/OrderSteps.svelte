@@ -8,7 +8,7 @@
 </script>
 
 {#if status==='cancelled'}<p class="flex items-center gap-2 rounded-md bg-muted px-3 py-2 text-sm"><CircleX class="size-4"/>This order was cancelled.</p>
-{:else}<ol class="no-scrollbar flex items-center overflow-x-auto rounded-lg border bg-white px-3 py-3" aria-label="Order steps">
+{:else}<ol class="no-scrollbar flex items-center overflow-x-auto rounded-2xl border bg-white px-3 py-3" aria-label="Order steps">
  {#each steps as [key,label],i (key)}
   <li class={['flex shrink-0 items-center',i<steps.length-1&&'flex-1']} aria-current={i===at?'step':undefined}>
    <span class="flex items-center gap-2"><span class={['grid size-7 shrink-0 place-items-center rounded-full border text-xs transition-colors',i<at||(i===at&&i===4)?'border-black bg-black text-white':i===at?'border-black ring-4 ring-black/10':'text-muted-foreground']}>{#if i<at||(i===at&&i===4)}<Check class="size-3.5"/>{:else}{i+1}{/if}</span><span class={['text-sm whitespace-nowrap',i===at?'font-semibold':i>at?'text-muted-foreground':'','max-md:hidden',i===at&&'max-md:inline']}>{label}</span></span>

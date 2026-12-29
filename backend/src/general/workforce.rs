@@ -921,7 +921,13 @@ pub struct WorkBody {
     #[serde(default)] pub process_pieces: i64,
     #[serde(default)] pub process_piece_rate_paise: i64,
     #[serde(default)] pub process_piece_rate_milli: i64,
+    /// Save as pending (v2.13): the work is kept with status draft, as a Pending invoice is. Nothing is posted for it (no amount, no
+    /// stock, no commission, no charge to a process's customer) until it is saved in the ordinary way, which works it all out.
+    #[serde(default)] pub pending: bool,
 }
+
+/// is_pending is whether a work is kept as Pending: it has moved nothing yet.
+fn is_pending(wdoc: &Document) -> bool { gstr(wdoc, "status") == "draft" }
 
 #[inline]
 fn rate_milli_of(paise: i64, milli: i64) -> i64 { if milli != 0 { milli } else { paise * 10 } }
@@ -960,7 +966,8 @@ fn price_work(co: &Company, metal: &str, b: &mut WorkBody) -> Result<(i64, i64, 
     let step = co.fine_step(metal);
     let gstep = co.gram_step(metal);
     let need_w = matches!(b.w_type.as_str(), "weight" | "both" | "diff");
-    if (need_w && b.weight_mg < 1) || !(0..=MAX_WEIGHT).contains(&b.weight_mg) || !(0..=MAX_WEIGHT).contains(&b.return_mg) {
+    // A pending work may be saved before anything is weighed; what is typed must still be in range.
+    if (need_w && b.weight_mg < 1 && !b.pending) || !(0..=MAX_WEIGHT).contains(&b.weight_mg) || !(0..=MAX_WEIGHT).contains(&b.return_mg) {
         return Err(AppErr::Biz("Enter a weight and return weight within the supported range".into()));
     }
     if !(0..=MAX_WEIGHT).contains(&b.net_mg) {
@@ -1007,7 +1014,8 @@ fn price_work(co: &Company, metal: &str, b: &mut WorkBody) -> Result<(i64, i64, 
     for it in &mut b.work_items {
         it.name = title_words(&it.name);
         it.reason = it.reason.trim().to_string();
-        if it.name.is_empty() || it.name.len() > 80 || !(1..=MAX_WEIGHT).contains(&it.weight_mg) || !(0..=10_000).contains(&it.touch_bps) {
+        let least = i64::from(!b.pending);
+        if it.name.is_empty() || it.name.len() > 80 || !(least..=MAX_WEIGHT).contains(&it.weight_mg) || !(0..=10_000).contains(&it.touch_bps) {
             return Err(AppErr::Biz("Each product needs a name, a weight and a touch of 0–100%".into()));
         }
         if !it.has_return { it.return_mg = 0; it.reason.clear(); }
@@ -1015,6 +1023,7 @@ fn price_work(co: &Company, metal: &str, b: &mut WorkBody) -> Result<(i64, i64, 
         tot_wt += it.weight_mg;
         if tot_wt > MAX_WEIGHT { return Err(AppErr::Biz("The total weight is outside the supported range".into())); }
     }
+    if b.pending { return Ok((0, 0, true)); }
     let pcs: i64 = b.piece_rows.iter().map(|p| p.pieces).sum();
     let open = match b.w_type.as_str() {
         "weight" => b.net_mg == 0,
@@ -1029,9 +1038,9 @@ fn price_work(co: &Company, metal: &str, b: &mut WorkBody) -> Result<(i64, i64, 
 /// Takes each picked product's given weight off its stock at the row's touch (dir 1), or puts it back (dir -1), when the
 /// work says to remove it from stock. Only the weight typed on the row moves: a return weight is kept on the work and
 /// never changes stock. Works saved before v1.83 (no stk_full) took given − returned on a row with a return weight, so
-/// undoing one of those puts back that difference and not the whole weight.
+/// undoing one of those puts back that difference and not the whole weight. A pending work has taken nothing.
 async fn apply_work_stock(state: &AppState, actor: &AuthedActor, wdoc: &Document, dir: i64) -> Result<(), AppErr> {
-    if !gbool(wdoc, "rm_stk") { return Ok(()); }
+    if !gbool(wdoc, "rm_stk") || is_pending(wdoc) { return Ok(()); }
     let full = gbool(wdoc, "stk_full");
     let tid = &actor.tenant_id;
     let Ok(items) = wdoc.get_array("w_items") else { return Ok(()) };
@@ -1351,6 +1360,8 @@ fn clear_own_prices(wdoc: &mut Document) {
 }
 
 async fn bill_work(state: &AppState, tid: &str, co: &Company, wdoc: &mut Document) -> Result<(), AppErr> {
+    // A pending work charges its process's customer nothing yet; the prices typed for them stay on it.
+    if is_pending(wdoc) { return charge_process_customer(state, tid, wdoc, "", 0).await; }
     let mut customer = String::new();
     let mut paise = 0i64;
     let pid = gstr(wdoc, "prc_id");
@@ -1462,6 +1473,7 @@ async fn fill_work_doc(state: &AppState, tid: &str, co: &Company, d: &mut Docume
             aff_bps = gi64(r, "v");
             aff_amt = (amt * aff_bps + 5_000) / 10_000;
         }
+        if body.pending { aff_amt = 0; }
     } else {
         aff_id.clear();
     }
@@ -1470,6 +1482,7 @@ async fn fill_work_doc(state: &AppState, tid: &str, co: &Company, d: &mut Docume
     if !body.done_date.is_empty() && !valid_day(&body.done_date) { return Err(AppErr::Biz("Invalid work date".into())); }
     let done_date = if open { String::new() } else if !body.done_date.is_empty() { body.done_date.clone() } else { ist_today() };
 
+    d.insert("status", if body.pending { "draft" } else { "recorded" });
     d.insert("name", title_words(&body.name));
     d.insert("c", metal_to_bson(&body.metal));
     d.insert("cus_id", &body.customer_id);
@@ -1556,7 +1569,12 @@ pub async fn create_work(State(state): State<Arc<AppState>>, headers: HeaderMap,
     let out = record_to_json("works", &d, &names);
     state.redis.publish_changed(tid, "records", &tab, true);
     spawn_audit(&state.db, &actor, "created works", "works", &id, &code, "POST", "/api/records/works", None::<&Value>, Some(&out));
-    ok_val(StatusCode::CREATED, &format!("Work {code} saved"), out)
+    ok_val(StatusCode::CREATED, &saved_line(&d, &code), out)
+}
+
+/// saved_line is what the app says once a work is saved.
+fn saved_line(wdoc: &Document, code: &str) -> String {
+    if is_pending(wdoc) { format!("Work {code} saved as pending: nothing is posted until you finish it") } else { format!("Work {code} saved") }
 }
 
 /// own_work reads a work a request changes: the company's, not deleted or settled, and not a commission, which follows
@@ -1612,7 +1630,7 @@ pub async fn update_work(State(state): State<Arc<AppState>>, headers: HeaderMap,
     state.redis.publish_changed(tid, "records", &tab, true);
     let code = gstr(&next, "code");
     spawn_audit(&state.db, &actor, "updated works", "works", &id, &code, "PATCH", &format!("/api/records/works/{id}"), Some(&before_j), Some(&after_j));
-    ok_val(StatusCode::OK, &format!("Work {code} saved"), after_j)
+    ok_val(StatusCode::OK, &saved_line(&next, &code), after_j)
 }
 
 /// DELETE /api/records/works/:id

@@ -4,7 +4,7 @@
  import { toast } from 'svelte-sonner';
  import * as Tabs from '$lib/components/ui/tabs';
  import * as Dialog from '$lib/components/ui/dialog';
- import { Store, Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown, Phone, Mail, CheckCircle2, Sparkles, Check, Keyboard as KeyboardIcon, SlidersHorizontal, Warehouse } from '@lucide/svelte';
+ import { Store, Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown, Phone, Mail, CheckCircle2, Sparkles, Check, Keyboard as KeyboardIcon, SlidersHorizontal, Warehouse, FlaskConical } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
@@ -28,6 +28,7 @@
  import LimitBars from './LimitBars.svelte';
  import FineActivity from '../commodities/FineActivity.svelte';
  import LineTable from './LineTable.svelte';
+ import TouchGive from '../commodities/TouchGive.svelte';
  import OrderFiles from './OrderFiles.svelte';
  import { sendWaiting } from '$lib/orderfiles';
  import StockShortages from './StockShortages.svelte';
@@ -40,7 +41,7 @@
  import { buildMetalStatement } from '$lib/statement';
  import { findLabel, type Scan } from '$lib/scan';
  import { viewImages } from '$lib/imageview.svelte';
- import { categoryPrice, bagWeight, wageWeight, limitsTitle, limitState, limitUses, blankRecord, normalize, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type ProductLabel, type ProductLabelSummary, type RangeType, type Stock, rangeTypeLabels, rangeTypeOf, matchWeightRange, canWrite, weightRangeText, hasFeature, canLiveRate, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee } from '$lib/types';
+ import { categoryPrice, bagWeight, wageWeight, limitsTitle, limitState, limitUses, blankRecord, normalize, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type ProductLabel, type ProductLabelSummary, type RangeType, type Stock, rangeTypeLabels, rangeTypeOf, matchWeightRange, canWrite, weightRangeText, hasFeature, canLiveRate, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee, samplesMg, samplesOut, type TouchTest } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import { gstOf, industryOf, lineSlab, slabLabel, taxFree } from '$lib/industry';
  import { stockShortages, workShortages } from '$lib/stockcheck';
@@ -157,6 +158,8 @@
  let bagRows=$state<{key:number;count?:number;bag?:number}[]>([bagRow()]);
  // editIndex: the line being changed in the line entry, or −1 while adding a new one.
  let editIndex=$state(-1);
+ // The samples of the line being edited that were given for touch: they stay with it when it is put back.
+ let lineTests=$state.raw<TouchTest[]>([]);
  let lineTouch=$state<number|undefined>();let lineWastage=$state<number|undefined>();let lineRack=$state('');let lineRateType=$state<'weight'|'piece'>(byPiece?'piece':'weight');let lineRetailUnit=$state<RetailUnit>('');let lineVariant=$state('');let lineRate=$state<number|undefined>();let linePieces=$state<number|undefined>();
  // The purity the line's stock moves at when it differs from the billed touch: bought at 50, stored at 50.50; sold at 51, taken from 50.50.
  let lineStockTouch=$state<number|undefined>();
@@ -450,7 +453,7 @@
  // Typing a touch the product holds takes the stock from that line; any other touch only changes the bill.
  function typedTouch(e:Event){const t=(e.currentTarget as HTMLInputElement).valueAsNumber;if(!stockIn&&product?.stocks.some(s=>s.touchBps===Math.round(t*100)))lineStockTouch=t}
  // Each bag row is a number of bags and the weight of one bag; their total is deducted from the weight.
- const lineInput=():LineInput=>{const lr=rateSplit(lineRate),fr=rateSplit(lineFineRate);return {description:product?product.name:lineDescription,metal:recordMetal,rackId:isRetail?'':lineRack,rackName:isRetail?'':racks.find(r=>r.id===lineRack)?.name||'',stockTouchBps:entry!=='tax'&&lineStockTouch&&lineStockTouch!==lineTouch?Math.round(lineStockTouch*100):0,touchBps:imit?0:Math.round((lineTouch||0)*100),weightMg:imit&&entry==='full'&&lineRateType==='piece'?0:entry==='full'?fromUnit(lineWeight,wUnit):Math.round((lineWeight||0)*1000),bags:!imit?bagRows.filter(b=>b.count||b.bag).map(b=>({count:Math.round(b.count||0),bagWeightMg:fromUnit(b.bag,entry==='full'?wUnit:'g')})):[],wastageBps:entry==='tax'||imit?0:Math.round((lineWastage||0)*100),rateType:entry==='retail'?'retail':entry==='tax'?'qty':lineRateType,pieces:imit&&entry==='full'&&lineRateType==='weight'?0:entry==='full'||imit||(entry==='retail'&&lineRetailUnit)?Math.round(linePieces||0):0,retailUnit:entry==='retail'?lineRetailUnit:undefined,ratePaise:entry==='full'&&lineRateType==='weight'?rateFromUnit(lineRate,wUnit):lr.paise,...(entry==='full'&&lineRateType==='weight'||!lr.milli?{}:{rateMilli:lr.milli}),fineRatePaise:isRetail&&!imit?fr.paise:0,...(isRetail&&!imit&&fr.milli?{fineRateMilli:fr.milli}:{}),hsn:lineHsn.trim(),taxBps:Math.round((lineGst||0)*100)}};
+ const lineInput=():LineInput=>{const lr=rateSplit(lineRate),fr=rateSplit(lineFineRate);return {...(lineTests.length?{tests:lineTests}:{}),description:product?product.name:lineDescription,metal:recordMetal,rackId:isRetail?'':lineRack,rackName:isRetail?'':racks.find(r=>r.id===lineRack)?.name||'',stockTouchBps:entry!=='tax'&&lineStockTouch&&lineStockTouch!==lineTouch?Math.round(lineStockTouch*100):0,touchBps:imit?0:Math.round((lineTouch||0)*100),weightMg:imit&&entry==='full'&&lineRateType==='piece'?0:entry==='full'?fromUnit(lineWeight,wUnit):Math.round((lineWeight||0)*1000),bags:!imit?bagRows.filter(b=>b.count||b.bag).map(b=>({count:Math.round(b.count||0),bagWeightMg:fromUnit(b.bag,entry==='full'?wUnit:'g')})):[],wastageBps:entry==='tax'||imit?0:Math.round((lineWastage||0)*100),rateType:entry==='retail'?'retail':entry==='tax'?'qty':lineRateType,pieces:imit&&entry==='full'&&lineRateType==='weight'?0:entry==='full'||imit||(entry==='retail'&&lineRetailUnit)?Math.round(linePieces||0):0,retailUnit:entry==='retail'?lineRetailUnit:undefined,ratePaise:entry==='full'&&lineRateType==='weight'?rateFromUnit(lineRate,wUnit):lr.paise,...(entry==='full'&&lineRateType==='weight'||!lr.milli?{}:{rateMilli:lr.milli}),fineRatePaise:isRetail&&!imit?fr.paise:0,...(isRetail&&!imit&&fr.milli?{fineRateMilli:fr.milli}:{}),hsn:lineHsn.trim(),taxBps:Math.round((lineGst||0)*100)}};
  // Weights typed in kg keep six decimals, a milligram, and those in grams three.
  let bagPlaces=$derived(entry==='full'&&wUnit==='kg'?6:3);
  let bagTotalDisplay=$derived(bagRows.reduce((s,b)=>s+(b.count||0)*(b.bag||0),0));
@@ -528,7 +531,7 @@
  // work from before v1.83, without stockFull, took weight − return of a row with a return weight).
  let itemRows=$state<WorkRow[]>((start.workItems??[]).map(p=>({productId:p.productId??'',name:p.name,weight:p.weightMg/1000,returnWeight:p.hasReturn?(p.returnMg??0)/1000:undefined,touch:p.touchBps?p.touchBps/100:undefined})));
  let removeStock=$state(start.id?!!start.removeStock:(()=>{try{return localStorage.getItem('annexprime:work-remove-stock')==='1'}catch{return false}})());
- const workGiven=start.removeStock?(start.workItems??[]).reduce<Record<string,number>>((m,p)=>{if(p.productId){const k=`${p.productId}|${p.touchBps}`;m[k]=(m[k]??0)+(p.hasReturn&&!start.stockFull?(p.weightMg-(p.returnMg??0)):p.weightMg)}return m},{}):{};
+ const workGiven=start.removeStock&&start.status!=='draft'?(start.workItems??[]).reduce<Record<string,number>>((m,p)=>{if(p.productId){const k=`${p.productId}|${p.touchBps}`;m[k]=(m[k]??0)+(p.hasReturn&&!start.stockFull?(p.weightMg-(p.returnMg??0)):p.weightMg)}return m},{}):{};
  // What the rows would take that is not in stock: shown under them at once, each with its stock to add (StockShortages), as an invoice
  // does. Saving stops there the first time; saving again sends the work, and the API decides.
  let workShort=$derived(kind==='works'&&removeStock?workShortages(itemRows.map(r=>({productId:r.productId,touchBps:imit?0:Math.round((r.touch||0)*100),weightMg:Math.round((r.weight||0)*1000)})),metalProducts,imit,workGiven):[]);
@@ -849,7 +852,9 @@
  function addLine(){
   const input=lineInput();
   const hasProd=!!product||!!lineDescription.trim();
-  if(imit?(!hasProd||input.weightMg<0||input.weightMg+input.pieces<1):(!hasProd||input.touchBps<1||input.touchBps>10000||input.weightMg<1)){formError=imit?`Choose or type a product, and a ${entry==='full'?'weight':'quantity'} or pieces.`:`Choose or type a product, a ${entry==='full'?'weight':'quantity'} and a touch of 0.01–100%.`;return}
+  // An invoice's product may have no touch yet: it is given for touch, or gets one before the invoice is confirmed.
+  const blank=canTouch&&entry!=='retail'&&!lineTouch;
+  if(imit?(!hasProd||input.weightMg<0||input.weightMg+input.pieces<1):(!hasProd||(input.touchBps<1&&!blank)||input.touchBps>10000||input.weightMg<1)){formError=imit?`Choose or type a product, and a ${entry==='full'?'weight':'quantity'} or pieces.`:`Choose or type a product, a ${entry==='full'?'weight':'quantity'} and a touch of 0.01–100%.`;return}
   if(input.bags.some(b=>b.count<1||b.bagWeightMg<0)){formError='Each bag row needs a number of bags and a bag weight.';return}
   if(input.wastageBps<0||input.wastageBps>10000||input.ratePaise<0){formError='Wastage and rate cannot be negative.';return}
   if((input.rateType==='piece'||byPiece)&&input.pieces<1){formError='Enter the number of pieces for a per-piece rate.';return}
@@ -857,7 +862,8 @@
   if(entry==='retail'&&lineRetailUnit&&input.pieces<1){formError='Enter the number of pieces for a rate a piece.';return}
   if(isRetail&&!imit&&lineRetailUnit!=='fixed'&&input.fineRatePaise!<1){formError='Enter the current fine rate per gram.';return}
   if(!hasProd)return;
-  const line=priceLine(product??{id:'',name:lineDescription,metal:recordMetal,hsn:lineHsn,taxBps:Math.round((lineGst||0)*100)},input);if(imit?line.netWeightMg<0||(!line.netWeightMg&&line.pieces<1):line.netWeightMg<1){formError='Net weight must be more than zero; check the bags.';return}
+  const line=priceLine(product??{id:'',name:lineDescription,metal:recordMetal,hsn:lineHsn,taxBps:Math.round((lineGst||0)*100)},input);if(imit?line.netWeightMg<0||(!line.netWeightMg&&line.pieces<1):line.netWeightMg<1){formError=lineTests.length?'Net weight must be more than zero; check the bags and the samples given for touch.':'Net weight must be more than zero; check the bags.';return}
+  if(samplesMg(line,false)>line.netWeightMg){formError='The samples given for touch weigh more than the product.';return}
   if(kind==='orders'){const to=imit||!lineTouchTo?0:Math.round(lineTouchTo*100);if(to&&(to<line.touchBps||to>10000)){formError='Touch up to runs from the touch to 100%; leave it blank for one touch.';return}
    // An edited line keeps the low stock rows it was ordered for while it stays the same product.
    const was=editIndex>=0?lines[editIndex]:undefined;line.label=lineLabel.trim()||undefined;line.note=lineNote.trim()||undefined;line.touchToBps=to&&to!==line.touchBps?to:undefined;line.lowFor=was?.productId&&was.productId===line.productId?was.lowFor:undefined}
@@ -873,14 +879,15 @@
    line.rangeId=undefined;
    line.rangeRemoveCount=undefined;
   }
-  if(editIndex>=0)lines[editIndex]=line;else lines.push(line);
+  const at=editIndex>=0?editIndex:lines.length;lines[at]=line;
   const empty=emptyNote(line);if(empty)toast.warning(empty,{id:'line-empty'});
+  if(blank&&!samplesOut(line))toast.info(`${line.description} has no touch yet`,{id:'line-touch',description:'Give it for touch, or type its touch before you confirm the invoice.',action:{label:'Give for touch',onClick:()=>{if(lines[at])picked=[at];touchOpen=true}}});
   clearLine();formError='';
   const next=scanQueue.shift();if(next)loadScan(next);else setTimeout(()=>focusField('input[aria-label="Product"]'));
  }
- function clearLine(){lineTag='';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=false;selectedRangeLabelIds=[];lineLabel='';lineNote='';lineTouchTo=undefined;lineProduct='';lineDescription='';lineWeight=undefined;bagRows=[bagRow()];bagsOpen=false;lineTouch=undefined;lineStockTouch=undefined;lineWastage=undefined;lineRate=undefined;linePieces=undefined;lineHsn='';lineGst=undefined;lineRack=nextRack;rackAuto=false;editIndex=-1;lineRetailUnit='';lineVariant=''}
+ function clearLine(){lineTests=[];lineTag='';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=false;selectedRangeLabelIds=[];lineLabel='';lineNote='';lineTouchTo=undefined;lineProduct='';lineDescription='';lineWeight=undefined;bagRows=[bagRow()];bagsOpen=false;lineTouch=undefined;lineStockTouch=undefined;lineWastage=undefined;lineRate=undefined;linePieces=undefined;lineHsn='';lineGst=undefined;lineRack=nextRack;rackAuto=false;editIndex=-1;lineRetailUnit='';lineVariant=''}
  // Edit puts a line's values back into the line entry; "Update line" puts it back in its place.
- function editLine(i:number){const l=lines[i];editIndex=i;lineTag=l.tag??'';lineTags=[...(l.tags??[])];lineRemoveRangeId=l.rangeId??'';lineRemoveCount=l.rangeRemoveCount??0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=!!(l.rangeId||l.tags?.length);selectedRangeLabelIds=[];lineLabel=l.label??'';lineNote=l.note??'';lineTouchTo=l.touchToBps?l.touchToBps/100:undefined;lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');const u=lineUnit(l.rateType);lineWeight=toUnit(l.weightMg,u);bagRows=l.bags.length?l.bags.map(b=>bagRow(b.count,toUnit(b.bagWeightMg,u))):[bagRow()];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?(l.rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100):undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRetailUnit=l.retailUnit??'';lineVariant='';lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
+ function editLine(i:number){const l=lines[i];editIndex=i;lineTests=[...(l.tests??[])];lineTag=l.tag??'';lineTags=[...(l.tags??[])];lineRemoveRangeId=l.rangeId??'';lineRemoveCount=l.rangeRemoveCount??0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=!!(l.rangeId||l.tags?.length);selectedRangeLabelIds=[];lineLabel=l.label??'';lineNote=l.note??'';lineTouchTo=l.touchToBps?l.touchToBps/100:undefined;lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');const u=lineUnit(l.rateType);lineWeight=toUnit(l.weightMg,u);bagRows=l.bags.length?l.bags.map(b=>bagRow(b.count,toUnit(b.bagWeightMg,u))):[bagRow()];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?(l.rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100):undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRetailUnit=l.retailUnit??'';lineVariant='';lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  function removeLine(i:number){lines.splice(i,1);picked=[];if(i===editIndex)clearLine();else if(i<editIndex)editIndex--}
  // Lines ticked in the table change together: removed, or given one wastage, rate or touch (blank leaves it as it is). Each is
  // priced again as Add line would, keeping its label, note and the stock touch it takes from. A purchase or a sales return brings
@@ -916,6 +923,15 @@
  const rackFromBill=()=>{picked=lines.flatMap((l,i)=>l.productId?[i]:[]);rackAll=true};
  const createRack=async(name:string,temp:boolean)=>normalize((await store!.create('racks',{...blankRecord('racks'),name,metal:recordMetal,temp})).data);
  $effect(()=>{if(!picked.length)rackAll=false});
+ // Samples given for touch (TouchGive): each goes on its own line, which is priced again, as one taken before the invoice's weight makes
+ // the line lighter. The line keeps everything else it had. An imitation metal has no touch to find.
+ let canTouch=$derived(kind==='invoices'&&!imit);let touchOpen=$state(false);
+ let touchOut=$derived(kind==='invoices'?lines.reduce((s,l)=>s+samplesOut(l),0):0);
+ // Some product's touch is still to come: saving after touch is what this invoice needs, so that button leads.
+ let touchFirst=$derived(canTouch&&touchOut>0&&(!!start.afterTouch||lines.some(l=>!l.touchBps)));
+ function setTests(i:number,tests:TouchTest[]){const l=lines[i];if(!l)return;
+  lines[i]=priceLine({id:l.productId,name:l.description,metal:l.metal,hsn:l.hsn,taxBps:l.taxBps},{...l,tests:tests.length?tests:undefined});if(i===editIndex)lineTests=tests}
+ function giveTouch(rows:Map<number,TouchTest>){for(const [i,t] of rows)setTests(i,[...(lines[i].tests??[]),t]);picked=[]}
  function deleteBulk(){if(!picked.length)return;const n=picked.length;const keep=new Set(picked);lines=lines.filter((_,i)=>!keep.has(i));picked=[];clearLine();toast.success(`${n} line${n===1?'':'s'} removed`)}
  // A line with no wastage or no rate is allowed, but it says so (and its cells show red in the table).
  const emptyNote=(l:Line)=>{const miss=[l.rateType!=='qty'&&!imit&&!l.wastageBps&&'wastage',!l.ratePaise&&(l.rateType==='retail'?'labour':'rate')].filter(Boolean);return miss.length?`${l.description}: ${miss.join(' and ')} ${miss.length>1?'are':'is'} empty.`:''};
@@ -931,8 +947,10 @@
  async function save(e:SubmitEvent){
   e.preventDefault();formError='';
   // Save & Print, Save & Instant Print or Save & PDF; Save, Enter, Alt S and Ctrl Enter only save.
-  // Save as pending (an invoice's second button) keeps the bill Pending: nothing posts until it is confirmed.
-  const pendingSave=kind==='invoices'&&(e.submitter as HTMLButtonElement|null)?.value==='pending';
+  // Save as pending (an invoice's and a work's second button) keeps it Pending: nothing posts until it is confirmed or finished.
+  // Save after touch keeps an invoice Pending too, and the last touch entered for it confirms it.
+  const touchSave=kind==='invoices'&&(e.submitter as HTMLButtonElement|null)?.value==='touch';
+  const pendingSave=touchSave||((kind==='invoices'||kind==='works')&&(e.submitter as HTMLButtonElement|null)?.value==='pending');
   const after=(pendingAfterSave||(pendingSave?undefined:(e.submitter as HTMLButtonElement|null)?.value||undefined)) as AfterSave|undefined;
   pendingAfterSave=undefined;
   const f=new FormData(e.currentTarget as HTMLFormElement);const s=(k:string)=>String(f.get(k)??'').trim();
@@ -1000,16 +1018,25 @@
   }
   if(kind==='works'){
    const returnMg=workNum.returnMg??0;
-   r.type=workType;r.templateId=templateId;r.name=titleWords(workName);
+   // A pending work may be half filled in: it needs only the employee and a name, and its amount and stock wait.
+   r.pending=pendingSave;
+   r.type=workType;r.templateId=templateId;r.name=titleWords(workName);if(r.name.length<2){formError='Enter a name for the work.';return}
    r.pieceRows=hasPieces(workType)?pieceOut():[];r.workItems=itemOut();r.removeStock=removeStock&&r.workItems.some(p=>p.productId);
    r.weightMg=workNum.weightMg??0;r.returnMg=returnMg;r.netMg=workNum.netMg??0;r.ratePaise=workRateSplit.paise;if(workRateSplit.milli)r.rateMilli=workRateSplit.milli;else delete r.rateMilli;
-   r.open=openNow;r.doneDate=openNow?'':doneDate;if(r.doneDate&&r.date&&r.doneDate<r.date){formError='The return date cannot be before the work’s date.';return}
-   if(r.workItems.some(p=>!p.name||p.weightMg<1||(p.hasReturn&&(p.returnMg??0)<0)||p.touchBps>10000)){formError='Each product row needs a product (picked or typed), a weight, non-negative return weight and a touch of 0–100%.';return}
-   if(r.removeStock&&!imit&&r.workItems.some(p=>p.productId&&p.touchBps<1)){formError='Enter the touch of each product to take its weight off stock.';return}
-   if(workShort.length&&!workWarned){workWarned=true;formError=workShortError;await tick();document.getElementById('stock-short')?.scrollIntoView({behavior:'smooth',block:'center'});return}
+   r.open=openNow||pendingSave;r.doneDate=r.open?'':doneDate;if(r.doneDate&&r.date&&r.doneDate<r.date){formError='The return date cannot be before the work’s date.';return}
+   if(r.workItems.some(p=>!p.name||p.weightMg<(pendingSave?0:1)||(p.hasReturn&&(p.returnMg??0)<0)||p.touchBps>10000)){formError='Each product row needs a product (picked or typed), a weight, non-negative return weight and a touch of 0–100%.';return}
+   if(r.removeStock&&!imit&&!pendingSave&&r.workItems.some(p=>p.productId&&p.touchBps<1)){formError='Enter the touch of each product to take its weight off stock.';return}
+   if(workShort.length&&!workWarned&&!pendingSave){workWarned=true;formError=workShortError;await tick();document.getElementById('stock-short')?.scrollIntoView({behavior:'smooth',block:'center'});return}
    r.processId=processProduct?processId:'';r.processProductId=r.processId?processProduct:'';r.markDone=markDone;
    r.affiliateId=affiliateId;r.affiliateBps=0;if(partner&&!workRule){formError=`${partner.name} has no commission on this work's template. Set it on their page, or choose no partner.`;return}}
-  if(isDocument){if(!lines.length){formError='Add at least one product line.';return}r.lines=lines.map(x=>({...x}));r.type=kind==='invoices'||kind==='estimates'?invType:kind==='retail'?'retail':kind==='orders'&&invType==='purchase'?'purchase':'';r.noTax=(kind==='invoices'||kind==='retail'||kind==='estimates')&&noTax;r.discountPaise=discountPaise;if(discountPaise<0||discountPaise>subtotal){formError='The discount cannot be more than the bill.';return}}
+  if(isDocument){if(!lines.length){formError='Add at least one product line.';return}r.lines=lines.map(x=>({...x}));
+   if(canTouch){const bare=lines.filter(l=>!l.touchBps),lost=bare.find(l=>!samplesOut(l));
+    if(lost){formError=`${lost.description} has no touch: edit its line and type it, or give it for touch.`;return}
+    if(bare.length&&!pendingSave){formError=`The touch of ${bare[0].description} has not come yet: press Save after touch, or type a touch to confirm the invoice at now.`;return}
+    // Goods leave stock at the touch they are kept at, which the invoice confirmed by itself has to know.
+    const from=touchSave&&docSign>0?bare.find(l=>l.productId&&!l.stockTouchBps):undefined;if(from){formError=`Edit the line of ${from.description} and pick the stock it goes from, as the invoice takes it out by itself once its touch comes.`;return}
+    r.afterTouch=touchSave}
+   r.type=kind==='invoices'||kind==='estimates'?invType:kind==='retail'?'retail':kind==='orders'&&invType==='purchase'?'purchase':'';r.noTax=(kind==='invoices'||kind==='retail'||kind==='estimates')&&noTax;r.discountPaise=discountPaise;if(discountPaise<0||discountPaise>subtotal){formError='The discount cannot be more than the bill.';return}}
   if(isDocument){r.affiliateId='';r.affiliateBps=0;if(earnsOnBill&&partner){r.affiliateId=partner.id;r.affiliateBps=Math.round((affiliatePct||0)*100);if(r.affiliateBps<1||r.affiliateBps>10000){formError=`Enter the commission of ${partner.name} on this bill: 0.01–100%.`;return}}}
   if(kind==='commodities'&&!start.paymentId){r.direction=metalDir;
    if(!isCheck){if(metalPurity!==undefined&&metalPurity!==null&&(metalPurity<0.01||metalPurity>100)){formError='Purity is 0.01–100%; leave it blank for 100%.';return}r.weightMg=metalFineMg;r.purity=`${Math.round((metalPurity||100)*100)/100}%`}
@@ -1027,7 +1054,7 @@
    if(start.cash?.length&&(start.parts.find(p=>p.method==='Cash')?.amountPaise??0)!==used.find(p=>p.method==='Cash')?.amountPaise){r.cash=[];r.returnPaise=0}
   }
   if(Object.values(r).some(v=>typeof v==='number'&&!Number.isSafeInteger(v))){formError='Check the numbers you entered.';return}
-  if(kind==='works'&&!(await askPrices(r)))return;
+  if(kind==='works'&&!pendingSave&&!(await askPrices(r)))return;
   // Saving issues the bill: what is short shows now and stops this save. Saving again sends it, and the API decides.
   // Saved as pending, nothing posts, so shortages wait for its confirmation.
   if(shortages.length&&!issuing&&!pendingSave){issuing=true;formError=shortError;await tick();document.getElementById('stock-short')?.scrollIntoView({behavior:'smooth',block:'center'});return}
@@ -1076,10 +1103,15 @@
 <form class="grid gap-4" onsubmit={save} bind:this={formEl}>
  <!-- Save sits at the top, next to the title, and stays in view while the form scrolls. -->
  <div class="save-bar">
-  <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2"><h2 class="text-xl font-semibold">{editing?`Edit ${start.name&&!isDocument?start.name:start.code}`:`New ${isRetail?'retail invoice':kindLabels[kind].one.toLowerCase()}`}</h2>{#if hasMetal}{@render metalBadge()}{/if}</div>
+  <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2"><h2 class="text-2xl font-semibold tracking-tight">{editing?`Edit ${start.name&&!isDocument?start.name:start.code}`:`New ${isRetail?'retail invoice':kindLabels[kind].one.toLowerCase()}`}</h2>{#if hasMetal}{@render metalBadge()}{/if}</div>
   <span class="label hidden xl:inline">{isDocument?`F2 product · Shift+Enter or Alt+U custom product · F4 party · ${kind==='invoices'&&!imit?'Alt F fine · ':''}F9 scale · F10 scale settings · F8 phone · Enter or Alt A adds line · Alt D removes · Alt N new line · `:kind==='racks'||kind==='products'||kind==='commodities'?'F9 scale · F10 scale settings · ':kind==='works'?'F9 scale · F10 scale settings · Alt A adds a row · Alt D removes the last · ':kind==='payments'?`F4 party · ${!imit?'Alt F fine · ':''}F9 scale · F10 scale settings · Alt 1, 2, 3 add cash, fine, fine cut · Alt Shift R direction · ${canLiveRate(store?.user)?'Alt R live rates · ':''}`:''}Alt S saves</span>
-  {#if kind==='invoices'&&(!editing||start.status==='draft')}<Button type="submit" variant="outline" value="pending" disabled={busy||uploading} title="Saves the bill as Pending: no stock moves and the customer's amount and fine stay as they are until you confirm it">Save as pending</Button>{/if}
-  <Button type="submit" disabled={busy||uploading}><Check data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':kind==='invoices'&&(!editing||start.status==='draft')?'Save & confirm':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
+  {#if kind==='invoices'&&(!editing||start.status==='draft')}<Button type="submit" variant="outline" value="pending" disabled={busy||uploading} title="Saves the bill as Pending: no stock moves and the customer's amount and fine stay as they are until you confirm it">Save as pending</Button>
+   {#if touchOut}<Button type="submit" variant={touchFirst?'default':'outline'} value="touch" disabled={busy||uploading} title="Saves the bill as Pending; when the last touch is entered on Pending touch, it is confirmed by itself with that touch"><FlaskConical data-icon="inline-start"/>Save after touch</Button>{/if}
+  {:else if kind==='works'&&(!editing||start.status==='draft')}
+   <!-- Enter in a field presses the form's first submit button, so a plain Save stands before Save as pending, for the keyboard alone. -->
+   <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true" disabled={busy||uploading}>Save</button>
+   <Button type="submit" variant="outline" value="pending" formnovalidate disabled={busy||uploading} title="Saves the work as Pending, filled in as far as it is: the employee's amount, product stock and the process's customer stay as they are until you finish it">Save as pending</Button>{/if}
+  <Button type="submit" variant={touchFirst?'outline':'default'} disabled={busy||uploading}><Check data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':kind==='invoices'&&(!editing||start.status==='draft')?'Save & confirm':kind==='works'&&start.status==='draft'?'Save & finish':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
   {#if printable}
    <PrintMenuButton
     onPrint={()=>triggerSaveWith('print')}
@@ -1268,7 +1300,7 @@
    <section class="form-card">{@render head(StickyNote,'Product details')}<Textarea name="notes" aria-label="Product details" maxlength={2000} rows={3} value={start.notes}/></section>
    <section class="form-card md:col-span-2">{@render head(Store,'Catalog','Where buyers see this product. Many at once: Products → Change catalog.')}
     <div class="grid gap-2">
-     <label class="flex items-start gap-2.5 rounded-lg border p-3"><Checkbox class="mt-1" bind:checked={sellLinks}/><span><span class="font-medium">Public product</span><span class="label block">Shopping links' sites list it, with its photos, and price it by the site's own rules. Untick to keep it off every site.</span></span></label>
+     <label class="flex items-start gap-2.5 rounded-2xl border p-3"><Checkbox class="mt-1" bind:checked={sellLinks}/><span><span class="font-medium">Public product</span><span class="label block">Shopping links' sites list it, with its photos, and price it by the site's own rules. Untick to keep it off every site.</span></span></label>
     </div>
    </section>
   </div>
@@ -1536,6 +1568,7 @@
     </section>
     <section class="form-card"><div class="flex flex-wrap items-center justify-between gap-2">{@render head(Layers,`Lines (${lines.length})`)}
      <div class="flex flex-wrap gap-2">{#if rackable&&!rackAll}<Button type="button" size="sm" variant="outline" title="Makes a rack and puts every product of this purchase on it" onclick={rackFromBill}><Warehouse data-icon="inline-start"/>Create a rack</Button>{/if}
+     {#if canTouch&&lines.length}<Button type="button" size="sm" variant="outline" title="Give samples of these products to a touch place" onclick={()=>touchOpen=true}><FlaskConical data-icon="inline-start"/>Give for touch</Button>{/if}
      {#if lines.length && !byPiece && hasFeature('printing')}<Button type="button" size="sm" variant="outline" onclick={openWeightCheck}><Scale data-icon="inline-start"/>Check total weight</Button>{/if}</div></div>
      {#if picked.length}<div class="flex flex-wrap items-end gap-2 rounded-md border bg-muted/50 p-2" role="group" aria-label="Change the selected lines">
       <span class="self-center text-sm font-medium">{picked.length} selected</span>
@@ -1543,11 +1576,12 @@
       <RateInput fieldClass="w-40" label={entry==='retail'?'Labour (₹)':entry!=='tax'&&lineRateType==='piece'?'Rate (₹ / piece)':'Rate (₹)'} unit={entry==='retail'||entry==='tax'?'g':lineRateType==='piece'?null:wUnit} places={entry!=='retail'&&entry!=='tax'&&wUnit==='kg'?2:3} min="0" placeholder="Same" bind:value={bulkRate}/>
       {#if !imit}<label class="field w-28"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" placeholder="Same" bind:value={bulkTouch}/></label>{/if}
       <Button type="button" size="sm" onclick={applyBulk}><Check data-icon="inline-start"/>Apply</Button>
+      {#if canTouch}<Button type="button" size="sm" variant="outline" onclick={()=>touchOpen=true}><FlaskConical data-icon="inline-start"/>Give for touch</Button>{/if}
       <Button type="button" size="sm" variant="destructive" onclick={deleteBulk}><Trash2 data-icon="inline-start"/>Delete {picked.length}</Button>
       <Button type="button" size="sm" variant="ghost" onclick={()=>picked=[]}>Clear</Button>
       {#if (kind==='invoices'||kind==='estimates')&&stockIn}{#key rackAll}<GoToRack {racks} onmove={goToRack} create={canRack?createRack:undefined} startNew={rackAll}/>{/key}{/if}
      </div>{/if}
-     {#if lines.length}<div class="-mx-2 overflow-x-auto"><LineTable {lines} style={entry} unit={wUnit} marked={editIndex} warn saved={savedLine} bind:selected={picked} taxOf={(_,i)=>taxed[i]?.taxPaise??0}>{#snippet actions(i)}<Button type="button" variant="ghost" size="icon-sm" aria-label={`Edit ${lines[i].description}`} title="Edit this line" onclick={()=>editLine(i)}><Pencil/></Button><Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${lines[i].description}`} title="Remove this line" onclick={()=>removeLine(i)}><Trash2/></Button>{/snippet}</LineTable></div>{:else}<p class="label rounded-md border border-dashed px-3 py-6 text-center">No lines yet. Add a product above.</p>{/if}
+     {#if lines.length}<div class="-mx-2 overflow-x-auto"><LineTable {lines} style={entry} unit={wUnit} marked={editIndex} warn touched={!imit} saved={savedLine} bind:selected={picked} taxOf={(_,i)=>taxed[i]?.taxPaise??0}>{#snippet actions(i)}<Button type="button" variant="ghost" size="icon-sm" aria-label={`Edit ${lines[i].description}`} title="Edit this line" onclick={()=>editLine(i)}><Pencil/></Button><Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${lines[i].description}`} title="Remove this line" onclick={()=>removeLine(i)}><Trash2/></Button>{/snippet}</LineTable></div>{:else}<p class="label rounded-md border border-dashed px-3 py-6 text-center">No lines yet. Add a product above.</p>{/if}
      {#if issuing&&shortages.length}<StockShortages {shortages} unit={wUnit} imitation={imit} code={start.code} {store} onedit={editLine}/>{/if}
     </section>
     {#if kind==='orders'}<div class="form-card"><OrderFiles order={editing?(records.find(x=>x.id===start.id)??start):undefined} {store} writable bind:waiting={orderFiles}/></div>{/if}
@@ -1557,6 +1591,7 @@
     <dl class="grid gap-1.5">
      {#if !byPiece}<div class="sum-row"><dt>{entry==='full'?'Net weight':'Total qty'}</dt><dd>{unitWeight(netTotal,entry==='full'?wUnit:'g')}</dd></div>{/if}
      {#if entry==='full'&&!imit}<div class="sum-row"><dt>Fine {recordMetal.toLowerCase()}</dt><dd>{unitWeight(lineFine,wUnit)}</dd></div>{/if}
+     {#if touchOut}<div class="sum-row"><dt>Out for touch</dt><dd>{touchOut} · {grams(lines.reduce((s,l)=>s+samplesMg(l),0))}</dd></div>{/if}
      {#if imit}<div class="sum-row"><dt>Pieces</dt><dd>{lines.reduce((s,l)=>s+l.pieces,0)}</dd></div>{/if}
      <div class="sum-row"><dt>Subtotal</dt><dd>{money(subtotal)}</dd></div>
      {#if isRetail}<label class="sum-row items-center"><span>Discount (₹)</span><Input class="h-8 w-28 text-right" type="number" min="0" step="0.01" placeholder="0.00" bind:value={discount}/></label>{/if}
@@ -1664,6 +1699,7 @@
   </div>
  {:else if kind==='works'}
   <section class="form-card">{@render head(Hammer,'Work','The work goes on the employee’s balance. It moves product stock only when its products have Remove the weight from stock ticked; it never moves metal stock.')}
+   {#if start.status==='draft'}<p class="rounded-md border border-blue-500/40 bg-blue-500/10 px-3 py-2 text-sm text-blue-900">Pending: nothing is posted for this work yet. Save & finish counts its amount, product stock and process; Save as pending keeps it waiting.</p>{/if}
    {@render employeeField()}
    {#if customer&&!start.id&&(customer.templateIds?.length??0)>0}<p class="label">Picking {customer.name} picks their template and fills in their last rates; change anything below.</p>{/if}
    <div class="field"><span class="label">Template</span>
@@ -1756,6 +1792,8 @@
   </Dialog.Footer>
  </Dialog.Content>
 </Dialog.Root>
+
+{#if canTouch}<TouchGive bind:open={touchOpen} {lines} {picked} out={docSign>0} {store} give={giveTouch} takeBack={(i,n)=>setTests(i,(lines[i]?.tests??[]).filter((_,x)=>x!==n))}/>{/if}
 
 <!-- This form's shortcuts (? or the Shortcuts button). -->
 <Dialog.Root bind:open={shortcutsOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-md"><Dialog.Header><Dialog.Title>Shortcuts on this page</Dialog.Title><Dialog.Description>{editing?'Editing':'New'} {kindLabels[kind].one.toLowerCase()}. Alt+Shift shortcuts show or hide the extra parts; what they hold is saved either way.</Dialog.Description></Dialog.Header>

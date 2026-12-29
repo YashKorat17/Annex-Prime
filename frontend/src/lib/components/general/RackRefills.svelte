@@ -58,7 +58,7 @@
   busy=looseKey(x);try{const r=await store.after(api<Reply>(`/records/racks/${to}/stock`,'POST',{productId:x.productId,touchBps:x.touchBps,weightMg:x.freeWeightMg,pieces:x.freePieces,keepStock:true}));toast.success(r.message)}catch(e){toast.error((e as Error).message)}finally{busy=''}}
 </script>
 
-{#snippet none(title:string,text:string)}<div class="no-print mt-4 grid justify-items-center gap-1 rounded-lg border px-4 py-12 text-center"><p class="font-medium">{title}</p><p class="label max-w-prose">{text}</p></div>{/snippet}
+{#snippet none(title:string,text:string)}<div class="no-print mt-4 grid justify-items-center gap-1 rounded-2xl border px-4 py-12 text-center"><p class="font-medium">{title}</p><p class="label max-w-prose">{text}</p></div>{/snippet}
 
 {#if show}{const err=$derived(show==='refill'?loadErr:looseErr)}
 {#if err}<p class="no-print mt-4 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">{err}</p>
@@ -68,7 +68,7 @@
 {/if}
 
 {#if show==='refill'&&visibleRows.length}
-<section class="no-print mt-4 grid gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3" aria-label="Refill from temporary racks">
+<section class="no-print mt-4 grid gap-2 rounded-2xl border border-amber-500/40 bg-amber-500/5 p-3" aria-label="Refill from temporary racks">
  <div class="flex flex-wrap items-center justify-between gap-2">
   <h3 class="flex items-center gap-2 font-medium"><PackageCheck class="size-4"/>Refill from temporary racks <span class="label font-normal">· {visibleRows.length} line{visibleRows.length===1?'':'s'} on low racks; same product, nearest touch first (±{percent(rangeBps)}), product stock stays the same</span></h3>
  </div>
@@ -92,7 +92,7 @@
 {/if}
 
 {#if show==='loose'&&visibleLoose.length}
-<section class="no-print mt-4 grid gap-2 rounded-lg border border-sky-500/40 bg-sky-500/5 p-3" aria-label="Stock on no rack">
+<section class="no-print mt-4 grid gap-2 rounded-2xl border border-sky-500/40 bg-sky-500/5 p-3" aria-label="Stock on no rack">
  <h3 class="flex items-center gap-2 font-medium"><PackagePlus class="size-4"/>Stock on no rack <span class="label font-normal">· {visibleLoose.length} product line{visibleLoose.length===1?'':'s'} in stock but on no rack, temporary rack or box</span></h3>
  <ul class="grid gap-2">
   {#each visibleLoose.slice(0,shownLoose) as x (looseKey(x))}

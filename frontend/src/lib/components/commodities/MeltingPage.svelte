@@ -79,8 +79,8 @@
  let draft = $state<MeltBatch | null>(null);
  let isNew = $state(false);
  let dirty = $state(false);
- // The open tab of a batch: planning first, as a batch starts there; one already melting or completed opens on melting.
- let activePart = $state<string>('plan');
+ // The open tab of a batch: melting first (v2.13), on a new batch and on every one that is opened. Planning is a press away.
+ let activePart = $state<string>('melt');
  // The columns of a melting input's line where there is room for one (the names above it use the same).
  const meltCols = '@3xl:grid-cols-[6.5rem_minmax(6rem,1fr)_8.5rem_6rem_6.5rem_3.5rem_2.25rem]';
  let newGroupName = $state('');
@@ -374,14 +374,14 @@
    inputs: [{ id: uid(), label: 'Scrap / Metal', kind: 'metal', weightMg: 0, touchBps: 9160, fineMg: 0, deductStock: false }],
    groups: [], planItems: [], createdAt: now, updatedAt: now, calc: liveCalc,
   };
-  isNew = true; dirty = true; activePart = 'plan'; lastChangedRowId = ''; lastChangedNote = '';
+  isNew = true; dirty = true; activePart = 'melt'; lastChangedRowId = ''; lastChangedNote = '';
  }
 
  async function openBatch(b: MeltBatch) {
   try {
    const r = await api<Reply<MeltBatch>>(`/melting/${b.id}`);
    draft = structuredClone(r.data);
-   isNew = false; dirty = false; activePart = r.data.status === 'planning' ? 'plan' : 'melt'; lastChangedRowId = ''; lastChangedNote = '';
+   isNew = false; dirty = false; activePart = 'melt'; lastChangedRowId = ''; lastChangedNote = '';
   } catch (e) {
    toast.error((e as Error).message);
   }
@@ -501,6 +501,8 @@
   toast.info(`Added ${grams(a)} alloy row — click Save to store`);
  }
 
+ // The Save button closes the batch and shows the table of melting batches, with the saved one in it (v2.13). silent is a save on
+ // the way to something else (adding fine from stock), which goes on with the batch open.
  async function saveBatch(silent = false): Promise<MeltBatch | null> {
   if (!draft || !writable) return null;
   saving = true;
@@ -526,9 +528,15 @@
     ? await api<Reply<MeltBatch>>('/melting', 'POST', payload)
     : await api<Reply<MeltBatch>>(`/melting/${draft.id}`, 'PATCH', payload);
    const saved = res.data;
-   draft = structuredClone(saved);
    isNew = false; dirty = false;
-   if (!silent) toast.success(res.message);
+   if (silent) draft = structuredClone(saved);
+   else {
+    toast.success(res.message);
+    // The table has it at once; loadAll below brings the rest of the list up to date.
+    batches = [saved, ...batches.filter(b => b.id !== saved.id)];
+    draft = null;
+    scrollTo({ top: 0 });
+   }
    // Keep live Metal Stock and list synchronized.
    void store.refresh().catch(() => {});
    void loadAll();
@@ -654,8 +662,8 @@
        their fields shrunk to fit). The settings above and the totals below belong to both. -->
   <Tabs.Root bind:value={activePart}>
    <Tabs.List variant="line" class="no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Parts of the batch">
-    <Tabs.Trigger value="plan" class="flex-none px-4 py-2.5 max-sm:flex-1"><Layers/>Planning<span class="rounded-full bg-muted px-1.5 text-xs tabular-nums">{draft.planItems.length}</span></Tabs.Trigger>
     <Tabs.Trigger value="melt" class="flex-none px-4 py-2.5 max-sm:flex-1"><Flame/>Melting<span class="rounded-full bg-muted px-1.5 text-xs tabular-nums">{draft.inputs.length}</span></Tabs.Trigger>
+    <Tabs.Trigger value="plan" class="flex-none px-4 py-2.5 max-sm:flex-1"><Layers/>Planning<span class="rounded-full bg-muted px-1.5 text-xs tabular-nums">{draft.planItems.length}</span></Tabs.Trigger>
    </Tabs.List>
   </Tabs.Root>
 
@@ -705,7 +713,7 @@
      </div>
 
      <!-- Fine Suggestion Banner -->
-     <div class={['grid gap-2 rounded-lg border p-3 text-sm', sugCalc.mode === 'alloy_over' || sugCalc.mode === 'fine_over' ? 'border-amber-300 bg-amber-50/70' : sugCalc.mode === 'balanced' ? 'border-emerald-200 bg-emerald-50/70' : 'border-zinc-200 bg-zinc-50']}>
+     <div class={['grid gap-2 rounded-2xl border p-3 text-sm', sugCalc.mode === 'alloy_over' || sugCalc.mode === 'fine_over' ? 'border-amber-300 bg-amber-50/70' : sugCalc.mode === 'balanced' ? 'border-emerald-200 bg-emerald-50/70' : 'border-zinc-200 bg-zinc-50']}>
       <div class="flex items-center gap-2 font-medium">
        {#if sugCalc.mode === 'balanced'}
         <CheckCircle2 class="size-4 text-emerald-600"/>
@@ -759,7 +767,7 @@
 
      <!-- Input rows: a line each where there is room, else a card with a name over every field. -->
      <div class="@container">
-      <div class="rounded-lg border">
+      <div class="overflow-hidden rounded-2xl border">
        <div class={['hidden gap-2 border-b bg-zinc-50 px-3 py-2 text-xs font-medium @3xl:grid', meltCols]}>
         <span>Type</span><span>Label</span><span class="text-right">Weight ({unitLabel})</span><span class="text-right">Touch %</span><span class="text-right">Fine</span><span class="text-center" title="Auto remove fine from company metal stock">Stock</span><span></span>
        </div>
@@ -822,7 +830,7 @@
      </div>
      {#if byKind.length}
       <!-- The melt's inputs by kind, and the whole mix. -->
-      <div class="grid gap-1 rounded-lg border p-3 text-xs">
+      <div class="grid gap-1 rounded-2xl border p-3 text-xs">
        {#each byKind as x (x.k)}<div class="flex flex-wrap justify-between gap-x-3 tabular-nums"><span class="font-medium">{x.label} · {x.rows} row{x.rows === 1 ? '' : 's'}</span><span>{grams(x.wt)}{x.k === 'alloy' ? ' (no fine)' : ` · ${grams(x.fine)} fine${x.wt ? ` @ ${percent(Math.round(x.fine * 10000 / x.wt))}` : ''}`}{x.fromStock ? ` · ${grams(x.fromStock)} from stock` : ''}</span></div>{/each}
        <div class="flex flex-wrap justify-between gap-x-3 border-t pt-1 font-semibold tabular-nums"><span>Mix</span><span>{grams(liveCalc.totalInputMg)} @ {percent(liveCalc.mixTouchBps)} · {grams(liveCalc.totalInputFineMg)} fine{draft.targetTouchBps ? ` · target ${percent(draft.targetTouchBps)}` : ''}</span></div>
        {#if liveCalc.totalStockDeductedMg}<div class="label tabular-nums">Fine stock {grams(liveStockMg)} − {grams(liveCalc.totalStockDeductedMg)} on save = {grams(liveStockMg - liveCalc.totalStockDeductedMg)}</div>{/if}
@@ -830,7 +838,7 @@
      {/if}
 
      <!-- Post-Melt Weight & Differences -->
-     <div class="grid gap-3 rounded-lg border bg-zinc-50/70 p-3 sm:grid-cols-3">
+     <div class="grid gap-3 rounded-2xl border bg-zinc-50/70 p-3 sm:grid-cols-3">
       <label class="grid gap-1 text-xs font-medium">Post-melt weight ({unitLabel})
        <Input type="number" step="any" min="0" placeholder="After melting" value={mgToStr(draft.postMeltMg)} oninput={e => { if (draft) { draft.postMeltMg = strToMg(e.currentTarget.value); dirty = true; } }} disabled={!writable}/>
       </label>
@@ -845,7 +853,7 @@
 
      <!-- Is the difference OK? The answer, what is usual at this weight, and the earlier meltings nearest in weight beside this one. -->
      {#if check}
-      <div class={['grid gap-3 rounded-lg border p-3 text-xs', checkBox[check.state]]}>
+      <div class={['grid gap-3 rounded-2xl border p-3 text-xs', checkBox[check.state]]}>
        <div class="flex items-start gap-2">
         {#if check.state === 'ok'}<CheckCircle2 class="mt-0.5 size-4 shrink-0 text-emerald-700"/>{:else if check.state === 'few'}<Scale class="mt-0.5 size-4 shrink-0"/>{:else}<AlertTriangle class={['mt-0.5 size-4 shrink-0', checkText[check.state]]}/>{/if}
         <div class="grid min-w-0 gap-0.5">
@@ -903,12 +911,13 @@
       </form>
      {/if}
 
-     <!-- Groups with their totals, then the items in no group; one snippet draws a line of either (planRow, below). -->
+     <!-- Groups with their totals, then the items in no group; one snippet draws a line of either (planRow, below). Its product list hangs
+          out of the box, so the box rounds its own heading and cuts nothing off. -->
      <div class="@container grid gap-3">
       {#each draft.groups as g (g.id)}
        {const tot = $derived(groupTotals.get(g.id) ?? { wt: 0, pcs: 0, count: 0 })}
-       <div class="rounded-lg border">
-        <div class="flex flex-wrap items-center gap-2 border-b bg-zinc-50 px-3 py-2">
+       <div class="rounded-2xl border">
+        <div class="flex flex-wrap items-center gap-2 rounded-t-2xl border-b bg-zinc-50 px-3 py-2">
          <Input class="max-w-72 min-w-40 flex-1 font-medium" aria-label="Group name" bind:value={g.name} oninput={() => dirty = true} disabled={!writable}/>
          <span class="rounded-full border bg-white px-2.5 py-1 text-sm font-semibold tabular-nums">{grams(tot.wt)}</span>
          <span class="label">{tot.count} item{tot.count === 1 ? '' : 's'}{tot.pcs ? ` · ${tot.pcs} pcs` : ''}</span>
@@ -928,8 +937,8 @@
 
       <!-- Ungrouped Plan Items -->
       {#if ungrouped.length || !draft.groups.length}
-       <div class="rounded-lg border">
-        <div class="flex items-center justify-between border-b bg-zinc-50 px-3 py-2 text-sm font-medium">
+       <div class="rounded-2xl border">
+        <div class="flex items-center justify-between rounded-t-2xl border-b bg-zinc-50 px-3 py-2 text-sm font-medium">
          <span>{draft.groups.length ? 'Ungrouped items' : 'Plan items'}</span>
          <span class="font-semibold tabular-nums">{grams(ungrouped.reduce((s, x) => s + x.weightMg, 0))}</span>
         </div>
@@ -944,7 +953,7 @@
      </div>
 
      <!-- Grand Total Footer -->
-     <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-zinc-950 px-4 py-3 text-white">
+     <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border bg-zinc-950 px-4 py-3 text-white">
       <div class="flex items-center gap-2 text-sm"><Scale class="size-4"/><span>Total planned weight</span></div>
       <div class="text-right">
        <div class="text-lg font-semibold tabular-nums">{grams(liveCalc.planTotalMg)}</div>
@@ -967,7 +976,7 @@
  <div class="grid gap-4">
   <div class="flex flex-wrap items-center justify-between gap-3">
    <div>
-    <h2 class="text-xl font-semibold">Melting Process</h2>
+    <h2 class="text-2xl font-semibold tracking-tight">Melting Process</h2>
     <p class="label text-sm">Track {store.metal.toLowerCase()} melting weight &amp; loss, plan dies and groups, and auto-deduct suggested fine from stock.</p>
    </div>
    <div class="flex items-center gap-2">
@@ -1008,7 +1017,7 @@
    </div>
   </div>
 
-  {#if loadErr}<p class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{loadErr}</p>{/if}
+  {#if loadErr}<p class="rounded-2xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{loadErr}</p>{/if}
 
   <div class="overflow-x-auto rounded-xl border bg-white">
    <Table.Root>
@@ -1108,7 +1117,7 @@
    <div class="grid gap-2">
     <h4 class="text-sm font-semibold">Suggested groups</h4>
     {#each filteredSugGroups.slice(0, 12) as sg (`${sg.source}:${sg.name}`)}
-     <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
+     <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border p-3">
       <div class="min-w-0 flex-1">
        <div class="flex items-center gap-2 font-medium text-sm">
         <span class="truncate">{sg.name}</span>
@@ -1127,7 +1136,7 @@
    <div class="grid gap-2">
     <h4 class="text-sm font-semibold">Most-used dies by product</h4>
     {#each filteredProdDies.slice(0, 15) as pd (pd.productName)}
-     <div class="rounded-lg border p-3">
+     <div class="rounded-2xl border p-3">
       <div class="flex items-center justify-between text-sm font-medium">
        <span>{pd.productName}</span>
        <span class="label text-xs">{pd.totalUses}× total</span>

@@ -19,15 +19,15 @@
 </script>
 
 {#if uploads.now}{const u=$derived(uploads.now)}{const p=$derived(Math.min(99,Math.floor(u.loaded*100/u.total)))}
-<div class="grid gap-1.5 rounded-lg border bg-muted/30 p-3" role="status">
+<div class="grid gap-1.5 rounded-2xl border bg-muted/30 p-3" role="status">
  <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-sm"><span class="min-w-0 truncate font-medium">Uploading <span translate="no">{u.name}</span></span><span class="tabular-nums text-muted-foreground">{bytes(u.loaded)} / {bytes(u.total)}{left} · {p}%</span></div>
  <Progress value={p}/>
 </div>{/if}
-{#if uploads.drawing}{const d=$derived(uploads.drawing)}<div class="grid gap-1.5 rounded-lg border bg-muted/30 p-3" role="status">
+{#if uploads.drawing}{const d=$derived(uploads.drawing)}<div class="grid gap-1.5 rounded-2xl border bg-muted/30 p-3" role="status">
  <div class="flex items-center justify-between gap-3 text-sm"><span class="font-medium">Drawing the pictures of the CAD files</span><span class="text-muted-foreground tabular-nums">{d.done} / {d.total}</span></div>
  <Progress value={d.done*100/d.total}/>
 </div>{/if}
-{#if uploads.done&&!uploads.now}{const d=$derived(uploads.done)}<div class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-white p-3 text-sm">
+{#if uploads.done&&!uploads.now}{const d=$derived(uploads.done)}<div class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border bg-white p-3 text-sm">
  <span class="flex min-w-0 flex-1 basis-48 items-center gap-2 font-medium">{#if d.hide||d.closed}<Lock class="size-4 shrink-0"/>{:else}<Globe class="size-4 shrink-0"/>{/if}{d.count} {d.count===1?'file':'files'} uploaded</span>
  {#if d.closed}<span class="label">Private, as the folder is</span>
  {:else if canManage&&d.ids.length}<Tabs.Root value={d.hide?'private':'public'} onValueChange={v=>void setHidden(v==='private')}><Tabs.List aria-label="Who sees them"><Tabs.Trigger value="private" disabled={busy}><Lock/>Private</Tabs.Trigger><Tabs.Trigger value="public" disabled={busy}><Globe/>Public</Tabs.Trigger></Tabs.List></Tabs.Root>

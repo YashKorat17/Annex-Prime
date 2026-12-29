@@ -10,6 +10,10 @@ export type Page = 'overview' | Kind | 'backups' | 'team' | 'activity' | 'settin
 // With Tax bills (rateType 'qty'): amount = net × rate per gram, with the line's own HSN and GST. Retail (rateType 'retail'):
 // rate of the quantity per gram = fine rate × (touch + wastage), and amount = net × that rate + net × labour per gram (ratePaise). Neither carries fine.
 export interface Bag { count: number; bagWeightMg: number }
+// A sample of a line given to a touch place to find its purity (touch.svelte.ts, the API's touch.rs). before: its weight came off what
+// the bill charges too (Before Remove); else the bill keeps its weight and only stock is less by it (After Remove). touchBps: what the
+// place found; done: the day it answered, blank while it is waited for (done with no touch: closed without one). wasBps: the line's touch before.
+export interface TouchTest { id: string; placeId: string; weightMg: number; before?: boolean; given: string; note?: string; images?: string[]; touchBps?: number; done?: string; wasBps?: number }
 // stockTouchBps: the touch the stock moves at when it differs from the billed touch: bought at 50, stored at 50.50; sold at 51, taken from 50.50.
 // discountPaise: the line's share of the bill's discount; tax falls on what is left.
 export interface Line { productId: string; description: string; hsn: string; metal: string; touchBps: number; weightMg: number; bags: Bag[]; bagCount: number; bagWeightMg: number; netWeightMg: number; wastageBps: number; fineMg: number; rateType: 'weight'|'piece'|'qty'|'retail'; pieces: number; ratePaise: number; rateMilli?: number; taxBps: number; amountPaise: number; taxPaise: number; rackId: string; rackName: string; stockTouchBps?: number; fineRatePaise?: number; fineRateMilli?: number; discountPaise?: number;
@@ -21,7 +25,9 @@ export interface Line { productId: string; description: string; hsn: string; met
  label?: string; note?: string; touchToBps?: number; lowFor?: string[];
  // The product label the line was scanned from (scan.ts labelCode *N): one label goes on a bill once.
  // tags holds multiple picked labels; rangeId and rangeRemoveCount remove labels by weight range when not scanned.
- tag?: string; tags?: string[]; rangeId?: string; rangeRemoveCount?: number }
+ tag?: string; tags?: string[]; rangeId?: string; rangeRemoveCount?: number;
+ // Invoices: the line's samples given for touch.
+ tests?: TouchTest[] }
 export interface Comment { id: string; text: string; by: string; at: string }
 // A product's retail price (backend records.rs): wastage on the touch, and a rate by the gram ('', labour on the metal's
 // value), by the piece ('pc', labour a piece on it) or a fixed price a piece ('fixed', no metal value); variants have their own.
@@ -106,6 +112,9 @@ export interface ERPRecord {
  type: string; noTax: boolean; igst: boolean; discountPaise: number; direction: string; parts: PayPart[]; cash?: NoteCount[]; returnPaise?: number; fineMg: number; cutFineMg: number; cutPaise: number; comments: Comment[];
  // rev: a tag that changes with every save (the API sends no save times); is_delete is only ever set here, on a record just deleted.
  date: string; dueDate: string; notes: string; lines: Line[]; rev?: string; is_delete?: boolean;
+ // Invoices: how many samples of its lines were given for touch, and how many are waited for; afterTouch: a Pending invoice that is
+ // confirmed by itself once the last of them has its touch (Save after touch).
+ touchTests?: number; touchWait?: number; afterTouch?: boolean;
  // part: a cut row, only the fields a page shows of a record beside its own (the server's related.rs); it is never saved.
  part?: boolean;
  // Works: the weight that came back and weight − return weight. The employee of a work or work payment is in customerId and customerName; a work's type is in type
@@ -114,6 +123,8 @@ export interface ERPRecord {
  // stock; stockFull: their whole weights (since v1.83), where an older work took weight − return of a row with a return weight. open: unfinished, what it is paid on not filled in yet (see workOpen); doneDate: the day it came back (blank while unfinished, or entered finished).
  // Employees: templateIds, the templates they work on (none: all of them).
  returnMg?: number; netMg?: number; templateId?: string; templateIds?: string[]; pieceRows?: WorkPiece[]; workItems?: WorkItem[]; removeStock?: boolean; stockFull?: boolean; open?: boolean; doneDate?: string;
+ // pending: asks the API to keep a work as Pending (Save as pending); it is never sent back, the work's status draft says it.
+ pending?: boolean;
  // Employees: an affiliate partner (employeeType 'affiliate') earns commission on the bills and works that name them: affInvoiceBps of a
  // bill's value before tax unless the bill sets its own, and per work template a percent of the work's amount or a fixed amount (affWorks).
  // Bills (invoices, retail) and works: the partner (affiliateId), the percent (affiliateBps) and the commission the API worked out
@@ -288,7 +299,9 @@ export const worksByStep = (records: ERPRecord[]) => { const by = new Map<string
 // yet: its employee's flat rate, planned); value is what the customer pays (the customer's rate × what the works did; on no template the
 // step's price), billed the same less the company's own steps (Self), which bill nobody; profit is billed less cost. Mirrors stepBilled.
 export interface StepFigures { works: ERPRecord[]; basis: RateBasis; valuePaise: number; billedPaise: number; costPaise: number; profitPaise: number; planned: boolean }
-export const stepFigures = (c: Company, p: Process, works: ERPRecord[] = []): StepFigures => {
+export const stepFigures = (c: Company, p: Process, all: ERPRecord[] = []): StepFigures => {
+ // A work saved as pending has posted nothing, so it counts for nothing here either.
+ const works = all.filter(w => w.status !== 'draft');
  const basis = rateBasis(c, p), flat = flatRate(basis), own = works.reduce((s, w) => s + (w.processOwn ? ownPaise(w) : 0), 0);
  // A flat step's price goes on its first work without prices of its own; with no works yet it is the planned value.
  const rest = works.filter(w => !w.processOwn), carried = rest.length > 0 || !works.length;
@@ -300,11 +313,11 @@ export const stepFigures = (c: Company, p: Process, works: ERPRecord[] = []): St
 // One work's share of its step, for its own profit: its own prices (processOwn); else on a template, the customer's rates × what this work
 // did; on none, the step's price shared among its works without prices of their own, by their amounts. Profit is that less the work's amount.
 export const workBilled = (c: Company, p: Process, w: ERPRecord, stepWorks: ERPRecord[]) => {
- if (p.customerId === selfCustomer) return 0;
+ if (p.customerId === selfCustomer || w.status === 'draft') return 0;
  if (w.processOwn) return ownPaise(w);
  const basis = rateBasis(c, p);
  if (!flatRate(basis)) return unitsPaise(basis, workUnits(w), p.ratePaise, p.pieceRatePaise);
- const shared = stepWorks.filter(x => !x.processOwn), all = shared.length ? shared : [w], total = all.reduce((s, x) => s + x.amountPaise, 0);
+ const shared = stepWorks.filter(x => !x.processOwn && x.status !== 'draft'), all = shared.length ? shared : [w], total = all.reduce((s, x) => s + x.amountPaise, 0);
  return Math.round((p.ratePaise ?? 0) * (total ? w.amountPaise / total : 1 / all.length));
 };
 // A work's step and job, and what it earns: billed (its share of what the customer pays) less its own amount.
@@ -518,7 +531,7 @@ export const hasFeature = (f: string): boolean => {
 // The feature each kind of record (or module) needs; customers, products and metal stock are in every plan. Mirrors the API's kindFeatures.
 export const kindFeatures: Record<string,string> = { planner:'reminders', invoices:'invoices', retail:'retail', estimates:'estimates', payments:'payments', orders:'orders', racks:'racks', expenses:'expenses', employees:'work', works:'work', wages:'work' };
 // The feature each page needs, by its address.
-export const pageFeatures: Record<string,string> = { '/planner':'reminders', '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/ai':'ai', '/predictions':'ai', '/scanner':'scanner', '/apis':'layouts' };
+export const pageFeatures: Record<string,string> = { '/planner':'reminders', '/invoices':'invoices', '/touch':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/ai':'ai', '/predictions':'ai', '/scanner':'scanner', '/apis':'layouts' };
 export const pageOpens = (href: string) => hasFeature(pageFeatures[href] ?? '');
 // The features' names, as the root console lists them (the API's featureList).
 export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses & Incomes', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', care:'Customer care', ai:'Statistics', scanner:'Phone scanner', printing:'AnnexOne Desktop', instant:'Instant Print', layouts:'Print layouts', scale:'Weighing scale', barcode:'Barcode scanner', team:'Team members', firms:'More companies' };
@@ -1133,26 +1146,33 @@ export const fineOf = (c: Pick<ERPRecord,'openingFineGoldMg'|'openingFineSilverM
 export const amountOf = (c: Pick<ERPRecord,'kind'|'openingPaise'|'closingPaise'|'openingAmounts'|'closingAmounts'>, metal: string, opening = false) => c.kind === 'customers' ? ((opening ? c.openingAmounts : c.closingAmounts)?.[metal] ?? 0) : opening ? c.openingPaise : c.closingPaise;
 // The company's metal stock of one metal.
 export const metalStock = (c: Company, metal: string) => (metal === 'Gold' ? c.goldMg : metal === 'Silver' ? c.silverMg : c.metalsMg?.[metal]) ?? 0;
-export type LineInput = Pick<Line, 'touchBps'|'weightMg'|'bags'|'wastageBps'|'rateType'|'pieces'|'ratePaise'|'rateMilli'|'stockTouchBps'|'fineRatePaise'|'fineRateMilli'|'retailUnit'> & { rackId?: string; rackName?: string; hsn?: string; taxBps?: number; description?: string; metal?: Metal };
+export type LineInput = Pick<Line, 'touchBps'|'weightMg'|'bags'|'wastageBps'|'rateType'|'pieces'|'ratePaise'|'rateMilli'|'stockTouchBps'|'fineRatePaise'|'fineRateMilli'|'retailUnit'|'tests'> & { rackId?: string; rackName?: string; hsn?: string; taxBps?: number; description?: string; metal?: Metal };
 // Retail: what one gram costs before labour, and a line's labour. Mirrors the API's retailRateMilli.
-export const retailRateMilli = (l: Pick<Line,'fineRatePaise'|'fineRateMilli'|'touchBps'|'wastageBps'>) => Math.round(rateMilliOf(l.fineRatePaise, l.fineRateMilli) * (l.touchBps + l.wastageBps) / 10000);
+export const retailRateMilli = (l: Pick<Line,'fineRatePaise'|'fineRateMilli'|'touchBps'|'wastageBps'>) => !l.touchBps ? 0 : Math.round(rateMilliOf(l.fineRatePaise, l.fineRateMilli) * (l.touchBps + l.wastageBps) / 10000);
 export const retailRate = (l: Pick<Line,'fineRatePaise'|'fineRateMilli'|'touchBps'|'wastageBps'>) => Math.round(retailRateMilli(l) / 10);
 // Its rate: labour a gram, a piece, or a fixed price a piece (retailUnit); and the metal's value, none on a fixed price.
 export const retailLabour = (l: Pick<Line,'netWeightMg'|'ratePaise'|'rateMilli'> & { retailUnit?: RetailUnit; pieces?: number }) => l.retailUnit === 'pc' || l.retailUnit === 'fixed' ? Math.round((l.pieces ?? 0) * rateMilliOf(l.ratePaise, l.rateMilli) / 10) : Math.round(l.netWeightMg * rateMilliOf(l.ratePaise, l.rateMilli) / 10000);
 export const retailMetal = (l: Pick<Line,'netWeightMg'|'fineRatePaise'|'fineRateMilli'|'touchBps'|'wastageBps'> & { retailUnit?: RetailUnit }) => l.retailUnit === 'fixed' ? 0 : Math.round(l.netWeightMg * retailRateMilli(l) / 10000);
 export const retailUnitLabel = (u?: RetailUnit) => u === 'pc' ? 'piece' : u === 'fixed' ? 'piece, fixed' : 'g';
-// Mirrors the API's sumBags and priceLine: bag weight = Σ bags × bag weight, deducted from the weight;
-// net = weight − bag weight; fine = net × (touch + wastage), to the metal's decimals (roundFine);
+// What a line's samples for touch weigh: all of them, or only those taken before (true) or after (false) the bill's weight.
+export const samplesMg = (l: { tests?: TouchTest[] | null }, before?: boolean) => (l.tests ?? []).reduce((s, t) => s + (before === undefined || !!t.before === before ? t.weightMg : 0), 0);
+// The samples of a line that are waited for.
+export const samplesOut = (l: { tests?: TouchTest[] | null }) => (l.tests ?? []).filter(t => !t.done).length;
+// Mirrors the API's Line::in_stock: what a line moves in stock when it bills net. Goods that go out take every sample with them, and goods
+// that come in bring what the samples left; those taken before the bill's weight are out of net already.
+export const inStockMg = (l: { tests?: TouchTest[] | null }, netMg: number, out: boolean) => out ? netMg + samplesMg(l) : Math.max(0, netMg - samplesMg(l, false));
+// Mirrors the API's sumBags and priceLine: bag weight = Σ bags × bag weight, deducted from the weight, as are samples for touch
+// taken before it; net = weight − bag weight; a line with no touch yet has no fine; fine = net × (touch + wastage), to the metal's decimals (roundFine);
 // amount = net × labour rate per kg, or pieces × rate per piece; With Tax and retail lines as Line says; tax from the product's slab.
 export function priceLine(p: Partial<ERPRecord> | null | undefined, input: LineInput): Line {
  const bags = input.bags ?? [];
  const weightMg = input.weightMg;
  const bagCount = bags.reduce((s, b) => s + b.count, 0);
  const bagWeightMg = bags.reduce((s, b) => s + b.count * b.bagWeightMg, 0);
- const netWeightMg = weightMg - bagWeightMg;
+ const netWeightMg = weightMg - bagWeightMg - samplesMg(input, true);
  const rupees = input.rateType === 'qty' || input.rateType === 'retail';
  const metalKey = p?.metal || input.metal;
- const fineMg = rupees ? 0 : roundFine(Math.round(netWeightMg * (input.touchBps + input.wastageBps) / 10000), fineStep(metalKey));
+ const fineMg = rupees || !input.touchBps ? 0 : roundFine(Math.round(netWeightMg * (input.touchBps + input.wastageBps) / 10000), fineStep(metalKey));
  const calcWeightMg = roundFine(netWeightMg, rupees ? gramFineStep(metalKey) : fineStep(metalKey));
  const rm = rateMilliOf(input.ratePaise, input.rateMilli);
  const amountPaise = input.rateType === 'retail' ? retailMetal({ ...input, netWeightMg: calcWeightMg }) + retailLabour({ netWeightMg: calcWeightMg, ratePaise: input.ratePaise, rateMilli: input.rateMilli, retailUnit: input.retailUnit, pieces: input.pieces })
@@ -1461,8 +1481,11 @@ export function weightRangeText(wr: WeightRange, type: RangeType = 'weight_to_si
 }
 // A contact the company added on its Contacts page (contacts.rs): someone who is none of its records. about: what they are (Courier).
 export interface Contact { id: string; name: string; businessName?: string; about?: string; phones?: string[]; email?: string; address?: string; city?: string; state?: string; notes?: string; createdAt: string; updatedAt: string }
-// The tags of the Contacts page (contact_tags.rs), and which of them are on a person it lists: who is where they are from and their ID there.
-export interface ContactTag { id: string; name: string; createdAt: string }
+// Someone the Contacts page lists (contact_list.rs): a customer, an employee, a buyer on retail bills or a contact added there. who is where
+// they are from and their ID there; about, a record's code, a buyer's bills, or what the contact is. on: the page lists them (an export).
+export interface ContactRow { who: string; from: 'customers' | 'employees' | 'retail' | 'added'; id: string; name: string; businessName: string; about: string; phones: string[]; email: string; address: string; city: string; state: string; notes: string; tags: { id: string; name: string }[]; on?: boolean }
+// The tags of the Contacts page (contact_tags.rs), people: how many have it; and which of them are on a person it lists.
+export interface ContactTag { id: string; name: string; people?: number }
 export interface TaggedContact { who: string; tagIds: string[]; updatedAt: string }
 export type ContactInput = Pick<Contact,'name'|'businessName'|'about'|'phones'|'email'|'address'|'city'|'state'|'notes'>;
 // What a phone's .vcf file brings: people added, people brought up to date, people with nothing new, and those left out.

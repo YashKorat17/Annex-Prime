@@ -181,10 +181,11 @@ pub async fn step_works(a: &A, tid: &str, ids: &[String]) -> Result<BTreeMap<Str
     if ids.is_empty() {
         return Ok(by);
     }
+    // Pending ones have posted nothing yet, so they are no part of what a step comes to.
     let works = find_records(
         a,
         "works",
-        doc! {"tid": tid, "prc_id": {"$in": ids}, "is_delete": {"$ne": true}},
+        doc! {"tid": tid, "prc_id": {"$in": ids}, "status": {"$ne": "draft"}, "is_delete": {"$ne": true}},
         FindOpts::new().projection(doc! {"prc_id": 1, "type": 1, "net": 1, "wt": 1, "w_pcs": 1, "amt": 1, "prc_own": 1, "prc_g_rate": 1, "prc_pcs": 1, "prc_p_rate": 1}),
     )
     .await?;
@@ -440,6 +441,8 @@ async fn rebill(a: &A, c: &Ctx, product: &Record, ids: &[String], skip: &str) ->
         let (mut customer, mut paise) = (String::new(), 0);
         match product.processes.iter().find(|p| p.id == w.process_id) {
             None => (w.process_id, w.process_product) = (String::new(), String::new()),
+            // A work saved as pending charges nobody until it is finished.
+            Some(_) if w.status == "draft" => {}
             Some(step) => {
                 customer = payer(product, step);
                 if !customer.is_empty() {

@@ -5,9 +5,9 @@
 use axum::http::Method;
 
 use super::guard::{G, OWN_RECORD, OWN_SETTLE};
-use crate::commodities::market;
+use crate::commodities::{market, touch};
 use super::web::{by_part, h, part, Routes};
-use super::{aes_pages, ai, apis, auth, backup, block, brochures, contact_tags, contacts, deepdive, dies, layers, root, site, files, ledger, live, mail, orderfiles, pins, plain, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
+use super::{aes_pages, ai, apis, auth, backup, block, brochures, contact_list, contact_tags, contacts, deepdive, dies, layers, root, site, files, ledger, live, mail, orderfiles, pins, plain, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
 
 /// auth_limit is the sign-in page's limit: every call that tries a password, code or M-Pin counts on it.
 fn auth_limit() -> G {
@@ -106,8 +106,9 @@ pub fn router(a: &A) -> axum::Router {
     r.api(get.clone(), "/api/settlements/:id", vec![G::Own(OWN_SETTLE)], h(record_more::get_settlement));
     r.api(delete.clone(), "/api/settlements/:id", vec![G::Own(OWN_SETTLE)], h(record_more::undo_settlement));
 
-    // Contacts (contacts.rs): people the company added who are none of its records; the customers' right opens them.
-    r.api(get.clone(), "/api/contacts", vec![G::Permit("customers")], h(contacts::list_contacts));
+    // Contacts: everyone the company has a number for, 15 at a time (contact_list.rs), and the people it added who are none of
+    // its records (contacts.rs). The customers' right opens them.
+    r.api(get.clone(), "/api/contacts/list", vec![G::Permit("customers")], h(contact_list::list_people));
     r.api(post.clone(), "/api/contacts", vec![G::Permit("customers")], h(contacts::save_contact));
     // The people of a phone's .vcf file, joined to those the company has.
     r.api(post.clone(), "/api/contacts/import", vec![G::Permit("customers"), G::Rate("contacts-import", 20, 600)], h(contacts::import_contacts));
@@ -128,6 +129,15 @@ pub fn router(a: &A) -> axum::Router {
     r.api(get.clone(), "/api/dies/:id", vec![G::Permit("dies")], h(dies::open_die));
     r.api(patch.clone(), "/api/dies/:id", vec![G::Permit("dies")], h(dies::save_die));
     r.api(delete.clone(), "/api/dies/:id", vec![G::Permit("dies")], h(dies::delete_die));
+
+    // Touch (commodities/touch.rs): samples of invoices' lines out at touch places, and what these answered. It is part of
+    // the invoices, so their right opens it.
+    r.api(get.clone(), "/api/touch", vec![G::Permit("invoices")], h(touch::list_tests));
+    r.api(post.clone(), "/api/touch/results", vec![G::Permit("invoices")], h(touch::save_answers));
+    r.api(get.clone(), "/api/touch/places", vec![G::Permit("invoices")], h(touch::list_places));
+    r.api(post.clone(), "/api/touch/places", vec![G::Permit("invoices")], h(touch::save_place));
+    r.api(patch.clone(), "/api/touch/places/:id", vec![G::Permit("invoices")], h(touch::save_place));
+    r.api(delete.clone(), "/api/touch/places/:id", vec![G::Permit("invoices")], h(touch::delete_place));
 
     // Links (brochures.rs): pages of products anyone with the address opens, made on the Links page or of a brochure of the
     // PDF Maker. The visitors' own routes have a limit and places of their own (guard.rs visit).

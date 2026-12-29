@@ -1,5 +1,5 @@
 //! Tags on the Contacts page: words a company makes (Silver wholesaler, Gives credit) and puts on anyone the page lists.
-//! The page finds people by them, also from a sentence (lib/contactsearch.ts).
+//! The page finds people by them, also from a sentence (contact_list.rs).
 //!
 //! Most people on that page are none of its own contacts but customers, employees and the buyers on retail bills. So what
 //! is on a person is a document of its own, named after where the person is from and their ID there (customers:…,
@@ -15,16 +15,17 @@ use serde_json::json;
 use super::store::records_by_id;
 use super::util::{new_id, now, short_text};
 use super::web::{biz, done, fail, ok, Ctx, Res, E};
-use super::{audit, A};
+use super::{audit, contact_list, A};
 use crate::auth::can_read;
 use crate::db::{DbError, FindOpts};
 use crate::m::{to_doc, Time};
 use crate::model;
 
-/// The most tags a company makes, one person has, and people have; the page holds them all, to search as one types.
-const MAX_TAGS: i64 = 300;
+/// The most tags a company makes, one person has, and people have; they are held in RAM with the page's list (contact_list.rs),
+/// to search as one types.
+pub(super) const MAX_TAGS: i64 = 300;
 const MAX_ON_ONE: usize = 20;
-const MAX_TAGGED: i64 = 50_000;
+pub(super) const MAX_TAGGED: i64 = 50_000;
 
 model! {
     /// Tag is one tag. low is its name in small letters: no two of a company differ only by capitals.
@@ -84,15 +85,11 @@ async fn find(a: &A, c: &Ctx) -> Result<Tag, E> {
     a.db.collection("contact_tags").find_one_as::<Tag>(mine(c), FindOpts::new()).await?.ok_or_else(|| E::Http(404, "This tag was deleted".into()))
 }
 
-/// list_tags: GET /api/contacts/tags, the company's tags by name, and who has which.
+/// list_tags: GET /api/contacts/tags, the company's tags by name, and on how many of the people the role sees each is. Which
+/// tags a person has comes with their row in the list.
 pub async fn list_tags(a: A, c: Ctx) -> Res {
-    let (tags, tagged) = tokio::join!(
-        async { a.db.collection("contact_tags").find_as::<Tag>(doc! {"tid": c.tenant()}, FindOpts::new().sort(doc! {"low": 1}).limit(MAX_TAGS)).await },
-        async { a.db.collection("tagged_contacts").find_as::<Tagged>(doc! {"tid": c.tenant()}, FindOpts::new().limit(MAX_TAGGED)).await },
-    );
-    let (tags, mut tagged) = (tags?, tagged?);
-    tagged.retain(|t| opens(&c.actor().role, t.who.split(':').next().unwrap_or_default()));
-    ok(200, &format!("{} tags", tags.len()), &json!({"tags": tags, "tagged": tagged}))
+    let tags = contact_list::tags(&a, c.tenant(), &c.actor().role).await?;
+    ok(200, &format!("{} tags", tags.len()), &json!({"tags": tags}))
 }
 
 /// save_tag: POST /api/contacts/tags {name} makes a tag, PATCH /api/contacts/tags/:id renames one.
@@ -128,6 +125,7 @@ pub async fn save_tag(a: A, c: Ctx) -> Res {
         audit::change(ar, cr, action, "contacts", &rr.id, &rr.name, br.as_ref().map(audit::snap).as_ref(), Some(&audit::snap(rr))).await
     })
     .await?;
+    contact_list::moved(&a, c.tenant()).await;
     ok(if before.is_some() { 200 } else { 201 }, &format!("{} saved", r.name), &r)
 }
 
@@ -144,6 +142,7 @@ pub async fn delete_tag(a: A, c: Ctx) -> Res {
         audit::change(ar, cr, "deleted contact tag", "contacts", &rr.id, &rr.name, Some(&audit::snap(rr)), None).await
     })
     .await?;
+    contact_list::moved(&a, c.tenant()).await;
     done(200, &format!("{} deleted", r.name))
 }
 
@@ -198,6 +197,7 @@ pub async fn save_tagged(a: A, c: Ctx) -> Res {
         audit::change(ar, cr, "tagged contact", "contacts", &rr.who, dr, br.as_ref().map(audit::snap).as_ref(), Some(&audit::snap(rr))).await
     })
     .await?;
+    contact_list::moved(&a, tid).await;
     ok(200, &format!("Tags of {name} saved"), &r)
 }
 

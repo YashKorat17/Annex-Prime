@@ -401,7 +401,7 @@ fn bill_vars(m: &mut Map<String, Value>, kind: &str, r: &Record, co: &Company, r
             let desc = if !l.label.is_empty() { l.label.clone() } else if !l.description.is_empty() { l.description.clone() } else { recs.record("products", &l.product_id).map(|p| p.name).unwrap_or_default() };
             json!({
                 "no": (i + 1).to_string(), "description": desc, "hsn": l.hsn, "metal": l.metal.to_string(), "touch": pct(l.touch_bps),
-                "weight": wt(l.weight_mg), "bagWeight": wt(l.bag_weight_mg), "less": wt(l.bag_weight_mg), "netWeight": wt(l.net_weight_mg),
+                "weight": wt(l.weight_mg), "bagWeight": wt(l.bag_weight_mg), "less": wt(l.bag_weight_mg + l.samples(true)), "netWeight": wt(l.net_weight_mg),
                 "net": wt(l.net_weight_mg), "wastage": pct(l.wastage_bps), "fine": wt(l.fine_mg), "pieces": if l.pieces == 0 { String::new() } else { l.pieces.to_string() },
                 "rate": rs(l.rate_paise), "making": rs(l.discount_paise), "amount": rs(l.amount_paise), "tax": rs(l.tax_paise), "rack": l.rack_name, "note": l.note,
             })
@@ -410,7 +410,7 @@ fn bill_vars(m: &mut Map<String, Value>, kind: &str, r: &Record, co: &Company, r
     put(m, "lines", lines);
     put(m, "totalWeight", format!("{:.3}", r.lines.iter().map(|l| l.weight_mg).sum::<i64>() as f64 / 1000.0));
     put(m, "totalNet", format!("{:.3}", r.lines.iter().map(|l| l.net_weight_mg).sum::<i64>() as f64 / 1000.0));
-    put(m, "totalLess", wt(r.lines.iter().map(|l| l.bag_weight_mg).sum()));
+    put(m, "totalLess", wt(r.lines.iter().map(|l| l.bag_weight_mg + l.samples(true)).sum()));
     put(m, "totalFine", format!("{:.3}", fine as f64 / 1000.0));
     put(m, "totalPieces", if pieces == 0 { String::new() } else { pieces.to_string() });
     put(m, "lineCount", r.lines.len().to_string());

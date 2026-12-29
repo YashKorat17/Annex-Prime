@@ -189,7 +189,7 @@
 
   <form class="grid gap-5" onsubmit={save}>
    <!-- Top Form Details -->
-   <div class="grid gap-3 rounded-lg border bg-muted/20 p-4 sm:grid-cols-2 lg:grid-cols-4">
+   <div class="grid gap-3 rounded-2xl border bg-muted/20 p-4 sm:grid-cols-2 lg:grid-cols-4">
     <label class="field lg:col-span-2">
      <span class="label font-medium text-foreground">Process Name</span>
      <Input
@@ -247,7 +247,7 @@
     </div>
 
     <!-- Quick Add Template Buttons -->
-    <div class="flex flex-wrap items-center gap-1.5 rounded-lg border bg-muted/10 p-2.5">
+    <div class="flex flex-wrap items-center gap-1.5 rounded-2xl border bg-muted/10 p-2.5">
      <span class="mr-1 text-xs font-medium text-muted-foreground">Add from template:</span>
      {#each templates as tpl (tpl.id)}
       <button
@@ -278,7 +278,7 @@
 
     <!-- Steps Table -->
     {#if rows.length}
-     <div class="overflow-x-auto rounded-lg border bg-white">
+     <div class="overflow-x-auto rounded-2xl border bg-white">
       <Table.Root class="data-table w-full text-sm">
        <thead>
         <tr class="bg-muted/40">
@@ -369,7 +369,7 @@
       <span>Employee rates will be added from the Work page when tasks are assigned and completed.</span>
      </div>
     {:else}
-     <div class="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed py-8 text-center">
+     <div class="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed py-8 text-center">
       <Layers class="size-8 text-muted-foreground/40"/>
       <p class="text-sm font-medium text-foreground">No steps added yet</p>
       <p class="text-xs text-muted-foreground">Click any template button above to add steps (e.g. Wax, Diamond, Melting, Filing, Gold).</p>

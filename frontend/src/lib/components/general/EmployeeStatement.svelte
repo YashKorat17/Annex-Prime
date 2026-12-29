@@ -66,7 +66,7 @@
  {#if result.statement}
   {const s = $derived(result.statement)}
   {const hasWeight = $derived(!!(s.openingFine || s.fineMg || s.paidFineMg || s.closingFine))}
-  <div class="grid grid-cols-2 gap-4 rounded-lg border bg-muted p-4 sm:grid-cols-4">
+  <div class="grid grid-cols-2 gap-4 rounded-2xl border bg-muted p-4 sm:grid-cols-4">
    {#each [['Opening balance', owed(s.openingPaise, money), from ? `Before ${dateLabel(from)}` : 'At the last settlement'], ['Work done', money(s.workPaise), `${count(s.works)} work${s.works === 1 ? '' : 's'}${s.open ? `, ${s.open} unfinished` : ''}`], ['Paid', money(s.paidPaise), `${count(s.wages)} payment${s.wages === 1 ? '' : 's'}`], ['Closing balance', owed(s.closingPaise, money), s.closingPaise < 0 ? 'Owed to the employee' : s.closingPaise > 0 ? 'Advance with the employee' : 'Nothing due'], ...(hasWeight ? [['Opening weight', owed(s.openingFine, grams), from ? `Before ${dateLabel(from)}` : 'At the last settlement'], ['Difference weight', grams(s.fineMg), 'From difference + rate works'], ['Paid weight', grams(s.paidFineMg), 'Removed by payments'], ['Closing weight', owed(s.closingFine, grams), s.closingFine > 0 ? 'With the employee' : s.closingFine < 0 ? 'Returned extra' : 'Nil']] : [])] as [label, value, note] (label)}
     <div class="grid min-w-0 gap-1"><span class="label">{label}</span><strong {@attach fit} class="text-lg font-semibold tabular-nums break-words">{value}</strong><span class="label">{note}</span></div>
    {/each}

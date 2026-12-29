@@ -3,28 +3,32 @@
 @import "shadcn-svelte/tailwind.css";
 @import "@fontsource-variable/inter";
 
-/* One plain theme: white background, black text, Inter; night mode turns it round (html.dark, below). */
+/* One plain theme, the same in the whole app and on the links' pages: a white page, near-black words, soft greys, and blue for what is
+   pressed. Buttons are pills, cards have corners of 18px (rounded-2xl) and what opens over the page 26px (rounded-4xl). Inter; night
+   mode turns it round (html.dark, below) and paper gets plain black (print, below). */
 :root {
 	--background: #ffffff;
-	--foreground: #000000;
+	--foreground: #1d1d1f;
 	--card: #ffffff;
-	--card-foreground: #000000;
+	--card-foreground: #1d1d1f;
 	--popover: #ffffff;
-	--popover-foreground: #000000;
-	--primary: #000000;
+	--popover-foreground: #1d1d1f;
+	--primary: #0071e3;
 	--primary-foreground: #ffffff;
-	--secondary: #f4f4f5;
-	--secondary-foreground: #000000;
-	--muted: #f4f4f5;
-	--muted-foreground: #52525b;
-	--accent: #f4f4f5;
-	--accent-foreground: #000000;
-	--destructive: #b91c1c;
-	--border: #e4e4e7;
-	--input: #d4d4d8;
-	--ring: #000000;
-	--radius: 0.5rem;
-	/* The only colour: a dot that tells the two metals apart. */
+	--secondary: #e8e8ed;
+	--secondary-foreground: #1d1d1f;
+	--muted: #f5f5f7;
+	--muted-foreground: #6e6e73;
+	--accent: #ececf0;
+	--accent-foreground: #1d1d1f;
+	--destructive: #d70015;
+	--border: #e3e3e8;
+	--input: #d2d2d7;
+	--ring: #0071e3;
+	--radius: 0.625rem;
+	/* What is written black by hand (bg-black, text-black) is the words' near-black. */
+	--color-black: #1d1d1f;
+	/* A dot that tells the two metals apart. */
 	--gold: #c99a2e;
 	--silver: #a1a1aa;
 	/* Phones and tablets: the header grows by the notch (viewport-fit=cover in index.html), and below lg a tab bar
@@ -130,6 +134,20 @@ html.desktop-frame {
 	select {
 		@apply cursor-pointer;
 	}
+	/* Titles stand a little closer, as large letters look too far apart otherwise. */
+	h1,
+	h2,
+	h3 {
+		letter-spacing: -0.014em;
+	}
+	::selection {
+		background: color-mix(in oklab, var(--ring) 24%, transparent);
+	}
+	/* A list whose chosen one has a sliding mark (slidemark.ts) is what the mark is placed in; one that stays in view keeps doing so. */
+	[data-mark] {
+		position: relative;
+		isolation: isolate;
+	}
 	/* Browser autofill paints fields blue or yellow; keep them white with black text (dark with light text at night). */
 	input:-webkit-autofill,
 	input:-webkit-autofill:hover,
@@ -162,7 +180,7 @@ html.desktop-frame {
 @layer components {
 	/* 16px text on phones: iOS zooms into any field with smaller text when it is tapped. */
 	.select {
-		@apply border-input h-9 w-full rounded-md border bg-white px-2.5 text-base shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:text-muted-foreground pointer-coarse:h-10 md:text-sm;
+		@apply border-input h-9 w-full rounded-lg border bg-white px-2.5 text-base outline-none focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:text-muted-foreground pointer-coarse:h-10 md:text-sm;
 	}
 	.grid-form {
 		@apply grid grid-cols-1 gap-4 sm:grid-cols-2;
@@ -199,7 +217,11 @@ html.desktop-frame {
 	}
 	/* Forms: a titled card per group of fields, and a save bar that stays in view. */
 	.form-card {
-		@apply grid min-w-0 grid-cols-1 content-start gap-4 rounded-lg border bg-white p-4 md:p-5;
+		@apply grid min-w-0 grid-cols-1 content-start gap-4 rounded-2xl border bg-white p-4 md:p-5;
+	}
+	/* A card of a page: a list, a group of figures, a record. */
+	.surface {
+		@apply rounded-2xl border bg-card;
 	}
 	.form-card-head {
 		@apply flex flex-wrap items-center justify-between gap-x-3 gap-y-1;
@@ -215,18 +237,18 @@ html.desktop-frame {
 	}
 	/* Pill radio buttons: an input inside a label; the checked one is black. */
 	.choice {
-		@apply flex cursor-pointer items-center gap-1.5 rounded-md border bg-white px-3 py-1.5 text-sm has-[:checked]:border-black has-[:checked]:bg-black has-[:checked]:text-white has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-black/30 pointer-coarse:py-2.5;
+		@apply flex cursor-pointer items-center gap-1.5 rounded-4xl border bg-white px-3.5 py-1.5 text-sm transition-colors has-[:checked]:border-black has-[:checked]:bg-black has-[:checked]:text-white has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-black/30 pointer-coarse:py-2.5;
 	}
 	.sum-row {
 		@apply flex items-baseline justify-between gap-3 tabular-nums;
 	}
 	/* A form's title and Save button: sticky under the header. On a phone the title and button share one row when they fit. */
 	.save-bar {
-		@apply sticky top-(--header-h) z-10 flex flex-wrap items-center justify-end gap-x-3 gap-y-2 border-b bg-white/95 py-3 backdrop-blur max-sm:-mx-3 max-sm:px-3;
+		@apply sticky top-(--header-h) z-10 flex flex-wrap items-center justify-end gap-x-3 gap-y-2 border-b bg-white/80 py-3 backdrop-blur-xl backdrop-saturate-150 max-sm:-mx-3 max-sm:px-3;
 	}
 	/* Bottom tab bar on phones and tablets (below lg): the everyday pages and the menu, above the home bar. */
 	.tab-bar {
-		@apply fixed inset-x-0 bottom-0 z-20 grid auto-cols-fr grid-flow-col border-t bg-white/95 backdrop-blur lg:hidden;
+		@apply fixed inset-x-0 bottom-0 z-20 grid auto-cols-fr grid-flow-col border-t bg-white/80 backdrop-blur-xl backdrop-saturate-150 lg:hidden;
 		height: var(--tabbar-h);
 		padding: 0 env(safe-area-inset-right, 0px) var(--safe-bottom) env(safe-area-inset-left, 0px);
 	}
@@ -235,7 +257,7 @@ html.desktop-frame {
 		@apply flex min-w-0 flex-col items-center justify-center gap-1 text-[11px] font-medium text-muted-foreground active:bg-muted;
 	}
 	.tab-bar > [aria-current='page'] {
-		@apply text-black;
+		@apply text-primary;
 	}
 	.tab-bar > [aria-current='page'] svg {
 		@apply stroke-[2.4];
@@ -246,16 +268,16 @@ html.desktop-frame {
 			display: none;
 		}
 	}
-	/* The add button of a list on phones and tablets: round, black, above the tab bar. */
+	/* The add button of a list on phones and tablets: round, blue, above the tab bar. */
 	.fab {
-		@apply fixed right-4 z-20 grid size-14 place-items-center rounded-full bg-black text-white shadow-lg active:scale-95 lg:hidden;
+		@apply fixed right-4 z-20 grid size-14 place-items-center rounded-full bg-primary text-primary-foreground shadow-xl active:scale-95 lg:hidden;
 		bottom: calc(var(--tabbar-h) + 1rem);
 		margin-right: env(safe-area-inset-right, 0px);
 	}
 	/* A list's ticked rows: how many, what they add up to and what to do with them, floating above the page (and the tab bar
 	   and add button below lg), so ticking a row never moves the rows under the pointer. */
 	.select-bar {
-		@apply fixed z-30 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-red-500/40 bg-white px-3 py-2 shadow-lg;
+		@apply fixed z-30 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-3xl border border-red-500/40 bg-white/85 px-4 py-2 shadow-2xl backdrop-blur-xl backdrop-saturate-150;
 		left: calc(0.75rem + env(safe-area-inset-left, 0px));
 		right: calc(5.5rem + env(safe-area-inset-right, 0px));
 		bottom: calc(var(--tabbar-h) + 1rem);
@@ -275,7 +297,7 @@ html.desktop-frame {
 	}
 	/* Records on a phone: a card per row in place of the wide table. */
 	.record-card {
-		@apply relative grid min-w-0 grid-cols-1 gap-2 rounded-lg border bg-white p-3 active:bg-muted/60;
+		@apply relative grid min-w-0 grid-cols-1 gap-2 rounded-2xl border bg-white p-3.5 active:bg-muted/60;
 	}
 	/* A row that scrolls sideways (tabs, chips) without showing a scrollbar. */
 	.no-scrollbar {
@@ -330,21 +352,21 @@ html.desktop-frame {
 	}
 }
 
-/* Toasts: a white card in the app's look. The icon and a thin bar on the left carry the colour, and the close button sits
-   inside the top right corner. Unlayered and one attribute more specific than svelte-sonner's own rules, so these win. */
+/* Toasts: a card of frosted glass. Its icon carries the colour, and the close button sits inside the top right corner. Unlayered and
+   one attribute more specific than svelte-sonner's own rules, so these win. */
 [data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-styled='true'] {
 	--accent-bar: var(--foreground);
 	padding: 12px 40px 12px 14px;
 	gap: 10px;
 	align-items: flex-start;
-	border-radius: var(--radius);
+	border-radius: 1.125rem;
 	border-color: var(--border);
+	background: color-mix(in oklab, var(--popover) 86%, transparent);
+	backdrop-filter: blur(24px) saturate(1.5);
 	font-family: var(--font-sans);
 	font-size: 13.5px;
 	line-height: 1.4;
-	box-shadow:
-		inset 3px 0 0 var(--accent-bar),
-		0 10px 30px -12px rgb(0 0 0 / 0.25);
+	box-shadow: 0 16px 44px -16px rgb(0 0 0 / 0.3);
 }
 [data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-type='success'] {
 	--accent-bar: #15803d;
@@ -373,7 +395,7 @@ html.desktop-frame {
 	height: 24px;
 	transform: none;
 	border: 0;
-	border-radius: calc(var(--radius) * 0.8);
+	border-radius: 9999px;
 	background: transparent;
 	color: var(--muted-foreground);
 }
@@ -382,7 +404,7 @@ html.desktop-frame {
 	color: var(--foreground);
 }
 [data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-styled='true'] [data-button]:not([data-cancel]) {
-	border-radius: calc(var(--radius) * 0.8);
+	border-radius: 9999px;
 	background: var(--primary);
 	color: var(--primary-foreground);
 }
@@ -439,26 +461,26 @@ html.desktop-frame {
 @media screen {
 	html.dark {
 		color-scheme: dark;
-		--background: #0a0a0a;
-		--foreground: #fafafa;
-		--card: #131315;
-		--card-foreground: #fafafa;
-		--popover: #18181b;
-		--popover-foreground: #fafafa;
-		--primary: #fafafa;
-		--primary-foreground: #0a0a0a;
-		--secondary: #27272a;
-		--secondary-foreground: #fafafa;
-		--muted: #1f1f23;
-		--muted-foreground: #a1a1aa;
-		--accent: #27272a;
-		--accent-foreground: #fafafa;
-		--destructive: #f87171;
-		--border: #2e2e33;
-		--input: #3f3f46;
-		--ring: #fafafa;
-		--color-white: #131315;
-		--color-black: #fafafa;
+		--background: #000000;
+		--foreground: #f5f5f7;
+		--card: #161617;
+		--card-foreground: #f5f5f7;
+		--popover: #161617;
+		--popover-foreground: #f5f5f7;
+		--primary: #0071e3;
+		--primary-foreground: #ffffff;
+		--secondary: #333336;
+		--secondary-foreground: #f5f5f7;
+		--muted: #1d1d1f;
+		--muted-foreground: #a1a1a6;
+		--accent: #2a2a2d;
+		--accent-foreground: #f5f5f7;
+		--destructive: #ff6961;
+		--border: #2f2f32;
+		--input: #424245;
+		--ring: #2997ff;
+		--color-white: #161617;
+		--color-black: #f5f5f7;
 		--color-emerald-50: oklch(26.2% 0.051 172.552); --color-emerald-100: oklch(37.8% 0.077 168.94); --color-emerald-200: oklch(43.2% 0.095 166.913); --color-emerald-300: oklch(50.8% 0.118 165.612); --color-emerald-400: oklch(59.6% 0.145 163.225); --color-emerald-600: oklch(76.5% 0.177 163.223); --color-emerald-700: oklch(84.5% 0.143 164.978); --color-emerald-800: oklch(90.5% 0.093 164.15); --color-emerald-900: oklch(95% 0.052 163.051); --color-emerald-950: oklch(97.9% 0.021 166.113);
 		--color-amber-50: oklch(27.9% 0.077 45.635); --color-amber-100: oklch(41.4% 0.112 45.904); --color-amber-200: oklch(47.3% 0.137 46.201); --color-amber-300: oklch(55.5% 0.163 48.998); --color-amber-400: oklch(66.6% 0.179 58.318); --color-amber-600: oklch(82.8% 0.189 84.429); --color-amber-700: oklch(87.9% 0.169 91.605); --color-amber-800: oklch(92.4% 0.12 95.746); --color-amber-900: oklch(96.2% 0.059 95.617); --color-amber-950: oklch(98.7% 0.022 95.277);
 		--color-red-50: oklch(25.8% 0.092 26.042); --color-red-100: oklch(39.6% 0.141 25.723); --color-red-200: oklch(44.4% 0.177 26.899); --color-red-300: oklch(50.5% 0.213 27.518); --color-red-400: oklch(57.7% 0.245 27.325); --color-red-600: oklch(70.4% 0.191 22.216); --color-red-700: oklch(80.8% 0.114 19.571); --color-red-800: oklch(88.5% 0.062 18.334); --color-red-900: oklch(93.6% 0.032 17.717); --color-red-950: oklch(97.1% 0.013 17.38);
@@ -478,22 +500,32 @@ html.desktop-frame {
 		--color-cyan-50: oklch(30.2% 0.056 229.695); --color-cyan-100: oklch(39.8% 0.07 227.392); --color-cyan-200: oklch(45% 0.085 224.283); --color-cyan-300: oklch(52% 0.105 223.128); --color-cyan-400: oklch(60.9% 0.126 221.723); --color-cyan-600: oklch(78.9% 0.154 211.53); --color-cyan-700: oklch(86.5% 0.127 207.078); --color-cyan-800: oklch(91.7% 0.08 205.041); --color-cyan-900: oklch(95.6% 0.045 203.388); --color-cyan-950: oklch(98.4% 0.019 200.873);
 		--color-zinc-50: oklch(14.1% 0.005 285.823); --color-zinc-100: oklch(21% 0.006 285.885); --color-zinc-200: oklch(27.4% 0.006 286.033); --color-zinc-300: oklch(37% 0.013 285.805); --color-zinc-400: oklch(44.2% 0.017 285.786); --color-zinc-600: oklch(70.5% 0.015 286.067); --color-zinc-700: oklch(87.1% 0.006 286.286); --color-zinc-800: oklch(92% 0.004 286.32); --color-zinc-900: oklch(96.7% 0.001 286.375); --color-zinc-950: oklch(98.5% 0 none);
 	}
-	/* Photos and videos keep their own colours: only the page around them turns dark. They sit on true black at night too,
-	   and a dimming (behind a dialog, a menu or the photo viewer) stays a dimming: whatever is drawn see-through black
-	   (bg-black/…, often with white words over a picture) or holds a picture on black keeps true black and white. */
+	/* Photos and videos keep their own colours: only the page around them turns dark. */
 	html.dark img,
 	html.dark video {
 		color-scheme: normal;
 	}
-	html.dark [class*="bg-black/"],
-	html.dark [class~="bg-black"]:has(video, img) {
-		--color-black: #000;
-		--color-white: #fff;
-	}
+}
+/* Photos sit on true black, by day and at night, and a dimming (behind a dialog, a menu or the photo viewer) stays a dimming: whatever
+   is drawn see-through black (bg-black/…, often with white words over a picture) or holds a picture on black keeps true black and
+   white. */
+[class*="bg-black/"],
+[class~="bg-black"]:has(video, img) {
+	--color-black: #000;
+	--color-white: #fff;
 }
 
-/* Printing a page prints only its content: no sidebar, header, footer or buttons. */
+/* Printing a page prints only its content: no sidebar, header, footer or buttons, in plain black, which a printer draws sharper than
+   the screen's near-black and greys. */
 @media print {
+	:root {
+		--foreground: #000000;
+		--card-foreground: #000000;
+		--muted-foreground: #52525b;
+		--primary: #000000;
+		--border: #d4d4d8;
+		--color-black: #000000;
+	}
 	.reveal {
 		opacity: 1 !important;
 		transform: none !important;
@@ -541,7 +573,7 @@ html.desktop-frame {
 	}
 }
 :is([data-loading], [data-busy], button[data-slot="button"]:has(> .apple-spin)) {
-	/* Buttons animate every property: without this the words would fade slowly under the spinner. */
+	/* Buttons move from one colour to the next: without this the words would fade slowly under the spinner. */
 	transition: none;
 	-webkit-text-fill-color: transparent;
 	pointer-events: none;
@@ -564,17 +596,67 @@ html.desktop-frame {
 }
 
 /* ---------- how the app moves ----------
-   One place for the whole app: what opens comes in quickly and slows down for long, as on Apple's devices, and goes away faster
-   than it came. Only opacity, transform and the like move, never the layout, and nothing in a long table or a form moves, so
-   work stays as fast as it was. For whoever asked for less motion everything is there at once. */
+   One place for the whole app, and the same way as on a link's page (link.css): what comes in is there quickly and slows down for long,
+   what is pressed or slid gives and settles as a spring does, and what goes away goes faster than it came. Only opacity, transform and
+   the like move, never the layout, and nothing in a long table moves row by row, so work stays as fast as it was. For whoever asked for
+   less motion everything is there at once.
+   --ease-snap is a spring that hardly passes its mark, for what slides; --ease-spring one that does, for what is small. */
 :root {
 	--ease-out-soft: cubic-bezier(0.16, 1, 0.3, 1);
 	--ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+	--ease-snap: cubic-bezier(0.2, 0.9, 0.25, 1);
 	--ease-spring: cubic-bezier(0.3, 1.35, 0.5, 1);
 }
+@supports (transition-timing-function: linear(0, 0.5, 1)) {
+	:root {
+		--ease-snap: linear(0, 0.052, 0.17, 0.312, 0.455, 0.584, 0.694, 0.783, 0.852, 0.903, 0.941, 0.966, 0.984, 0.995, 1.001, 1.005, 1.006, 1.006, 1.006, 1.005, 1.004, 1.003, 1.002, 1.002, 1.001, 1.001, 1);
+		--ease-spring: linear(0, 0.058, 0.193, 0.361, 0.531, 0.684, 0.81, 0.906, 0.974, 1.018, 1.043, 1.053, 1.054, 1.048, 1.04, 1.03, 1.022, 1.014, 1.008, 1.003, 1, 0.998, 0.997, 0.997, 0.997, 0.998, 0.998, 0.999, 0.999, 0.999, 1);
+	}
+}
 @media (prefers-reduced-motion: no-preference) {
+	/* Another page comes up from a little below, its parts one after another. App.svelte sets data-arrive for as long as that takes; a
+	   page of one block is taken apart into its own parts. The animation is let go of when it is over (backwards, not both): held, it
+	   would carry what is fixed inside the page along with it. What has a rise of its own is left to that. */
+	main[data-arrive] > :not(:only-child, .rise, :has(> .rise)),
+	main[data-arrive] > :only-child:not([role='status']) > :not(.rise, :has(> .rise)) {
+		animation: rise 0.62s var(--ease-out-soft) calc(var(--at, 0) * 50ms) backwards;
+	}
+	main[data-arrive] > :nth-child(2),
+	main[data-arrive] > :only-child > :nth-child(2) {
+		--at: 1;
+	}
+	main[data-arrive] > :nth-child(3),
+	main[data-arrive] > :only-child > :nth-child(3) {
+		--at: 2;
+	}
+	main[data-arrive] > :nth-child(4),
+	main[data-arrive] > :only-child > :nth-child(4) {
+		--at: 3;
+	}
+	main[data-arrive] > :nth-child(5),
+	main[data-arrive] > :only-child > :nth-child(5) {
+		--at: 4;
+	}
+	main[data-arrive] > :nth-child(n + 6),
+	main[data-arrive] > :only-child > :nth-child(n + 6) {
+		--at: 5;
+	}
+	/* A few tiles or cards that come one after another, by their number (--n). A page come back to stands there at once. */
+	.rise {
+		animation: rise 0.62s var(--ease-out-soft) calc(var(--n, 0) * 45ms) backwards;
+	}
+	main[data-still] .rise {
+		animation: none;
+	}
+	/* The part of a page another tab opens. */
+	[data-tabs-content][data-state='active'] {
+		animation: turn 0.42s var(--ease-out-soft) backwards;
+	}
+	main[data-still] [data-tabs-content] {
+		animation: none;
+	}
 	:is([data-slot$='dialog-content'], [data-slot$='dialog-overlay'], [data-slot='sheet-overlay'], [data-slot='sheet-content'])[data-state='open'] {
-		animation-duration: 0.38s;
+		animation-duration: 0.42s;
 		animation-timing-function: var(--ease-sheet);
 	}
 	:is([data-slot$='dialog-content'], [data-slot$='dialog-overlay'], [data-slot='sheet-overlay'], [data-slot='sheet-content'])[data-state='closed'] {
@@ -582,33 +664,94 @@ html.desktop-frame {
 		animation-timing-function: var(--ease-sheet);
 		animation-fill-mode: forwards;
 	}
-	:is([data-slot='popover-content'], [data-slot='select-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='context-menu-content'], [data-slot='context-menu-sub-content'], [data-slot='hover-card-content'])[data-state='open'] {
-		animation-duration: 0.26s;
+	/* On a wide screen a dialog comes up to its place and settles there; on a phone it is a sheet from the bottom edge. */
+	@media (min-width: 640px) {
+		[data-slot$='dialog-content'][data-state='open']:not([data-quick], [data-lk-panel]) {
+			--tw-enter-scale: 0.94;
+			--tw-enter-translate-y: 1.5rem;
+			animation-duration: 0.5s;
+			animation-timing-function: var(--ease-snap);
+		}
+	}
+	/* Global search is asked for many times a day, to type at once: it is there almost before the key is let go, and nothing behind it
+	   is blurred, which a slow computer takes long over. */
+	:is([data-slot='dialog-content'][data-quick], [data-slot='dialog-overlay']:has(+ [data-quick]))[data-state='open'] {
+		animation-duration: 0.14s;
 		animation-timing-function: var(--ease-out-soft);
+	}
+	:is([data-slot='dialog-content'][data-quick], [data-slot='dialog-overlay']:has(+ [data-quick]))[data-state='closed'] {
+		animation-duration: 0.1s;
+	}
+	/* Menus and what else opens from a button grow out of it. */
+	:is([data-slot='popover-content'], [data-slot='select-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='context-menu-content'], [data-slot='context-menu-sub-content'], [data-slot='hover-card-content'])[data-state='open'] {
+		--tw-enter-scale: 0.9;
+		animation-duration: 0.34s;
+		animation-timing-function: var(--ease-snap);
 	}
 	:is([data-slot='popover-content'], [data-slot='select-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='context-menu-content'], [data-slot='context-menu-sub-content'], [data-slot='hover-card-content'])[data-state='closed'] {
 		animation-duration: 0.14s;
 		animation-fill-mode: forwards;
 	}
+	details[open] > .drop {
+		animation: drop 0.34s var(--ease-snap) backwards;
+	}
 	/* A press is felt: the button gives a little and springs back. */
 	[data-slot='button'] {
-		transition-duration: 0.2s;
-		transition-timing-function: var(--ease-out-soft);
+		transition: scale 0.34s var(--ease-spring), background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, opacity 0.2s;
 	}
 	[data-slot='button']:active:not(:disabled, [aria-haspopup]) {
-		scale: 0.97;
+		scale: 0.96;
+	}
+	.press {
+		transition: scale 0.34s var(--ease-spring), background-color 0.2s, border-color 0.2s, box-shadow 0.2s;
+	}
+	.press:active {
+		scale: 0.96;
+	}
+	/* A tile that opens something comes up to a mouse, and gives under a finger. */
+	.lift {
+		transition: translate 0.4s var(--ease-snap), scale 0.34s var(--ease-spring), background-color 0.25s, box-shadow 0.35s;
+	}
+	.lift:active {
+		scale: 0.98;
+	}
+	@media (hover: hover) {
+		.lift:hover {
+			translate: 0 -2px;
+			box-shadow: 0 14px 34px -18px rgb(0 0 0 / 0.32);
+		}
 	}
 	[data-slot='switch-thumb'] {
-		transition: translate 0.32s var(--ease-spring), transform 0.32s var(--ease-spring);
+		transition: translate 0.36s var(--ease-spring), transform 0.36s var(--ease-spring);
+	}
+	[data-slot='checkbox-indicator'] > svg {
+		animation: tick 0.32s var(--ease-spring);
 	}
 	.tab-bar > :is(a, button) > svg {
-		transition: scale 0.3s var(--ease-spring);
+		transition: scale 0.34s var(--ease-spring);
 	}
 	.tab-bar > :is(a, button):active > svg {
 		scale: 0.84;
 	}
+	.tab-bar > [aria-current='page'] > svg {
+		animation: hop 0.5s var(--ease-spring);
+	}
 	.fab {
-		transition: scale 0.3s var(--ease-spring);
+		animation: hop 0.5s var(--ease-spring) 0.12s backwards;
+		transition: scale 0.34s var(--ease-spring);
+	}
+	/* Bars that float over the page once there is something for them to do: ticked rows, touches typed in. */
+	.select-bar,
+	.bar-up {
+		animation: bar-up 0.46s var(--ease-snap) backwards;
+	}
+	/* The line under the header comes as the page goes under it. */
+	@supports (animation-timeline: scroll()) {
+		.top-bar {
+			animation: hairline linear both;
+			animation-timeline: scroll(root block);
+			animation-range: 0 2.5rem;
+		}
 	}
 	/* A photo that opens large gives under the finger first. */
 	.cursor-zoom-in > img {
@@ -619,11 +762,14 @@ html.desktop-frame {
 	}
 	/* Figures that were waited for, in place of their grey bars. */
 	.come {
-		animation: come 0.45s var(--ease-out-soft) both;
+		animation: come 0.45s var(--ease-out-soft) backwards;
 	}
-	[data-slot='tabs-list'][data-mark-ready]::before {
-		transition: left 0.38s var(--ease-sheet), top 0.38s var(--ease-sheet), width 0.38s var(--ease-sheet), height 0.38s var(--ease-sheet);
+	[data-mark-ready]::before {
+		transition: left 0.5s var(--ease-snap), top 0.5s var(--ease-snap), width 0.5s var(--ease-snap), height 0.5s var(--ease-snap);
 	}
+}
+[data-slot='dialog-overlay']:has(+ [data-quick]) {
+	backdrop-filter: none;
 }
 @media (prefers-reduced-motion: reduce) {
 	:is([data-slot$='-content'], [data-slot$='-overlay'])[data-state] {
@@ -635,15 +781,56 @@ html.desktop-frame {
 		opacity: 0;
 	}
 }
+@keyframes rise {
+	from {
+		opacity: 0;
+		translate: 0 1.1rem;
+		scale: 0.985;
+	}
+}
+@keyframes turn {
+	from {
+		opacity: 0;
+		translate: 0 0.5rem;
+	}
+}
+@keyframes drop {
+	from {
+		opacity: 0;
+		translate: 0 -0.5rem;
+		scale: 0.94;
+	}
+}
+@keyframes tick {
+	from {
+		opacity: 0;
+		scale: 0.3;
+	}
+}
+@keyframes hop {
+	from {
+		opacity: 0.4;
+		scale: 0.7;
+	}
+}
+@keyframes bar-up {
+	from {
+		opacity: 0;
+		translate: 0 1.75rem;
+		scale: 0.96;
+	}
+}
+@keyframes hairline {
+	from {
+		border-color: transparent;
+	}
+}
 img[data-lost] {
 	opacity: 0;
 }
-/* The mark of the chosen tab (slidemark.ts): a white tile behind it, or a line under it in the lists drawn with one. */
-[data-slot='tabs-list'][data-mark] {
-	position: relative;
-	isolation: isolate;
-}
-[data-slot='tabs-list'][data-mark]::before {
+/* The mark of the chosen one (slidemark.ts), which slides to the one chosen next: a white pill in the grey track of tabs and of a row
+   of choices, and a grey one on the page itself, behind a page's tabs and the menus (mark-list), as behind a link's categories. */
+[data-mark]::before {
 	content: '';
 	position: absolute;
 	z-index: -1;
@@ -651,27 +838,35 @@ img[data-lost] {
 	top: var(--my);
 	width: var(--mw);
 	height: var(--mh);
-	border-radius: var(--radius-md);
+	border-radius: var(--mark-radius, 9999px);
 	background: var(--background);
-	box-shadow: 0 1px 3px rgb(0 0 0 / 0.12);
+	box-shadow: 0 1px 4px rgb(0 0 0 / 0.14), 0 0 1px rgb(0 0 0 / 0.12);
+	pointer-events: none;
 }
-.dark [data-slot='tabs-list'][data-mark]::before {
-	background: color-mix(in oklab, var(--input) 45%, transparent);
+.dark [data-mark]::before {
+	background: color-mix(in oklab, var(--foreground) 24%, var(--background));
 }
-[data-slot='tabs-list'][data-mark]:not([data-variant='line']) > [data-slot='tabs-trigger'][data-state='active'] {
+:is([data-slot='tabs-list'][data-variant='line'], .mark-list)[data-mark]::before {
+	background: var(--secondary);
+	box-shadow: none;
+}
+[data-mark] > :is([data-slot='tabs-trigger'][data-state='active'], [data-slot='toggle-group-item'][data-state='on']) {
 	background: transparent;
 	border-color: transparent;
 	box-shadow: none;
 }
-[data-slot='tabs-list'][data-mark][data-variant='line']::before {
-	top: calc(var(--my) + var(--mh) + 3px);
-	height: 2px;
-	border-radius: 1px;
-	background: var(--foreground);
-	box-shadow: none;
+/* The grey mark takes the place of the line under these tabs, and of the line they stood on. */
+[data-slot='tabs-list'][data-variant='line'] {
+	border-bottom-color: transparent;
 }
 [data-slot='tabs-list'][data-mark][data-variant='line'] > [data-slot='tabs-trigger']::after {
 	display: none;
+}
+/* Settings on a phone is a list of rows, each a page of its own: none of them is the chosen one there. */
+@media (max-width: 767.98px) {
+	.mark-wide[data-mark]::before {
+		display: none;
+	}
 }
 
 /* ---------- the outline of the page while it loads (index.html, lib/boot.ts) ---------- */
@@ -762,6 +957,10 @@ html[data-boot-narrow] .boot-app > aside {
 }
 .boot-tiles > u {
 	height: 6.25rem;
+}
+#boot .boot-tiles > u,
+#boot .boot-big {
+	border-radius: 1.125rem;
 }
 #boot .boot-big {
 	height: 18rem;

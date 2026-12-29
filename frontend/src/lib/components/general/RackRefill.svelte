@@ -44,7 +44,7 @@
 {/snippet}
 
 {#if view==='low'}
- {#if info.low&&(rows.length||anyTemp)}<section class="no-print grid gap-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-4" aria-label="Refill this rack">
+ {#if info.low&&(rows.length||anyTemp)}<section class="no-print grid gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/5 p-4" aria-label="Refill this rack">
   <div class="flex flex-wrap items-baseline justify-between gap-2"><h3 class="font-medium">To refill</h3><span class="label">This rack is at or under {grams(info.limitMg)}. Product stock stays the same.</span></div>
   {#if rows.length}<ul class="grid gap-3">{#each rows as x (x.key)}<li class="grid gap-2 rounded-md border bg-background p-2.5">
    <div class="flex items-start justify-between gap-2">
@@ -59,11 +59,11 @@
 {:else}
  <div class="grid gap-3">
   <p class="label">Everything the temporary racks hold of this rack’s products, at any touch. {info.limitMg?`The refills also show on top of this page, and on the Racks page, once the whole rack is at or under ${grams(info.limitMg)}.`:'Give the rack a low weight (Edit) to be told when it needs a refill.'} Product stock stays the same.</p>
-  {#each products as p (p.productId)}<section class="grid gap-2 rounded-lg border p-3">
+  {#each products as p (p.productId)}<section class="grid gap-2 rounded-2xl border p-3">
    <div class="min-w-0"><div class="truncate"><a class="font-medium hover:underline" href={`/products/${p.productId}`} translate="no">{live(p.productId,p.productName,'Product')}</a>{#if p.productCode}<span class="label" translate="no"> · {p.productCode}</span>{/if}</div>
     <div class="label tabular-nums">{p.holds.length?`On this rack: ${p.holds.map(h=>`${!imit&&h.touchBps?`${percent(h.touchBps)} · `:''}${qtyLabel(h.weightMg,h.pieces)}`).join(', ')}`:'None on this rack now'}{#if p.short.length} · <span class="font-medium text-amber-700">short {p.short.map(s=>`${qtyLabel(s.shortWeightMg,s.shortPieces)}${!imit&&s.touchBps?` at ${percent(s.touchBps)}`:''}`).join(', ')}</span>{/if}</div></div>
    {#if p.temps.length}{@render from(p.productId,p,p.temps)}{:else}<p class="label text-sm">No temporary rack holds this product.</p>{/if}
-  </section>{:else}<p class="label rounded-lg border px-3 py-10 text-center">This rack has held no products yet, so there is nothing to refill.</p>{/each}
+  </section>{:else}<p class="label rounded-2xl border px-3 py-10 text-center">This rack has held no products yet, so there is nothing to refill.</p>{/each}
  </div>
 {/if}
 <RefillDialog {store} {target} onclose={()=>target=null}/>

@@ -8,6 +8,7 @@
  import { viewImages } from '$lib/imageview.svelte';
  import { qrUrl } from '$lib/codes';
  import { Tabs } from 'bits-ui';
+ import { slideMark } from '$lib/slidemark';
  import { Barcode, BadgeCheck, Check, ChevronDown, Truck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap, Ellipsis, Tag, QrCode, ImagePlus, Warehouse, X } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Badge } from '$lib/components/ui/badge';
@@ -23,6 +24,7 @@
  import BalanceChange from './BalanceChange.svelte';
  import FineActivity from '../commodities/FineActivity.svelte';
  import LineTable from './LineTable.svelte';
+ import TouchCard from '../commodities/TouchCard.svelte';
  import GoToRack from './GoToRack.svelte';
  import StockShortages from './StockShortages.svelte';
  import { stockShortages } from '$lib/stockcheck';
@@ -330,12 +332,12 @@
   await run('shift',{toRackId:shiftTo,productId:shiftItem.productId,touchBps:shiftItem.touchBps,weightMg,pieces});if(!error){shiftLine=0;shiftWeight=r.rackItems[0]?toUnit(r.rackItems[0].weightMg,wUnit):undefined;shiftPieces=r.rackItems[0]?.pieces||undefined;shiftTo=''}}
  const next:Record<string,string>={open:'in_progress',in_progress:'ready',ready:'completed'};
 </script>
-{#snippet stat(label:string,value:string,sub?:string,dot?:string)}<div class="rounded-lg border p-4"><div class="label flex items-center gap-1.5">{#if dot}<span class={['metal-dot',dot.toLowerCase()]}></span>{/if}{label}</div><div {@attach fit} class="mt-1 text-xl font-semibold tabular-nums break-words">{value}</div>{#if sub}<div class="label mt-1">{sub}</div>{/if}</div>{/snippet}
+{#snippet stat(label:string,value:string,sub?:string,dot?:string)}<div class="rounded-2xl border p-4"><div class="label flex items-center gap-1.5">{#if dot}<span class={['metal-dot',dot.toLowerCase()]}></span>{/if}{label}</div><div {@attach fit} class="mt-1 text-xl font-semibold tabular-nums break-words">{value}</div>{#if sub}<div class="label mt-1">{sub}</div>{/if}</div>{/snippet}
 {#snippet balanceFacts()}{const b=$derived(r.balance!)}<section class="grid gap-3"><h3 class="font-medium">{r.direction==='paid'||r.type.startsWith('purchase')?'Supplier':'Customer'} balance{party?` · ${party.name}`:''}</h3>
  <BalanceChange wide fine={!imit} entry={r.kind==='payments'?'This payment':'This bill'} metal={r.metal} beforePaise={b.beforePaise} afterPaise={b.afterPaise} beforeFineMg={b.beforeFineMg} afterFineMg={b.afterFineMg} at={b.at}/>
  {#if !imit&&r.customerId}<FineActivity kind={r.kind} id={r.id} metal={r.metal} fallbackFineMg={party?fineOf(party,r.metal):b.afterFineMg} docFineAt={b.at??''} refreshKey={r.rev??''}/>{/if}</section>{/snippet}
-{#snippet partyTabs(tabs:string[][])}<Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label={`${r.name}: open and settled data`}>
- {#each tabs as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+{#snippet partyTabs(tabs:string[][])}<Tabs.List {@attach slideMark} class="mark-list no-print no-scrollbar relative flex gap-1 overflow-x-auto overflow-y-hidden" aria-label={`${r.name}: open and settled data`}>
+ {#each tabs as [value,label] (value)}<Tabs.Trigger {value} class="shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
 </Tabs.List>{/snippet}
 {#snippet settledTab()}<Tabs.Content value="settled">{#if partyView==='settled'}{#key r.rev}<Settlements {store} type={r.kind==='employees'?'employees':'customers'} party={r} writable={settleable}/>{/key}{/if}</Tabs.Content>{/snippet}
 <svelte:window onkeydown={adjustKey}/>
@@ -361,9 +363,9 @@
     </div>
    </div>
    <div class="grid gap-3 sm:grid-cols-3">
-    <div class="rounded-lg border bg-background p-4"><div class="label flex items-center gap-1.5"><span class={['metal-dot',metal.toLowerCase()]}></span>Amount · {metal.toLowerCase()}</div><Owed class="mt-1 justify-items-start" amount="text-2xl" value={balance} format={money}/><div class="label mt-1">Opening {money(amountOf(r,metal,true))}</div></div>
-    {#if !imit}<div class="rounded-lg border bg-background p-4"><div class="label flex items-center gap-1.5"><span class={['metal-dot',metal.toLowerCase()]}></span>Fine · {metal.toLowerCase()}</div><Owed class="mt-1 justify-items-start" amount="text-2xl" value={fineNow} format={grams}/><div class="label mt-1">Opening {grams(fineOf(r,metal,true))}</div></div>{/if}
-    <div class="grid content-start gap-2 rounded-lg border bg-background p-4"><div class="label">Credit score · {metal.toLowerCase()}</div>{#if credit}<CreditScore score={credit}/>{:else}<Skeleton class="h-36 w-full"/>{/if}<p class="label text-xs">Average days from a sales bill to its last rupee and gram paid. Green 30 days or less, black up to 60, red more.</p></div>
+    <div class="rounded-2xl border bg-background p-4"><div class="label flex items-center gap-1.5"><span class={['metal-dot',metal.toLowerCase()]}></span>Amount · {metal.toLowerCase()}</div><Owed class="mt-1 justify-items-start" amount="text-2xl" value={balance} format={money}/><div class="label mt-1">Opening {money(amountOf(r,metal,true))}</div></div>
+    {#if !imit}<div class="rounded-2xl border bg-background p-4"><div class="label flex items-center gap-1.5"><span class={['metal-dot',metal.toLowerCase()]}></span>Fine · {metal.toLowerCase()}</div><Owed class="mt-1 justify-items-start" amount="text-2xl" value={fineNow} format={grams}/><div class="label mt-1">Opening {grams(fineOf(r,metal,true))}</div></div>{/if}
+    <div class="grid content-start gap-2 rounded-2xl border bg-background p-4"><div class="label">Credit score · {metal.toLowerCase()}</div>{#if credit}<CreditScore score={credit}/>{:else}<Skeleton class="h-36 w-full"/>{/if}<p class="label text-xs">Average days from a sales bill to its last rupee and gram paid. Green 30 days or less, black up to 60, red more.</p></div>
    </div>
   </div>
 
@@ -432,9 +434,10 @@
   {:else}
   <dl class="facts"><div><dt>Employee</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Template</dt><dd>{workLabel(r,company)}</dd></div><div><dt>Work type</dt><dd>{workTypeOf(r)?.label||r.type}</dd></div>
    {#each workTypeOf(r)?.fields??[] as f (f.key)}<div class={f.type==='pieces'||f.type==='items'||f.type==='comment'?'sm:col-span-2':''}><dt>{f.label}</dt><dd>{workCell(r,f,{date:dateLabel,grams,rupees:money})||'—'}</dd></div>{/each}
-   <div><dt>State</dt><dd>{#if r.open}<span class="font-medium text-amber-800">Unfinished</span>: given out on {dateLabel(r.date)}, not back yet{:else}Finished{r.doneDate?` · came back on ${dateLabel(r.doneDate)}`:''}{/if}</dd></div>
+   <div><dt>State</dt><dd>{#if r.status==='draft'}<span class="font-medium text-blue-700">Pending</span>: nothing is posted for it yet; finish it to count its amount, stock and process{:else if r.open}<span class="font-medium text-amber-800">Unfinished</span>: given out on {dateLabel(r.date)}, not back yet{:else}Finished{r.doneDate?` · came back on ${dateLabel(r.doneDate)}`:''}{/if}</dd></div>
    {#if r.workItems?.some(p=>!p.productId)}<div class="sm:col-span-2"><dt>Products typed by name</dt><dd>{r.workItems.filter(p=>!p.productId).map(p=>p.name).join(', ')}: not in your products, so stock never moves for them.</dd></div>{/if}
-   {#if r.removeStock}<div class="sm:col-span-2"><dt>Product stock</dt><dd>{!r.stockFull&&r.workItems?.some(p=>p.productId&&p.hasReturn)?'Products with a return weight keep that weight as the returned balance and remove only the difference from stock; products without a return weight remove their full given weight.':'The picked products’ weight was taken off stock.'} Editing this work moves stock by the change; deleting it puts the weight back.</dd></div>{/if}
+   {#if r.removeStock&&r.status==='draft'}<div class="sm:col-span-2"><dt>Product stock</dt><dd>The picked products’ weight comes off stock when this work is finished.</dd></div>
+   {:else if r.removeStock}<div class="sm:col-span-2"><dt>Product stock</dt><dd>{!r.stockFull&&r.workItems?.some(p=>p.productId&&p.hasReturn)?'Products with a return weight keep that weight as the returned balance and remove only the difference from stock; products without a return weight remove their full given weight.':'The picked products’ weight was taken off stock.'} Editing this work moves stock by the change; deleting it puts the weight back.</dd></div>{/if}
    {#if r.processId}<div class="sm:col-span-2"><dt>Product process</dt><dd>{#if workProduct&&step}<a class="hover:underline" href={`/products/${workProduct.id}`}>{step.code} · {step.name} · {workProduct.name}</a> · {processStatuses[step.status]}{step.workId===r.id?' (finished by this work)':''} · <a class="hover:underline" href={processHref(workProduct.id,step.customerId)}>Open the process</a>{:else}A process no longer on its product{/if}</dd></div>{/if}
    {#if r.processCustomerId&&r.processCustomerAmountPaise}{const payer=$derived(records.find(x=>x.kind==='customers'&&x.id===r.processCustomerId))}<div class="sm:col-span-2"><dt>Charged to customer</dt><dd class="tabular-nums">{money(r.processCustomerAmountPaise)} on the account of {#if payer}<a class="hover:underline" href={`/customers/${payer.id}`}>{payer.name}</a>{:else}the process's customer{/if}{r.processChargeSettled?' · settled with them':''}</dd></div>{/if}
    {#if r.processOwn&&r.processId}<div class="sm:col-span-2"><dt>Customer's prices on this work</dt><dd class="tabular-nums">{ownText(r)} = {money(ownPaise(r))}</dd></div>{/if}
@@ -481,8 +484,8 @@
    {#if qr}<div class="grid justify-items-center gap-1 self-start rounded-md border p-3 text-center"><img src={qr} alt={`QR code ${r.qrCode}`} class="size-36"/><strong class="text-xs">{r.qrCode}</strong><span class="label max-w-36 truncate">{r.name}</span></div>{/if}
   </div>
   <Tabs.Root bind:value={productView} class="grid gap-3">
-   <Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label={`${r.name}: stocks, racks, range groups, weight ranges and history`}>
-    {#each [['overview','Stocks & details'],['racks','Racks'],['ranges','Range groups'],['weight','Weight ranges'],['batches','Batches'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+   <Tabs.List {@attach slideMark} class="mark-list no-print no-scrollbar relative flex gap-1 overflow-x-auto overflow-y-hidden" aria-label={`${r.name}: stocks, racks, range groups, weight ranges and history`}>
+    {#each [['overview','Stocks & details'],['racks','Racks'],['ranges','Range groups'],['weight','Weight ranges'],['batches','Batches'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>
    <Tabs.Content value="overview" class="grid gap-4">
     {#if onlyTouch}<div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm"><span>Scanned code: showing the {percent(onlyTouch)} stock only{shownStocks.length?'':' (none left at that touch)'}</span><Button variant="link" size="sm" class="h-auto p-0" onclick={()=>go(route.path,true)}>Show all touches</Button></div>{/if}
@@ -678,7 +681,7 @@
   </div>
   <!-- The rack is low: what to refill it with, above its stock. -->
   {#if rackRefill}<RackRefill {store} rack={r} info={rackRefill} view="low" {writable} {imit} onall={()=>rackView='refill'}/>{/if}
-  {#if addOpen}<section class="no-print grid gap-3 rounded-lg border p-4">
+  {#if addOpen}<section class="no-print grid gap-3 rounded-2xl border p-4">
    <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-medium">Add stock to this rack</h3><span class="label">{placeOnly?'It goes onto this rack; the product’s stock stays as it is.':imit?'The weight and pieces go onto this rack and into the product’s stock.':holds.weight?`The weight goes onto this rack and into the product’s stock at that touch${holds.pieces?'; pieces are counted on the rack only':''}.`:'The pieces are counted on this rack; the product’s stock (weight) stays as it is.'}</span></div>
    {#if scanDone}<p class="rounded-md bg-muted px-3 py-2">{scanDone}</p>{/if}
    <form class="grid gap-3 sm:grid-cols-[1fr_7rem_8rem_auto] sm:items-end" onsubmit={addToRack}>
@@ -693,7 +696,7 @@
    {#if scanQueue.length}<p class="label">Waiting: {scanQueue.map(id=>products.find(p=>p.id===id)?.name).join(', ')} <Button variant="link" size="sm" class="h-auto p-0 text-current underline" onclick={()=>scanQueue=[]}>clear</Button></p>{/if}
    <ScanPanel target="rack" label={`rack ${r.name}`} {records} onscan={scanned}/>
   </section>{/if}
-  {#if shiftOpen}<form class="no-print grid gap-3 rounded-lg border p-4 sm:grid-cols-[1fr_8rem_1fr_auto] sm:items-end" onsubmit={shift}>
+  {#if shiftOpen}<form class="no-print grid gap-3 rounded-2xl border p-4 sm:grid-cols-[1fr_8rem_1fr_auto] sm:items-end" onsubmit={shift}>
    <h3 class="font-medium sm:col-span-4">Shift stock to another rack <span class="label font-normal">· product stock stays the same</span></h3>
    <label class="field"><span class="label">Line on this rack</span><NativeSelect class="w-full" bind:value={shiftLine} onchange={()=>{shiftWeight=shiftItem?toUnit(shiftItem.weightMg,wUnit):undefined;shiftPieces=shiftItem?.pieces||undefined}}>{#each r.rackItems as i,n}<option value={n}>{liveName(i.productId,i.productName)} · {stockChip(i)}</option>{/each}</NativeSelect></label>
    {#if holds.weight}<label class="field"><span class="label">Weight ({wUnit})</span><Input type="number" min={holds.pieces?0:unitStep(wUnit)} max={shiftItem?toUnit(shiftItem.weightMg,wUnit):undefined} step={unitStep(wUnit)} required={!holds.pieces} bind:value={shiftWeight}/></label>{/if}
@@ -702,10 +705,10 @@
    <Button type="submit" disabled={busy}><ArrowRightLeft data-icon="inline-start"/>Shift</Button>
   </form>{/if}
   <Tabs.Root bind:value={rackView} class="grid gap-3">
-   {#if !imit&&holds.weight}<Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Rack stock and history">
-    {#each [['single','In rack now'],['group','Group wise'],...(refillable?[['refill','Re-fill']]:[]),['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
-   </Tabs.List>{:else}<Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Rack stock and history">
-    {#each [['single','In rack now'],...(refillable?[['refill','Re-fill']]:[]),['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+   {#if !imit&&holds.weight}<Tabs.List {@attach slideMark} class="mark-list no-print no-scrollbar relative flex gap-1 overflow-x-auto overflow-y-hidden" aria-label="Rack stock and history">
+    {#each [['single','In rack now'],['group','Group wise'],...(refillable?[['refill','Re-fill']]:[]),['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+   </Tabs.List>{:else}<Tabs.List {@attach slideMark} class="mark-list no-print no-scrollbar relative flex gap-1 overflow-x-auto overflow-y-hidden" aria-label="Rack stock and history">
+    {#each [['single','In rack now'],...(refillable?[['refill','Re-fill']]:[]),['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>{/if}
    <!-- Product, its touch on a precious metal, and what the rack counts: weight, pieces or both. -->
    <Tabs.Content value="single"><div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th>{#if !imit}<th>Touch</th>{/if}{#if holds.weight}<th class="num">Weight</th>{/if}{#if holds.pieces}<th class="num">Pieces</th>{/if}</tr></thead><tbody>
@@ -715,7 +718,7 @@
     {#each grouped as x}<tr><td><a class="hover:underline" href={`/products/${x.productId}`}>{liveName(x.productId,x.lines[0].productName)}</a></td><td>{x.group?groupPath(company.rangeGroups??[],x.group):'No group'}</td><td class="tabular-nums">{x.group?groupRangeLabel(company.rangeGroups??[],x.group):x.lines.map(i=>percent(i.touchBps)).join(', ')}</td><td class="num">{grams(x.lines.reduce((s,i)=>s+i.weightMg,0))}</td></tr>{:else}<tr><td colspan="4" class="label">Nothing on this rack yet. Use “Add stock”.</td></tr>{/each}
    </tbody></Table.Root></div>
    {#if grouped.length&&!grouped.some(x=>x.group)}<p class="label">Groups are range groups: tick these products in one under Products → Range groups.</p>{/if}</Tabs.Content>
-   {#if refillable}<Tabs.Content value="refill">{#if rackRefill}<RackRefill {store} rack={r} info={rackRefill} view="all" {writable} {imit}/>{:else}<p class="label rounded-lg border px-3 py-10 text-center">The refills could not be loaded. Open the page again.</p>{/if}</Tabs.Content>{/if}
+   {#if refillable}<Tabs.Content value="refill">{#if rackRefill}<RackRefill {store} rack={r} info={rackRefill} view="all" {writable} {imit}/>{:else}<p class="label rounded-2xl border px-3 py-10 text-center">The refills could not be loaded. Open the page again.</p>{/if}</Tabs.Content>{/if}
    <Tabs.Content value="history" class="grid gap-4">
     {#if rackHistoryError}<p class="text-destructive text-sm" role="alert">{rackHistoryError}</p>{/if}
     <div class="grid gap-2">
@@ -748,11 +751,12 @@
    {#if r.aesTo}<div><dt>Annex Ecosystem</dt><dd>Sent to {r.aesName}</dd></div>{/if}
    {#if r.affiliateId}{const p=$derived(records.find(x=>x.id===r.affiliateId))}<div><dt>Affiliate partner</dt><dd>{#if p}<a class="hover:underline" href={`/employees/${p.id}`}>{p.name}</a>{:else}A removed partner{/if} · {percent(r.affiliateBps??0)} = {money(Math.abs(r.affiliatePaise??0))}{(r.affiliatePaise??0)<0?' taken back':''}</dd></div>{/if}</dl>
   {#if r.aesTo&&store&&(r.kind==='invoices'||r.kind==='orders')}<AesAccept {store} id={r.id} code={r.code} accept={r.aesAccept} buyer={false} other={r.aesName||r.customerName} {writable}/>{/if}
+  {#if r.kind==='invoices'&&r.touchTests}<TouchCard {r} {writable}/>{/if}
   {#if hasLines}{#if toRack&&rackLines.length}<div class="no-print grid gap-2 rounded-md border bg-muted/50 p-2">
    <div class="flex flex-wrap items-center gap-2"><span class="text-sm font-medium">{rackLines.length} selected</span><span class="label text-sm">{r.status==='draft'?'Pending: the rack is noted now; stock and rack change when you confirm the invoice.':'Confirmed: their stock moves to the rack now, at the touch it is stored at.'}</span><Button type="button" size="sm" variant="ghost" class="ml-auto" onclick={()=>rackLines=[]}>Clear</Button></div>
    {#key rackAll}<GoToRack racks={billRacks} busy={busy||rackBusy} onmove={goToRack} create={mayRack?createRack:undefined} startNew={rackAll} suggest={r.code}/>{/key}</div>
   {:else if rackable}<div class="no-print flex flex-wrap items-center gap-2"><Button type="button" size="sm" variant="outline" disabled={busy||rackBusy} onclick={rackFromBill}><Warehouse data-icon="inline-start"/>Create a rack from this invoice</Button><span class="label text-sm">All its products go on the new rack. Tick lines below to move only some.</span></div>{/if}
-  <div class="overflow-x-auto rounded-md border px-2"><LineTable lines={r.lines} style={lineStyle(r)} unit={unitOf(settings,r.metal)} bind:selected={()=>toRack?rackLines:undefined,v=>rackLines=v??[]}/></div>
+  <div class="overflow-x-auto rounded-md border px-2"><LineTable lines={r.lines} style={lineStyle(r)} unit={unitOf(settings,r.metal)} touched={!imit} bind:selected={()=>toRack?rackLines:undefined,v=>rackLines=v??[]}/></div>
   <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
    {#if fine}<div class="flex justify-between"><dt>Fine</dt><dd>{fine}</dd></div>{/if}
    <div class="flex justify-between"><dt>Subtotal</dt><dd>{money(subtotal)}</dd></div>
@@ -864,6 +868,7 @@
     {#if r.rackItems.length}<Button variant="outline" href={`/racks/${r.id}/edit`}><Scale data-icon="inline-start"/>Update stock</Button><Button variant="outline" onclick={()=>{shiftOpen=!shiftOpen;shiftLine=0;shiftWeight=toUnit(r.rackItems[0].weightMg,wUnit);shiftPieces=r.rackItems[0].pieces||undefined;shiftTo=''}}><ArrowRightLeft data-icon="inline-start"/>{shiftOpen?'Close shift':'Shift stock'}</Button>{/if}{/if}
    <!-- A Pending invoice posts nothing; Confirm posts its stock and the party's amount and fine. -->
    {#if r.kind==='invoices'&&r.status==='draft'}<Button disabled={busy} onclick={issue}>Confirm invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
+   {#if r.kind==='works'&&r.status==='draft'&&canEdit(r)}<Button href={`/works/${r.id}/edit`}>Finish work<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if (r.kind==='invoices'||r.kind==='retail')&&['issued','partial'].includes(r.status)}{#if r.type==='retail'}<Button onclick={()=>payOpen=true}><Banknote data-icon="inline-start"/>Take payment</Button>{:else}<Button href={`/payments/new/${r.id}`}><ArrowDownLeft data-icon="inline-start"/>Record payment</Button>{/if}{/if}
    {#if r.kind==='estimates'&&r.status==='draft'}<Button disabled={busy} onclick={()=>run('convert')}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='orders'&&r.lines.length}<Button variant="outline" onclick={()=>slipNow(false)}><ReceiptText data-icon="inline-start"/>Order slip</Button>{/if}

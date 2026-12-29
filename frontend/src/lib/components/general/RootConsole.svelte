@@ -34,11 +34,11 @@
 
 <div class="grid gap-4">
  <div class="flex flex-wrap items-center justify-between gap-3">
-  <div class="flex items-center gap-3"><span class="grid size-10 place-items-center rounded-lg bg-black text-white"><Crown class="size-5"/></span><div><h2 class="text-xl font-semibold">Root console</h2><p class="label">Every user of AnnexOne and their usage, kept activity logs, plans and subscriptions, cloud sites and their limits, problem reports, blocked devices and the MCX expiries every company reads.</p></div></div>
+  <div class="flex items-center gap-3"><span class="grid size-10 place-items-center rounded-lg bg-black text-white"><Crown class="size-5"/></span><div><h2 class="text-2xl font-semibold tracking-tight">Root console</h2><p class="label">Every user of AnnexOne and their usage, kept activity logs, plans and subscriptions, cloud sites and their limits, problem reports, blocked devices and the MCX expiries every company reads.</p></div></div>
   {#if open}<div class="flex items-center gap-2"><span class="label inline-flex items-center gap-1.5"><LockKeyholeOpen class="size-4"/>Open{untilLabel?` · locks by ${untilLabel} if unused`:''}</span><Button variant="outline" size="sm" onclick={lock}><LockKeyhole data-icon="inline-start"/>Lock</Button></div>{/if}
  </div>
  {#if checking}<p class="label py-10 text-center">Checking…</p>
- {:else if refused}<div class="grid max-w-xl gap-2 rounded-lg border p-5"><p class="font-medium">The root console does not open here</p><p class="label">{refused}</p>{#if devices}<div><Button variant="outline" size="sm" href={devices}>Devices and safety</Button></div>{/if}</div>
+ {:else if refused}<div class="grid max-w-xl gap-2 rounded-2xl border p-5"><p class="font-medium">The root console does not open here</p><p class="label">{refused}</p>{#if devices}<div><Button variant="outline" size="sm" href={devices}>Devices and safety</Button></div>{/if}</div>
  {:else if !open}
   <RootUnlock what="The root console holds every company's people and plans." onopen={x=>{open=x.unlocked;until=x.until??''}}/>
  {:else}

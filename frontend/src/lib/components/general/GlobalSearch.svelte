@@ -63,6 +63,9 @@
  let faint=$derived(q.trim()?faintScores(hits.map(h=>h.score??1)):hits.map(()=>false));
  $effect(()=>{const t=q.trim();if(!t){found=[];return}const timer=setTimeout(()=>store.search(t).then(r=>{if(q.trim()===t)found=r.slice(0,12)}).catch(()=>found=[]),250);return()=>clearTimeout(timer)});
  $effect(()=>{if(!open)scanning=false});
+ // The box opens with the rows that fit in it; the rest are added once it stands (v2.13), so it is there the moment it is asked for.
+ let rows=$state(12);
+ $effect(()=>{const on=open,t=setTimeout(()=>rows=on?Infinity:12,on?170:400);return()=>clearTimeout(t)});
  // Autocomplete as you type (v1.84), as Spotlight does: the rest of a result's name (or code) that begins with what is typed
  // stands greyed after the caret; Tab, → or End takes it. Only the row the keyboard is on is offered, so the grey letters name
  // what is highlighted and a passing mouse does not change them (v1.86). Only while the caret is at the end and the text fits
@@ -97,13 +100,13 @@
  function scanned(text:string){scanning=false;tail=false;q=text;active=keyed=0;void lookup(text)}
 </script>
 
-<Dialog.Root bind:open><Dialog.Content class="gap-3 sm:max-w-2xl"><Dialog.Header><Dialog.Title>Search</Dialog.Title><Dialog.Description>Pages, settings, customers, products, racks, invoices and every other record, in both metals. Scan a QR label to open it.</Dialog.Description></Dialog.Header>
+<Dialog.Root bind:open><Dialog.Content data-quick class="gap-3 sm:max-w-2xl"><Dialog.Header><Dialog.Title>Search</Dialog.Title><Dialog.Description>Pages, settings, customers, products, racks, invoices and every other record, in both metals. Scan a QR label to open it.</Dialog.Description></Dialog.Header>
  <div class="flex gap-2"><div class="relative flex-1">
   {#if whole}<div class="pointer-events-none absolute inset-0 flex overflow-hidden rounded-md border-x border-transparent bg-white pr-2.5 pl-8 text-base md:text-sm" translate="no" aria-hidden="true"><span class="invisible shrink-0 whitespace-pre">{q}</span><Input class="text-muted-foreground/70 flex-1 rounded-none border-x-0 border-transparent px-0 shadow-none" value={whole.slice(q.length)} readonly tabindex={-1}/></div>{/if}
   <Search class="text-muted-foreground pointer-events-none absolute top-2.5 left-2.5 size-4"/><Input class="relative pl-8" style={whole?'background-color:transparent !important':undefined} aria-label="Search everything" aria-autocomplete="inline" autocomplete="off" autocapitalize="none" spellcheck={false} placeholder="Page, name, code, QR code, phone, GSTIN…" bind:value={q} bind:ref={box} oninput={()=>{active=keyed=0;place()}} onkeydown={key} onkeyup={place} onclick={place} onfocus={place}/></div><Button variant="outline" onclick={()=>scanning=!scanning}><ScanLine data-icon="inline-start"/>{scanning?'Stop':'Scan'}</Button></div>
  {#if scanning}{#await import('./QrScanner.svelte') then { default: QrScanner }}<QrScanner onscan={scanned}/>{/await}{/if}
  <ul class="-mx-2 grid max-h-[55vh] content-start gap-0.5 overflow-y-auto px-2" aria-label="Results">
-  {#each hits as h,i (h.key)}
+  {#each hits.slice(0,rows) as h,i (h.key)}
    {#if i===0||hits[i-1].group!==h.group}<li class="label px-2 pt-2 pb-1 font-medium tracking-wide uppercase">{h.group}</li>{/if}
    <li id={`hit-${i}`}><button type="button" class={['flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left transition-opacity',i===active?'bg-muted':'hover:bg-muted',faint[i]&&i!==active&&'opacity-50 hover:opacity-100']} aria-current={i===active?'true':undefined} onmousemove={()=>active=i} onclick={()=>choose(h)}>
     <span class="grid size-8 shrink-0 place-items-center rounded-md border bg-white"><h.icon class="size-4"/></span>

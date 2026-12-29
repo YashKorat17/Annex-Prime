@@ -53,7 +53,7 @@ static ORDER: Cut = Cut { fields: &["code", "date", "dueDate", "type", "status",
 /// A work: its row in an employee's list and statement, and what it did for the process step it is on.
 static WORK: Cut = Cut {
     fields: &[
-        "code", "name", "date", "metal", "type", "templateId", "open", "customerId", "amountPaise", "weightMg", "returnMg", "netMg", "fineMg", "ratePaise", "rateMilli", "pieceRows", "notes",
+        "code", "name", "date", "metal", "type", "templateId", "status", "open", "customerId", "amountPaise", "weightMg", "returnMg", "netMg", "fineMg", "ratePaise", "rateMilli", "pieceRows", "notes",
         "processId", "processProductId", "processCustomerId", "processCustomerAmountPaise", "processChargeSettled", "processOwn", "processPieces", "processPieceRatePaise",
         "processPieceRateMilli", "processGramRatePaise", "processGramRateMilli",
     ],
@@ -584,21 +584,32 @@ async fn buyers(state: &AppState, headers: &HeaderMap, q: Ask) -> Response {
         Ok(mut t) => list_of(&mut t, "retail"),
         Err(e) => return AppErr::Internal(e).into_response("buyers_lists"),
     };
-    let except = q.except.unwrap_or_default();
-    #[derive(Default)]
-    struct Buyer {
-        key: String,
-        name: String,
-        business: String,
-        phones: Vec<String>,
-        city: String,
-        state: String,
-        bills: usize,
-        bought: i64,
-        owes: i64,
-        last: String,
-        at: String,
-    }
+    let rows: Vec<Value> = buyers_of(&bills, &q.except.unwrap_or_default())
+        .into_iter()
+        .map(|b| json!({ "key": b.key, "name": b.name, "businessName": b.business, "phones": b.phones, "city": b.city, "state": b.state, "bills": b.bills, "boughtPaise": b.bought, "owesPaise": b.owes, "last": b.last }))
+        .collect();
+    (StatusCode::OK, axum::Json(json!({ "message": format!("{} buyers", rows.len()), "data": rows }))).into_response()
+}
+
+/// Buyer is one buyer of the retail counter, as the bills tell them. key: the last ten digits of their first number, or n: and
+/// the name of one without a number.
+#[derive(Default)]
+pub(super) struct Buyer {
+    pub key: String,
+    pub name: String,
+    pub business: String,
+    pub phones: Vec<String>,
+    pub city: String,
+    pub state: String,
+    pub bills: usize,
+    bought: i64,
+    owes: i64,
+    last: String,
+    at: String,
+}
+
+/// buyers_of reads the buyers back from the retail bills, leaving out the bill `except`.
+pub(super) fn buyers_of(bills: &[Arc<Document>], except: &str) -> Vec<Buyer> {
     let last10 = |p: &str| {
         let digits: String = p.chars().filter(char::is_ascii_digit).collect();
         digits[digits.len().saturating_sub(10)..].to_string()
@@ -639,11 +650,7 @@ async fn buyers(state: &AppState, headers: &HeaderMap, q: Ask) -> Response {
             known.insert(k, i);
         }
     }
-    let rows: Vec<Value> = buyers
-        .into_iter()
-        .map(|b| json!({ "key": b.key, "name": b.name, "businessName": b.business, "phones": b.phones, "city": b.city, "state": b.state, "bills": b.bills, "boughtPaise": b.bought, "owesPaise": b.owes, "last": b.last }))
-        .collect();
-    (StatusCode::OK, axum::Json(json!({ "message": format!("{} buyers", rows.len()), "data": rows }))).into_response()
+    buyers
 }
 
 /// GET /api/related/products/{id}/bills?page=: the invoices and retail bills a product is on, newest first, 30 rows a page (one

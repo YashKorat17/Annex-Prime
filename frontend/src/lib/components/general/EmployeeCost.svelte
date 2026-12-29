@@ -110,7 +110,7 @@
 </script>
 
 {#snippet figure(label: string, value: string, tone: string, hint: string)}
- <div class="rounded-lg border bg-white px-3 py-2.5"><div class="label">{label}</div><div {@attach fit} class={['text-lg font-semibold tabular-nums', tone]}>{value}</div><div class="label truncate">{hint}</div></div>
+ <div class="rounded-2xl border bg-white px-3 py-2.5"><div class="label">{label}</div><div {@attach fit} class={['text-lg font-semibold tabular-nums', tone]}>{value}</div><div class="label truncate">{hint}</div></div>
 {/snippet}
 
 <div class="grid min-w-0 gap-4">
@@ -121,7 +121,7 @@
  </div>
 
  {#if comparing}
-  <div class="overflow-x-auto rounded-lg border bg-white px-2"><Table.Root class="data-table w-full"><thead><tr><th></th>{#each versions as x (x.id)}<th class="num">{x.primary ? '★ ' : ''}{x.name}</th>{/each}</tr></thead><tbody>
+  <div class="overflow-x-auto rounded-2xl border bg-white px-2"><Table.Root class="data-table w-full"><thead><tr><th></th>{#each versions as x (x.id)}<th class="num">{x.primary ? '★ ' : ''}{x.name}</th>{/each}</tr></thead><tbody>
    {#each rows as [label, show, tone] (label)}<tr><td class={tone}>{label}</td>{#each apiList as e (e.id)}<td class={['num', tone]}>{show(employeeCostTotals(e))}</td>{/each}</tr>{/each}
    <tr><td>Working days · hours</td>{#each apiList as e (e.id)}<td class="num">{e.daysPerMonth} · {(e.minutesPerDay / 60).toLocaleString('en-IN', { maximumFractionDigits: 2 })} h</td>{/each}</tr>
   </tbody></Table.Root></div>
@@ -195,7 +195,7 @@
 
   <!-- The cost sheet, step by step, and the real work beside it. -->
   <section class="grid min-w-0 gap-4 lg:grid-cols-2" aria-label="Cost sheet">
-   <dl class="grid content-start gap-1.5 rounded-lg border border-t-4 border-t-rose-600 bg-white p-3 text-sm">
+   <dl class="grid content-start gap-1.5 rounded-2xl border border-t-4 border-t-rose-600 bg-white p-3 text-sm">
     <h4 class="mb-1 font-semibold text-rose-700">Cost sheet</h4>
     {#each current.costs.filter(l => l.amountPaise) as l (l.id)}<div class="sum-row"><dt>{l.name || 'Cost'} <span class="label">{money(l.amountPaise)} {costPers[l.per]}</span></dt><dd>{money(costPerMonth(l, totals.days))}</dd></div>{/each}
     <div class="sum-row border-t pt-1.5 font-medium"><dt>= Fixed costs a month</dt><dd>{money(totals.fixedPaise)}</dd></div>
@@ -207,7 +207,7 @@
     {#if totals.chargePaise}<div class="sum-row border-t pt-1.5 text-blue-700"><dt>Charged to customers a month</dt><dd>{money(totals.chargePaise)}</dd></div>
      <div class={['sum-row text-base font-semibold', totals.profitPaise < 0 ? 'text-destructive' : 'text-emerald-700']}><dt>Profit a month (charged − costs)</dt><dd>{money(totals.profitPaise)}</dd></div>{/if}
    </dl>
-   <div class="grid content-start gap-2 rounded-lg border bg-white p-3 text-sm">
+   <div class="grid content-start gap-2 rounded-2xl border bg-white p-3 text-sm">
     <div class="flex flex-wrap items-center justify-between gap-2"><h4 class="font-semibold">What their work entries did</h4>
      <ToggleGroup.Root type="single" variant="outline" size="sm" value={String(span)} onValueChange={v=>{if(v)span=Number(v)}} aria-label="Period">{#each [30, 90, 365] as d (d)}<ToggleGroup.Item value={String(d)} class="h-7 px-2 text-xs">{d === 365 ? 'A year' : `${d} days`}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
     {#if actual.works}

@@ -423,6 +423,27 @@ model! {
 }
 
 model! {
+    /// TouchTest is a sample of an invoice's line given to a touch place, and what the place answered (commodities/touch.rs).
+    /// done is the day the answer came: a test without it waits, and one with it and no touch was closed without an answer.
+    pub struct TouchTest {
+        id: String => "id" o, "id";
+        place_id: String => "plc" o, "placeId";
+        /// the weight taken off for the sample; 0 when the piece itself was tested and came back whole
+        weight_mg: i64 => "wt" o, "weightMg";
+        /// before: the sample comes off the bill's weight and off stock; without it the bill keeps its weight and stock
+        /// alone gives the sample
+        before: bool => "bef" o, "before";
+        given: String => "giv" o, "given";
+        note: String => "note" o, "note" o;
+        images: Vec<String> => "imgs" o, "images" o;
+        touch_bps: i64 => "touch" o, "touchBps" o;
+        done: String => "done" o, "done" o;
+        /// the touch the line had before its tests changed it, −1 when it had none; blank while they have not
+        was_bps: i64 => "was" o, "wasBps" o;
+    }
+}
+
+model! {
     /// Line is a weight-based line of a bill, estimate or order.
     pub struct Line {
         product_id: String => "pro_id" o, "productId";
@@ -459,10 +480,33 @@ model! {
         tags: Vec<String> => "tags" o, "tags" o;
         range_id: String => "rng_id" o, "rangeId" o;
         range_remove_count: i64 => "rng_rm" o, "rangeRemoveCount" o;
+        /// invoices of a metal with touch: the samples of the line given for a touch test
+        tests: Vec<TouchTest> => "tests" o, "tests" o;
     }
 }
 
 impl Line {
+    /// samples is the weight taken off the line for its touch tests: before is what the bill leaves out too, otherwise
+    /// what stock alone gave.
+    pub fn samples(&self, before: bool) -> i64 {
+        self.tests.iter().filter(|t| t.before == before).map(|t| t.weight_mg).sum()
+    }
+
+    /// waits says a touch place has not answered for the line yet.
+    pub fn waits(&self) -> bool {
+        self.tests.iter().any(|t| t.done.is_empty())
+    }
+
+    /// in_stock is the weight the line moves in stock when net is what it bills. A sample is gone from stock either way:
+    /// goods that came in arrive without it, and goods that went out took it with them.
+    pub fn in_stock(&self, net: i64, out: bool) -> i64 {
+        if out {
+            net + self.samples(true) + self.samples(false)
+        } else {
+            (net - self.samples(false)).max(0)
+        }
+    }
+
     /// stock_touch is the touch a line moves stock at.
     pub fn stock_touch(&self) -> i64 {
         if self.stock_touch_bps > 0 {
@@ -689,6 +733,11 @@ model! {
         remind: bool => "remind" o, "remind" o;
         notes: String => "notes" o, "notes" o;
         lines: Vec<Line> => "lines" o, "lines" o;
+        /// invoices given for touch: how many of their tests wait for an answer and how many there are, for the Pending
+        /// touch page's indexes; after_touch holds a Pending invoice until the last answer, which confirms it by itself
+        touch_wait: i64 => "t_wait" o, "touchWait" o;
+        touch_tests: i64 => "t_n" o, "touchTests" o;
+        after_touch: bool => "aft_t" o, "afterTouch" o;
         balance: Option<PartyBalance> => "bal" o, "balance" o;
         aes_to: String => "aes_to" o, "aesTo" o;
         aes_name: String => "-", "aesName" o;

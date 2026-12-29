@@ -1,7 +1,7 @@
 //! Contacts: the people and businesses a company wants to keep a number for who are none of its records (a courier, a
 //! hallmarking centre, a repairer). The Contacts page shows these together with everyone the company already has
-//! (customers, employees and the buyers on its retail bills, which the page reads from their own lists), so this module
-//! keeps only the ones added there. Who may look at or change customers may do so with contacts.
+//! (customers, employees and the buyers on its retail bills; contact_list.rs joins them), so this module keeps only the
+//! ones added there. Who may look at or change customers may do so with contacts.
 //!
 //! A phone's contacts come in from a .vcf file (import_contacts): the page reads the file and sends the people in it.
 //! Somebody the company has already is brought up to date with what is new, a second number above all; the others are added.
@@ -20,14 +20,14 @@ use super::ledger::ch;
 use super::store::{find_records, index_records, live_scope, records_by_id, save_record};
 use super::util::{digits_of, new_id, now, phone_key, phone_keys, short_text, title_words};
 use super::web::{biz, done, fail, ok, Ctx, Res, E};
-use super::{audit, contact_tags, live, A};
+use super::{audit, contact_list, contact_tags, live, A};
 use crate::db::FindOpts;
 use crate::m::{to_doc, Time};
 use crate::model;
 use crate::ops::{valid_email, valid_phone};
 
-/// The most contacts a company adds; the page holds them all, to search as one types.
-const MAX_CONTACTS: i64 = 5000;
+/// The most contacts a company adds; they are held in RAM with the page's list (contact_list.rs), to search as one types.
+pub(super) const MAX_CONTACTS: i64 = 5000;
 /// The most numbers one contact has, as many as a customer.
 const MAX_PHONES: usize = 10;
 /// The longest notes of a contact, in characters.
@@ -141,12 +141,6 @@ async fn find(a: &A, c: &Ctx) -> Result<Contact, E> {
     a.db.collection("contacts").find_one_as::<Contact>(mine(c), FindOpts::new()).await?.ok_or_else(|| E::Http(404, "This contact was deleted".into()))
 }
 
-/// list_contacts: GET /api/contacts, every contact the company added, by name.
-pub async fn list_contacts(a: A, c: Ctx) -> Res {
-    let rows: Vec<Contact> = a.db.collection("contacts").find_as(doc! {"tid": c.tenant()}, FindOpts::new().sort(doc! {"name": 1}).limit(MAX_CONTACTS)).await?;
-    ok(200, &format!("{} contacts", rows.len()), &rows)
-}
-
 /// one_only refuses a number that is somebody's already, a contact's or a customer's, so nobody is in the list twice. The
 /// numbers the contact had before are its own.
 async fn one_only(a: &A, tid: &str, r: &Contact, before: Option<&Contact>) -> Result<(), E> {
@@ -197,6 +191,7 @@ pub async fn save_contact(a: A, c: Ctx) -> Res {
         audit::change(ar, cr, action, "contacts", &rr.id, &rr.name, br.as_ref().map(audit::snap).as_ref(), Some(&audit::snap(rr))).await
     })
     .await?;
+    contact_list::moved(&a, c.tenant()).await;
     ok(if before.is_some() { 200 } else { 201 }, &format!("{} saved", r.name), &r)
 }
 
@@ -210,6 +205,7 @@ pub async fn delete_contact(a: A, c: Ctx) -> Res {
         audit::change(ar, cr, "deleted contact", "contacts", &rr.id, &rr.name, Some(&audit::snap(rr)), None).await
     })
     .await?;
+    contact_list::moved(&a, c.tenant()).await;
     done(200, &format!("{} deleted", r.name))
 }
 
@@ -478,6 +474,7 @@ pub async fn import_contacts(a: A, c: Ctx) -> Res {
         // The route announces contacts alone; the customers' lists changed as well.
         live::changed(&a, tid, "records", "");
     }
+    contact_list::moved(&a, tid).await;
     ok(200, &format!("{created} contacts added, {updated} brought up to date"), &counts)
 }
 
@@ -587,6 +584,7 @@ pub async fn tidy_contacts(a: A, c: Ctx) -> Res {
         Ok::<_, E>(())
     })
     .await?;
+    contact_list::moved(&a, tid).await;
     let many = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
     ok(200, &format!("{} tidied, {} removed", many(numbers, "number"), many(gone.len(), "duplicate contact")), &counts)
 }

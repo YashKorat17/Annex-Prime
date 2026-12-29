@@ -62,6 +62,7 @@
  const StoragePageView = lazy(() => import('$lib/components/general/StoragePage.svelte'));
  const CadDesignerView = lazy(() => import('$lib/components/general/CadDesigner.svelte'));
  const DiesPageView = lazy(() => import('$lib/components/general/DiesPage.svelte'));
+ const TouchPageView = lazy(() => import('$lib/components/commodities/TouchPage.svelte'));
  const PdfMakerView = lazy(() => import('$lib/components/general/PdfMaker.svelte'));
  const LinksPageView = lazy(() => import('$lib/components/general/LinksPage.svelte'));
  const ScannerView = lazy(() => import('$lib/components/general/Scanner.svelte'));
@@ -103,6 +104,11 @@
  let statementOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);let ratesOpen=$state(false);let affectedPopup=$state<AffectedInvoice[]|null>(null);let affectedBlocked=$state(false);
  let searchEver=$state(false);let ratesEver=$state(false);let reportEver=$state(false);
  $effect(()=>{if(searchOpen)searchEver=true});
+ // Global search opens at once (v2.13): its code comes, and it stands closed on the page, as soon as the workspace has a moment free, so
+ // the first press neither downloads nor builds it.
+ $effect(()=>{if(!ready||!store.user||untrack(()=>searchEver))return;const on=()=>{searchEver=true};
+  if('requestIdleCallback' in window){const id=requestIdleCallback(on,{timeout:2500});return()=>cancelIdleCallback(id)}
+  const t=setTimeout(on,900);return()=>clearTimeout(t)});
  $effect(()=>{if(ratesOpen)ratesEver=true});
  // Companies: an owner's account runs up to 5, each with its own GSTIN and books. Settings → Companies registers another; the sidebar switches.
  async function chooseFirm(id:string){if(id===store.company.id)return;try{await store.switchFirm(id)}catch(e){toast.error((e as Error).message)}}
@@ -116,7 +122,7 @@
  // until they are in. v2.09: each page names the lists it reads; any other asks the server for what it shows and needs none.
  const making:Kind[]=['products','works','customers','employees'];
  const pageLists:Partial<Record<View['page'],Kind[]>>={aes:['customers','products','invoices','payments','orders'],reminders:['customers','employees'],scanner:['products','racks'],'generate-code':['products','racks'],
-  marginer:['products','employees','works'],processes:making,process:making,contacts:['customers','employees'],'pdf-maker':['products'],dies:['products'],melting:['products']};
+  marginer:['products','employees','works'],processes:making,process:making,'pdf-maker':['products'],dies:['products'],melting:['products']};
  // What each form picks from. The bills before a new one are no part of it: their rates, buyers and unpaid bills are asked
  // for by themselves (store.hints, retailBuyers, unpaidOf).
  const bill:Kind[]=['customers','products','racks','employees'];
@@ -143,15 +149,19 @@
  // Not from the sign-in page: signing in lands on the overview, which needs no list.
  $effect(()=>{const k=pageKinds;if(store.user&&!route.path.startsWith('/login'))untrack(()=>void store.need(k).catch(e=>toast.error((e as Error).message)))});
  let pageReady=$derived(store.has(pageKinds)&&!(view.page==='form'&&bundleKey&&bundleDone!==bundleKey&&!store.records.some(r=>r.id===bundleKey.split('/')[1])));
- // Another page comes in with a short fade, so it does not snap into place; not for whoever asked for less motion. Only
- // its opacity moves: a transform would carry the fixed bars inside the page along with it.
+ // Another page comes up from a little below, its parts one after another (app.css does that while data-arrive is there), so it does
+ // not snap into place. A form only fades in, as it is typed into at once, and nothing moves for whoever asked for less motion.
  let pageEl=$state<HTMLElement>();
- let shownPath=route.path;
- // A page come back to stands there at once, as it was left.
- $effect(()=>{const path=route.path;if(path===shownPath)return;shownPath=path;if(!route.back&&!matchMedia('(prefers-reduced-motion: reduce)').matches)untrack(()=>pageEl)?.animate([{opacity:0},{opacity:1}],{duration:260,easing:'cubic-bezier(0.16, 1, 0.3, 1)'})});
- // What was waited for fades in over its grey outline the same way.
+ let shownPath=route.path;let arriving:ReturnType<typeof setTimeout>|undefined;
+ function arrive(from:number){const el=pageEl;if(!el||route.back||calm())return;
+  if(view.page==='form'){el.animate([{opacity:from},{opacity:1}],{duration:260,easing:'cubic-bezier(0.16, 1, 0.3, 1)'});return}
+  clearTimeout(arriving);el.dataset.arrive='';arriving=setTimeout(()=>{delete el.dataset.arrive},1400)}
+ // A page come back to stands there at once, as it was left (still).
+ let still=$state(route.back);
+ $effect(()=>{const path=route.path;if(path===shownPath)return;shownPath=path;untrack(()=>{still=route.back;arrive(0)})});
+ // What was waited for comes in over its grey outline the same way.
  $effect(()=>{if(!pageReady)return;return()=>{waited=true}});let waited=false;
- $effect(()=>{if(pageReady&&waited){waited=false;if(!route.back&&!calm())untrack(()=>pageEl)?.animate([{opacity:0.3},{opacity:1}],{duration:260,easing:'ease-out'})}});
+ $effect(()=>{if(pageReady&&waited){waited=false;untrack(()=>arrive(0.3))}});
  let record=$derived('id' in view&&view.id?store.records.find(x=>x.id===view.id&&x.kind===view.kind):undefined);
  // The list a record's page goes back to: Retail invoices (/retail) are a table of their own.
  let listHome=$derived('kind' in view?{label:kindLabels[view.kind].many,href:`/${kindPath(view.kind)}`}:{label:'',href:'/'});
@@ -302,35 +312,35 @@
 {#if SidebarView.current}{const C=$derived(SidebarView.current)}<C {user} company={store.company} firms={store.firms} choose={chooseFirm} collapsed={narrowSide} open={menu} close={()=>menu=false} {logout}/>{/if}
 <!-- Phones and tablets (below lg): the sidebar is a drawer, a tab bar sits at the bottom and lists add with a round button. -->
 <div class={['flex min-h-dvh flex-col transition-[padding] duration-300 ease-(--ease-sheet)',narrowSide?'lg:pl-16':'lg:pl-64']}>
- <header class="no-print sticky top-0 z-20 flex h-(--header-h) items-center gap-1.5 border-b bg-white/95 px-2 pt-(--safe-top) backdrop-blur sm:gap-2 sm:px-4 lg:px-6">
+ <header class="top-bar no-print sticky top-0 z-20 flex h-(--header-h) items-center gap-1.5 border-b bg-white/80 px-2 pt-(--safe-top) backdrop-blur-xl backdrop-saturate-150 sm:gap-2 sm:px-4 lg:px-6">
   <Button variant="ghost" size="icon" class="lg:hidden" aria-label="Open menu" onclick={()=>menu=true}><Menu/></Button>
   <Button variant="ghost" size="icon" class="hidden lg:inline-flex" aria-label={narrowSide?'Expand sidebar':'Collapse sidebar'} onclick={toggleSidebar}><PanelLeft/></Button>
   {#if canGoBack()}<Button variant="ghost" size="icon-sm" aria-label="Back to previous page" title="Back" onclick={()=>goBack('/')}><ArrowLeft/></Button>{/if}
   <nav aria-label="Breadcrumb" class="min-w-0"><ol class="flex min-w-0 items-center gap-1">{#each crumbs as c,i}<li class={['flex min-w-0 items-center gap-1',i<crumbs.length-1&&'hidden sm:flex']}>{#if i>0}<ChevronRight class="text-muted-foreground size-4 shrink-0"/>{/if}{#if c.href&&i<crumbs.length-1}<a href={c.href} class="label truncate text-sm hover:text-black">{c.label}</a>{:else}<h1 class="truncate text-base font-semibold">{c.label}</h1>{/if}</li>{/each}</ol></nav>
   <div class="ml-auto flex items-center gap-2">
    <!-- A company that works in one metal (Settings) has no switch, only its metal. -->
-   {#if store.settings.oneMetal}<span class="flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold sm:text-sm" title={`This business works in ${store.metal.toLowerCase()} (Settings)`}><span class={['metal-dot',store.metal.toLowerCase()]}></span>{store.metal}</span>
+   {#if store.settings.oneMetal}<span class="flex shrink-0 items-center gap-1.5 rounded-full bg-accent px-3 py-1.5 text-xs font-semibold sm:text-sm" title={`This business works in ${store.metal.toLowerCase()} (Settings)`}><span class={['metal-dot',store.metal.toLowerCase()]}></span>{store.metal}</span>
    <!-- Up to three metals fit as buttons; more (imitation metals added in Settings) go in a list. -->
    {:else if store.settings.metals.length>3}<div class="flex shrink-0 items-center gap-1.5"><span class={['metal-dot',store.metal.toLowerCase()]}></span><NativeSelect size="sm" class="font-semibold" aria-label="Commodity" value={store.metal} onchange={e=>chooseMetal(e.currentTarget.value)}>{#each store.settings.metals as m (m.name)}<option value={m.name}>{m.name}{m.type==='imitation'?' · imitation':''}</option>{/each}</NativeSelect></div>
    {:else}<ToggleGroup.Root type="single" variant="outline" size="sm" value={store.metal} onValueChange={v=>{if(v)chooseMetal(v as Metal)}} aria-label="Commodity">{#each store.settings.metals.map(x=>x.name) as m (m)}<ToggleGroup.Item value={m} title={`Work in ${m.toLowerCase()}`} class="px-2 text-xs font-semibold sm:px-2.5 sm:text-sm"><span class={['metal-dot',m.toLowerCase()]}></span><span class="sm:hidden">{m.slice(0,1)}</span><span class="hidden sm:inline">{m}</span></ToggleGroup.Item>{/each}</ToggleGroup.Root>{/if}
-   <Button variant="outline" onclick={()=>searchOpen=true} aria-label="Search"><Search data-icon="inline-start"/><span class="hidden sm:inline">Search</span><kbd class="label hidden lg:inline">Ctrl K</kbd></Button>
+   <Button variant="outline" onpointerenter={()=>void GlobalSearchView.preload()} onclick={()=>searchOpen=true} aria-label="Search"><Search data-icon="inline-start"/><span class="hidden sm:inline">Search</span><kbd class="label hidden lg:inline">Ctrl K</kbd></Button>
    {#if newKind}<Button href={`/${kindPath(newKind)}/new`} class="hidden lg:inline-flex"><Plus data-icon="inline-start"/>New {kindLabels[newKind].one.toLowerCase()}</Button>{/if}
    {#if canRead(user.role,'racks')&&RackAlertsView.current}{const C=$derived(RackAlertsView.current)}<C stamp={store.refreshed} company={store.company} metal={store.metal} writable={canWrite(user.role,'racks')} remove={r=>action('archive',undefined,r)}/>{/if}
    {#if NoticesView.current}{const C=$derived(NoticesView.current)}<C {store}/>{/if}
    <details class="relative hidden sm:block" {@attach outside(()=>{if(account)account.open=false})} bind:this={account} onfocusout={closeOnTabOut}>
     <summary class="grid size-9 cursor-pointer list-none place-items-center rounded-full border bg-muted text-xs font-semibold [&::-webkit-details-marker]:hidden" aria-label="Account menu">{user.name.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase()}</summary>
-    <div class="absolute right-0 mt-2 w-60 rounded-md border bg-white p-1 shadow-lg">
+    <div class="drop absolute right-0 mt-2 w-64 origin-top-right rounded-2xl border bg-white p-1.5 shadow-xl">
      <div class="border-b px-2.5 py-2"><div class="truncate font-medium">{user.name}</div><div class="label truncate">{user.email}</div><div class="label capitalize">{roleLabel(user.role)} · {store.company.name}</div>{#if store.access}<div class="label truncate">Plan: {accessLabel(store.access)}</div>{/if}</div>
-     <a href="/settings" class="flex items-center gap-2 rounded px-2.5 py-2 hover:bg-muted" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><SettingsIcon class="size-4"/>Settings</a>
-     {#if desktop}<a href="/desktop" class="flex items-center gap-2 rounded px-2.5 py-2 hover:bg-muted" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><MonitorCog class="size-4"/>Desktop settings<kbd class="label ml-auto">Ctrl ,</kbd></a>{/if}
-     <button class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left hover:bg-muted" onclick={e=>{(e.currentTarget.closest('details') as HTMLDetailsElement).open=false;keysOpen=true}}><Keyboard class="size-4"/>Keyboard shortcuts<kbd class="label ml-auto">?</kbd></button>
-     <button class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left hover:bg-muted" onclick={logout}><LogOut class="size-4"/>Log out</button>
+     <a href="/settings" class="flex items-center gap-2 rounded-xl px-2.5 py-2 hover:bg-accent" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><SettingsIcon class="size-4"/>Settings</a>
+     {#if desktop}<a href="/desktop" class="flex items-center gap-2 rounded-xl px-2.5 py-2 hover:bg-accent" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><MonitorCog class="size-4"/>Desktop settings<kbd class="label ml-auto">Ctrl ,</kbd></a>{/if}
+     <button class="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-accent" onclick={e=>{(e.currentTarget.closest('details') as HTMLDetailsElement).open=false;keysOpen=true}}><Keyboard class="size-4"/>Keyboard shortcuts<kbd class="label ml-auto">?</kbd></button>
+     <button class="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-accent" onclick={logout}><LogOut class="size-4"/>Log out</button>
     </div>
    </details>
   </div>
  </header>
  <!-- Weights draw with the company's decimals; a change in Settings redraws the page. -->
- {#key store.weightFormat}<main bind:this={pageEl} class={['mx-auto w-full flex-1 p-3 sm:p-4',view.page==='settings'?'md:px-4 md:py-5':'max-w-7xl md:p-6',view.page!=='form'&&(newKind?'max-lg:pb-[calc(var(--tabbar-h)+5.5rem)]':'max-lg:pb-[calc(var(--tabbar-h)+1rem)]')]}>
+ {#key store.weightFormat}<main bind:this={pageEl} data-still={still||undefined} class={['mx-auto w-full flex-1 p-3 sm:p-4',view.page==='settings'?'md:px-4 md:py-5':'max-w-7xl md:p-6',view.page!=='form'&&(newKind?'max-lg:pb-[calc(var(--tabbar-h)+5.5rem)]':'max-lg:pb-[calc(var(--tabbar-h)+1rem)]')]}>
   {#if store.loadError}<Alert.Root variant="destructive" class="mb-4"><Alert.Title>Could not load the workspace</Alert.Title><Alert.Description><p>{store.loadError}</p><Button size="sm" variant="outline" onclick={()=>store.refresh().catch(()=>{/* the alert shows why */})}>Try again</Button></Alert.Description></Alert.Root>{/if}
   {#if store.access?.suspended&&view.page!=='care'}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">AnnexOne suspended this account</p><p>{store.access.suspended}</p><p class="label">Your data is kept. Report a problem to AnnexOne to sort it out; the answer shows under Customer care → Problems.</p><div class="flex flex-wrap justify-center gap-2"><Button onclick={()=>reporting=true}>Report a problem</Button><Button variant="outline" href="/care?tab=problems">Your reports</Button><Button variant="ghost" onclick={logout}>Log out</Button></div></div>
   {:else if planLocked}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">{featureLabels[planLocked]??planLocked} is not in your plan</p><p class="label">Your account is on {store.access?.plan??'a plan'}, which does not include it. Ask AnnexOne to change your plan; your data is kept.</p><div class="flex flex-wrap justify-center gap-2"><Button href="/">Go to overview</Button><Button variant="outline" href="/care?tab=problems">Ask AnnexOne</Button></div></div>
@@ -353,12 +363,12 @@
    </div>
   {:else if view.page==='detail'}
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(listHome.href)}><ArrowLeft data-icon="inline-start"/>Back</Button>
-    <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if RecordDetailView.current}{const C=$derived(RecordDetailView.current)}{#key record.id}<C {record} records={store.near} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>record?.kind==='retail'?store.payRetail(record,p):store.pay(p))} {store} settleable={canSettle(user.role,record.kind)} settle={r=>run(()=>store.settle(r))}/>{/key}{/if}</section></div>
+    <section class="rounded-2xl border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if RecordDetailView.current}{const C=$derived(RecordDetailView.current)}{#key record.id}<C {record} records={store.near} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>record?.kind==='retail'?store.payRetail(record,p):store.pay(p))} {store} settleable={canSettle(user.role,record.kind)} settle={r=>run(()=>store.settle(r))}/>{/key}{/if}</section></div>
    {:else if !store.recordsLoaded||bundleDone!==bundleKey}<PageSkeleton shape="detail"/>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This record was not found. It may have been deleted.</p><Button variant="outline" href={`/${kindPath(view.kind)}`}>Back to {kindLabels[view.kind].many.toLowerCase()}</Button></div>{/if}
   {:else if view.page==='generate-code'}
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(`/products/${record.id}`)}><ArrowLeft data-icon="inline-start"/>Back</Button>
-    <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if ProductLabelsView.current}{const C=$derived(ProductLabelsView.current)}{#key record.id}<C product={record} {store} touchAt={Number(route.query.get('touch'))||0}/>{/key}{/if}</section></div>
+    <section class="rounded-2xl border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if ProductLabelsView.current}{const C=$derived(ProductLabelsView.current)}{#key record.id}<C product={record} {store} touchAt={Number(route.query.get('touch'))||0}/>{/key}{/if}</section></div>
    {:else if !store.recordsLoaded||bundleKey&&bundleDone!==bundleKey}<PageSkeleton shape="detail"/>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This product was not found. It may have been deleted.</p><Button variant="outline" href="/products">Back to products</Button></div>{/if}
   {:else if view.page==='contacts'}{#if ContactsPageView.current}{const C=$derived(ContactsPageView.current)}{#key store.company.id}<C {store} writable={canWrite(user.role,'customers')}/>{/key}{/if}
@@ -367,11 +377,12 @@
   {:else if view.page==='storage'}{#if StoragePageView.current}{const C=$derived(StoragePageView.current)}<C {store}/>{/if}
   {:else if view.page==='cad'}{#if CadDesignerView.current}{const C=$derived(CadDesignerView.current)}<C {store}/>{/if}
   {:else if view.page==='dies'}{#if DiesPageView.current}{const C=$derived(DiesPageView.current)}{#key store.company.id}<C {store} writable={canWrite(user.role,'dies')}/>{/key}{/if}
+  {:else if view.page==='touch'}{#if TouchPageView.current}{const C=$derived(TouchPageView.current)}{#key `${store.company.id}/${store.metal}`}<C {store} writable={canWrite(user.role,'invoices')}/>{/key}{/if}
   {:else if view.page==='pdf-maker'}{#if PdfMakerView.current}{const C=$derived(PdfMakerView.current)}{#key store.company.id}<C {store}/>{/key}{/if}
   {:else if view.page==='links'}{#if LinksPageView.current}{const C=$derived(LinksPageView.current)}{#key store.company.id}<C {store} writable={canWrite(user.role,'products')}/>{/key}{/if}
   {:else if view.page==='ai'}{#if StatisticsPageView.current}{const C=$derived(StatisticsPageView.current)}{#key `${store.company.id}/${store.metal}`}<C {store}/>{/key}{/if}
-  {:else if view.page==='predictions'}<p class="label rounded-lg border px-4 py-10 text-center">Predictions are now on the Statistics page…</p>
-  {:else if view.page==='liverates'}{#if canLiveRate(user)}{#if LiveRatesView.current}{const C=$derived(LiveRatesView.current)}<C/>{/if}{:else}<p class="label rounded-lg border px-4 py-10 text-center">Live rates are for the root account and the people it lets in.</p>{/if}
+  {:else if view.page==='predictions'}<p class="label rounded-2xl border px-4 py-10 text-center">Predictions are now on the Statistics page…</p>
+  {:else if view.page==='liverates'}{#if canLiveRate(user)}{#if LiveRatesView.current}{const C=$derived(LiveRatesView.current)}<C/>{/if}{:else}<p class="label rounded-2xl border px-4 py-10 text-center">Live rates are for the root account and the people it lets in.</p>{/if}
   {:else if view.page==='scanner'}{#if ScannerView.current}{const C=$derived(ScannerView.current)}<C records={store.records} dies={canRead(user.role,'dies')}/>{/if}
   {:else if view.page==='marginer'}{#if MarginerPageView.current}{const C=$derived(MarginerPageView.current)}<C {store} writable={canWrite(user.role,'products')}/>{/if}
   {:else if view.page==='processes'}{#if ProcessesPageView.current}{const C=$derived(ProcessesPageView.current)}<C {store} writable={canWrite(user.role,'products')}/>{/if}
@@ -381,7 +392,7 @@
   {:else if view.page==='planner'}{#if PlannerPageView.current}{const C=$derived(PlannerPageView.current)}<C {store} writable={canWrite(user.role,'planner')}/>{/if}
   {:else if view.page==='reminders'}{#if canRead(user.role,'expenses')}{#if RemindersPageView.current}{const C=$derived(RemindersPageView.current)}<C {store} writable={canWrite(user.role,'expenses')}/>{/if}{:else}<p>Your role does not allow this.</p>{/if}
   <!-- The root console and backups are the master console's own service (master.<DOMAIN>, backend root.rs); this address has neither. -->
-  {:else if (view.page==='backups'||view.page==='root')&&user.root}<div class="grid max-w-xl gap-2 rounded-lg border p-5"><p class="font-medium">The root console moved to its own address</p><p class="label">The root console and backups open only on the master console, with its own sign-in.</p><div><Button size="sm" href={masterUrl}>Open the master console</Button></div></div>
+  {:else if (view.page==='backups'||view.page==='root')&&user.root}<div class="grid max-w-xl gap-2 rounded-2xl border p-5"><p class="font-medium">The root console moved to its own address</p><p class="label">The root console and backups open only on the master console, with its own sign-in.</p><div><Button size="sm" href={masterUrl}>Open the master console</Button></div></div>
   {:else if view.page==='backups'}<p>Only the root account of AnnexOne can use backups.</p>
   {:else if view.page==='team'}{#if isAdmin}{#if TeamView.current}{const C=$derived(TeamView.current)}<C {store} current={user}/>{/if}{:else}<p>Ask your company owner to manage team access.</p>{/if}
   {:else if view.page==='activity'}{#if ActivityLogView.current}{const C=$derived(ActivityLogView.current)}<C canRead={isAdmin}/>{/if}
@@ -420,7 +431,7 @@
    <Dialog.Title class="flex items-center gap-2"><ShieldAlert class="size-5 text-amber-600"/>Device login request</Dialog.Title>
    <Dialog.Description>A new device entered valid credentials for <strong>{req.companyName}</strong>, which is restricted to selected devices.{store.privacyRequests.length>1?` (${store.privacyRequests.length} waiting)`:''}</Dialog.Description>
   </Dialog.Header>
-  <div class="flex items-center gap-3 rounded-lg border bg-muted/40 p-3">
+  <div class="flex items-center gap-3 rounded-2xl border bg-muted/40 p-3">
    <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary"><Monitor class="size-5"/></span>
    <div class="min-w-0">
     <p class="truncate text-sm font-semibold">{req.deviceName}</p>

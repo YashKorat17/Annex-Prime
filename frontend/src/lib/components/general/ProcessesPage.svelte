@@ -9,7 +9,7 @@
 </script>
 <div class="grid gap-4">
  <div>
-  <h2 class="text-xl font-semibold">Processes</h2>
+  <h2 class="text-2xl font-semibold tracking-tight">Processes</h2>
   <p class="label">Products being made for customers or stock step by step. Each step is linked to a work template with customer rates. Linked works bill the customer and pay the employee; the difference is your profit.</p>
  </div>
  <ProcessJobs {store} {rows} {writable}/>

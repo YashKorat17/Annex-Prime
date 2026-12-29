@@ -13,8 +13,20 @@ export const slipPrinters: { id: SlipPrinter; label: string; note: string }[] = 
  { id: 'label', label: 'Label printer', note: 'One employee a label.' },
 ];
 export type SlipRoll = 80 | 58;
-/** each: list every work (else each template's works added up, as a label too small for the list prints anyway). */
-export interface SlipChoice { printer: SlipPrinter; roll: SlipRoll; each: boolean }
+/** What a slip shows besides the business's and the employee's names, by the part of it each stands in (v2.13). Every one can be
+ * left out: some shops print the amount alone, others all there is. */
+export type SlipField = 'shopPhone' | 'code' | 'phone' | 'address' | 'period' | 'printed' | 'works' | 'date' | 'number' | 'detail' | 'amount' | 'opening' | 'pieces' | 'weight' | 'net' | 'work' | 'paid' | 'due' | 'sign';
+export const slipFields: { group: string; fields: [key: SlipField, label: string][] }[] = [
+ { group: 'Top', fields: [['shopPhone', 'Business phone'], ['code', 'Employee code'], ['phone', 'Employee phone'], ['address', 'Employee address'], ['period', 'Period'], ['printed', 'Print date']] },
+ { group: 'Works', fields: [['works', 'Works table'], ['date', 'Date'], ['number', 'Work number'], ['detail', 'Weight, pieces and rate'], ['amount', 'Amount']] },
+ { group: 'Totals', fields: [['opening', 'Balance before'], ['pieces', 'Total pieces'], ['weight', 'Total weight'], ['net', 'Total net weight'], ['work', 'Work amount'], ['paid', 'Paid in this period'], ['due', 'To pay']] },
+ { group: 'Bottom', fields: [['sign', 'Signature lines']] },
+];
+const everyField = slipFields.flatMap(g => g.fields.map(f => f[0]));
+/** What a slip showed before its parts could be chosen, and shows until someone chooses. */
+export const usualFields: SlipField[] = everyField.filter(f => !['address', 'pieces', 'weight', 'net'].includes(f));
+/** each: list every work (else each template's works added up, as a label too small for the list prints anyway). fields: what shows. */
+export interface SlipChoice { printer: SlipPrinter; roll: SlipRoll; each: boolean; fields: SlipField[] }
 export interface Slip { employee: ERPRecord; statement: EmployeeStatement; period: string }
 
 // The printer chosen is kept per browser, like label sizes: each counter has its own printer.
@@ -22,9 +34,9 @@ const key = 'annexprime-pay-slips';
 export function slipChoice(): SlipChoice {
  try {
   const s = JSON.parse(localStorage.getItem(key) || 'null');
-  if (s && ['normal', 'thermal', 'label'].includes(s.printer)) return { printer: s.printer, roll: s.roll === 58 ? 58 : 80, each: s.each !== false };
+  if (s && ['normal', 'thermal', 'label'].includes(s.printer)) return { printer: s.printer, roll: s.roll === 58 ? 58 : 80, each: s.each !== false, fields: Array.isArray(s.fields) ? everyField.filter(f => s.fields.includes(f)) : usualFields };
  } catch { /* no storage */ }
- return { printer: 'normal', roll: 80, each: true };
+ return { printer: 'normal', roll: 80, each: true, fields: usualFields };
 }
 export function saveSlipChoice(c: SlipChoice) { try { localStorage.setItem(key, JSON.stringify(c)); } catch { /* no storage */ } }
 
@@ -32,27 +44,39 @@ export function saveSlipChoice(c: SlipChoice) { try { localStorage.setItem(key, 
 const side = (v: number) => v < 0 ? `${money(-v)} to pay` : v > 0 ? `${money(v)} advance` : 'Nil';
 const plural = (n: number, word: string) => `${n.toLocaleString('en-IN')} ${word}${n === 1 ? '' : 's'}`;
 
-function slipHTML(c: Company, { employee: e, statement: s, period }: Slip, short: boolean) {
+function slipHTML(c: Company, { employee: e, statement: s, period }: Slip, short: boolean, fields: SlipField[]) {
+ const has = (f: SlipField) => fields.includes(f);
  const day = (d: string) => short ? dateLabel(d).replace(/ \d{4}$/, '') : dateLabel(d);
  const works = s.entries.filter(x => x.kind === 'work');
  const due = -s.closingPaise;
- const rows = works.map(w => `<tr><td class="d">${esc(day(w.date))}</td><td><b>${esc(w.title)}</b>${w.name ? ` · ${esc(w.name)}` : ''}${w.open ? '<i>Unfinished</i>' : ''}<small>${esc([w.reference, workDetail(w.record)].filter(Boolean).join(' · '))}</small></td><td class="n">${w.open && !w.workPaise ? '—' : esc(money(w.workPaise))}</td></tr>`).join('');
- const sums = s.templates.map(t => `<tr><td><b>${esc(t.name)}</b><small>${esc([plural(t.works, 'work'), `weight ${grams(t.weightMg)}`, t.netMg ? `net ${grams(t.netMg)}` : '', t.pieces ? plural(t.pieces, 'piece') : '', t.open ? `${t.open} unfinished` : ''].filter(Boolean).join(' · '))}</small></td><td class="n">${esc(money(t.amountPaise))}</td></tr>`).join('');
+ const small = (parts: string[]) => { const text = parts.filter(Boolean).join(' · '); return text ? `<small>${esc(text)}</small>` : ''; };
+ const cost = (text: string) => has('amount') ? `<td class="n">${esc(text)}</td>` : '';
+ const rows = works.map(w => `<tr>${has('date') ? `<td class="d">${esc(day(w.date))}</td>` : ''}<td><b>${esc(w.title)}</b>${w.name ? ` · ${esc(w.name)}` : ''}${w.open ? '<i>Unfinished</i>' : ''}${small([has('number') ? w.reference : '', has('detail') ? workDetail(w.record) : ''])}</td>${cost(w.open && !w.workPaise ? '—' : money(w.workPaise))}</tr>`).join('');
+ const sums = s.templates.map(t => `<tr><td><b>${esc(t.name)}</b>${small([plural(t.works, 'work'), ...(has('detail') ? [`weight ${grams(t.weightMg)}`, t.netMg ? `net ${grams(t.netMg)}` : '', t.pieces ? plural(t.pieces, 'piece') : ''] : []), t.open ? `${t.open} unfinished` : ''])}</td>${cost(money(t.amountPaise))}</tr>`).join('');
  const none = '<tr><td colspan="3" class="none">No work in this period.</td></tr>';
+ const head = has('amount') ? '<th class="n">Amount</th>' : '';
+ const who = [has('code') ? e.code : '', has('phone') ? e.phones[0] : ''].filter(Boolean).join(' · ');
+ const when = [has('period') ? period : '', has('printed') ? `Printed ${dateLabel(today())}` : ''].filter(Boolean);
+ const total = (key: 'pieces' | 'weightMg' | 'netMg') => s.templates.reduce((t, x) => t + (x[key] || 0), 0);
+ const line = (name: string, value: string, big = false) => `<tr${big ? ' class="big"' : ''}><td>${esc(name)}</td><td class="n">${esc(value)}</td></tr>`;
+ const totals = [
+  has('opening') && s.openingPaise ? line('Balance before', side(s.openingPaise)) : '',
+  has('pieces') && total('pieces') ? line('Total pieces', total('pieces').toLocaleString('en-IN')) : '',
+  has('weight') && total('weightMg') ? line('Total weight', grams(total('weightMg'))) : '',
+  has('net') && total('netMg') ? line('Total net weight', grams(total('netMg'))) : '',
+  has('work') ? line(`Work · ${plural(s.works, 'work')}${s.open ? ` (${s.open} unfinished)` : ''}`, money(s.workPaise)) : '',
+  has('paid') && s.paidPaise ? line(`Paid in this period · ${plural(s.wages, 'payment')}`, `− ${money(s.paidPaise)}`) : '',
+  has('due') ? line(due < 0 ? 'Advance taken' : 'To pay', money(Math.abs(due)), true) : '',
+ ].join('');
  return `<section class="slip">
-<header><b class="co">${esc(c.name)}</b>${c.phone ? `<span>${esc(c.phone)}</span>` : ''}</header>
+<header><b class="co">${esc(c.name)}</b>${has('shopPhone') && c.phone ? `<span>${esc(c.phone)}</span>` : ''}</header>
 <h1>Work pay slip</h1>
-<div class="who"><b>${esc(e.name)}</b><span>${esc([e.code, e.phones[0]].filter(Boolean).join(' · '))}</span></div>
-<div class="when"><span>${esc(period)}</span><span>Printed ${esc(dateLabel(today()))}</span></div>
-<table class="works"><thead><tr><th>Date</th><th>Work</th><th class="n">Amount</th></tr></thead><tbody>${rows || none}</tbody></table>
-<table class="sum"><thead><tr><th>Work</th><th class="n">Amount</th></tr></thead><tbody>${sums || none}</tbody></table>
-<table class="tot"><tbody>
-${s.openingPaise ? `<tr><td>Balance before</td><td class="n">${esc(side(s.openingPaise))}</td></tr>` : ''}
-<tr><td>Work · ${esc(plural(s.works, 'work'))}${s.open ? ` (${s.open} unfinished)` : ''}</td><td class="n">${esc(money(s.workPaise))}</td></tr>
-${s.paidPaise ? `<tr><td>Paid in this period · ${esc(plural(s.wages, 'payment'))}</td><td class="n">− ${esc(money(s.paidPaise))}</td></tr>` : ''}
-<tr class="big"><td>${due > 0 ? 'To pay' : due < 0 ? 'Advance taken' : 'To pay'}</td><td class="n">${esc(money(Math.abs(due)))}</td></tr>
-</tbody></table>
-<footer><span>Received by ${esc(e.name)}</span><span>For ${esc(c.name)}</span></footer>
+<div class="who"><b>${esc(e.name)}</b>${who ? `<span>${esc(who)}</span>` : ''}</div>${has('address') && e.address ? `<div class="when"><span>${esc(e.address)}</span></div>` : ''}
+${when.length ? `<div class="when">${when.map(w => `<span>${esc(w)}</span>`).join('')}</div>` : ''}
+${has('works') ? `<table class="works"><thead><tr>${has('date') ? '<th>Date</th>' : ''}<th>Work</th>${head}</tr></thead><tbody>${rows || none}</tbody></table>
+<table class="sum"><thead><tr><th>Work</th>${head}</tr></thead><tbody>${sums || none}</tbody></table>` : ''}
+${totals ? `<table class="tot"><tbody>${totals}</tbody></table>` : ''}
+${has('sign') ? `<footer><span>Received by ${esc(e.name)}</span><span>For ${esc(c.name)}</span></footer>` : ''}
 </section>`;
 }
 
@@ -72,9 +96,9 @@ footer{display:flex;justify-content:space-between;gap:5mm;margin-top:9mm}footer 
 /** Prints the slips on the printer chosen; label is the label size (Settings → Labels, pay slips). */
 export function printSlips(c: Company, slips: Slip[], choice: SlipChoice, label: LabelSize) {
  if (!slips.length) return;
- const { printer, roll, each } = choice;
+ const { printer, roll, each, fields } = choice;
  const narrow = printer !== 'normal';
- const body = slips.map(s => slipHTML(c, s, narrow)).join('').replaceAll('class="slip"', `class="slip${each ? '' : ' compact'}"`);
+ const body = slips.map(s => slipHTML(c, s, narrow, fields)).join('').replaceAll('class="slip"', `class="slip${each ? '' : ' compact'}"`);
  const mm = (px: number) => Math.ceil(px * 25.4 / 96) + 1;
  if (printer === 'normal') {
   const p = printOf(c), size = p.pageSize;

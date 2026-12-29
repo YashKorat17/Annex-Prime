@@ -114,7 +114,7 @@
 {#snippet head(title:string,about:string)}<div class="grid gap-0.5"><h3 class="font-semibold">{title}</h3><p class="label text-sm">{about}</p></div>{/snippet}
 
 {#snippet image(at:string,value:string,css:string,put:(image:string)=>void)}
- <div class="grid content-start gap-2"><label class={['group relative grid cursor-pointer place-items-center overflow-hidden rounded-lg border border-dashed bg-muted/50 text-center transition-colors hover:bg-muted has-focus-visible:ring-3 has-focus-visible:ring-ring/50',css]}>
+ <div class="grid content-start gap-2"><label class={['group relative grid cursor-pointer place-items-center overflow-hidden rounded-2xl border border-dashed bg-muted/50 text-center transition-colors hover:bg-muted has-focus-visible:ring-3 has-focus-visible:ring-ring/50',css]}>
    {#if value}<img src={imageSrc(value,true)} alt="" class="absolute inset-0 size-full object-cover"/>{:else}<span class="label grid justify-items-center gap-1 p-3 text-sm"><ImagePlus class="size-5"/>{sending===at?'Uploading…':'Add a picture'}</span>{/if}
    <input type="file" accept="image/*" class="sr-only" aria-label={value?'Change the picture':'Add a picture'} disabled={!!sending} onchange={e=>void picture(e,at,put)}/></label>
   {#if value}<div class="flex items-center gap-1"><span class="label text-xs">{sending===at?'Uploading…':'Press the picture to change it'}</span><Button size="sm" variant="ghost" class="ml-auto" onclick={()=>put('')}>Remove</Button></div>{/if}</div>
@@ -128,7 +128,7 @@
  <div class="save-bar max-sm:justify-start"><Button variant="ghost" size="sm" class="mr-auto -ml-2" onclick={()=>goBack('/links')}><ArrowLeft data-icon="inline-start"/>Links</Button>
   {#if link}<Button variant="outline" onclick={()=>void copy()}><Copy data-icon="inline-start"/>Copy</Button><Button variant="outline" href={brochureUrl(link.token)} target="_blank" rel="noopener"><ExternalLink data-icon="inline-start"/>Open</Button>{/if}
   <Button disabled={!d||saving||!!sending||(!dirty&&!fresh)} onclick={()=>void save()}>{saving?'Saving…':fresh?'Make the link':dirty?'Save':'Saved'}</Button></div>
- {#if failed}<div class="grid justify-items-center gap-2 rounded-lg border border-dashed px-3 py-10 text-center"><p>{failed}</p><Button size="sm" variant="outline" onclick={()=>void load()}>Try again</Button></div>
+ {#if failed}<div class="grid justify-items-center gap-2 rounded-2xl border border-dashed px-3 py-10 text-center"><p>{failed}</p><Button size="sm" variant="outline" onclick={()=>void load()}>Try again</Button></div>
  {:else if !d}<Skeleton class="h-10 w-full"/><Skeleton class="h-72 w-full"/>
  {:else}
   <div class="flex flex-wrap items-end gap-3"><label class="grid min-w-52 flex-1 gap-1.5"><span class="label">Name of this link (only you see it)</span><Input bind:value={d.name} maxlength={60} placeholder="Such as Wedding, or Shop window"/></label>{#if link?.off}<Badge variant="secondary" class="mb-2">Closed</Badge>{/if}</div>
@@ -136,7 +136,7 @@
 
   <Tabs.Content value="products" class="grid gap-4">
    <p class="label text-sm" role="status">{shown===1?'1 is on this link now.':`${shown} are on this link now.`}</p>
-   <section class="grid gap-4 rounded-lg border bg-white p-4">
+   <section class="grid gap-4 rounded-2xl border bg-white p-4">
     <label class="flex items-start justify-between gap-4">{@render head('Products come by themselves','Products you add later show on the link too, without any change here.')}<Switch bind:checked={d.auto.on}/></label>
     {#if d.auto.on}
      {#if metals.length>1}<fieldset class="grid gap-2"><legend class="label mb-2">Metals (none ticked: all)</legend><div class="flex flex-wrap gap-x-5 gap-y-2">{#each metals as m (m)}<label class="flex items-center gap-2 text-sm"><Checkbox checked={d.auto.metals.includes(m)} onCheckedChange={v=>{if(d)d.auto.metals=flip(d.auto.metals,m,!!v)}}/>{m}</label>{/each}</div></fieldset>{/if}
@@ -144,7 +144,7 @@
      <div class="flex flex-wrap gap-x-6 gap-y-2 text-sm"><label class="flex items-center gap-2"><Switch size="sm" bind:checked={d.auto.photo}/>With a photo only</label><label class="flex items-center gap-2"><Switch size="sm" bind:checked={d.auto.stock}/>In stock only</label></div>
     {/if}
    </section>
-   <section class="grid gap-3 rounded-lg border bg-white p-4">
+   <section class="grid gap-3 rounded-2xl border bg-white p-4">
     {@render head('Chosen one by one',d.auto.on?'These stand first, before the ones that come by themselves.':'Only these show on the link.')}
     <InputGroup.Root><InputGroup.Addon><Search/></InputGroup.Addon><InputGroup.Input type="search" placeholder="Search name, code or category" aria-label="Search products" bind:value={q}/></InputGroup.Root>
     <div class="flex flex-wrap items-center gap-2 text-sm"><span class="label">{d.picks.length-designs===1?'1 chosen':`${d.picks.length-designs} chosen`}</span>{#if designs}<span class="label">· {designs===1?'1 CAD design':`${designs} CAD designs`} from the PDF Maker</span>{/if}
@@ -157,7 +157,7 @@
 
   <Tabs.Content value="banners" class="grid gap-4">
    <p class="label text-sm">Wide pictures at the top of the page, one after another. Words over a picture are optional.</p>
-   {#each d.site.banners as b,i (b)}<section class="grid gap-4 rounded-lg border bg-white p-4">
+   {#each d.site.banners as b,i (b)}<section class="grid gap-4 rounded-2xl border bg-white p-4">
     <div class="flex items-center justify-between gap-2"><h3 class="font-semibold">Banner {i+1}</h3>{@render order(i,d.site.banners.length,`banner ${i+1}`,by=>{if(d)d.site.banners=swap(d.site.banners,i,by)},()=>d?.site.banners.splice(i,1))}</div>
     <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">{@render image(`b${i}`,b.image,'aspect-video',v=>b.image=v)}
      <div class="grid content-start gap-3"><label class="grid gap-1.5"><span class="label">Heading</span><Input bind:value={b.title} maxlength={90}/></label><label class="grid gap-1.5"><span class="label">Line under it</span><Input bind:value={b.text} maxlength={240}/></label>
@@ -168,7 +168,7 @@
 
   <Tabs.Content value="pages" class="grid gap-4">
    <p class="label text-sm">Pages of your own, in the menu beside the designs: who you are, how you make things, exchange and returns.</p>
-   {#each d.site.pages as p,i (p.id)}<section class="grid gap-4 rounded-lg border bg-white p-4">
+   {#each d.site.pages as p,i (p.id)}<section class="grid gap-4 rounded-2xl border bg-white p-4">
     <div class="flex items-end justify-between gap-3"><label class="grid min-w-0 flex-1 gap-1.5"><span class="label">Name in the menu</span><Input id={`link-page-${i}`} bind:value={p.title} maxlength={40} placeholder="About us"/></label>{@render order(i,d.site.pages.length,`page ${i+1}`,by=>{if(d)d.site.pages=swap(d.site.pages,i,by)},()=>dropPage(i))}</div>
     <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">{@render image(`p${i}`,p.image,'aspect-4/3',v=>p.image=v)}<label class="grid content-start gap-1.5"><span class="label">Text (leave an empty line between paragraphs)</span><Textarea bind:value={p.text} maxlength={8000} class="min-h-40"/></label></div>
     {#if !p.text.trim()&&!p.image}<p class="text-sm text-amber-700">Write something or add a picture: an empty page is left out.</p>{/if}
@@ -177,10 +177,10 @@
   </Tabs.Content>
 
   <Tabs.Content value="contact" class="grid gap-4">
-   <section class="grid gap-4 rounded-lg border bg-white p-4">
+   <section class="grid gap-4 rounded-2xl border bg-white p-4">
     <label class="flex items-start justify-between gap-4">{@render head('Show the phone, email and city of your business',account.length?account.join(' · '):'Your business has none yet: add them in Settings.')}<Switch bind:checked={d.look.contact}/></label>
    </section>
-   <section class="@container grid gap-4 rounded-lg border bg-white p-4">
+   <section class="@container grid gap-4 rounded-2xl border bg-white p-4">
     {@render head('For this link','What you write here stands in place of your business’s own. Leave a field empty to leave it out.')}
     <div class="grid gap-4 @lg:grid-cols-2">
      <label class="grid gap-1.5"><span class="label">WhatsApp number, with its country code</span><Input type="tel" bind:value={d.site.contact.whatsapp} maxlength={24} placeholder="91 98250 12345"/></label>
@@ -198,7 +198,7 @@
   </Tabs.Content>
 
   <Tabs.Content value="look" class="grid gap-4">
-   <section class="@container grid gap-4 rounded-lg border bg-white p-4">
+   <section class="@container grid gap-4 rounded-2xl border bg-white p-4">
     <div class="grid gap-4 @lg:grid-cols-2">
      <label class="grid gap-1.5"><span class="label">Title</span><Input bind:value={d.look.title} maxlength={80} placeholder="Product brochure"/></label>
      <label class="grid gap-1.5"><span class="label">Line under the title (optional)</span><Input bind:value={d.look.subtitle} maxlength={160}/></label>

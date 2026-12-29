@@ -2,9 +2,10 @@
 // touch holding less than its lines take, or a line's rack holding less of it. Issuing such a bill is refused by the API ("Insufficient
 // stock for …", "Rack … holds …"), so the invoice form warns line by line and lets stock or the rack be filled from there (StockShortages).
 // A work that takes its products off stock is checked the same way (workShortages), by product and touch alone: it names no rack.
-// Mirrors the API's applyInvoice: stock moves by net weight at the line's stock touch, an imitation metal's by pieces too; a rack moves
+// Mirrors the API's applyInvoice: stock moves by net weight at the line's stock touch, with the samples of it given for touch
+// (inStockMg), an imitation metal's by pieces too; a rack moves
 // what it counts (rackHolds), and a precious metal's pieces on a rack are its own count, which a bill takes no more of than it holds.
-import { invoiceSign, rackHolds, type ERPRecord, type Line } from './types';
+import { inStockMg, invoiceSign, rackHolds, type ERPRecord, type Line } from './types';
 
 /** One shortfall: of a product's stock at a touch (no rack), or of what a rack holds of it. lines: the bill's lines (0-based) it
  * comes from. free: the product's stock at the touch on no rack now, which can be placed on the rack without adding stock. */
@@ -45,8 +46,8 @@ export function stockShortages(lines: Line[], records: ERPRecord[], type: string
   const products = new Map(records.filter(r => r.kind === 'products' && !r.is_delete).map(r => [r.id, r]));
   const racks = new Map(records.filter(r => r.kind === 'racks' && !r.is_delete).map(r => [r.id, r]));
   // What a line moves: stock by net weight (and pieces on an imitation metal); its rack by what the rack counts.
-  const moves = (l: Line) => {
-    const mg = l.netWeightMg || (imitation ? 0 : l.weightMg), pcs = imitation ? l.pieces : 0;
+  const moves = (l: Line, out = true) => {
+    const mg = inStockMg(l, l.netWeightMg || (imitation ? 0 : l.weightMg), out), pcs = imitation ? l.pieces : 0;
     const rack = l.rackId ? racks.get(l.rackId) : undefined, holds = rack ? rackHolds(rack, imitation) : undefined;
     return { mg, pcs, rack, rackMg: holds?.weight ? mg : 0, rackPcs: holds?.pieces && imitation ? l.pieces : 0 };
   };
@@ -54,6 +55,7 @@ export function stockShortages(lines: Line[], records: ERPRecord[], type: string
   lines.forEach((l, i) => {
     if (!products.has(l.productId)) return; // typed by name, or deleted: no stock moves
     const m = moves(l), t = stockTouch(l);
+    if (!t && !imitation) return; // its touch has not come yet, and the bill cannot be issued before
     add(need, `${l.productId}|${t}`, m.mg, m.pcs, i);
     if (m.rack && (m.rackMg || m.rackPcs)) add(need, `${m.rack.id}|${l.productId}|${t}`, m.rackMg, m.rackPcs, i);
   });
@@ -62,7 +64,7 @@ export function stockShortages(lines: Line[], records: ERPRecord[], type: string
   const was = posted ? invoiceSign[posted.type] ?? 1 : 0;
   for (const l of posted?.lines ?? []) {
     if (!products.has(l.productId)) continue;
-    const m = moves(l), t = stockTouch(l);
+    const m = moves(l, was > 0), t = stockTouch(l);
     add(back, `${l.productId}|${t}`, was * m.mg, was * m.pcs);
     if (m.rack) add(back, `${m.rack.id}|${l.productId}|${t}`, was * m.rackMg, was * m.rackPcs);
   }

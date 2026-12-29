@@ -6,6 +6,8 @@
  let cachedFor='';
  export const cacheFor=(who:string)=>{if(who!==cachedFor){cachedFor=who;pageCache.clear()}return pageCache};
 </script>
+<!-- An invoice with samples out at touch places, whose touch, stock and rack may still change. -->
+{#snippet touchMark(r:ERPRecord)}{#if r.kind==='invoices'&&r.touchWait}<a class="relative z-10 mt-1 inline-flex w-fit items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-amber-800" href={`/touch?invoice=${r.id}`} title={r.afterTouch?'Confirmed by itself once its touch comes':'Samples out for touch'}><FlaskConical class="size-3"/>{r.afterTouch?'After touch':'In touch'}</a>{/if}{/snippet}
 <script lang="ts">
  import { fit } from '$lib/fit';
  import { untrack } from 'svelte';
@@ -13,7 +15,7 @@
  import * as Table from '$lib/components/ui/table';
  import * as Tabs from '$lib/components/ui/tabs';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
- import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText, ArrowRight, Globe, TrendingUp, ArrowRightLeft, PackagePlus, BookImage } from '@lucide/svelte';
+ import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText, ArrowRight, Globe, TrendingUp, ArrowRightLeft, PackagePlus, BookImage, FlaskConical } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { printRackSheets, getLabelSize } from '$lib/labels';
  import { recordMenu } from '$lib/rowmenu';
@@ -280,7 +282,7 @@
   </div>
   <div class="flex items-center justify-between gap-2">
    <div class="flex min-w-0 flex-wrap items-center gap-2">
-    {#if !['customers','products','racks'].includes(kind)||['low','over','near'].includes(statusOf(r))}<Status value={statusOf(r)}/>{/if}
+    {#if !['customers','products','racks'].includes(kind)||['low','over','near'].includes(statusOf(r))}<Status value={statusOf(r)}/>{/if}{@render touchMark(r)}
     {#if kind==='customers'}<CreditScore score={r.credit??creditScore(r.id,store.records,undefined,metal)} compact/>{/if}
     {#if cardLine(r)}<span class="label inline-flex min-w-0 items-center gap-1.5 truncate">{#if kind==='products'&&r.category&&categoryColor(company,r.category)}<span class="size-2 shrink-0 rounded-full" style:background={categoryColor(company,r.category)}></span>{/if}{cardLine(r)}{#if kind==='products'&&r.category&&trendOf(r.category)}<TrendingUp class="size-3.5 shrink-0 text-emerald-600" aria-label="Trending"/>{/if}</span>{/if}
    </div>
@@ -316,7 +318,7 @@
  {#if kind!=='commodities'&&!lowTab}<NativeSelect class="w-auto shrink-0" aria-label="Filter" bind:value={filter} onchange={()=>page=1}><option value="all">All {label}</option>{#each filters as f}<option value={f}>{filterLabel(f)}</option>{/each}</NativeSelect>{/if}
   {#if kind==='customers'}<NativeSelect class="w-auto shrink-0" aria-label="Order customers" bind:value={custSort} onchange={()=>page=1}><option value="fine">{imit?'Balance':'Fine'}: biggest first</option><option value="name">Name A–Z</option></NativeSelect>{/if}
  {#if kind==='racks'&&writable}<Button variant="outline" onclick={()=>openGroup('',chosenRows.map(x=>x.id))}><Layers data-icon="inline-start"/>Rack group{chosenRows.length?` (${chosenRows.length})`:''}</Button>{/if}
- {#if kind==='invoices'&&!imit}<Button variant="outline" href="/retail"><Store data-icon="inline-start"/>Retail invoices</Button>{/if}
+ {#if kind==='invoices'&&!imit}<Button variant="outline" href="/touch"><FlaskConical data-icon="inline-start"/>Pending touch</Button><Button variant="outline" href="/retail"><Store data-icon="inline-start"/>Retail invoices</Button>{/if}
  {#if kind==='works'||kind==='employees'}<Button variant="outline" onclick={()=>templatesOpen=true}><Hammer data-icon="inline-start"/>Work templates</Button>{/if}
  {#if kind==='works'||kind==='wages'||kind==='employees'}<Button variant="outline" onclick={()=>slipsOpen=true}><ReceiptText data-icon="inline-start"/>Pay slips</Button>{/if}
  {#if kind==='racks'}
@@ -335,7 +337,7 @@
 </div>
 {#if searchError}<p class="mt-2 text-destructive">{searchError}</p>{/if}
 {#if hasPeriod}<div class="no-print mt-3 flex flex-wrap items-center gap-2">
- <ToggleGroup.Root type="single" variant="outline" size="sm" class="no-scrollbar max-w-full flex-nowrap justify-start overflow-x-auto bg-white" value={period} onValueChange={v=>{if(!v)return;period=v as typeof period;page=1;if(v==='dates'&&!from){from=`${today().slice(0,7)}-01`;to=today()}}} aria-label="Date range">{#each periods as [value,label] (value)}<ToggleGroup.Item {value} class="shrink-0">{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
+ <ToggleGroup.Root type="single" variant="outline" size="sm" class="no-scrollbar max-w-full flex-nowrap justify-start overflow-x-auto" value={period} onValueChange={v=>{if(!v)return;period=v as typeof period;page=1;if(v==='dates'&&!from){from=`${today().slice(0,7)}-01`;to=today()}}} aria-label="Date range">{#each periods as [value,label] (value)}<ToggleGroup.Item {value} class="shrink-0">{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
  {#if period==='dates'}<label class="flex items-center gap-1.5 text-sm"><span class="label">From</span><Input type="date" class="w-40" bind:value={from} max={to||undefined} oninput={()=>page=1}/></label><label class="flex items-center gap-1.5 text-sm"><span class="label">to</span><Input type="date" class="w-40" bind:value={to} min={from||undefined} oninput={()=>page=1}/></label>{/if}
  <span class="label">{periodLabel}</span>
 </div>{/if}
@@ -365,7 +367,7 @@
 {:else}
 <!-- Phones: a card per record; tablets and wider screens: the table. Printing always prints the table. -->
 {#if rows.length}<TableMenu {rows} menu={rowMenu} class="mt-3 grid gap-2 md:hidden print:hidden">{#each rows as r,i (r.id)}{@render card(r,i)}{/each}</TableMenu>{/if}
-<div class={['mt-4 overflow-x-auto rounded-lg border px-2',rows.length&&'hidden md:block print:block']}>
+<div class={['mt-4 overflow-x-auto rounded-2xl border px-2',rows.length&&'hidden md:block print:block']}>
  {#if rows.length}
  <TableMenu {rows} menu={rowMenu}><Table.Root class="data-table w-full"><thead><tr>
   {#if ticks}<th class="no-print"><Checkbox aria-label={`Select all ${label} on this page`} checked={rows.length>0&&rows.every(x=>chosen.includes(x.id))} onCheckedChange={v=>tick(rows.map(x=>x.id),!!v)}/></th>{/if}
@@ -386,7 +388,7 @@
   {:else if kind==='racks'}<td>{r.group||'—'}</td><td class="tabular-nums whitespace-nowrap">{r.qrCode}</td><td class="min-w-48">{#each r.rackItems as i}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{i.productName} · {imit?qtyLabel(i.weightMg,i.pieces):`${percent(i.touchBps)} · ${qtyLabel(i.weightMg,i.pieces)}`}</span>{:else}<span class="label">Empty</span>{/each}</td><td class="num">{qtyLabel(r.weightMg,piecesOf(r.rackItems))}{#if lowRack(r)}<div class="label">Low at {grams(rackLimit(r,settings))}</div>{/if}</td>
   {:else}<td>{kind==='expenses'?r.name:r.customerName||'—'}</td><td class="whitespace-nowrap">{dateLabel(kind==='orders'?r.dueDate:r.date)}</td>{#if lined&&!imit}<td class="num">{grams(docFine(r))}</td>{:else if hasWageWeight}<td class="num">{wageWeight(r)?grams(wageWeight(r)):'—'}{#if r.fineMg}<div class="label">Fine</div>{/if}</td>{/if}<td class={['num',kind==='expenses'&&(r.direction==='income'?'text-emerald-700':'text-red-700')]}>{kind==='payments'?paymentParts(r).map(p=>p.short).join(' + '):kind==='expenses'?`${flowSign(r)}${money(r.amountPaise)}`:money(r.amountPaise)}{#if kind==='invoices'&&r.paidPaise>0&&r.status!=='paid'}<div class="label">{money(r.paidPaise)} paid</div>{/if}</td>
    {#if posted}{#each [[r.balance?.beforePaise,r.balance?.beforeFineMg],[r.balance?.afterPaise,r.balance?.afterFineMg]] as [paise,fine]}<td class="num whitespace-nowrap">{#if r.balance}{#if imit}<Owed value={paise??0} format={money}/>{:else}<Owed value={fine??0} format={grams} suffix=" fine"/><div class="label mt-0.5">{owed(paise??0,money)}</div>{/if}{:else}<span class="label">{r.status==='draft'?'Not issued':'—'}</span>{/if}</td>{/each}{/if}{/if}
-  <td>{#if !['customers','products','racks'].includes(kind)||['low','over','near'].includes(statusOf(r))}<Status value={statusOf(r)}/>{:else}<span class="label">{kind==='products'?'In stock':''}</span>{/if}{#if kind==='customers'&&statusOf(r)!=='active'}<div class="label tabular-nums">{limitRoom(usesOf(r)[0])}</div>{/if}</td>
+  <td>{#if !['customers','products','racks'].includes(kind)||['low','over','near'].includes(statusOf(r))}<Status value={statusOf(r)}/>{:else}<span class="label">{kind==='products'?'In stock':''}</span>{/if}{@render touchMark(r)}{#if kind==='customers'&&statusOf(r)!=='active'}<div class="label tabular-nums">{limitRoom(usesOf(r)[0])}</div>{/if}</td>
   <td class="no-print"><div class="flex justify-end gap-0.5">
    {#if lowTab&&writable}<Button size="sm" href={`${view(r)}?fill=1`}><PackagePlus data-icon="inline-start"/>Fill</Button>{/if}
    <Button variant="ghost" size="icon-sm" href={view(r)} aria-label={`View ${r.code}`} title="View"><Eye/></Button>

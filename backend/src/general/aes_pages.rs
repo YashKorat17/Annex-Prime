@@ -107,7 +107,7 @@ fn settle(bills: &[SettleBill], owed_paise: i64, owed_fine: i64) -> Vec<SettledB
 // ----- what the receiving business sees -----
 
 /// shared_copy keeps what a printed bill shows. Which product and rack a line came from, the stock it moved at, the
-/// low stock rows it was ordered for and the seller's comments stay with the seller.
+/// low stock rows it was ordered for, its touch tests and the seller's comments stay with the seller.
 fn shared_copy(r: &Record) -> Record {
     let mut lines = r.lines.clone();
     for l in &mut lines {
@@ -116,6 +116,7 @@ fn shared_copy(r: &Record) -> Record {
         l.rack_name.clear();
         l.stock_touch_bps = 0;
         l.low_for = Vec::new();
+        l.tests = Vec::new();
     }
     Record {
         id: r.id.clone(),

@@ -13,14 +13,14 @@
  };
 </script>
 <div class="grid gap-4">
- <h2 class="text-xl font-semibold tracking-tight">More apps</h2>
+ <h2 class="rise text-3xl font-semibold tracking-tight">More apps</h2>
  <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-  {#each sections as s (s.title)}
-   <section class="grid content-start gap-2.5 rounded-lg border bg-card p-3" aria-label={s.title}>
-    <h3 class="label text-xs font-semibold">{s.title}</h3>
+  {#each sections as s,n (s.title)}
+   <section class="rise grid content-start gap-3 rounded-2xl bg-muted p-4" style:--n={n+1} aria-label={s.title}>
+    <h3 class="text-sm font-semibold">{s.title}</h3>
     <div class="flex flex-wrap gap-1.5">
      {#each s.items as item (item.href)}
-      <Button variant="outline" size="sm" href={item.href} title={item.about}><item.icon data-icon="inline-start" class={tones[s.title]}/>{item.label}</Button>
+      <Button variant="outline" size="sm" class="border-transparent hover:bg-background" href={item.href} title={item.about}><item.icon data-icon="inline-start" class={tones[s.title]}/>{item.label}</Button>
      {/each}
     </div>
    </section>

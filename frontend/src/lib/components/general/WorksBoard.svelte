@@ -48,11 +48,14 @@
  $effect(() => { if (who !== 'all' && !people.some(p => p.id === who)) who = 'all'; });
  let list = $derived(rows.filter(r => inTab(r, tab) && (who === 'all' || r.customerId === who)).sort((a, b) => Number(!!b.open) - Number(!!a.open) || (a.open && b.open ? byDue(a, b) : 0)));
  let unfinished = $derived(list.filter(r => r.open));
- let lateCount = $derived(unfinished.filter(r => (due[r.id]?.late ?? 0) > 0).length);
+ let lateCount = $derived(unfinished.filter(r => r.status !== 'draft' && (due[r.id]?.late ?? 0) > 0).length);
+ let pendingCount = $derived(unfinished.filter(r => r.status === 'draft').length);
  const daysTo = (d: string) => Math.round((Date.parse(d) - Date.parse(dueToday)) / 86400000);
  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
  // Where a work stands against its due date, and how its days were worked out.
  function dueState(r: ERPRecord) {
+  // Saved as pending: nothing is posted for it, whatever is filled in, until it is finished.
+  if (r.status === 'draft') return { text: 'Pending', tone: 'border-blue-500/40 bg-blue-500/10 text-blue-700' };
   const d = due[r.id]; if (!d) return { text: 'Unfinished', tone: 'border-amber-500/50 bg-amber-500/15 text-amber-800' };
   if (d.late > 0) return { text: `${plural(d.late, 'day')} late`, tone: 'border-red-500/50 bg-red-500/15 text-red-700' };
   const left = dueToday ? daysTo(d.dueDate) : d.days;
@@ -78,7 +81,7 @@
  // A work's actual profit from its process: what the customer pays for what it did (its share of the step; see workBilled) less its amount.
  // None for works on no process or on the company's own steps (Self).
  let byStep = $derived(worksByStep(records));
- const earned = (r: ERPRecord) => { const step = stepOf(r); return step && step.customerId !== selfCustomer ? workBilled(company, step, r, byStep.get(step.id) ?? []) : undefined; };
+ const earned = (r: ERPRecord) => { const step = stepOf(r); return step && r.status !== 'draft' && step.customerId !== selfCustomer ? workBilled(company, step, r, byStep.get(step.id) ?? []) : undefined; };
  interface Group { key: string; product?: ERPRecord; customerId: string; employeeId: string; employee: string; works: ERPRecord[]; weight: number; pieces: number; amount: number; billed: number; billedWorks: number; running: number; done: number; first: string; last: string }
  let groups = $derived.by(() => {
   const out = new Map<string, Group>();
@@ -142,8 +145,8 @@
 </div>{/snippet}
 
 <TableMenu {rows} {menu} class="mt-4 grid gap-3">
- {#if unfinished.length}<section class="grid gap-2 rounded-lg border border-amber-500/40 bg-amber-50/60 p-3" aria-label="Unfinished works">
-  <div class="flex flex-wrap items-baseline justify-between gap-2"><h2 class="flex items-center gap-2 font-semibold"><Hourglass class="size-4"/>Unfinished works <span class="label tabular-nums">{unfinished.length}{lateCount ? ` · ${lateCount} late` : ''}</span></h2><span class="label">Given out and not back: fill in the net weight or pieces when they come back.</span></div>
+ {#if unfinished.length}<section class="grid gap-2 rounded-2xl border border-amber-500/40 bg-amber-50/60 p-3" aria-label="Unfinished works">
+  <div class="flex flex-wrap items-baseline justify-between gap-2"><h2 class="flex items-center gap-2 font-semibold"><Hourglass class="size-4"/>Unfinished works <span class="label tabular-nums">{unfinished.length}{lateCount ? ` · ${lateCount} late` : ''}{pendingCount ? ` · ${pendingCount} pending` : ''}</span></h2><span class="label">Given out and not back: fill in the net weight or pieces when they come back. A pending work counts once it is finished.</span></div>
   <ul class="grid max-h-96 gap-1 overflow-y-auto">{#each unfinished as r (r.id)}{const d=$derived(due[r.id])}{const s=$derived(dueState(r))}
    <li data-menu={at.get(r.id)} class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-md bg-white px-3 py-2 text-sm md:grid-cols-[7rem_minmax(0,1fr)_minmax(0,12rem)_6rem_minmax(0,14rem)_auto_auto]">
     <a class="font-medium hover:underline" href={`/works/${r.id}`}>{r.code}</a>
@@ -188,7 +191,7 @@
     <div class="label truncate">{r.name}{workDetail(r) ? ` · ${workDetail(r)}` : ''}</div>
     {#if step}<div class="flex min-w-0 items-center gap-2">{@render status(r)}<span class="label truncate">{productOf(r)?.name} · {step.name}</span></div>{/if}
    </article>{/each}</div>{/if}
-  <div class={['overflow-x-auto rounded-lg border px-2', pageRows.length && 'hidden md:block print:block']}>
+  <div class={['overflow-x-auto rounded-2xl border px-2', pageRows.length && 'hidden md:block print:block']}>
    {#if pageRows.length}<Table.Root class="data-table w-full"><thead><tr>
     {#if writable}<th class="no-print w-8"><Checkbox aria-label="Select every work on this page that can be deleted" disabled={!pageRows.some(deletable)} checked={allTicked(pageRows)} indeterminate={someTicked(pageRows)} onCheckedChange={v => tickAll(pageRows, !!v)}/></th>{/if}
     <th>Reference</th><th>Date</th><th>Employee</th><th>Job</th>
@@ -209,7 +212,7 @@
   </div>
  {:else}
   <p class="label">One row a job and employee: the works one employee hands back on one product made for a customer, added up. Works on no process group by employee.</p>
-  <div class="overflow-x-auto rounded-lg border px-2">
+  <div class="overflow-x-auto rounded-2xl border px-2">
    {#if pageGroups.length}<Table.Root class="data-table w-full"><thead><tr>{#if writable}<th class="no-print w-8"><Checkbox aria-label="Select every work in the groups on this page that can be deleted" disabled={!pageGroups.some(g => (g?.works ?? []).some(deletable))} checked={allTicked((pageGroups ?? []).flatMap(g => g?.works ?? []))} indeterminate={someTicked((pageGroups ?? []).flatMap(g => g?.works ?? []))} onCheckedChange={v => tickAll((pageGroups ?? []).flatMap(g => g?.works ?? []), !!v)}/></th>{/if}<th class="w-8"></th><th>Job</th><th>Employee</th><th class="num">Entries</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Amount</th><th class="num" title="What the customer pays for these works, less their amount">Profit</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
     {#each pageGroups as g (g.key)}
      <tr class={[allTicked(g.works) && 'bg-red-50/60']}>

@@ -1,4 +1,4 @@
-import { amountOf, cutKgPaise, docFine, fineOf, grams, gstRows, invoiceSign, invoiceTypes, isCommission, moneyRate, oldestFirst, partsOf, paymentParts, percent, retailRate, signedGrams, unitRate, workLabel, workPieces, type Company, type ERPRecord, type Line, type WeightUnit } from './types.ts';
+import { amountOf, cutKgPaise, docFine, fineOf, grams, gstRows, invoiceSign, invoiceTypes, isCommission, moneyRate, oldestFirst, partsOf, paymentParts, percent, retailRate, samplesMg, signedGrams, unitRate, workLabel, workPieces, type Company, type ERPRecord, type Line, type WeightUnit } from './types.ts';
 
 /** detail: the customer's statement lists what is in each bill and payment (statementLines), on the page and in its PDF. */
 export interface StatementRange { from?: string; to?: string; detail?: boolean }
@@ -159,7 +159,7 @@ export function statementLines(entry: StatementEntry, unit: WeightUnit): Stateme
     const sign = invoiceSign[r.type || 'sales'] ?? 1;
     // A rate counted in pieces says how many itself.
     for (const l of r.lines) add({ name: l.label || l.description, weightMg: l.netWeightMg || l.weightMg, pieces: l.rateType === 'piece' ? 0 : l.pieces, rate: lineRate(l, unit), paise: sign * l.amountPaise,
-      note: l.bagWeightMg ? `Gross ${grams(l.weightMg)} · bags ${grams(l.bagWeightMg)}` : '', touch: l.touchBps ? `${percent(l.touchBps)}${l.wastageBps ? ` + ${percent(l.wastageBps)}` : ''}` : '',
+      note: l.bagWeightMg || samplesMg(l, true) ? [`Gross ${grams(l.weightMg)}`, l.bagWeightMg && `bags ${grams(l.bagWeightMg)}`, samplesMg(l, true) && `touch sample ${grams(samplesMg(l, true))}`].filter(Boolean).join(' · ') : '', touch: l.touchBps ? `${percent(l.touchBps)}${l.wastageBps ? ` + ${percent(l.wastageBps)}` : ''}` : '',
       fineMg: l.metal === r.metal ? sign * l.fineMg : 0 });
     if (r.discountPaise) add({ name: 'Discount', paise: -sign * r.discountPaise });
     if (!r.noTax) for (const t of gstRows(r.lines, r.igst)) add({ name: t.label, paise: sign * t.paise });
@@ -258,9 +258,10 @@ export interface EmployeeStatement {
 /** after: the id of a work payment; it and everything before it count in the opening balance (a pay slip since the last payment). */
 export interface WorkRange extends StatementRange { after?: string }
 
-// An employee's works and work payments, oldest first: by date, and one day's in the order they were made.
+// An employee's works and work payments, oldest first: by date, and one day's in the order they were made. A work saved as pending has
+// posted nothing yet, so it is on no statement or pay slip until it is finished (as a Pending invoice is on no customer's).
 const employeeRows = (employeeId: string, records: ERPRecord[]) =>
-  oldestFirst(records).filter(r => (r.kind === 'works' || r.kind === 'wages') && r.customerId === employeeId && !isDeleted(r)).sort((a, b) => a.date.localeCompare(b.date));
+  oldestFirst(records).filter(r => (r.kind === 'works' || r.kind === 'wages') && r.customerId === employeeId && r.status !== 'draft' && !isDeleted(r)).sort((a, b) => a.date.localeCompare(b.date));
 
 /** An employee's latest work payment (the last one made on the latest day), which a pay slip counts from. */
 export const lastWage = (employeeId: string, records: ERPRecord[]) => employeeRows(employeeId, records).filter(r => r.kind === 'wages').at(-1);

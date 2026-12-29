@@ -16,6 +16,7 @@ use super::ledger::{
     sync_commission, type_of, unpost_invoice, unpost_payment, work_stock, AFFILIATE_KINDS,
 };
 use crate::commodities::metals::{check_metal, is_imitation, purity_rules, rack_holds, settings_for, valid_touch, LINE_KINDS, MAX_WEIGHT, METAL_KINDS};
+use crate::commodities::touch::clean_tests;
 use super::guard::can_write;
 use super::records::*;
 use super::store::{col, find_records, get_record, index_records, merge, named, save_new_record, save_record, with_names};
@@ -205,6 +206,7 @@ pub async fn create_record(a: A, c: Ctx) -> Res {
     }
     if !LINE_KINDS.contains(&kind.as_str()) {
         r.lines.clear();
+        (r.touch_wait, r.touch_tests, r.after_touch) = (0, 0, false);
     }
     r.sold_in.clear(); // set only when a sale empties a box
     // Racks keep their rack group. Products' own groups became range groups (2026-11-16): a new product has none.
@@ -290,6 +292,8 @@ pub async fn create_record(a: A, c: Ctx) -> Res {
             return Err(biz(format!("Select {}", party_words(super::store::party_of(kind)))));
         }
         if LINE_KINDS.contains(&kind) {
+            r.after_touch = r.after_touch && pending;
+            clean_tests(a, tid, &mut r, None).await?;
             price_lines(a, tid, &mut r).await?;
             price_affiliate(a, c, &mut r, None).await?;
         }
@@ -539,7 +543,7 @@ pub async fn prepare_touch_migration(a: &A, c: &Ctx, before: &Record, in_lines: 
                 if !moves.contains(&k) {
                     moves.push(k);
                 }
-                let net = if ol.net_weight_mg == 0 { ol.weight_mg } else { ol.net_weight_mg };
+                let net = ol.in_stock(if ol.net_weight_mg == 0 { ol.weight_mg } else { ol.net_weight_mg }, false);
                 *need.entry((pid.to_string(), ot)).or_default() += net;
             }
         }
@@ -608,7 +612,7 @@ pub async fn prepare_touch_migration(a: &A, c: &Ctx, before: &Record, in_lines: 
             let mut line_wt = 0;
             for l in dp.after.lines.iter_mut() {
                 if l.product_id == *pid && l.stock_touch() == *old_touch {
-                    let net = if l.net_weight_mg == 0 { l.weight_mg } else { l.net_weight_mg };
+                    let net = l.in_stock(if l.net_weight_mg == 0 { l.weight_mg } else { l.net_weight_mg }, true);
                     l.stock_touch_bps = if l.touch_bps == *new_touch { 0 } else { *new_touch };
                     dp.patches.push(LinePatch { product_id: pid.clone(), net_mg: net, rack_id: l.rack_id.clone(), old_touch: *old_touch, new_touch: *new_touch });
                     line_wt += net;
@@ -869,6 +873,7 @@ pub async fn update_record(a: A, c: Ctx) -> Res {
                 (r.name, r.business_name, r.phones, r.city, r.lines, r.date, r.notes, r.discount_paise) =
                     (input.name.clone(), input.business_name.clone(), input.phones.clone(), input.city.clone(), input.lines.clone(), input.date.clone(), input.notes.clone(), input.discount_paise);
                 (r.affiliate_id, r.affiliate_bps) = (input.affiliate_id.clone(), input.affiliate_bps);
+                clean_tests(a, tid, &mut r, None).await?;
                 price_lines(a, tid, &mut r).await?;
                 price_affiliate(a, c, &mut r, Some(&before)).await?;
                 post_invoice(a, c, &r).await?;
@@ -905,16 +910,19 @@ pub async fn update_record(a: A, c: Ctx) -> Res {
                 (r.affiliate_id, r.affiliate_bps) = (input.affiliate_id.clone(), input.affiliate_bps);
                 (r.name, r.customer_id, r.customer_name, r.lines, r.date, r.due_date, r.notes) =
                     (input.name.clone(), customer.id, customer.name, input.lines.clone(), input.date.clone(), input.due_date.clone(), input.notes.clone());
+                // A Pending invoice saved as Pending again stays unposted; saved without it, it is confirmed and posts.
+                let held = kind == "invoices" && r.status == "draft" && input.status == "draft";
+                if kind == "invoices" && r.status == "draft" && !held {
+                    r.status = "issued".into();
+                }
+                r.after_touch = held && input.after_touch;
+                clean_tests(a, tid, &mut r, Some((&before, &input.rev))).await?;
                 price_lines(a, tid, &mut r).await?;
                 price_affiliate(a, c, &mut r, Some(&before)).await?;
-                // A Pending invoice saved as Pending again stays unposted; saved without it, it is confirmed and posts.
-                if kind == "invoices" && !(r.status == "draft" && input.status == "draft") {
+                if kind == "invoices" && !held {
                     r.balance = post_invoice(a, c, &r).await?;
                     if !plans.is_empty() {
                         extra.extend(touch_post_repost(a, c, plans, &r, &names).await?);
-                    }
-                    if r.status == "draft" {
-                        r.status = "issued".into();
                     }
                     share_invoice(a, tid, &mut r).await?;
                 }
@@ -1241,13 +1249,24 @@ pub async fn issue_invoice(a: A, c: Ctx) -> Res {
         return Err(fail(404, "Unsupported action"));
     }
     require_write(&c, "invoices")?;
-    let (ar, cr) = (&a, &c);
-    let (issued, commission) = audit::tx(&a, || async move {
-        let (a, c) = (ar, cr);
+    issue(&a, &c, c.param("id")).await?;
+    super::web::done(200, "Invoice issued. Stock and the customer balance are posted.")
+}
+
+/// issue confirms a Pending invoice: its stock and the party's balance post. The last answer of a touch place confirms an
+/// invoice saved after touch with it too (commodities/touch.rs).
+pub async fn issue(a: &A, c: &Ctx, id: &str) -> Result<(), E> {
+    let (issued, commission) = audit::tx(a, || async move {
         let tid = c.tenant();
-        let r = get_record(a, tid, "invoices", c.param("id")).await?;
+        let r = get_record(a, tid, "invoices", id).await?;
         if r.status != "draft" {
             return Err(biz("Only a draft invoice can be issued"));
+        }
+        // A touch left blank for a touch place must be known before anything posts at it.
+        if !is_imitation(&settings_for(a, tid).await?, r.metal.as_str()) {
+            if let Some(l) = r.lines.iter().find(|l| l.touch_bps < 1) {
+                return Err(biz(format!("{} has no touch yet: enter what the touch place answered on Pending touch, or type a touch on the invoice", l.description)));
+            }
         }
         let at = now();
         let res = col(a, "invoices").update_one(doc! {"_id": &r.id, "tid": tid, "status": "draft"}, doc! {"$set": {"status": "issued", "u_at": at.bson()}}).await?;
@@ -1256,7 +1275,7 @@ pub async fn issue_invoice(a: A, c: Ctx) -> Res {
         }
         let balance = post_invoice(a, c, &r).await?;
         let mut after = r.clone();
-        (after.status, after.balance, after.updated_at) = ("issued".into(), balance, at);
+        (after.status, after.balance, after.updated_at, after.after_touch) = ("issued".into(), balance, at, false);
         share_invoice(a, tid, &mut after).await?;
         price_affiliate(a, c, &mut after, Some(&r)).await?;
         save_record(a, &after).await?;
@@ -1265,9 +1284,9 @@ pub async fn issue_invoice(a: A, c: Ctx) -> Res {
         Ok::<_, E>((after, commission))
     })
     .await?;
-    index_records(&a, &commission);
-    emit_shared(&a, "", &issued);
-    super::web::done(200, "Invoice issued. Stock and the customer balance are posted.")
+    index_records(a, &commission);
+    emit_shared(a, "", &issued);
+    Ok(())
 }
 
 /// store_on_rack: POST /records/invoices/:id/rack {lines, rackId} puts the chosen lines (their places on the bill) of a
@@ -1330,7 +1349,7 @@ pub async fn store_on_rack(a: A, c: Ctx) -> Res {
             if before.status != "draft" {
                 let touch = line.stock_touch();
                 let detail = format!("{} · {} to rack {}", before.code, product.code, rack.name);
-                let net = if line.net_weight_mg == 0 && !imitation { line.weight_mg } else { line.net_weight_mg };
+                let net = line.in_stock(if line.net_weight_mg == 0 && !imitation { line.weight_mg } else { line.net_weight_mg }, false);
                 let (mut wt, mut pcs) = (net, line.pieces);
                 // What is still on the rack it was on comes off that one.
                 let mut off = None;

@@ -21,7 +21,7 @@
   return ids.map(id => { const works = f.works.filter(w => w.customerId === id); return { id, name: employee(id)?.name ?? works[0]?.customerName ?? 'A removed employee', works, mg: works.reduce((s, w) => s + workUnits(w).mg, 0), pcs: works.reduce((s, w) => s + workUnits(w).pcs, 0), amount: works.reduce((s, w) => s + w.amountPaise, 0) }; });
  }
  // A node's card: colours, width and the left bar's colour come per node (the component's own CSS would win over them).
- const node = 'shrink-0 rounded-lg border border-l-4 px-3 py-2.5 shadow-sm';
+ const node = 'shrink-0 rounded-2xl border border-l-4 px-3 py-2.5 shadow-sm';
  const tone: Record<string, string> = { pending: 'border-l-muted-foreground/40', 'in-process': 'border-l-amber-500', done: 'border-l-emerald-500' };
  // Dragging the background scrolls the canvas; a press on a link or button stays a click.
  let drag = $state<{ x: number; y: number; left: number; top: number } | null>(null);
@@ -31,7 +31,7 @@
  const step = (by: number) => zoom = Math.min(1.5, Math.max(0.5, Math.round((zoom + by) * 10) / 10));
 </script>
 {#snippet units(mg: number, pcs: number)}{[mg ? grams(mg) : '', pcs ? `${pcs.toLocaleString('en-IN')} pcs` : ''].filter(Boolean).join(' · ') || 'Nothing yet'}{/snippet}
-<div class="relative rounded-lg border bg-[radial-gradient(circle,#e4e4e7_1px,transparent_1px)] [background-size:16px_16px]">
+<div class="relative rounded-2xl border bg-[radial-gradient(circle,#e4e4e7_1px,transparent_1px)] [background-size:16px_16px]">
  <div class="no-print absolute top-2 right-2 z-10 flex items-center gap-0.5 rounded-md border bg-white p-0.5 shadow-sm">
   <Button variant="ghost" size="icon-sm" aria-label="Zoom out" disabled={zoom <= 0.5} onclick={() => step(-0.1)}><ZoomOut/></Button>
   <span class="label w-10 text-center tabular-nums">{Math.round(zoom * 100)}%</span>

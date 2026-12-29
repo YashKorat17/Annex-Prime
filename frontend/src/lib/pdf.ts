@@ -2,7 +2,7 @@ import { preparing, savePDF } from './waiting.svelte';
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import { drawQr as drawQR, pdfCodeLook } from './codes';
-import { bagIn, type WeightUnit, wageNote, wageWeight, forPage, forPDF, logoOf, pageOfRecord, billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fineOf, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type CodeLook, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
+import { bagIn, type WeightUnit, wageNote, wageWeight, forPage, forPDF, logoOf, pageOfRecord, billPaid, retailPaid, samplesMg, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fineOf, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type CodeLook, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementLines, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
 import { byNeed, lowNeed, lowTree, needWords, type LowGroup, type LowRow } from './lowstock.ts';
@@ -38,6 +38,8 @@ const bagRows = (l: ERPRecord['lines'][number], unit: WeightUnit) => {
   const rows = (l.bags ?? []).filter(b => b.count > 0);
   return rows.length ? rows.map(b => `${b.count} x ${bagIn(b.bagWeightMg, unit)}`).join('\n') : l.bagCount ? `${l.bagCount} / ${bagIn(l.bagWeightMg, unit)}` : '-';
 };
+// A sample for touch taken off the bill's weight (Before Remove) is told under the product, so weight, bags and net add up on paper.
+const sampleRow = (l: ERPRecord['lines'][number]) => samplesMg(l, true) ? `\nTouch sample ${weight(samplesMg(l, true))} g` : '';
 const fileName = (name: string) => `AnnexOne-${name.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/-+/g, '-').slice(0, 100)}.pdf`;
 const businessToday = () => todayFormat.format(new Date());
 const plural = (n: number, word: string) => `${countFormat.format(n)} ${word}${n === 1 ? '' : 's'}`;
@@ -361,13 +363,13 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
         ['Name', 40, l => safeText(l.description)], ...(show.has('hsn') ? [['HSN', 22, l => safeText(l.hsn || '-')] as Column] : []), noWeight ? ['Pieces', 26, l => String(l.pieces || 0)] as Column : ['Qty (g)', 26, l => weight(l.netWeightMg)],
         [noWeight ? 'Rate / piece' : 'Rate / g', 26, l => amount(l.ratePaise)], ['GST', 16, l => pct(l.taxBps)], ['Amount (INR)', 30, l => amount(l.amountPaise)],
       ] : [
-        ['Description', 36, l => safeText(`${l.label || l.description}${l.label ? ` (${l.description})` : ''}\n${l.metal}${show.has('hsn') && l.hsn ? ` / HSN ${l.hsn}` : ''}${l.note ? `\n${l.note}` : ''}`)],
+        ['Description', 36, l => safeText(`${l.label || l.description}${l.label ? ` (${l.description})` : ''}\n${l.metal}${show.has('hsn') && l.hsn ? ` / HSN ${l.hsn}` : ''}${l.note ? `\n${l.note}` : ''}${sampleRow(l)}`)],
         ...(noWeight ? [] : [[`Weight (${unit})`, 18, l => imitation && !l.weightMg ? '-' : wu(l.weightMg)] as Column]),
         // A metal without touch (General) has no bags, so its lines print no bags and no net beside the weight.
         // v1.79: each bag row as its number of bags and the weight of one bag, not only the bags' total weight.
         ...(show.has('bags') && !imitation ? [[`Bags (no. x ${unit})`, 20, l => bagRows(l, unit)] as Column] : []),
         ...(imitation ? [] : [[`Net (${unit})`, 18, l => wu(l.netWeightMg || l.weightMg)] as Column]),
-        ...(imitation ? [['Pieces', 18, l => l.pieces ? String(l.pieces) : '-'] as Column] : [['Touch + wstg', 24, l => `${pct(l.touchBps)}${l.touchToBps ? ` - ${pct(l.touchToBps)}` : ''} + ${pct(l.wastageBps)}`], [`Fine (${unit})`, 18, l => wu(l.fineMg)]] as Column[]),
+        ...(imitation ? [['Pieces', 18, l => l.pieces ? String(l.pieces) : '-'] as Column] : [['Touch + wstg', 24, l => `${l.touchBps ? pct(l.touchBps) : 'Awaited'}${l.touchToBps ? ` - ${pct(l.touchToBps)}` : ''} + ${pct(l.wastageBps)}`], [`Fine (${unit})`, 18, l => wu(l.fineMg)]] as Column[]),
         [noWeight ? 'Rate (INR)' : `Rate (INR / ${unit})`, 22, l => l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : unitRateText(l.ratePaise, unit)], ['Amount (INR)', 20, l => amount(l.amountPaise)],
       ];
       columns[0][1] += 176 - columns.reduce((t, c) => t + c[1], 0);
@@ -970,7 +972,7 @@ async function drawDeliverySlipPDFPages(record: ERPRecord, company: Company, rec
     const sum = (pick: (l: ERPRecord['lines'][number]) => number) => lines.reduce((t, l) => t + (pick(l) || 0), 0);
     const columns: Column[] = [
       ['#', 8, l => String(lines.indexOf(l) + 1), ''],
-      ['Item', 40, l => safeText(`${l.label || l.description || 'Item'}${l.label && l.description ? ` (${l.description})` : ''}${show.has('hsn') && l.hsn ? `\nHSN ${l.hsn}` : ''}`), 'Total'],
+      ['Item', 40, l => safeText(`${l.label || l.description || 'Item'}${l.label && l.description ? ` (${l.description})` : ''}${show.has('hsn') && l.hsn ? `\nHSN ${l.hsn}` : ''}${sampleRow(l)}`), 'Total'],
       ...(noWeight ? [] : [[`Weight (${unit})`, 22, l => imitation && !l.weightMg ? '-' : wu(l.weightMg), wu(sum(l => l.weightMg))] as Column]),
       ...(show.has('bags') && !imitation ? [[`Bags (no. x ${unit})`, 22, l => bagRows(l, unit), String(sum(l => l.bagCount) || '-')] as Column] : []),
       ...(noWeight || imitation ? [] : [[`Net (${unit})`, 22, l => wu(l.netWeightMg || l.weightMg), wu(sum(l => l.netWeightMg || l.weightMg))] as Column]),

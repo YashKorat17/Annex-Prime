@@ -1,5 +1,5 @@
 <script lang="ts">
- import { tick } from 'svelte';
+ import { tick, untrack } from 'svelte';
  import { Check, ChevronLeft, ChevronRight, MessageCircle, Phone, Share2, X } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import * as Carousel from '$lib/components/ui/carousel';
@@ -15,6 +15,28 @@
  // What was open stays on the panel while it goes away.
  let item=$state.raw<LinkItem|undefined>();
  $effect.pre(()=>{if(x&&x!==item){if(x.id!==item?.id){n=0;near='';copied=false;lost=[]}item=x}});
+ // The photo's side of the panel takes the first photo's own shape (its width by its height), so the photo fills it from edge to
+ // edge (v2.13): one shape for every photo left bare strips beside a tall one. The shape is known from the product's card, whose
+ // small copy is here already; opened by its address, from that copy as soon as it comes.
+ let shapes=$state<Record<string,number>>({});
+ $effect.pre(()=>{
+  const id=item?.photos[0];if(!item||!id||untrack(()=>shapes[id]))return;
+  const read=(img:HTMLImageElement)=>{if(img.naturalWidth&&img.naturalHeight)shapes[id]=img.naturalWidth/img.naturalHeight};
+  const card=[...document.querySelectorAll<HTMLImageElement>(`[data-photo="${CSS.escape(item.id)}"] img`)].find(img=>img.naturalWidth);
+  if(card){read(card);return}
+  const small=new Image();small.onload=()=>read(small);small.src=photo(id,true);
+ });
+ // Never so narrow or so wide that nothing is left for the words beside it, or for a finger to press.
+ let shape=$derived(Math.min(1.6,Math.max(0.6,shapes[item?.photos[0]??'']??0.86)));
+ // Where the screen has no room for that shape, and beside the product's other photos, the photo shows once more behind itself, large
+ // and out of focus (link.css lk-rest), so no part of the frame is bare. A photo cut out of its background gets none: what is around
+ // it is the frame's own colour already, and the copy would show through it.
+ let rest=$state<Record<string,boolean>>({});
+ function behindIt(e:Event,id:string){
+  let whole=true;
+  try{const c=document.createElement('canvas');c.width=c.height=8;const g=c.getContext('2d');if(g){g.drawImage(e.currentTarget as HTMLImageElement,0,0,8,8);const d=g.getImageData(0,0,8,8).data;whole=[0,7,56,63].every(i=>d[i*4+3]>200)}}catch{/* a browser that keeps the picture's points to itself: it is taken for a whole one */}
+  rest[id]=whole;
+ }
  // Which way the next product comes in from: the side of the button, key or arrow that asked for it.
  let side=$state(0);
  const step=(by:number)=>{side=by;turn(by)};
@@ -62,16 +84,17 @@
     <Button variant="secondary" size="icon" class="size-10 rounded-full bg-secondary/80 backdrop-blur" aria-label="Close" onclick={close}><X/></Button>
    </div>
    <!-- On a wide screen the one row is as tall as the panel, never as tall as the photo: a tall one ran out of it below. -->
-   <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain lg:grid lg:grid-rows-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1.12fr)_minmax(0,1fr)] lg:overflow-hidden" {@attach pull({moves:panel,dims:behind,may:e=>!near&&matchMedia('(max-width: 639.98px)').matches&&(e.currentTarget as HTMLElement).scrollTop<=0,close})}>
+   <div style={`--shape:${shape.toFixed(4)}`} class="lk-open min-h-0 flex-1 overflow-y-auto overscroll-contain lg:grid lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden" {@attach pull({moves:panel,dims:behind,may:e=>!near&&matchMedia('(max-width: 639.98px)').matches&&(e.currentTarget as HTMLElement).scrollTop<=0,close})}>
     <div class="relative overflow-hidden bg-muted lg:h-full">
      <span class="absolute top-2 left-1/2 z-10 h-1 w-9 -translate-x-1/2 rounded-full bg-foreground/25 sm:hidden"></span>
      {#if item.photos.length}
       {#key item.id}
        <Carousel.Root style={`--side:${side}`} opts={{duration:26,watchDrag:()=>!near}} setApi={a=>row=a} class="lk-turn lg:h-full lg:[&>[data-slot=carousel-content]]:h-full">
         <Carousel.Content class="ms-0 lg:h-full">
-         {#each item.photos as id,i (i)}<Carousel.Item class="ps-0">
+         {#each item.photos as id,i (i)}<Carousel.Item class="relative overflow-hidden ps-0">
+          {#if !lost.includes(id)}<img src={photo(id,true)} alt="" aria-hidden="true" loading={i<2?'eager':'lazy'} decoding="async" draggable="false" class={['lk-rest',(flying||!rest[id])&&'opacity-0']} onload={e=>behindIt(e,id)}/>{/if}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-          <div class={['lk-shot aspect-square overflow-hidden lg:aspect-auto lg:h-full',near?'cursor-zoom-out':'cursor-zoom-in']} data-first={i===0||undefined} data-shown={i===n||undefined} data-near={(i===n&&near)||undefined} onclick={press} onpointermove={e=>{if(near==='mouse')spot(e.currentTarget,e)}} onpointerleave={()=>{if(near==='mouse')near=''}}>
+          <div class={['lk-shot relative aspect-(--shape) max-h-[62dvh] w-full overflow-hidden lg:aspect-auto lg:h-full lg:max-h-none',near?'cursor-zoom-out':'cursor-zoom-in']} data-first={i===0||undefined} data-shown={i===n||undefined} data-near={(i===n&&near)||undefined} onclick={press} onpointermove={e=>{if(near==='mouse')spot(e.currentTarget,e)}} onpointerleave={()=>{if(near==='mouse')near=''}}>
            <!-- Its small copy, which is here already, stands behind it until it has loaded; then no longer, or it would show
                 through a photo cut out of its background. -->
            {#if lost.includes(id)}<span class="grid size-full place-items-center text-8xl font-semibold tracking-tight text-foreground/15" translate="no">{initials(item.title)}</span>

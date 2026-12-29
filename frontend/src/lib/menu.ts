@@ -1,4 +1,4 @@
-import { BookImage, Globe, BookUser, Calculator, ScrollText, Sparkles, LayoutDashboard, Building, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, Workflow, Flame, BellRing, Crown, CalendarRange, BadgeIndianRupee, MonitorCog, HardDrive, BadgePlus, TrendingUp, Braces, DraftingCompass, Stamp } from '@lucide/svelte';
+import { BookImage, Globe, BookUser, Calculator, ScrollText, Sparkles, LayoutDashboard, Building, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, Workflow, Flame, BellRing, Crown, CalendarRange, BadgeIndianRupee, MonitorCog, HardDrive, BadgePlus, TrendingUp, Braces, DraftingCompass, Stamp, FlaskConical } from '@lucide/svelte';
 import { canLiveRate, canRead, canWrite, hasFeature, pageOpens, type User } from './types';
 import { masterUrl } from './site';
 import { desktop } from './desktop';
@@ -13,7 +13,8 @@ export type MenuSection = { title: string; items: MenuItem[] };
 // The cost marginer is off the sidebar: products open it, and global search still finds it (searchPages).
 // What a role does not open (staff do not see what the company spends and pays its people; a custom role only what it names:
 // roles.ts) stays off the menu with its empty sections.
-// A page the account's plan leaves out (root console → Plans) is off the menu too; the API refuses it anyway.
+// A page the account's plan leaves out (root console → Plans) is off the menu too; the API refuses it anyway. So is Pending touch while
+// the app is in a metal without touch.
 // The menus fit the industry: Processes (making steps on products) only for a business that makes or works on goods; the page itself
 // stays open from products and search. A company from before industries (none yet) keeps everything.
 const industryOff = (href: string) => href === '/processes' && !!gates.industry && !industryByKey(gates.industry)?.making;
@@ -36,7 +37,7 @@ const pdfMaker: MenuItem = { href: '/pdf-maker', label: 'PDF Maker', icon: BookI
 const links: MenuItem = { href: '/links', label: 'Links', icon: Globe, about: 'Web pages of your products to send to customers, with banners and a search' };
 export const menu = (user: User): MenuSection[] => allowed(user, [
  { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, moreApps] },
- { title: 'Sales', items: [{ href: '/customers', label: 'Customers', icon: Users }, { href: '/invoices', label: 'Invoices', icon: ReceiptText }, { href: '/retail', label: 'Retail invoices', icon: Store }, { href: '/estimates', label: 'Estimates', icon: FileText }, { href: '/payments', label: 'Payments', icon: Wallet }] },
+ { title: 'Sales', items: [{ href: '/customers', label: 'Customers', icon: Users }, { href: '/invoices', label: 'Invoices', icon: ReceiptText }, { href: '/touch', label: 'Pending touch', icon: FlaskConical }, { href: '/retail', label: 'Retail invoices', icon: Store }, { href: '/estimates', label: 'Estimates', icon: FileText }, { href: '/payments', label: 'Payments', icon: Wallet }] },
  { title: 'Inventory', items: [{ href: '/products', label: 'Products', icon: productIcon() }, { href: '/metal-stock', label: 'Metal stock', icon: Coins }, ...(cadInSidebar(user) ? [cad] : [])] },
  ...(storageFirst(user) ? [{ title: 'Files', items: [storage] }] : []),
  { title: 'Finance', items: [{ href: '/expenses', label: 'Expenses & Incomes', icon: ArrowDownLeft }] },

@@ -231,7 +231,7 @@
    {#each trail.slice(0,-1) as b (b.id)}<ChevronRight class="text-muted-foreground size-4 shrink-0"/><Button {@attach target(b.id,b.name,!!b.canChange)} variant="ghost" size="sm" class={['max-w-48',crumb(b.id)]} onclick={()=>openFolder(b.id)}><span class="truncate" translate="no">{b.name}</span></Button>{/each}
   </nav>{/if}
   <div class="flex items-start justify-between gap-3">
-   <div class="grid min-w-0 gap-1"><h2 class="truncate text-xl font-semibold tracking-tight" translate={!anywhere&&trail.length||title===category?'no':undefined}>{title}</h2>
+   <div class="grid min-w-0 gap-1"><h2 class="truncate text-2xl font-semibold tracking-tight" translate={!anywhere&&trail.length||title===category?'no':undefined}>{title}</h2>
     <div class="flex min-h-5 flex-wrap items-center gap-1.5">
      {#if anywhere}<span class="label">Looking in every folder</span><Button variant="link" size="xs" class="h-auto px-0 underline" onclick={()=>openFolder(folder)}>Show the folders</Button>
      {:else}{#if !trail.length}<span class="label">{many(home.designs)}</span>{/if}{#if current&&home.canManage}<FileMarks item={current}/>{/if}{/if}
@@ -260,7 +260,7 @@
   </div>
  </div>
 
- {#if failed}<div class="grid justify-items-center gap-2 rounded-lg border py-10 text-center"><p>{failed}</p><Button size="sm" variant="outline" onclick={()=>void load()}>Try again</Button></div>
+ {#if failed}<div class="grid justify-items-center gap-2 rounded-2xl border py-10 text-center"><p>{failed}</p><Button size="sm" variant="outline" onclick={()=>void load()}>Try again</Button></div>
  {:else if loading}<div class={tiles}>{#each Array(8) as _,i (i)}<div class="grid gap-2"><Skeleton class="aspect-square rounded-lg"/><Skeleton class="h-4 w-2/3"/><Skeleton class="h-3 w-1/2"/></div>{/each}</div>
  {:else if !data.items.length}
   <Empty.Root class="border py-14"><Empty.Header class="max-w-md"><Empty.Media variant="icon"><DraftingCompass/></Empty.Media>
@@ -280,7 +280,7 @@
 
    {#if view.layout==='tiles'}<div class={tiles}>
    {#each designs.slice(0,limit) as item,n (item.id)}{const s=$derived(item.specs)}{const cost=$derived(designCost(item,home.categories))}{const on=$derived(picks.picked.has(item.id))}{const size=$derived(sizeText(s))}
-    <article data-menu={shownFolders.length+n} draggable={mouse&&!!item.canChange} ondragstart={e=>picks.lift(e,item)} class={['group/tile flex min-w-0 flex-col overflow-hidden rounded-lg border bg-white transition hover:shadow-md',on&&'border-foreground ring-1 ring-foreground',carried(item)&&'opacity-40']}>
+    <article data-menu={shownFolders.length+n} draggable={mouse&&!!item.canChange} ondragstart={e=>picks.lift(e,item)} class={['group/tile flex min-w-0 flex-col overflow-hidden rounded-2xl border bg-white transition hover:shadow-md',on&&'border-foreground ring-1 ring-foreground',carried(item)&&'opacity-40']}>
      <div class="relative border-b">
       <button type="button" class="block w-full cursor-pointer" aria-label={picks.on?`${on?'Untick':'Tick'} ${item.name}`:`Open ${item.name}`} aria-pressed={picks.on?on:undefined} onclick={e=>picks.tap(e,item)}>{@render thumb(item,'aspect-square w-full')}</button>
       <label class={['absolute top-2 left-2 cursor-pointer place-items-center rounded bg-white p-1.5 shadow-sm',picks.on?'grid':'hidden pointer-fine:group-hover/tile:grid pointer-fine:group-focus-within/tile:grid']}><Checkbox checked={on} onCheckedChange={()=>picks.pick(item)} aria-label={`Select ${item.name}`}/></label>
@@ -296,7 +296,7 @@
      </div>
     </article>{/each}
    </div>
-   {:else}<div class="overflow-hidden rounded-lg border bg-white"><table class="w-full text-left">
+   {:else}<div class="overflow-hidden rounded-2xl border bg-white"><table class="w-full text-left">
     <thead class="label max-md:hidden"><tr class="border-b"><th class={box}><span class="sr-only">Select</span></th><th class="py-2 pr-3 pl-2 font-medium">Design</th><th class="px-3 py-2 font-medium max-lg:hidden">Stones</th><th class="px-3 py-2 font-medium max-xl:hidden">Size</th><th class="px-3 py-2 text-right font-medium">Weight</th>{#if priceable}<th class="px-3 py-2 text-right font-medium">Cost</th>{/if}<th class="w-px"><span class="sr-only">Actions</span></th></tr></thead>
     <tbody>{#each designs.slice(0,limit) as item,n (item.id)}{const s=$derived(item.specs)}{const cost=$derived(designCost(item,home.categories))}{const on=$derived(picks.picked.has(item.id))}
      <tr data-menu={shownFolders.length+n} draggable={mouse&&!!item.canChange} ondragstart={e=>picks.lift(e,item)} class={['hover:bg-muted/50 border-b last:border-0',on&&'bg-muted',carried(item)&&'opacity-40']}>

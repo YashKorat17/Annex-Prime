@@ -12,7 +12,7 @@ description: Add or change AnnexOne API endpoints (backend/, Rust, Axum) — rou
 - `backend/src/general/routes.rs` — the routes of the newer modules, grouped by module, with the guards each passes.
   Read it first; add a route beside its module's others so it takes the same guards.
 - One file a module in `backend/src/general` (what every business uses) and `backend/src/commodities` (Gold and Silver
-  alone: `metals.rs`, `market.rs`, `mcx.rs`, `metalrates.rs`, `melting.rs`, `models.rs`) (`records.rs`, `record_ops.rs`, `ledger.rs`, `payments.rs`, `aes.rs`,
+  alone: `metals.rs`, `market.rs`, `mcx.rs`, `metalrates.rs`, `melting.rs`, `touch.rs`, `models.rs`) (`records.rs`, `record_ops.rs`, `ledger.rs`, `payments.rs`, `aes.rs`,
   `contacts.rs`…). Models in `backend/src/mdl.rs` (`model!`: field, short BSON name, JSON name, `o` for
   omitempty), store helpers in `store.rs`, guards in `guard.rs` / `block.rs` / `risk.rs`, the request
   context and replies in `web.rs`, config in `config.rs`.
@@ -81,6 +81,8 @@ pub async fn pay_retail(a: A, c: Ctx) -> Res {
   A record's page reads `GET /api/related/{kind}/{id}` (`related.rs`): the record whole, the rows beside it cut to what the
   page shows (`part: true`, never saved). What opens on a click has its own address there (`…/statement`, `…/bills`,
   `…/unpaid`, `/api/page/{kind}/hints`); do not put it into the first answer.
+- A long list the browser need not hold is joined, searched and cut on the server, as Contacts is (`contact_list.rs`, 15 at a
+  time): it is held beside the company's lists it is made from, and made anew when one of those moves or `moved` is called.
 - Pages open to everyone (links, `brochures.rs`) take `G::Visit(scope, n, secs)` (limits and places apart from the people at
   work), work a thing out once for all who ask, and never search or sort on the server.
 - Work left for after the reply is a job kept in MongoDB (`jobs.rs`), tried again until it is done, so it may run twice:

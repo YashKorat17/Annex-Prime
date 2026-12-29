@@ -538,12 +538,13 @@ impl AiBook {
         }
         let mut first_non_own: FxHashMap<&str, &str> = FxHashMap::default();
         for w in &self.works {
-            if !w.process_id.is_empty() && !w.is_settle && !w.process_own {
+            if !w.process_id.is_empty() && !w.is_settle && !w.process_own && w.status != "draft" {
                 first_non_own.entry(w.process_id.as_str()).or_insert(w.id.as_str());
             }
         }
         for w in &self.works {
-            if w.process_id.is_empty() || w.is_settle {
+            // A work saved as pending has posted nothing yet.
+            if w.process_id.is_empty() || w.is_settle || w.status == "draft" {
                 continue;
             }
             let Some(&s) = step_by_id.get(w.process_id.as_str()) else { continue };

@@ -350,6 +350,46 @@ pub async fn move_rack(a: &A, c: &Ctx, rack_id: &str, product_id: &str, touch: i
     Ok(r)
 }
 
+/// RackShift is weight and pieces of a product on one rack that turned out to be of another touch.
+pub struct RackShift<'a> {
+    pub rack_id: &'a str,
+    pub product_id: &'a str,
+    pub from: i64,
+    pub to: i64,
+    pub weight_mg: i64,
+    pub pieces: i64,
+}
+
+/// retouch_rack gives goods on a rack the touch they were found to have: they stay where they are, so what the rack was
+/// last filled up to moves to the new touch with them, and the rack is no shorter of anything than it was.
+pub async fn retouch_rack(a: &A, c: &Ctx, s: &RackShift<'_>, detail: &str) -> Result<(), E> {
+    let tid = c.tenant();
+    let mut r = get_record(a, tid, "racks", s.rack_id).await.map_err(|_| biz("A selected rack is unavailable"))?;
+    let (before, at) = (r.clone(), now());
+    let shift = |list: &mut Vec<RackItem>| {
+        let Some(i) = list.iter().position(|x| x.product_id == s.product_id && x.touch_bps == s.from) else { return };
+        let (weight, pieces) = (s.weight_mg.min(list[i].weight_mg), s.pieces.min(list[i].pieces));
+        let added = list[i].added_at;
+        list[i].weight_mg -= weight;
+        list[i].pieces -= pieces;
+        // As in move_rack: a line whose weight is gone holds nothing, whatever pieces it still counts.
+        if list[i].weight_mg == 0 && (weight > 0 || list[i].pieces == 0) {
+            list.remove(i);
+        }
+        match list.iter_mut().find(|x| x.product_id == s.product_id && x.touch_bps == s.to) {
+            Some(x) => (x.weight_mg, x.pieces, x.used_at) = (x.weight_mg + weight, x.pieces + pieces, at),
+            None => list.push(RackItem { product_id: s.product_id.into(), touch_bps: s.to, weight_mg: weight, pieces, added_at: added, used_at: at, ..Default::default() }),
+        }
+    };
+    shift(&mut r.rack_items);
+    shift(&mut r.fills);
+    fill_rack(a, tid, &mut r).await?;
+    super::records::validate_record(&r)?;
+    r.updated_at = at;
+    super::store::save_record(a, &r).await?;
+    ch(a, c, "updated racks", "racks", &r.id, detail, Some(&before), Some(&r)).await
+}
+
 /// mark_fill keeps a normal rack's refill marks as records_ext.rs's mark_fill does: stock coming on raises the line's
 /// mark to what the rack now holds; stock leaving on a bill or a trim leaves the mark (set to what the rack held
 /// before, if it had none), so mark − now is what a temporary rack can refill. Temporary racks and boxes keep none.
@@ -687,6 +727,8 @@ pub async fn apply_invoice(a: &A, c: &Ctx, r: &Record, dir: i64) -> Result<Optio
         if net == 0 && !imitation {
             net = line.weight_mg; // drafts saved before bags existed
         }
+        // What was given to a touch place left the stock, billed or not.
+        net = line.in_stock(net, invoice_sign(type_of(&r.kind_type)) > 0);
         let pcs = if imitation { line.pieces } else { 0 };
         let touch = line.stock_touch();
         if !move_stock_known(a, tid, &product.id, Some(&product), touch, -sign * net, -sign * pcs).await? {

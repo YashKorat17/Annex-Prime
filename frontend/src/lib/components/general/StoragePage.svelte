@@ -249,7 +249,7 @@
   </nav>{/if}
   <div class="flex items-start justify-between gap-x-6 gap-y-3 max-sm:flex-wrap">
    <div class="grid min-w-0 flex-1 gap-1">
-    <h2 class="truncate text-xl font-semibold tracking-tight" translate={!anywhere && data.breadcrumbs.length || title === category ? 'no' : undefined}>{title}</h2>
+    <h2 class="truncate text-2xl font-semibold tracking-tight" translate={!anywhere && data.breadcrumbs.length || title === category ? 'no' : undefined}>{title}</h2>
     <div class="flex min-h-5 flex-wrap items-center gap-1.5">
      {#if anywhere}<span class="label">Looking in every folder</span><Button variant="link" size="xs" class="h-auto px-0 underline" onclick={() => openFolder(parentId)}>Show the folders</Button>
      {:else}<span class="label">{holds}</span>{/if}
@@ -288,9 +288,9 @@
  </div>
 
  {#if failed}
-  <div class="grid justify-items-center gap-2 rounded-lg border py-10 text-center"><p>{failed}</p><Button size="sm" variant="outline" onclick={() => load()}>Try again</Button></div>
+  <div class="grid justify-items-center gap-2 rounded-2xl border py-10 text-center"><p>{failed}</p><Button size="sm" variant="outline" onclick={() => load()}>Try again</Button></div>
  {:else if loading}
-  <div class="divide-y rounded-lg border">{#each Array(7) as _, i (i)}<div class="flex items-center gap-3 px-3 py-2.5"><Skeleton class="size-9 rounded-md"/><div class="grid flex-1 gap-1.5"><Skeleton class="h-4 w-2/5"/><Skeleton class="h-3 w-1/4"/></div></div>{/each}</div>
+  <div class="divide-y overflow-hidden rounded-2xl border">{#each Array(7) as _, i (i)}<div class="flex items-center gap-3 px-3 py-2.5"><Skeleton class="size-9 rounded-md"/><div class="grid flex-1 gap-1.5"><Skeleton class="h-4 w-2/5"/><Skeleton class="h-3 w-1/4"/></div></div>{/each}</div>
  {:else if !data.items.length}
   <Empty.Root class="border py-14">
    <Empty.Header><Empty.Media variant="icon"><HardDrive/></Empty.Media>
@@ -302,7 +302,7 @@
   <!-- Shift with a click ticks a range; without this the browser would mark the words between as text. -->
   <TableMenu rows={shown} {menu}><div role="presentation" onmousedown={e => { if (e.shiftKey) e.preventDefault(); }} ondragend={() => picks.drop()}>
   {#if view.layout === 'list'}
-   <div class="overflow-hidden rounded-lg border bg-white"><table class="w-full text-left">
+   <div class="overflow-hidden rounded-2xl border bg-white"><table class="w-full text-left">
     <thead class="label max-md:hidden"><tr class="border-b"><th class={box}><span class="sr-only">Select</span></th><th class="py-2 pr-3 pl-2 font-medium">Name</th><th class="px-3 py-2 font-medium max-lg:hidden">Added by</th><th class="px-3 py-2 font-medium">Changed</th><th class="px-3 py-2 text-right font-medium">Size</th><th class="w-px"><span class="sr-only">Actions</span></th></tr></thead>
     <tbody>{#each shown as item, n (item.id)}
      {const on = $derived(picks.picked.has(item.id))}{const hot = $derived(picks.over?.id === item.id)}
@@ -326,7 +326,7 @@
     {#if shownFolders.length}<div class={tiles}>{#each shownFolders as f, n (f.id)}<FolderCard folder={f} {picks} choices={() => menu(f)} free={picks.lands(f.id, takes(f))} data-menu={n} draggable={mouse && !!f.canChange && !f.cad} ondragstart={e => picks.lift(e, f)} {@attach landing(f)} {@attach target(f.id, f.name, takes(f))}/>{/each}</div>{/if}
     {#if shownFiles.length}<div class={tiles}>{#each shownFiles as item, n (item.id)}
      {const on = $derived(picks.picked.has(item.id))}
-     <article data-menu={shownFolders.length + n} draggable={mouse && !!item.canChange} ondragstart={e => picks.lift(e, item)} class={['group/tile flex min-w-0 flex-col overflow-hidden rounded-lg border bg-white transition hover:shadow-md', on && 'border-foreground ring-1 ring-foreground', carried(item) && 'opacity-40']}>
+     <article data-menu={shownFolders.length + n} draggable={mouse && !!item.canChange} ondragstart={e => picks.lift(e, item)} class={['group/tile flex min-w-0 flex-col overflow-hidden rounded-2xl border bg-white transition hover:shadow-md', on && 'border-foreground ring-1 ring-foreground', carried(item) && 'opacity-40']}>
       <div class="relative border-b">
        <button type="button" class="block w-full cursor-pointer" aria-label={picks.on ? `${on ? 'Untick' : 'Tick'} ${item.name}` : `Open ${item.name}`} aria-pressed={picks.on ? on : undefined} onclick={e => picks.tap(e, item)}>{@render thumb(item, 'aspect-[4/3] w-full')}</button>
        <label class={['absolute top-2 left-2 cursor-pointer place-items-center rounded bg-white p-1.5 shadow-sm', picks.on ? 'grid' : 'hidden pointer-fine:group-hover/tile:grid pointer-fine:group-focus-within/tile:grid']}><Checkbox checked={on} onCheckedChange={() => picks.pick(item)} aria-label={`Select ${item.name}`}/></label>

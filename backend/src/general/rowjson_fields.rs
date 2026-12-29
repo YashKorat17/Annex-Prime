@@ -218,7 +218,19 @@ pub static BAG: [F; 2] = [
     F { b: "cnt", j: "count", t: T::Plain },
     F { b: "bag_wt", j: "bagWeightMg", t: T::Plain },
 ];
-pub static LINE: [F; 33] = [
+pub static TOUCHTEST: [F; 10] = [
+    F { b: "id", j: "id", t: T::Plain },
+    F { b: "plc", j: "placeId", t: T::Plain },
+    F { b: "wt", j: "weightMg", t: T::Plain },
+    F { b: "bef", j: "before", t: T::Plain },
+    F { b: "giv", j: "given", t: T::Plain },
+    F { b: "note", j: "note", t: T::Plain },
+    F { b: "imgs", j: "images", t: T::Plain },
+    F { b: "touch", j: "touchBps", t: T::Plain },
+    F { b: "done", j: "done", t: T::Plain },
+    F { b: "was", j: "wasBps", t: T::Plain },
+];
+pub static LINE: [F; 34] = [
     F { b: "pro_id", j: "productId", t: T::Plain },
     F { b: "desc", j: "description", t: T::Plain },
     F { b: "hsn", j: "hsn", t: T::Plain },
@@ -252,6 +264,7 @@ pub static LINE: [F; 33] = [
     F { b: "tags", j: "tags", t: T::Plain },
     F { b: "rng_id", j: "rangeId", t: T::Plain },
     F { b: "rng_rm", j: "rangeRemoveCount", t: T::Plain },
+    F { b: "tests", j: "tests", t: T::Arr(&TOUCHTEST) },
 ];
 pub static PARTYBALANCE: [F; 5] = [
     F { b: "b_amt", j: "beforePaise", t: T::Plain },
@@ -268,7 +281,7 @@ pub static AESACCEPTANCE: [F; 6] = [
     F { b: "undo_n", j: "undoByName", t: T::Plain },
     F { b: "undo_at", j: "undoAt", t: T::Time },
 ];
-pub static RECORD: [F; 135] = [
+pub static RECORD: [F; 138] = [
     F { b: "_id", j: "id", t: T::Plain },
     F { b: "code", j: "code", t: T::Plain },
     F { b: "name", j: "name", t: T::Plain },
@@ -397,6 +410,9 @@ pub static RECORD: [F; 135] = [
     F { b: "remind", j: "remind", t: T::Plain },
     F { b: "notes", j: "notes", t: T::Plain },
     F { b: "lines", j: "lines", t: T::Arr(&LINE) },
+    F { b: "t_wait", j: "touchWait", t: T::Plain },
+    F { b: "t_n", j: "touchTests", t: T::Plain },
+    F { b: "aft_t", j: "afterTouch", t: T::Plain },
     F { b: "bal", j: "balance", t: T::One(&PARTYBALANCE) },
     F { b: "aes_to", j: "aesTo", t: T::Plain },
     F { b: "aes_add", j: "aesAdded", t: T::Time },

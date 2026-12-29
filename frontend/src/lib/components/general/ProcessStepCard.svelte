@@ -33,7 +33,7 @@
  async function remove() { await run(store.removeProcess(product, step.id)); removing = false; }
  const addHref = (id: string) => `/works/new?${new URLSearchParams({ employee: id, product: product.id, process: step.id, ...(step.templateId ? { template: step.templateId } : {}) })}`;
 </script>
-<article class="rounded-lg border bg-white">
+<article class="overflow-hidden rounded-2xl border bg-white">
  <header class="flex flex-wrap items-start justify-between gap-3 border-b p-4">
   <div class="min-w-0">
    <div class="flex flex-wrap items-center gap-2"><span class={['size-2.5 shrink-0 rounded-full', dot[step.status]]}></span><span class="font-mono text-xs text-muted-foreground">Step {place} · {step.code}</span>{#if tpl}<Badge variant="secondary">{tpl.name}</Badge>{:else}<span class="label">No template · a price for the step</span>{/if}</div>

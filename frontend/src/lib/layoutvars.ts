@@ -3,7 +3,7 @@
 // and the party's. Weights are grams with 3 decimals and touch a percent with 2, as on product labels; money is rupees.
 import { amountInWords } from './pdf';
 import { buildCustomerStatement, buildEmployeeStatement, type StatementRange, type WorkRange } from './statement';
-import { dateLabel, docFine, forPage, gstRows, invoiceTypes, money, owed, pageOfRecord, paymentParts, piecesOf, printOf, statusLabels, workLabel, type Company, type ERPRecord, type Metal } from './types';
+import { dateLabel, docFine, forPage, gstRows, invoiceTypes, money, owed, pageOfRecord, paymentParts, piecesOf, printOf, samplesMg, statusLabels, workLabel, type Company, type ERPRecord, type Metal } from './types';
 
 const weight = (mg: number) => mg ? (mg / 1000).toFixed(3) : '';
 const touch = (bps: number) => bps ? (bps / 100).toFixed(2) : '';
@@ -38,7 +38,7 @@ export function documentVars(r: ERPRecord, company: Company) {
  return {
   ...common(r), dueDate: r.dueDate ? dateLabel(r.dueDate) : '', metal: r.metal,
   buyerName: r.name || r.customerName || '', buyerPhone: r.phones?.join(', ') || '', buyerAddress: [r.address, r.city, r.state].filter(Boolean).join(', '), buyerGstin: r.gstin || '',
-  lines: r.lines.map((l, i) => ({ no: String(i + 1), description: l.label || l.description, hsn: l.hsn, touch: touch(l.touchBps), weight: weight(l.weightMg), bagWeight: weight(l.bagWeightMg), less: weight(l.bagWeightMg), netWeight: weight(l.netWeightMg), net: weight(l.netWeightMg),
+  lines: r.lines.map((l, i) => ({ no: String(i + 1), description: l.label || l.description, hsn: l.hsn, touch: touch(l.touchBps), weight: weight(l.weightMg), bagWeight: weight(l.bagWeightMg), less: weight(l.bagWeightMg + samplesMg(l, true)), netWeight: weight(l.netWeightMg), net: weight(l.netWeightMg),
    wastage: touch(l.wastageBps), fine: weight(l.fineMg), pieces: l.pieces ? String(l.pieces) : '', rate: rupees(l.ratePaise), amount: rupees(l.amountPaise), tax: rupees(l.taxPaise), rack: l.rackName })),
   totalWeight, totalNet, totalFine: weight(docFine(r)), totalPieces: piecesOf(r.lines) ? String(piecesOf(r.lines)) : '',
   subtotal: money(subtotal), discount: rupees(r.discountPaise), taxTotal: rupees(tax), tax: rupees(tax), cgst: rupees(part('CGST')), sgst: rupees(part('SGST')), igst: rupees(part('IGST')),

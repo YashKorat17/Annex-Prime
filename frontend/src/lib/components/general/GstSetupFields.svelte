@@ -20,7 +20,7 @@
 <div class="grid gap-3">
  <div class="grid gap-1.5" role="radiogroup" aria-label="GST registration">
   <span class="label">GST registration</span>
-  <div class="grid grid-cols-3 gap-1.5">{#each Object.entries(schemeLabels) as [v,name] (v)}<button type="button" role="radio" aria-checked={gst.scheme===v} class={['rounded-lg border px-2 py-1.5 text-sm font-medium transition hover:bg-muted',gst.scheme===v&&'border-black ring-1 ring-black']} onclick={()=>scheme(v as GSTSetup['scheme'])}>{name}</button>{/each}</div>
+  <div class="grid grid-cols-3 gap-1.5">{#each Object.entries(schemeLabels) as [v,name] (v)}<button type="button" role="radio" aria-checked={gst.scheme===v} class={['rounded-2xl border px-2 py-1.5 text-sm font-medium transition hover:bg-muted',gst.scheme===v&&'border-black ring-1 ring-black']} onclick={()=>scheme(v as GSTSetup['scheme'])}>{name}</button>{/each}</div>
   <span class="label text-xs">{gst.scheme==='composition'?'Composition: bills are bills of supply and charge no GST; purchases keep their seller\'s tax.':gst.scheme==='none'?'Not registered: bills charge no GST.':'Regular: bills charge GST by each product\'s slab, CGST + SGST inside the state, IGST outside it.'}</span>
   {#if mismatch}<span class="text-sm text-amber-800" role="status">{mismatch}</span>{/if}
  </div>

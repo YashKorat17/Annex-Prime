@@ -1,6 +1,7 @@
 <script lang="ts">
  import * as Table from '$lib/components/ui/table';
  import { Tabs } from 'bits-ui';
+ import { slideMark } from '$lib/slidemark';
  import { ArrowLeft, Building, Check, ChevronRight, Eye, KeyRound, LockKeyhole, LockKeyholeOpen, LogOut, Plus, Printer, Trash2 } from '@lucide/svelte';
  import { Spinner } from '$lib/components/ui/spinner';
  import { cn } from '$lib/utils';
@@ -385,7 +386,7 @@
 {/snippet}
 {#snippet onlyAdmins(what:string)}<p class="label">Only the owner and administrators can change {what}.</p>{/snippet}
 {#snippet head(heading:string,note?:string)}<div class="grid gap-1"><Card.Title class="font-semibold">{heading}</Card.Title>{#if note}<Card.Description class="text-xs">{note}</Card.Description>{/if}</div>{/snippet}
-{#snippet top(heading:string,note:string)}<div class="grid gap-1 border-b pb-3 px-0.5"><h2 class="text-xl font-semibold tracking-tight">{heading}</h2><p class="text-muted-foreground text-sm">{note}</p></div>{/snippet}
+{#snippet top(heading:string,note:string)}<div class="grid gap-1 border-b pb-3 px-0.5"><h2 class="text-2xl font-semibold tracking-tight">{heading}</h2><p class="text-muted-foreground text-sm">{note}</p></div>{/snippet}
 <!-- Where a section's autosave stands, under its cards: saving, saved, or what to fix. -->
 {#snippet saveState(busy:boolean,error:string,saved:boolean,what:string)}
  {#if !canEdit}{@render onlyAdmins(what)}
@@ -408,8 +409,8 @@
 <!-- A section with a menu of its own (Printing's pages) narrows this menu to its icons, as the app's sidebar narrows on Settings
      (App.svelte): one menu at a time keeps its words, and the cards keep their room. -->
 <Tabs.Root value={tab} onValueChange={open} class={cn('grid w-full grid-cols-1 items-start gap-4',narrow?'md:grid-cols-[3.25rem_minmax(0,1fr)] md:gap-3':'md:grid-cols-[11.5rem_minmax(0,1fr)] md:gap-4 xl:grid-cols-[13rem_minmax(0,1fr)] xl:gap-5')}>
- <Tabs.List class={cn('no-print flex h-auto w-full flex-col items-stretch justify-start gap-1 bg-transparent p-0 md:sticky md:top-[calc(var(--header-h)+1rem)]',chosen?'max-md:hidden':'max-md:gap-0 max-md:divide-y max-md:overflow-hidden max-md:rounded-lg max-md:border max-md:bg-white')} aria-label="Settings">
-  {#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} title={narrow?label:undefined} onclick={()=>{if(!chosen&&value===tab)open(value)}} class={cn('flex h-auto w-full flex-none shrink-0 items-center justify-start gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-muted-foreground hover:bg-muted hover:text-black max-md:gap-3 max-md:rounded-none max-md:px-4 max-md:py-3.5 max-md:text-[15px] max-md:text-black md:data-active:bg-black md:data-active:text-white',narrow&&'md:justify-center md:px-0')}><Icon class="size-4 shrink-0 max-md:size-5 max-md:text-muted-foreground"/><span class={cn(narrow&&'md:sr-only')}>{label}</span><ChevronRight class="text-muted-foreground ml-auto size-4 md:hidden"/></Tabs.Trigger>{/each}
+ <Tabs.List {@attach slideMark} class={cn('mark-list mark-wide no-print flex h-auto w-full flex-col items-stretch justify-start gap-1 bg-transparent p-0 md:sticky md:top-[calc(var(--header-h)+1rem)]',chosen?'max-md:hidden':'max-md:gap-0 max-md:divide-y max-md:overflow-hidden max-md:rounded-2xl max-md:border max-md:bg-white','[--mark-radius:0.75rem]')} aria-label="Settings">
+  {#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} title={narrow?label:undefined} onclick={()=>{if(!chosen&&value===tab)open(value)}} class={cn('flex h-auto w-full flex-none shrink-0 items-center justify-start gap-2 rounded-xl px-3 py-2 text-left text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=inactive]:hover:bg-muted max-md:gap-3 max-md:rounded-none max-md:px-4 max-md:py-3.5 max-md:text-[15px] max-md:text-black md:data-active:text-black',narrow&&'md:justify-center md:px-0')}><Icon class="size-4 shrink-0 max-md:size-5 max-md:text-muted-foreground"/><span class={cn(narrow&&'md:sr-only')}>{label}</span><ChevronRight class="text-muted-foreground ml-auto size-4 md:hidden"/></Tabs.Trigger>{/each}
  </Tabs.List>
  <div class={cn('grid min-w-0 gap-3',!chosen&&'max-md:hidden')}>
  <a href="/settings" class="no-print label flex items-center gap-1.5 justify-self-start py-1 text-sm hover:text-black md:hidden" aria-label={`All settings (now ${tabLabel})`}><ArrowLeft class="size-4"/>All settings</a>
@@ -505,7 +506,7 @@
       <label class="grid gap-1.5 sm:col-span-2"><span class="label">Address</span><Input name="address" required minlength={5} maxlength={500} value={c.address??''}/></label>
       <label class="grid gap-1.5"><span class="label">City</span><Input name="city" required minlength={2} maxlength={80} oninput={title} value={c.city??''}/></label>
       <div class="grid gap-1.5"><span class="label">State</span><StatePicker name="state" bind:value={firmState}/></div>
-      {#if firmInd}<div class="grid gap-2 rounded-lg border p-3 sm:col-span-2" role="group" aria-label="GST setup" onchangecapture={()=>firmGstTouched=true} onclickcapture={e=>{if((e.target as HTMLElement).closest('button'))firmGstTouched=true}}><span class="text-sm font-medium">GST setup</span><GstSetupFields bind:gst={firmGst} industry={firmInd} gstin={firmGstin}/></div>{/if}
+      {#if firmInd}<div class="grid gap-2 rounded-2xl border p-3 sm:col-span-2" role="group" aria-label="GST setup" onchangecapture={()=>firmGstTouched=true} onclickcapture={e=>{if((e.target as HTMLElement).closest('button'))firmGstTouched=true}}><span class="text-sm font-medium">GST setup</span><GstSetupFields bind:gst={firmGst} industry={firmInd} gstin={firmGstin}/></div>{/if}
       <label class="grid gap-1.5"><span class="label">Password of this company</span><Input name="password" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
       <label class="grid gap-1.5"><span class="label">The same again</span><Input name="again" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
       <p class="label sm:col-span-2">It cannot be your account’s password or another company’s: each company needs its own.</p>
@@ -691,8 +692,8 @@
   </SettingsCard>
   {#if way==='print'||ps.pdf.own}
   <div class="grid min-w-0 items-start gap-4 lg:grid-cols-[13rem_minmax(0,1fr)]">
-   <nav class="no-scrollbar flex min-w-0 gap-1 overflow-x-auto rounded-lg border bg-white p-1 lg:sticky lg:top-4 lg:flex-col lg:overflow-visible" aria-label="Print pages">
-    {#each pagesShown as [key,label,note] (key)}{const own=$derived(key!=='general'&&!!(pset.pages[key as PrintPage]?.own||pset.pages[key as PrintPage]?.layoutId))}<button type="button" class={['flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium whitespace-nowrap',printPage===key?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} aria-current={printPage===key?'page':undefined} title={note} onclick={()=>openPage(key)}>{#if key==='general'}<Printer class="size-4"/>{/if}{label}{#if own}<span class={['ml-auto size-1.5 shrink-0 rounded-full',printPage===key?'bg-white':'bg-black']} title="Has its own settings"></span>{/if}</button>{/each}
+   <nav {@attach slideMark} class="mark-list no-scrollbar relative flex min-w-0 gap-1 overflow-x-auto rounded-2xl border bg-white p-1 [--mark-radius:0.75rem] lg:sticky lg:top-4 lg:flex-col lg:overflow-visible" aria-label="Print pages">
+    {#each pagesShown as [key,label,note] (key)}{const own=$derived(key!=='general'&&!!(pset.pages[key as PrintPage]?.own||pset.pages[key as PrintPage]?.layoutId))}<button type="button" class={['flex shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-medium whitespace-nowrap transition-colors',printPage===key?'text-black':'text-muted-foreground hover:bg-muted hover:text-black']} aria-current={printPage===key?'page':undefined} title={note} onclick={()=>openPage(key)}>{#if key==='general'}<Printer class="size-4"/>{/if}{label}{#if own}<span class={['ml-auto size-1.5 shrink-0 rounded-full bg-primary']} title="Has its own settings"></span>{/if}</button>{/each}
    </nav>
    <div class="grid min-w-0 gap-4">
     {#if printPage==='general'}

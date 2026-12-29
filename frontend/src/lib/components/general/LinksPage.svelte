@@ -48,7 +48,7 @@
  <div class="grid gap-4">
   <div class="flex flex-wrap items-center gap-3"><div class="min-w-0 flex-1"><h2 class="text-2xl font-semibold tracking-tight">Links</h2><p class="label text-sm">Web pages of your products to send to customers. New photos, rates and stock show on them by themselves.</p></div>{#if writable&&rows.length}<Button href="/links?link=new"><Plus data-icon="inline-start"/>New link</Button>{/if}</div>
   {#if !ready}<div class="grid gap-3 lg:grid-cols-2">{#each [0,1] as i (i)}<Skeleton class="h-40 rounded-xl"/>{/each}</div>
-  {:else if failed&&!rows.length}<div class="grid justify-items-center gap-2 rounded-lg border border-dashed px-3 py-10 text-center"><p>{failed}</p><Button size="sm" variant="outline" onclick={()=>void load()}>Try again</Button></div>
+  {:else if failed&&!rows.length}<div class="grid justify-items-center gap-2 rounded-2xl border border-dashed px-3 py-10 text-center"><p>{failed}</p><Button size="sm" variant="outline" onclick={()=>void load()}>Try again</Button></div>
   {:else if !rows.length}
    <Empty.Root class="border bg-white"><Empty.Header><Empty.Media variant="icon"><Globe/></Empty.Media><Empty.Title>No links yet</Empty.Title><Empty.Description>A link is a page with your products, banners, a search and pages such as About us. Send it on WhatsApp; customers need no app and no sign-in.</Empty.Description></Empty.Header>{#if writable}<Empty.Content><Button href="/links?link=new"><Plus data-icon="inline-start"/>Make your first link</Button></Empty.Content>{/if}</Empty.Root>
   {:else}

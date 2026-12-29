@@ -23,7 +23,10 @@ description: Build or change AnnexOne web app UI (frontend/, Svelte 5 runes, sha
 - Files: give a made file out with `saveFile(blob, name)`, a PDF with `savePDF`, one from the server with `takeFile(url,
   name)` (`waiting.svelte.ts`), which show the loader and the Downloaded toast; never a hand-made `<a download>`.
 - `src/lib/validate.ts` — `titleWords`, `title` (input handler that title-cases), `validPhone`, `patterns`.
-- `src/app.css` — shared classes: `label` (muted small text), `field` (label + input stack), `form-card`,
+- `src/app.css` — the look (v2.13, Apple's): white page, near-black words, `--primary` blue, soft grey `--muted`, thin
+  `--border`; buttons are pills, fields `rounded-lg`, boxes `rounded-2xl` (18px), windows `rounded-4xl`. Use these tokens, not
+  colours of your own. The page stays white: a grey one was tried in v1.33 and taken back.
+- Its shared classes: `label` (muted small text), `field` (label + input stack), `form-card`, `surface` (a card on its own),
   `grid-form`, `data-table` (with `th.num` / `td.num` for figures), `no-print`. The night theme turns the whole palette
   round by itself: write `text-amber-800` alone, never a `dark:` colour beside it.
 
@@ -70,8 +73,11 @@ Card, Badge, Tooltip, DropdownMenu, ContextMenu, ScrollArea, Skeleton, Empty, Co
 
 ## Motion
 
-One place for the app: the end of `app.css` (`--ease-out-soft`, `--ease-sheet`, `--ease-spring`), by `data-slot`; a link's page
-has `link.css`. Move only opacity, transform, translate and scale, nothing in long tables or forms, and nothing for reduced
+One place for the app: the end of `app.css` (`--ease-out-soft`, `--ease-sheet`, `--ease-snap`, `--ease-spring`), by `data-slot`; a
+link's page has `link.css`. A page's parts come up one after another by themselves (`main[data-arrive]`, not when come back to). Put
+on by hand: `rise` with `style="--n:2"` (its turn in a grid of tiles), `lift` (a tile that is a link), `press` (a button that is not
+the kit's), `drop` (a small panel that opens), `bar-up` (a bar that comes up from below). The mark of the chosen one slides with
+`{@attach slideMark}` and `mark-list` (`slidemark.ts`). A window that must be there at once takes `data-quick` (the search). Move only opacity, transform, translate and scale, nothing in long tables or forms, and nothing for reduced
 motion (`calm()`). `index.html` draws the page's outline (`#boot`) until `bootDone()` (`boot.ts`).
 
 ## i18n

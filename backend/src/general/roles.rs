@@ -101,7 +101,7 @@ fn need(method: &Method, path: &str) -> Need {
         "melting" => "commodities",
         // The PDF Maker's links show products to anyone who has them.
         "labels" | "brochures" => "products",
-        "aes" => "invoices",
+        "aes" | "touch" => "invoices",
         "care" | "contacts" => "customers",
         "dies" => "dies",
         "reminders" => "expenses",

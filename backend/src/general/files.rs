@@ -196,7 +196,8 @@ pub async fn serve_content(c: &Ctx, path: &Path, kind: &str, modified: Option<Ti
 
 /// image_use is what an image is for, and the module whose write access uploading one needs (signatures and logos
 /// belong to print settings, which administrators change). A picture on a file's details in
-/// Storage (cad) is for whoever adds files there, and a die's own photo for whoever changes dies.
+/// Storage (cad) is for whoever adds files there, a die's own photo for whoever changes dies, and a photo of a touch sample
+/// or of the place's slip for whoever changes invoices.
 fn image_use(u: &str) -> Option<&'static str> {
     match u {
         // The banners and pages of a link (brochures.rs) are for whoever may show the products on one.
@@ -204,6 +205,7 @@ fn image_use(u: &str) -> Option<&'static str> {
         "signatures" | "logos" => Some("team"),
         "cad" => Some("storage"),
         "dies" => Some("dies"),
+        "touch" => Some("invoices"),
         _ => None,
     }
 }
@@ -212,7 +214,7 @@ fn image_use(u: &str) -> Option<&'static str> {
 pub async fn upload_image(a: A, c: Ctx) -> Res {
     let form = c.form().await;
     let used_for = if form.fields.iter().any(|(k, _)| k == "use") { form.value("use").to_string() } else { "products".to_string() };
-    let Some(module) = image_use(&used_for) else { return Err(fail(400, "Images are for products, links, dies, files in Storage, signatures or logos")) };
+    let Some(module) = image_use(&used_for) else { return Err(fail(400, "Images are for products, links, dies, touch samples, files in Storage, signatures or logos")) };
     let who = Who::new(&c.actor().id, &c.actor().role, c.actor().root);
     if module != "storage" || !shelf::adds(&a.old, c.tenant(), &who).await {
         require_write(&c, module)?;
@@ -304,6 +306,10 @@ pub async fn get_image(a: A, c: Ctx) -> Res {
         }
     }
     let Some(img) = img else { return Err(super::web::db_error(&crate::db::DbError::NoDocuments)) };
+    // A photo of a touch sample belongs to the invoice it was given from.
+    if img.used_for == "touch" && !can_read(&c.actor().role, "invoices") {
+        return Err(super::web::db_error(&crate::db::DbError::NoDocuments));
+    }
     // A photo kept with an order is for who may read orders; its documents open only from the order itself (orderfiles.rs).
     if img.used_for == "orders" && !(img.mime.starts_with("image/") && can_read(&c.actor().role, "orders")) {
         return Err(super::web::db_error(&crate::db::DbError::NoDocuments));

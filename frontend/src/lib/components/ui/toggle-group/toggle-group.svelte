@@ -8,6 +8,8 @@
 	interface ToggleGroupContext extends ToggleVariants {
 		spacing?: number;
 		orientation?: "horizontal" | "vertical";
+		// One choice of a joined row: drawn as Apple's segmented control, a grey track with a white mark that slides to what is chosen.
+		track?: boolean;
 	}
 
 	export function setToggleGroupCtx(props: ToggleGroupContext) {
@@ -22,6 +24,7 @@
 <script lang="ts">
 	import { ToggleGroup as ToggleGroupPrimitive } from "bits-ui";
 	import { cn } from "$lib/utils.js";
+	import { slideMark } from "$lib/slidemark";
 
 	let {
 		ref = $bindable(null),
@@ -55,12 +58,13 @@
 		const check = () => {
 			const items = Array.from(el.children) as HTMLElement[];
 			const need = items.reduce((s, x) => s + x.getBoundingClientRect().width, 0);
+			const own = getComputedStyle(el);
 			if (!wrapped || items.length !== counted) {
-				natural = need;
+				natural = need + parseFloat(own.paddingLeft) + parseFloat(own.paddingRight);
 				counted = items.length;
 			}
 			// A row given flex-nowrap (one that scrolls sideways) stays joined.
-			if (getComputedStyle(el).flexWrap === "nowrap") {
+			if (own.flexWrap === "nowrap") {
 				wrapped = false;
 				return;
 			}
@@ -80,6 +84,7 @@
 		};
 	});
 	let gap = $derived(wrapped ? 1 : spacing);
+	let track = $derived(restProps.type === "single" && variant === "outline" && gap === 0 && orientation === "horizontal");
 
 	setToggleGroupCtx({
 		get variant() {
@@ -93,6 +98,9 @@
 		},
 		get orientation() {
 			return orientation;
+		},
+		get track() {
+			return track;
 		},
 	});
 </script>
@@ -112,8 +120,10 @@ get along, so we shut typescript up by casting `value` to `never`.
 	data-wrapped={wrapped || undefined}
 	style={`--gap: ${gap}`}
 	class={cn(
-		"rounded-md data-[spacing=0]:data-[variant=outline]:shadow-xs group/toggle-group flex w-fit max-w-full flex-row flex-wrap items-center gap-[--spacing(var(--gap))] data-vertical:flex-col data-vertical:items-stretch",
+		track ? "bg-accent rounded-2xl p-[3px]" : "rounded-2xl",
+		"group/toggle-group flex w-fit max-w-full flex-row flex-wrap items-center gap-[--spacing(var(--gap))] data-vertical:flex-col data-vertical:items-stretch",
 		className
 	)}
+	{@attach track && slideMark}
 	{...restProps}
 />

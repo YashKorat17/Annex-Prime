@@ -1,6 +1,7 @@
 <script lang="ts">
  import { onMount } from 'svelte';
  import * as Tabs from '$lib/components/ui/tabs';
+ import { slideMark } from '$lib/slidemark';
  import { CircleCheck, LifeBuoy, Send } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -53,8 +54,8 @@
    <a href="/help" class="label justify-self-start hover:text-black">Back to customer care</a>
   {:else}
    <Tabs.Root bind:value={tab} class="grid gap-3">
-    <Tabs.List class="no-scrollbar flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Customer care">
-     {#each sections as [value,label,Icon] (value)}<Tabs.Trigger {value} class="-mb-px flex shrink-0 items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
+    <Tabs.List {@attach slideMark} class="mark-list no-scrollbar relative flex gap-1 overflow-x-auto overflow-y-hidden" aria-label="Customer care">
+     {#each sections as [value,label,Icon] (value)}<Tabs.Trigger {value} class="flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=active]:text-black"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
     </Tabs.List>
     <Tabs.Content value="report"><form class="grid gap-3 rounded-lg border bg-white p-4 md:p-6" onsubmit={report}>
      <label class="field"><span class="label">Business's company ID (ask them for it)</span><Input bind:value={form.company} required maxlength={50} autocapitalize="none"/></label>

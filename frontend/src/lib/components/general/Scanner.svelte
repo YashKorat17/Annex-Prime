@@ -74,7 +74,7 @@
 </script>
 <svelte:window onpagehide={() => { if (pair) { void sendScan(pair.channel, { device, bye: true }).catch(() => {}); unpair(); } }}/>
 <div class="mx-auto grid max-w-md gap-4">
- <div class="flex items-center justify-between gap-3 rounded-lg border p-4">
+ <div class="flex items-center justify-between gap-3 rounded-2xl border p-4">
   <div class="flex min-w-0 items-center gap-3"><Smartphone class="size-5 shrink-0"/><div class="min-w-0"><div class="font-medium">{pair ? `Paired with ${pair.label}` : 'Not paired'}</div><div class="label">{pair ? 'Scan products' + (pair.target === 'doc' ? ' or racks' : '') + '; each opens here to send to that page.' : 'On the computer, press “Scan with phone” on an invoice or rack, then scan its code here.'}</div></div></div>
   {#if pair}<Button variant="outline" size="sm" onclick={unpair}><Unlink data-icon="inline-start"/>Unpair</Button>{/if}
  </div>

@@ -8,7 +8,7 @@ const media = typeof matchMedia === 'function' ? matchMedia('(prefers-color-sche
 export function applyTheme() {
  const dark = theme.mode === 'dark' || (theme.mode === 'system' && !!media?.matches);
  document.documentElement.classList.toggle('dark', dark);
- document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0a0a0a' : '#ffffff');
+ document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#000000' : '#ffffff');
 }
 export function setTheme(t: Theme) { theme.mode = t; try { localStorage.setItem(key, t); } catch { /* no storage */ } applyTheme(); }
 media?.addEventListener('change', () => { if (theme.mode === 'system') applyTheme(); });

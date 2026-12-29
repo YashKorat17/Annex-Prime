@@ -235,12 +235,12 @@
 {#snippet addButton(p:Pick,name:string)}{#if has.has(p.id)}<Button size="sm" variant="ghost" aria-label={`Take ${name} out`} onclick={()=>drop(p.id)}><Check data-icon="inline-start"/>Added</Button>{:else}<Button size="sm" variant="outline" aria-label={`Add ${name}`} onclick={()=>add([p])}><Plus data-icon="inline-start"/>Add</Button>{/if}{/snippet}
 
 <div class="grid gap-4">
- <div class="flex flex-wrap items-center gap-3 rounded-lg border bg-white p-4"><span class="grid size-10 shrink-0 place-items-center rounded-lg bg-black text-white"><BookImage class="size-5"/></span><div class="min-w-0 flex-1"><h2 class="text-lg font-semibold">PDF Maker</h2><p class="label">A brochure of your products and CAD designs, with their photos and details, to send or print.</p></div></div>
+ <div class="flex flex-wrap items-center gap-3 rounded-2xl border bg-white p-4"><span class="grid size-10 shrink-0 place-items-center rounded-lg bg-black text-white"><BookImage class="size-5"/></span><div class="min-w-0 flex-1"><h2 class="text-lg font-semibold">PDF Maker</h2><p class="label">A brochure of your products and CAD designs, with their photos and details, to send or print.</p></div></div>
 
  <div class="grid items-start gap-4 lg:grid-cols-2">
   <!-- What goes in -->
   <div class="grid min-w-0 gap-4">
-   <section class="grid min-w-0 gap-3 rounded-lg border bg-white p-4">
+   <section class="grid min-w-0 gap-3 rounded-2xl border bg-white p-4">
     <h3 class="font-semibold">Add to the brochure</h3>
     {#if mayProducts}<Tabs.Root bind:value={tab}><Tabs.List class="w-full"><Tabs.Trigger value="products" class="flex-1">Products</Tabs.Trigger><Tabs.Trigger value="designs" class="flex-1">CAD designs</Tabs.Trigger></Tabs.List></Tabs.Root>{/if}
     {#if tab==='products'}
@@ -278,7 +278,7 @@
     {/if}
    </section>
 
-   <section class="grid min-w-0 gap-3 rounded-lg border bg-white p-4">
+   <section class="grid min-w-0 gap-3 rounded-2xl border bg-white p-4">
     <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-semibold">In the brochure ({listed.length})</h3>{#if picks.length}<Button variant="ghost" size="sm" onclick={()=>{linkId='';picks=[]}}><Trash2 data-icon="inline-start"/>Clear</Button>{/if}</div>
     {#if anyDrawn||waiting.length||drawing}<div class="grid gap-2 rounded-md bg-muted/50 p-3 text-sm">
       <div class="flex flex-wrap items-center justify-between gap-2"><span>{waiting.length||drawing?`Drawing the CAD pictures: ${Math.max(1,waiting.length)} left`:'The CAD pictures are drawn'}</span><NativeSelect class="w-auto" aria-label="Metal of the drawn pictures" value={tone} onchange={e=>recolour(e.currentTarget.value)}>{#each Object.entries(cadTones) as [k,t] (k)}<option value={k}>{t.label}</option>{/each}</NativeSelect></div>
@@ -300,7 +300,7 @@
 
   <!-- How it looks, and making it -->
   <div class="grid min-w-0 gap-4">
-   <section class="@container grid min-w-0 gap-3 rounded-lg border bg-white p-4">
+   <section class="@container grid min-w-0 gap-3 rounded-2xl border bg-white p-4">
     <h3 class="font-semibold">How it looks</h3>
     <div class="grid grid-cols-2 gap-2 @lg:grid-cols-4" role="radiogroup" aria-label="Style">{#each styles as [v,name,about,Icon] (v)}<button type="button" role="radio" aria-checked={look.style===v} onclick={()=>restyle(v)} class={['grid cursor-pointer gap-1 rounded-md border p-2.5 text-left transition-colors',look.style===v?'border-foreground bg-muted':'hover:bg-muted/50']}><Icon class="size-4"/><span class="text-sm font-medium">{name}</span><span class="label text-xs leading-snug">{about}</span></button>{/each}</div>
     <div class="grid gap-3 @md:grid-cols-2">
@@ -322,7 +322,7 @@
     {#if foreign}<p class="text-sm text-amber-700">The PDF prints English letters only. Text in Hindi or Gujarati comes out blank.</p>{/if}
    </section>
 
-   <section class="grid min-w-0 gap-3 rounded-lg border bg-white p-4">
+   <section class="grid min-w-0 gap-3 rounded-2xl border bg-white p-4">
     <div class="flex flex-wrap gap-2">
      {#if viewer}<Button variant="outline" disabled={!cards.length||!!making||!!waiting.length} onclick={()=>void make('preview')}><Eye data-icon="inline-start"/>Preview</Button>{/if}
      <Button disabled={!cards.length||!!making||!!waiting.length} onclick={()=>void make('save')}><Download data-icon="inline-start"/>Download PDF</Button>

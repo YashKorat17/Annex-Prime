@@ -26,6 +26,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::auth::{fail_resp, load_company};
 use crate::docdb::{encode_datetime_key, encode_str_key};
+use crate::general::contact_list::Book;
 use crate::general::rowjson;
 use crate::general::handlers::AppState;
 use crate::models::metal_from_bson;
@@ -50,6 +51,8 @@ pub(crate) struct Table {
     full_at: Option<Instant>,
     lver: Option<String>,
     checked: Option<Instant>,
+    /// The company's `ver` as this list last changed.
+    moved: u64,
 }
 
 #[derive(Default)]
@@ -60,6 +63,8 @@ pub(crate) struct Tenant {
     held: usize,
     settled: Option<(u64, Arc<FxHashMap<String, Settled>>)>,
     by_party: Option<(u64, Arc<FxHashMap<String, Vec<(bool, Arc<Document>)>>>)>,
+    /// The Contacts page's joined list (contact_list.rs), one for each set of lists a role may read.
+    people: FxHashMap<Vec<&'static str>, Arc<Book>>,
 }
 
 static TENANTS: LazyLock<DashMap<String, Arc<Mutex<Tenant>>>> = LazyLock::new(DashMap::new);
@@ -141,9 +146,12 @@ pub(crate) async fn tenant(state: &AppState, tid: &str, need: &[&'static str]) -
     let mut read = false;
     for done in futures::future::join_all(reads).await {
         // A list that could not be read is out of RAM, and read whole when next asked for.
-        let (k, tb, changed, whole) = done?;
-        t.tables.insert(k, tb);
+        let (k, mut tb, changed, whole) = done?;
         t.ver += u64::from(changed);
+        if changed {
+            tb.moved = t.ver;
+        }
+        t.tables.insert(k, tb);
         read |= whole;
     }
     t.used = Some(Instant::now());
@@ -169,6 +177,27 @@ impl Tenant {
     /// doc is one live record of a list in RAM.
     pub(crate) fn doc(&self, kind: &str, id: &str) -> Option<&Arc<Document>> {
         self.tables.get(kind).and_then(|t| t.docs.get(id))
+    }
+
+    /// moved is a number that grows whenever one of these lists changes: what is worked out from them stands while it is the same.
+    pub(super) fn moved(&self, kinds: &[&'static str]) -> u64 {
+        kinds.iter().filter_map(|k| self.tables.get(k)).map(|t| t.moved).max().unwrap_or(0)
+    }
+
+    /// people is the Contacts page's list as last made from these lists, and keep_people puts a new one in its place.
+    pub(super) fn people(&self, kinds: &[&'static str]) -> Option<&Arc<Book>> {
+        self.people.get(kinds)
+    }
+    pub(super) fn keep_people(&mut self, kinds: Vec<&'static str>, list: Arc<Book>) {
+        self.people.insert(kinds, list);
+    }
+}
+
+/// drop_people lets go of a company's Contacts lists held here.
+pub(super) async fn drop_people(tid: &str) {
+    let slot = TENANTS.get(tid).map(|e| e.value().clone());
+    if let Some(slot) = slot {
+        slot.lock().await.people.clear();
     }
 }
 
@@ -342,7 +371,7 @@ fn listed_fields(kind: &str) -> Option<(&'static [&'static str], &'static [&'sta
             &[],
         ),
         "products" => (&["code", "name", "category", "group", "purity", "hsn", "qrCode", "metal", "status", "date", "images", "stocks", "minStockMg", "saleRatePaise", "sell"], &[]),
-        "invoices" => (&["code", "name", "date", "dueDate", "type", "noTax", "status", "metal", "customerId", "weightMg", "amountPaise", "paidPaise", "balance", "aesTo", "lines"], fine),
+        "invoices" => (&["code", "name", "date", "dueDate", "type", "noTax", "status", "metal", "customerId", "weightMg", "amountPaise", "paidPaise", "balance", "aesTo", "touchWait", "afterTouch", "lines"], fine),
         "payments" => (
             &["code", "name", "date", "direction", "method", "status", "metal", "customerId", "weightMg", "amountPaise", "fineMg", "cutFineMg", "cutPaise", "ratePaise", "parts", "balance", "aesTo"],
             &[],

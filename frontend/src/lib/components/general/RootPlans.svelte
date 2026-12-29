@@ -38,7 +38,7 @@
 </script>
 
 <div class="grid gap-4">
- <section class="flex flex-wrap items-center gap-3 rounded-lg border p-4">
+ <section class="flex flex-wrap items-center gap-3 rounded-2xl border p-4">
   <div class="grid min-w-0 flex-1 gap-1"><span class="font-medium">Plans page</span><span class="label">{plansPage?'Shown: the site and the workspace list the plans left on at /plans, with links to it.':'Hidden: /plans says plans are not open yet, and no menu or footer links to it. Turn it on when plans are ready to be asked for: accounts ask for one from Customer care.'}</span></div>
   <label class="flex items-center gap-2"><Checkbox checked={!!plansPage} disabled={plansPage===null||pageBusy} onCheckedChange={v=>setPlansPage(v)}/>Show the Plans page</label>
  </section>
@@ -47,7 +47,7 @@
   <Button onclick={()=>edit()}><Plus data-icon="inline-start"/>New plan</Button>
  </div>
  {#if list?.plans.length}<div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-  {#each list.plans as p (p.id)}<section class="grid content-start gap-2 rounded-lg border p-4">
+  {#each list.plans as p (p.id)}<section class="grid content-start gap-2 rounded-2xl border p-4">
    <div class="flex items-start justify-between gap-2"><div><h3 class="font-semibold">{p.name}</h3><div {@attach fit} class="text-lg font-semibold tabular-nums">{p.pricePaise?money(p.pricePaise):'Free'}<span class="label font-normal">{p.days?` · ${p.days} days`:' · no end'}</span></div></div><div class="flex flex-wrap justify-end gap-1">{#if p.default}<Badge>Default</Badge>{/if}<Badge variant="outline">{p.active?'On':'Off'}</Badge></div></div>
    {#if p.about}<p class="label">{p.about}</p>{/if}
    <p class="text-sm">{(p.features??[]).length} of {list.features.length} features{#if (p.features??[]).length}: {(p.features??[]).map(label).join(', ')}{/if}</p>
@@ -55,7 +55,7 @@
    <div class="flex gap-2"><Button size="sm" variant="outline" onclick={()=>edit(p)}><Pencil data-icon="inline-start"/>Edit</Button><Button size="sm" variant="ghost" disabled={busy} onclick={()=>removing=p}><Trash2 data-icon="inline-start"/>Delete</Button></div>
   </section>{/each}
  </div>
- {:else}<p class="label rounded-lg border px-2 py-10 text-center">{loading?'Loading…':'No plans yet. Make one, then give it to accounts or mark it the default.'}</p>{/if}
+ {:else}<p class="label rounded-2xl border px-2 py-10 text-center">{loading?'Loading…':'No plans yet. Make one, then give it to accounts or mark it the default.'}</p>{/if}
 </div>
 
 <Dialog.Root open={editing!==null} onOpenChange={o=>{if(!o)editing=null}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-2xl">
@@ -71,7 +71,7 @@
    <label class="field sm:col-span-2"><span class="label">Storage limit (MB; 0: 200 MB default, -1: unlimited)</span><Input type="number" min={-1} max={1048576} bind:value={form.storageMb} required/></label>
   </div>
   <fieldset class="grid gap-3"><legend class="label mb-1 font-medium uppercase">Features</legend>
-   {#each groups as g (g.name)}<div class="grid gap-1.5 rounded-lg border p-3">
+   {#each groups as g (g.name)}<div class="grid gap-1.5 rounded-2xl border p-3">
     <div class="flex items-center justify-between gap-2"><span class="font-medium">{g.name}</span><span class="flex gap-1"><Button type="button" size="xs" variant="ghost" onclick={()=>tickAll(g.features.map(f=>f.key),true)}>All</Button><Button type="button" size="xs" variant="ghost" onclick={()=>tickAll(g.features.map(f=>f.key),false)}>None</Button></span></div>
     <div class="grid gap-1.5 sm:grid-cols-2">{#each g.features as f (f.key)}<label class="flex items-start gap-2"><Checkbox class="mt-0.5 shrink-0" checked={has(f.key)} onCheckedChange={v=>tick(f.key,!!v)}/><span><span class="block text-sm font-medium">{f.label}</span><span class="label block">{f.about}</span></span></label>{/each}</div>
    </div>{/each}

@@ -52,7 +52,7 @@
 </script>
 {#if error}<p class="text-destructive mb-3" role="alert">{error}</p>{/if}
 {#if d}
- <section class="mb-6 grid gap-3 rounded-lg border p-3 sm:p-4">
+ <section class="mb-6 grid gap-3 rounded-2xl border p-3 sm:p-4">
   <div><h3 class="flex items-center gap-2 font-medium"><KeyRound class="size-4"/>M-Pins on this device</h3>
    <p class="label mt-1">Each company is added to this device from inside itself, with a 6-digit M-Pin of its own: add the company you are working in here, and switch to another (with your account’s password while it is not on this device) to add that one. This device then signs in to it with that M-Pin instead of the password, and every switch to it asks for the M-Pin. It works on this device only and is tied to this browser’s own key. Adding or changing one takes only your account’s password. Five wrong tries remove it; each expires 60 days after it is set (or after 90 days unused), so change it before then with new digits; your email hears of each one saved.</p></div>
   {#if !keyReady()}<p class="text-destructive">This browser cannot keep a device key here: open the app over HTTPS to use M-Pins.</p>
@@ -85,7 +85,7 @@
  </section>
  <h2 class="mb-1 font-semibold">Signed-in devices</h2>
  <p class="label mb-4">Browsers and phones signed in to your account. Sign out one you do not know, then change your password.</p>
- <ul class="grid gap-2">{#each d.devices as x (x.id||x.pins?.[0]?.id)}{const pins=$derived(x.pins??[])}<li class="grid gap-2 rounded-lg border px-3 py-3">
+ <ul class="grid gap-2">{#each d.devices as x (x.id||x.pins?.[0]?.id)}{const pins=$derived(x.pins??[])}<li class="grid gap-2 rounded-2xl border px-3 py-3">
   <div class="flex flex-wrap items-center justify-between gap-3">
    <div class="min-w-0 flex-1"><div class="flex flex-wrap items-center gap-2 font-medium">{x.name}{#if x.current}<span class="rounded bg-muted px-1.5 py-0.5 text-xs">This device</span>{/if}{#if x.main}<span class="rounded bg-black px-1.5 py-0.5 text-xs text-white">Main device</span>{/if}</div>
     <div class="label">{x.ip||'Unknown address'} · {x.signedOut?`signed out · M-Pin saved ${when(x.signedInAt)} · last used ${when(x.lastSeen)}`:`signed in ${when(x.signedInAt)} · last active ${when(x.lastSeen)}`}</div></div>
@@ -93,7 +93,7 @@
   </div>
   {#if pins.length}<div class="flex flex-wrap gap-1.5">{#each pins as p (p.id)}<span class="inline-flex items-center gap-1 rounded-full border py-0.5 pr-0.5 pl-2 text-xs"><KeyRound class="size-3"/>M-Pin · {p.company}<Button variant="ghost" size="icon-sm" class="size-6 rounded-full" aria-label={`Remove the M-Pin of ${p.company} on ${x.name}`} title={!x.current&&!canRemove?'Only your main device can remove the M-Pin of another device':`${p.company} then no longer opens with an M-Pin on ${x.name}`} disabled={!!busy||(!x.current&&!canRemove)} onclick={()=>removePin(p.id)}>{#if busy===`pin-${p.id}`}…{:else}<Trash2 class="size-3"/>{/if}</Button></span>{/each}</div>{/if}
  </li>{:else}<li class="label">No devices.</li>{/each}</ul>
- <section class="mt-6 grid max-w-xl gap-2 rounded-lg border border-red-200 p-3 sm:p-4">
+ <section class="mt-6 grid max-w-xl gap-2 rounded-2xl border border-red-200 p-3 sm:p-4">
   <h3 class="flex items-center gap-2 font-medium"><ShieldAlert class="size-4"/>Sign out of all devices</h3>
   <p class="label">Lost a phone, or see a device you do not know? Sign out every browser and phone at once, with the computers running AnnexOne Desktop on your account. The other devices’ M-Pins are removed, so none signs straight back in, and your email hears of it. Then change your password.</p>
   {#if !canRemove}<p class="label text-destructive">Only your main device can sign out your other devices.</p>

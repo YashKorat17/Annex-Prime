@@ -36,7 +36,7 @@ const MOST: usize = 256 << 10;
 
 /// AREAS are the changes a key counts for: those to the business's own books and lists. Sign-in, passwords, devices,
 /// companies, API keys and the master console are left out, as their answers hold what must not be kept.
-const AREAS: [&str; 11] = ["records", "settlements", "melting", "labels", "contacts", "planner", "reminders", "aes", "ai", "brochures", "dies"];
+const AREAS: [&str; 12] = ["records", "settlements", "melting", "touch", "labels", "contacts", "planner", "reminders", "aes", "ai", "brochures", "dies"];
 
 /// counts leaves out a bill's email and an order's photos and documents too: they carry a file, which guard.rs hands on
 /// without reading it here.

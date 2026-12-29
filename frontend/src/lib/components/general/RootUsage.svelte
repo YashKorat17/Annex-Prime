@@ -36,7 +36,7 @@
  $effect(()=>{if(view!=='activity')return;void q;void store.changes.root;clearTimeout(activityTimer);activityTimer=setTimeout(()=>void untrack(()=>loadActivity(1)),250);return()=>clearTimeout(activityTimer)});
 </script>
 
-{#snippet tile(label:string,value:string|number,note='')}<div class="grid gap-0.5 rounded-lg border p-3"><div class="label">{label}</div><div {@attach fit} class="truncate text-2xl font-semibold tabular-nums">{value}</div>{#if note}<div class="label">{note}</div>{/if}</div>{/snippet}
+{#snippet tile(label:string,value:string|number,note='')}<div class="grid gap-0.5 rounded-2xl border p-3"><div class="label">{label}</div><div {@attach fit} class="truncate text-2xl font-semibold tabular-nums">{value}</div>{#if note}<div class="label">{note}</div>{/if}</div>{/snippet}
 
 <div class="grid gap-4">
  {#if usage}<div class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
@@ -52,7 +52,7 @@
   <NativeSelect class="w-44" aria-label="Period" bind:value={days} onchange={()=>void load()}><option value={1}>Last day</option><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option><option value={366}>Last year</option></NativeSelect>
   <ToggleGroup.Root type="single" variant="outline" size="sm" value={view} onValueChange={v=>{if(v)view=v as typeof view}} aria-label="View">{#each [['people','People'],['companies','Companies'],['activity','Activity'],['logs','Kept logs']] as [v,l] (v)}<ToggleGroup.Item value={v}>{l}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
  </div>
- <div class="overflow-x-auto rounded-lg border px-2">
+ <div class="overflow-x-auto rounded-2xl border px-2">
   {#if !usage}<p class="label px-2 py-8 text-center">{loading?'Loading…':'Usage could not be read.'}</p>
   {:else if view==='people'}{#if people.length}<Table.Root class="data-table w-full"><thead><tr><th>Person</th><th>Company</th><th class="num">Sign-ins</th><th class="num">Activity</th><th class="num">Days used</th><th class="num">Devices now</th><th>Last used</th><th>Last action</th></tr></thead><tbody>
    {#each people as u (u.id)}<tr>
