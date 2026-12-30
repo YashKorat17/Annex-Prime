@@ -1587,8 +1587,13 @@ fn joined_work(works: &[Document], date: &str) -> Result<Document, AppErr> {
     if ["wt", "ret_wt", "net"].iter().any(|f| gi64(&d, f) > MAX_WEIGHT) || gi64(&d, "amt").abs() > MAX_MONEY {
         return Err(AppErr::Biz("Together these works are outside the supported range".into()));
     }
+    let too_many = || AppErr::Biz("One work holds up to 50 rows of pieces and 100 products: merge fewer works at a time".into());
     let mut pieces: Vec<Document> = Vec::new();
     for p in works.iter().flat_map(|w| work_rows(w, "w_pcs")) {
+        // Past the limit it stops at once, as each row is compared with all those kept.
+        if pieces.len() > 50 {
+            return Err(too_many());
+        }
         let key = |x: &Document| (gstr(x, "name").to_lowercase(), rate_milli_of(gi64(x, "rate"), gi64(x, "rate_m")), rate_milli_of(gi64(x, "c_rate"), gi64(x, "c_rate_m")));
         match pieces.iter_mut().find(|x| key(x) == key(p)) {
             Some(x) => {
@@ -1600,7 +1605,7 @@ fn joined_work(works: &[Document], date: &str) -> Result<Document, AppErr> {
     }
     let items: Vec<Document> = works.iter().flat_map(|w| work_rows(w, "w_items")).cloned().collect();
     if pieces.len() > 50 || items.len() > 100 {
-        return Err(AppErr::Biz("One work holds up to 50 rows of pieces and 100 products: merge fewer works at a time".into()));
+        return Err(too_many());
     }
     let picks = |w: &&Document| work_rows(w, "w_items").any(|i| !gstr(i, "pro_id").is_empty());
     let stock = works.iter().find(picks).unwrap_or(&works[0]);
@@ -1668,14 +1673,20 @@ pub async fn merge_works(State(state): State<Arc<AppState>>, headers: HeaderMap,
     let actor = match auth_wf(&state, &Method::POST, &headers, "works", true).await { Ok(a) => a, Err(r) => return r };
     let tab = tab_header(&headers);
     let tid = &actor.tenant_id;
+    let few = || AppErr::Biz("Choose 2 to 50 works to merge".into()).into_response("merge_works");
+    // How many were sent is looked at first: each is compared with all before it, which for the hundred thousand that fit in a
+    // request would hold up the whole server for a minute.
+    if body.ids.len() > 50 {
+        return few();
+    }
     let mut ids: Vec<String> = Vec::new();
     for id in &body.ids {
         if !ids.contains(id) {
             ids.push(id.clone());
         }
     }
-    if !(2..=50).contains(&ids.len()) {
-        return AppErr::Biz("Choose 2 to 50 works to merge".into()).into_response("merge_works");
+    if ids.len() < 2 {
+        return few();
     }
     let (sr, ar, ir, day) = (&state, &actor, &ids, &body.date);
     let saved = tx(|| async move {

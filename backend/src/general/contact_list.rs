@@ -36,6 +36,9 @@ use crate::kv::Op;
 const AGAIN: Duration = Duration::from_secs(900);
 /// The longest search, in characters.
 const MAX_SEARCH: usize = 200;
+/// How many words of one search are looked for a letter off when nobody has them as typed: each is compared with every word of
+/// the company, of which a long list with long notes has a million.
+const MAX_NEAR: usize = 6;
 
 /// Words of a question that a name or a note may hold as well, where they would mean nothing: English, and Hindi and
 /// Gujarati as they are typed in English letters.
@@ -358,14 +361,16 @@ fn stem(w: &str) -> String {
 
 /// one_off is whether one letter added, dropped or changed, or two beside each other swapped, makes a into b.
 fn one_off(a: &str, b: &str) -> bool {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    if a.len().abs_diff(b.len()) > 1 {
-        return false;
-    }
-    let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    // Both from their first different letter on. Nothing is copied, as this runs for every word of a company.
+    let same: usize = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).map(|(x, _)| x.len_utf8()).sum();
     let (x, y) = (&a[same..], &b[same..]);
-    let past = |s: &[char], n: usize| s[n.min(s.len())..].to_vec();
-    past(x, 1) == past(y, 1) || past(x, 1) == y || x == past(y, 1) || (x.len() > 1 && y.len() > 1 && x[0] == y[1] && x[1] == y[0] && past(x, 2) == past(y, 2))
+    let (mut p, mut q) = (x.chars(), y.chars());
+    let (p1, q1) = (p.next(), q.next());
+    if p.as_str() == q.as_str() || p.as_str() == y || x == q.as_str() {
+        return true;
+    }
+    let (p2, q2) = (p.next(), q.next());
+    p2.is_some() && q2.is_some() && p1 == q2 && p2 == q1 && p.as_str() == q.as_str()
 }
 
 impl Words {
@@ -403,15 +408,20 @@ impl Words {
         Words { holders, tags }
     }
 
-    /// who holds a word: one being typed finds what starts with it, and one that finds nobody may be a letter off.
-    fn who(&self, word: &str) -> FxHashSet<usize> {
+    /// who holds a word: one being typed finds what starts with it, and one that finds nobody may be a letter off, for as many
+    /// words of a search as near still allows.
+    fn who(&self, word: &str, near: &mut usize) -> FxHashSet<usize> {
         let s = stem(word);
         let take = |test: &dyn Fn(&str) -> bool| -> FxHashSet<usize> { self.holders.iter().filter(|(w, _)| test(w)).flat_map(|(_, on)| on.iter().copied()).collect() };
         let long = word.chars().count() >= 3;
-        let on = take(&|w| w == s || (long && w.starts_with(word)));
-        if !on.is_empty() || s.chars().count() < 4 || s.bytes().any(|b| b.is_ascii_digit()) {
+        if !long {
+            return self.holders.get(&s).into_iter().flatten().copied().collect();
+        }
+        let on = take(&|w| w == s || w.starts_with(word));
+        if !on.is_empty() || *near == 0 || s.chars().count() < 4 || s.bytes().any(|b| b.is_ascii_digit()) {
             return on;
         }
+        *near -= 1;
         take(&|w| w.chars().count() >= 4 && one_off(&s, w))
     }
 
@@ -427,7 +437,7 @@ impl Words {
         let stems: Vec<String> = words.iter().map(|w| stem(w)).collect();
         let (mut want, mut not): (Vec<(String, FxHashSet<usize>)>, Vec<(String, FxHashSet<usize>)>) = Default::default();
         let mut unknown = Vec::new();
-        let (mut at, mut turned) = (0, false);
+        let (mut at, mut turned, mut near) = (0, false, MAX_NEAR);
         while at < words.len() {
             if let Some(tag) = self.tags.iter().find(|t| !t.words.is_empty() && stems[at..].starts_with(&t.words)) {
                 let mut on = tag.on.clone();
@@ -451,7 +461,7 @@ impl Words {
             if SMALL.contains(word.as_str()) {
                 continue;
             }
-            let on = self.who(word);
+            let on = self.who(word, &mut near);
             if on.is_empty() {
                 unknown.push(word.clone());
                 continue;
@@ -499,9 +509,15 @@ pub async fn list_people(a: A, c: Ctx) -> Res {
     if all && !auth::is_root(c.actor()) {
         return Err(E::Http(403, "Only the root account exports contacts".into()).into());
     }
-    let _seat = if all { Some(guard::take_seat(&a).await?) } else { None };
+    let _seat = if all || !q.is_empty() { Some(guard::take_seat(&a).await?) } else { None };
     let book = book(&a, c.tenant(), &c.actor().role).await?;
-    let (places, asked) = book.search(q);
+    // A search reads everything known of everybody, so it runs apart from the threads that answer every company.
+    let (places, asked) = if q.is_empty() {
+        book.search(q)
+    } else {
+        let (book, q) = (book.clone(), q.to_string());
+        tokio::task::spawn_blocking(move || book.search(&q)).await.map_err(|e| E::from(anyhow::Error::from(e)))?
+    };
     let listed = |i: usize, tab: &str| { let p = &book.people[i]; if tab == "all" { !p.known } else { p.kind.word() == tab } };
     if all {
         let on: FxHashSet<usize> = places.into_iter().filter(|&i| listed(i, tab)).collect();

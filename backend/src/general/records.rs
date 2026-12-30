@@ -1085,6 +1085,8 @@ pub async fn records_by_ids(a: A, c: Ctx) -> Res {
         return Err(fail(400, "Up to 500 records at a time"));
     }
     let role = c.actor().role.as_str();
+    // Up to 500 whole records are as heavy as a page of the list, so they wait for a seat as that does.
+    let _seat = take_seat(&a).await?;
     let map = super::store::records_by_id(&a, c.tenant(), &kind, &ids).await?;
     // In the order asked, each named record that is still live.
     let mut rows: Vec<Record> = ids.iter().filter_map(|id| map.get(id).cloned()).filter(|r| !r.is_delete && !r.is_settle).collect();

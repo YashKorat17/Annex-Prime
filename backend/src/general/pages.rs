@@ -766,15 +766,15 @@ pub(super) async fn company_names(state: &AppState, docs: &[Document]) -> FxHash
 /// its total stock is at or under its own minimum, or when in some range group of this metal it holds its minimum there
 /// or less (its stock lines whose touch is in the group's range, added together). The dashboard is sent only the low
 /// products, so it shows the low list without downloading every product; it still loads them all for the low-stock PDF,
-/// which needs each group's full membership.
-fn low_product(d: &Document, metal: &str, groups: &[RangeGroup]) -> bool {
+/// which needs each group's full membership. mine is the range groups of this metal that hold the product (groups_by_product).
+fn low_product(d: &Document, mine: &[&RangeGroup], groups: &[RangeGroup]) -> bool {
     let min = gi64(d, "min_wt");
     if min > 0 && stock_total(d) <= min {
         return true;
     }
     let id = gstr(d, "_id");
     let stocks = d.get_array("stk").ok();
-    groups.iter().filter(|g| g.metal == metal && g.product_ids.iter().any(|p| p == &id)).any(|g| {
+    mine.iter().any(|g| {
         let m = g.min_of(&id);
         if m <= 0 {
             return false;
@@ -783,6 +783,18 @@ fn low_product(d: &Document, metal: &str, groups: &[RangeGroup]) -> bool {
         let held: i64 = stocks.map(|a| a.iter().filter_map(Bson::as_document).filter(|s| { let t = gi64(s, "touch"); t >= lo && t <= hi }).map(|s| gi64(s, "wt")).sum()).unwrap_or(0);
         held <= m
     })
+}
+
+/// groups_by_product: the range groups of a metal that each product is in. It is made once for all products: looking through
+/// every group again for each of them took a big shop's overview seconds.
+fn groups_by_product<'a>(metal: &str, groups: &'a [RangeGroup]) -> FxHashMap<&'a str, Vec<&'a RangeGroup>> {
+    let mut of: FxHashMap<&str, Vec<&RangeGroup>> = FxHashMap::default();
+    for g in groups.iter().filter(|g| g.metal == metal) {
+        for id in &g.product_ids {
+            of.entry(id).or_default().push(g);
+        }
+    }
+    of
 }
 
 /// group_touch_range: a range group's touch range in basis points, inherited from the nearest ancestor that sets one (a
@@ -893,9 +905,10 @@ pub async fn get_overview(State(state): State<Arc<AppState>>, headers: HeaderMap
         let pieces: i64 = products.iter().map(|p| p.get_array("stk").map(|a| a.iter().filter_map(Bson::as_document).map(|s| gi64(s, "pcs")).sum::<i64>()).unwrap_or(0)).sum();
         // Only the low products go to the browser: it runs the same lowList over them and draws the dashboard's low list.
         // The counts and totals above are over every product, so the stock tiles stay right.
+        let grouped = groups_by_product(&metal, &co.range_groups);
         let slim: Vec<Value> = products
             .iter()
-            .filter(|p| low_product(p, &metal, &co.range_groups))
+            .filter(|p| low_product(p, grouped.get(gstr(p, "_id").as_str()).map(Vec::as_slice).unwrap_or_default(), &co.range_groups))
             .map(|p| {
                 let stocks: Vec<Value> = p.get_array("stk").map(|a| a.iter().filter_map(Bson::as_document).map(|s| json!({ "touchBps": gi64(s, "touch"), "weightMg": gi64(s, "wt"), "pieces": gi64(s, "pcs") })).collect()).unwrap_or_default();
                 json!({ "id": gstr(p, "_id"), "kind": "products", "name": gstr(p, "name"), "code": gstr(p, "code"), "metal": metal, "minStockMg": gi64(p, "min_wt"), "stocks": stocks })

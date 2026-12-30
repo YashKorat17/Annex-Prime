@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 use super::metals::{fine_step, gram_step, is_imitation, known_metal, round_fine, settings_for, touch_at, MAX_WEIGHT};
 use crate::db::FindOpts;
 use crate::general::aes::{emit_shared, share_invoice};
-use crate::general::guard::require_write;
+use crate::general::guard::{require_write, take_seat};
 use crate::general::industry::valid_phone;
 use crate::general::ledger::{ch, change_stock, invoice_sign, move_stock, post_balance, price_affiliate, rack_lines, retouch_rack, stock_at, sync_commission, trim_racks, type_of, RackShift};
 use crate::general::record_ops::issue;
@@ -653,6 +653,8 @@ async fn settle_change(a: &A, c: &Ctx, before: &Record, r: &mut Record) -> Resul
 pub async fn list_tests(a: A, c: Ctx) -> Res {
     let waiting = c.query_or("state", "waiting") == "waiting";
     let limit = if waiting { 5 * PAGE } else { PAGE };
+    // Whole invoices with all their lines, so it waits for a seat as the invoices' list does.
+    let _seat = take_seat(&a).await?;
     let bills = async {
         let of = if waiting { doc! {"t_wait": {"$gt": 0}} } else { doc! {"t_n": {"$gt": 0}, "lines.tests.done": {"$gt": ""}} };
         let Some(filter) = page_of(&c, merge(&live_scope(c.tenant()), of), "after") else { return Ok(Vec::new()) };
