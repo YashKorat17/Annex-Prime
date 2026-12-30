@@ -9,7 +9,7 @@
   import * as ToggleGroup from '$lib/components/ui/toggle-group';
   import * as Alert from '$lib/components/ui/alert';
   import { fit } from '$lib/fit';
-  import { buildCustomerStatement, statementLines, statementParts, statementMoney, type CustomerStatement, type StatementEntry, type StatementLine } from '$lib/statement';
+  import { buildCustomerStatement, statementLines, statementParts, statementMoney, type CustomerStatement, type StatementEntry, type StatementLine, type StatementPart } from '$lib/statement';
   import { askPrintOptions } from '$lib/printoptions.svelte';
   import { instantOff } from '$lib/printroute';
   import { dateLabel, today, grams, owed, isImitation, qtyLabel, settingsOf, unitOf, type Company, type ERPRecord, type Metal, owedTone } from '$lib/types';
@@ -39,8 +39,9 @@
   let busy = $state(false);
   let printing = $state(false);
   let exportError = $state('');
-  // Detailed: every entry in date order with its products, tax and payment rows. Summary: one line a bill and a payment, in two
-  // parts. What is on the page is what prints and downloads, and this device keeps the choice for the next customer.
+  // Both come in two parts, invoices then payments, each with its own totals. Detailed: every entry with its products, tax and payment
+  // rows (v2.20: in parts too, before that all in date order). Summary: one line a bill and a payment. What is on the page is what
+  // prints and downloads, and this device keeps the choice for the next customer.
   const detailKey = 'annexprime:statement-detail';
   let detail = $state((() => { try { return localStorage.getItem(detailKey) !== '0'; } catch { return true; } })());
   const setDetail = (v: string) => { if (!v) return; detail = v === 'detail'; try { localStorage.setItem(detailKey, detail ? '1' : '0'); } catch { /* no storage */ } };
@@ -132,12 +133,11 @@
     {const statement = $derived(result.statement)}
     <!-- Gold and silver are counted in fine, so it stands first with the amount under it; an imitation metal has the amounts alone. -->
     <dl class="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border @2xl:grid-cols-4">{#each steps(statement) as x (x.label)}<div class={['grid min-w-0 content-start gap-1 p-3 @xl:p-4', x.end ? 'bg-muted' : 'bg-white']}><dt class="label text-sm">{x.label}</dt>{#if fineShown}<dd {@attach fit} class={['text-lg font-semibold tracking-tight tabular-nums', x.tone[0]]}>{x.fine}</dd>{/if}<dd {@attach fit} class={['tabular-nums', fineShown ? 'text-sm' : 'text-lg font-semibold tracking-tight', x.tone[1]]}>{x.money}</dd></div>{/each}</dl>
-    {#if detail}{@render detailed(statement)}{:else}
-      <!-- Two parts: invoices, then payments, each with its own totals. -->
-      {const parts = $derived(statementParts(statement))}
+    <!-- Two parts: invoices, then payments, each with its own totals. -->
+    {const parts = $derived(statementParts(statement))}
       {#each [['Invoices', parts.invoices, 'No issued invoices in this period.'], ['Payments', parts.payments, 'No payments in this period.']] as const as [heading, part, empty] (heading)}
         <section class="grid gap-2"><h4 class="font-semibold">{heading}</h4>
-          {#if !part.entries.length}{@render nothing(empty)}{:else}
+          {#if !part.entries.length}{@render nothing(empty)}{:else if detail}{@render detailed(part)}{:else}
             <div class="hidden overflow-hidden rounded-xl border @2xl:block"><Table.Root class="tabular-nums"><Table.Header><Table.Row class="hover:bg-transparent"><Table.Head class="ps-4">Date</Table.Head><Table.Head>Reference</Table.Head>{#if fineShown}<Table.Head class="text-right">Fine {metal.toLowerCase()}</Table.Head>{/if}<Table.Head class="text-right">Debit</Table.Head><Table.Head class="text-right">Credit</Table.Head><Table.Head class="pe-4 text-right">Balance</Table.Head></Table.Row></Table.Header><Table.Body>
               {#each part.entries.slice(0, limit) as entry (entry.id)}<Table.Row><Table.Cell class="ps-4 align-top">{dateLabel(entry.date)}</Table.Cell><Table.Cell class="align-top whitespace-normal"><span class="block font-medium" translate="no">{entry.reference}</span><span class="label block">{entry.description}</span></Table.Cell>{#if fineShown}<Table.Cell class="text-right align-top">{signed(entry.fineMg)}</Table.Cell>{/if}<Table.Cell class="text-right align-top">{entry.debitPaise ? statementMoney(entry.debitPaise) : '—'}</Table.Cell><Table.Cell class="text-right align-top">{entry.creditPaise ? statementMoney(entry.creditPaise) : '—'}</Table.Cell><Table.Cell class="pe-4 text-right align-top">{#if fineShown}<span class={['block', owedTone(entry.fineBalanceMg)]}>{side(entry.fineBalanceMg, grams)}</span>{/if}<span class={['block', owedTone(entry.balancePaise)]}>{side(entry.balancePaise, statementMoney)}</span></Table.Cell></Table.Row>{/each}
               <Table.Row class="bg-muted font-semibold hover:bg-muted"><Table.Cell class="ps-4" colspan={2}>Total</Table.Cell>{#if fineShown}<Table.Cell class="text-right">{signed(part.fineMg)}</Table.Cell>{/if}<Table.Cell class="text-right">{statementMoney(part.debitPaise)}</Table.Cell><Table.Cell class="text-right">{statementMoney(part.creditPaise)}</Table.Cell><Table.Cell></Table.Cell></Table.Row>
@@ -145,16 +145,14 @@
             <div class="grid gap-3 @2xl:hidden">{#each part.entries.slice(0, limit) as entry (entry.id)}{@render card(entry, [])}{/each}</div>
             {@render more(part.entries.length)}{/if}</section>
       {/each}
-    {/if}
-    <p class="label text-sm text-pretty">Dr: the customer owes you. Cr: you owe the customer. A plus adds to what the customer owes, a minus takes off it. Drafts and estimates are left out.</p>
+    <p class="label text-sm text-pretty">Dr: the customer owes you. Cr: you owe the customer. A plus adds to what the customer owes, a minus takes off it. A balance is the whole account’s after that entry, invoices and payments together. Drafts and estimates are left out.</p>
   {:else if !result.error}<div class="grid gap-3" aria-label="Loading the statement" role="status"><Skeleton class="h-24 w-full rounded-xl"/><Skeleton class="h-64 w-full rounded-xl"/></div>{/if}
 </section>
 
-<!-- Every entry with what is in it. A table where there is room: all the fine stands in one column and all the money in another,
+<!-- Every entry of a part with what is in it. A table where there is room: all the fine stands in one column and all the money in another,
      the entry's own first, then its rows, then the balance after it. A card an entry on a phone. -->
-{#snippet detailed(s: CustomerStatement)}
-  {#if !s.entries.length}{@render nothing('No invoices or payments in this period.')}{:else}
-  {const shown = $derived(s.entries.slice(0, limit))}
+{#snippet detailed(part: StatementPart)}
+  {const shown = $derived(part.entries.slice(0, limit))}
   <div class="grid gap-3">
     <div class="hidden overflow-hidden rounded-xl border @2xl:block"><Table.Root class="tabular-nums">
       <Table.Header><Table.Row class="hover:bg-transparent"><Table.Head class="w-full ps-4">Particulars</Table.Head><Table.Head class="text-right">Net weight</Table.Head>{#if fineShown}<Table.Head class="text-right">Purity</Table.Head><Table.Head class="text-right">Fine {metal.toLowerCase()}</Table.Head>{/if}<Table.Head class="text-right">Rate</Table.Head><Table.Head class="pe-4 text-right">Amount</Table.Head></Table.Row></Table.Header>
@@ -165,10 +163,12 @@
           <Table.Row class="border-0 hover:bg-transparent"><Table.Cell class="label ps-4 text-sm" colspan={fineShown ? 3 : 2}>Balance</Table.Cell>{#if fineShown}<Table.Cell class={['text-right font-medium', owedTone(entry.fineBalanceMg)]}>{side(entry.fineBalanceMg, grams)}</Table.Cell>{/if}<Table.Cell></Table.Cell><Table.Cell class={['pe-4 text-right font-medium', owedTone(entry.balancePaise)]}>{side(entry.balancePaise, statementMoney)}</Table.Cell></Table.Row>
         </Table.Body>
       {/each}
+      <Table.Body><Table.Row class="bg-muted font-semibold hover:bg-muted"><Table.Cell class="ps-4" colspan={fineShown ? 3 : 2}>Total</Table.Cell>{#if fineShown}<Table.Cell class="text-right">{signed(part.fineMg)}</Table.Cell>{/if}<Table.Cell></Table.Cell><Table.Cell class="pe-4 text-right">{signedMoney(part.debitPaise - part.creditPaise)}</Table.Cell></Table.Row></Table.Body>
     </Table.Root></div>
-    <div class="grid gap-3 @2xl:hidden">{#each shown as entry (entry.id)}{@render card(entry, inside(entry))}{/each}</div>
-    {@render more(s.entries.length)}
-  </div>{/if}
+    <div class="grid gap-3 @2xl:hidden">{#each shown as entry (entry.id)}{@render card(entry, inside(entry))}{/each}
+      <div class="flex items-start justify-between gap-3 rounded-xl bg-muted p-3 text-sm font-semibold tabular-nums"><span>Total</span><div class="text-right">{#if fineShown}<span class="block">{signed(part.fineMg)}</span>{/if}<span class="block">{signedMoney(part.debitPaise - part.creditPaise)}</span></div></div></div>
+    {@render more(part.entries.length)}
+  </div>
 {/snippet}
 {#snippet card(entry: StatementEntry, rows: StatementLine[])}
   <article class="overflow-hidden rounded-xl border text-sm tabular-nums" data-entry={entry.reference}>

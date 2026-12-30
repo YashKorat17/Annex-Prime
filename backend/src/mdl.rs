@@ -523,6 +523,20 @@ impl Line {
 }
 
 model! {
+    /// MergedWork is one work that was merged into another (v2.20), as it was then, so the merged work can say what it is made of.
+    pub struct MergedWork {
+        id: String => "id" o, "id";
+        code: String => "code" o, "code";
+        date: String => "date" o, "date";
+        weight_mg: i64 => "wt" o, "weightMg";
+        return_mg: i64 => "ret" o, "returnMg" o;
+        net_mg: i64 => "net" o, "netMg" o;
+        pieces: i64 => "pcs" o, "pieces" o;
+        amount_paise: i64 => "amt" o, "amountPaise";
+    }
+}
+
+model! {
     /// PayPart is one row of a payment: cash, fine metal, or a fine cut.
     pub struct PayPart {
         mode: String => "mode" o, "mode";
@@ -681,6 +695,8 @@ model! {
         // Works saved since v1.83: stock gave each product's whole given weight, whatever return weight its row has.
         // Without it, a row with a return weight took only given − returned, so that is what goes back when it is undone.
         stock_full: bool => "stk_full" o, "stockFull" o;
+        /// works (v2.20): the works merged into this one, itself as it was among them (workforce.rs merge_works)
+        merged: Vec<MergedWork> => "mrg" o, "merged" o;
         open: bool => "open" o, "open" o;
         done_date: String => "dn_d" o, "doneDate" o;
         due_sent: String => "due_ntf" o, "-";

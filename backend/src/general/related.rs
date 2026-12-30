@@ -86,7 +86,7 @@ pub struct Ask {
 
 /// said answers `data` with its tag (a hash of it), or only that nothing changed to an app that holds that very answer:
 /// every save anywhere in the company makes the page on screen ask again, and most of them change nothing on it.
-fn said(message: &str, data: &Value, had: Option<&str>) -> Response {
+pub(super) fn said(message: &str, data: &Value, had: Option<&str>) -> Response {
     let body = data.to_string();
     let tag = hex::encode(&Sha256::digest(body.as_bytes())[..9]);
     if had == Some(tag.as_str()) {
@@ -184,7 +184,7 @@ fn charged(d: &Document, party: &str) -> bool {
 }
 
 /// opened is which of these kinds the person's role and the company's plan open.
-async fn opened(state: &AppState, actor: &AuthedActor, kinds: &[&'static str]) -> Vec<&'static str> {
+pub(super) async fn opened(state: &AppState, actor: &AuthedActor, kinds: &[&'static str]) -> Vec<&'static str> {
     let mut out = Vec::with_capacity(kinds.len());
     for k in kinds {
         if crate::auth::can_read(&actor.role, k) && crate::auth::enforce_plan(actor, crate::general::plans::kind_feature(k), &state.db, &state.redis, &state.auth).await.is_ok() {
@@ -524,6 +524,7 @@ pub async fn get_hints(State(state): State<Arc<AppState>>, headers: HeaderMap, P
     match (kind.as_str(), what.as_str()) {
         (_, "hints") => hints(&state, &headers, &kind, q).await,
         ("retail", "buyers") => buyers(&state, &headers, q).await,
+        ("products", "pending") => super::onhold::pending(&state, &headers, q.metal.as_deref().unwrap_or_default(), q.had.as_deref()).await,
         _ => fail_resp(404, "Unknown address"),
     }
 }

@@ -14,6 +14,7 @@
  import { recordMenu, confirmRemove } from '$lib/rowmenu';
  import { money, grams, dateLabel, isImitation, settingsOf, canWrite, today, type ERPRecord } from '$lib/types';
  import { pageMemory } from '$lib/router.svelte';
+ import { shown as look } from '$lib/shown.svelte';
  import { downloading, saveFile, withPDF } from '$lib/waiting.svelte';
  // /retail (Sales → Retail invoices): walk-in counter sales, kept in their own table on the API (kind retail, codes RTL-…), apart from
  // customer invoices. A retail buyer is not part of the customer base: the bill holds the buyer's name, phone and city, and the Buyers tab
@@ -195,9 +196,9 @@
   </div>
 
   <Tabs.Content value="bills">
-   <!-- Wide screens: a table. Phones: one card a bill. -->
+   <!-- Wide screens: a table. Phones: one card a bill. Only the one that shows is made (shown.svelte.ts). -->
    <TableMenu rows={shown.slice(0, limit)} menu={billMenu}>
-   <div class="hidden overflow-x-auto rounded-md border bg-white px-2 md:block"><Table.Root class="data-table w-full"><thead><tr><th>Bill</th><th>Buyer</th><th>Items</th><th class="num">Total</th><th class="num">Paid</th><th class="num">Due</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
+   {#if look.table}<div class="hidden overflow-x-auto rounded-md border bg-white px-2 md:block"><Table.Root class="data-table w-full"><thead><tr><th>Bill</th><th>Buyer</th><th>Items</th><th class="num">Total</th><th class="num">Paid</th><th class="num">Due</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
     {#each shown.slice(0, limit) as r, i (r.id)}{const p=$derived(paidOf(r))}
      <tr data-menu={i} class="hover:bg-muted/30">
       <td><a class="font-medium hover:underline" href={`/retail/${r.id}`}>{r.code}</a><span class="label block">{dateLabel(r.date)}</span></td>
@@ -216,8 +217,8 @@
       </div></td>
      </tr>
     {:else}<tr><td colspan="8" class="label py-10 text-center">{bills.length ? (periodBills.length ? 'No retail bills match.' : `No retail bills in ${periodLabel}. Choose another period.`) : 'No retail bills yet.'}</td></tr>{/each}
-   </tbody>{#if shown.length > 1}<tfoot><tr class="font-semibold"><td colspan="3">{shown.length} bills</td><td class="num">{money(shown.reduce((s, r) => s + r.amountPaise, 0))}</td><td class="num">{money(shown.reduce((s, r) => s + Math.min(r.paidPaise, r.amountPaise), 0))}</td><td class="num text-red-700">{money(shown.reduce((s, r) => s + due(r), 0))}</td><td colspan="2"></td></tr></tfoot>{/if}</Table.Root></div>
-   <ul class="grid gap-2 md:hidden">
+   </tbody>{#if shown.length > 1}<tfoot><tr class="font-semibold"><td colspan="3">{shown.length} bills</td><td class="num">{money(shown.reduce((s, r) => s + r.amountPaise, 0))}</td><td class="num">{money(shown.reduce((s, r) => s + Math.min(r.paidPaise, r.amountPaise), 0))}</td><td class="num text-red-700">{money(shown.reduce((s, r) => s + due(r), 0))}</td><td colspan="2"></td></tr></tfoot>{/if}</Table.Root></div>{/if}
+   {#if look.cards}<ul class="grid gap-2 md:hidden">
     {#each shown.slice(0, limit) as r, i (r.id)}{const p=$derived(paidOf(r))}
      <li data-menu={i} class="rounded-lg border bg-white p-3">
       <a href={`/retail/${r.id}`} class="flex items-start justify-between gap-3">
@@ -230,7 +231,7 @@
       </div>
      </li>
     {:else}<li class="label rounded-lg border py-10 text-center">{bills.length ? (periodBills.length ? 'No retail bills match.' : `No retail bills in ${periodLabel}.`) : 'No retail bills yet.'}</li>{/each}
-   </ul>
+   </ul>{/if}
    </TableMenu>
    {#if shown.length > limit}<div class="mt-3 flex justify-center"><Button variant="outline" onclick={() => limit += 50}>Show {Math.min(50, shown.length - limit)} more of {shown.length - limit}</Button></div>{/if}
   </Tabs.Content>

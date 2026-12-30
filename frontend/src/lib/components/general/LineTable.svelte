@@ -34,9 +34,9 @@
 </script>
 <Table.Root class="data-table w-full"><thead><tr>
  {#if selected}<th class="w-8"><Checkbox aria-label="Select every line" checked={lines.length>0&&selected.length===lines.length} indeterminate={selected.length>0&&selected.length<lines.length} onCheckedChange={v=>tickAll(v)}/></th>{/if}
- {#if style==='tax'}<th>Name</th><th>HSN</th><th class="num">{noWeight?'Pieces':'Qty'}</th><th class="num">Rate</th><th class="num">GST</th><th class="num">Amount</th>
- {:else if style==='retail'}<th>Product</th><th class="num">Qty</th><th class="num">Purity</th><th class="num">Wstg</th><th class="num">Rate</th><th class="num">Labour / price</th><th class="num">Fine rate</th><th class="num">Amount</th>
- {:else}<th>Product</th>{#if !noWeight}<th class="num">Weight</th>{/if}{#if !noTouch}{#if !noBags}<th class="num">Bags</th>{/if}<th class="num">Net</th>{/if}{#if noTouch}<th class="num">Pieces</th>{:else}<th class="num">Purity + wstg</th><th class="num">Fine</th>{/if}<th class="num">Rate</th><th class="num">Amount</th>{/if}
+ {#if style==='tax'}<th>Name</th><th>HSN</th><th class="num">{noWeight?'Pieces':'Net weight'}</th><th class="num">Rate</th><th class="num">GST</th><th class="num">Amount</th>
+ {:else if style==='retail'}<th>Product</th><th class="num">Net weight</th><th class="num">Purity</th><th class="num">Wstg</th><th class="num">Rate</th><th class="num">Labour / price</th><th class="num">Fine rate</th><th class="num">Amount</th>
+ {:else}<th>Product</th>{#if !noWeight}<th class="num">Weight</th>{/if}{#if !noTouch}{#if !noBags}<th class="num">Bags</th>{/if}<th class="num">Net weight</th>{/if}{#if noTouch}<th class="num">Pieces</th>{:else}<th class="num">Purity + wstg</th><th class="num">Fine</th>{/if}<th class="num">Rate</th><th class="num">Amount</th>{/if}
  {#if actions}<th></th>{/if}
 </tr></thead><tbody>
  {#each lines as l,i}{const tax=$derived(taxOf(l,i))}<tr class={i===marked||selected?.includes(i)?'bg-muted':''}>

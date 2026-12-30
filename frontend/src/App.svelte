@@ -16,6 +16,7 @@
  import { api, hasSessionHint, onSignedOut, type AffectedInvoice, type Reply } from '$lib/api';
  import { route, go, goBack, canGoBack, leave, leaveGone } from '$lib/router.svelte';
  import { desktop } from '$lib/desktop';
+ import { sparing, watchLinks, whenFree } from '$lib/ahead';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
  import { industryOf } from '$lib/industry';
  import { accessLabel, roleLabel, featureLabels, canLiveRate, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, settingsOf, unitOf, dateLabel, percent, invoiceTypes, kinds, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
@@ -24,7 +25,7 @@
  import type { AfterSave } from '$lib/rowmenu';
  import { tabBar } from '$lib/menu';
  import { outside, closeOnTabOut } from '$lib/outside';
- import { lazy } from '$lib/lazy.svelte';
+ import { lazy, type PageCode } from '$lib/lazy.svelte';
  import { celebrate, success } from '$lib/success.svelte';
  import { printAsk } from '$lib/printoptions.svelte';
  import PageSkeleton from '$lib/components/general/PageSkeleton.svelte';
@@ -84,6 +85,9 @@
  const SiteDownloadsView = lazy(() => import('$lib/components/site/Downloads.svelte'));
  const SiteLegalView = lazy(() => import('$lib/components/site/Legal.svelte'));
  const LiveRatesView = lazy(() => import('$lib/components/site/LiveRates.svelte'));
+ // The code each page is drawn by, so that a page can be made ready ahead (ahead.ts) and its outline stands until the code is here.
+ const pageCodes:Partial<Record<View['page'],PageCode>>={overview:DashboardView,form:RecordFormView,detail:RecordDetailView,'generate-code':ProductLabelsView,contacts:ContactsPageView,aes:AesView,care:CareDeskView,storage:StoragePageView,cad:CadDesignerView,dies:DiesPageView,purity:TouchPageView,'pdf-maker':PdfMakerView,links:LinksPageView,ai:StatisticsPageView,liverates:LiveRatesView,scanner:ScannerView,marginer:MarginerPageView,processes:ProcessesPageView,process:ProcessPageView,melting:MeltingPageView,apps:AppsPageView,planner:PlannerPageView,reminders:RemindersPageView,team:TeamView,activity:ActivityLogView,settings:SettingsPageView,apis:LabelApisView,changelog:ChangelogPageView};
+ const codeOf=(v:View):PageCode|undefined=>v.page==='list'?v.kind==='retail'?RetailPageView:RecordsView:v.page==='site'?v.site==='plans'?SitePlansView:v.site==='downloads'?SiteDownloadsView:SiteLegalView:pageCodes[v.page];
  const store=new WorkspaceStore();
  let ready=$state(!hasSessionHint()&&!isWorkspacePath(route.path));let busy=$state(false);
  let startError=$state('');
@@ -94,7 +98,7 @@
  let viewEver=$state(false);$effect(()=>{if(imageView.current)viewEver=true});
  $effect(()=>softPhotos());
  // The page's outline (boot.ts) stands until the workspace, or the page to sign in, is drawn in its place.
- $effect(()=>{if(ready&&(!store.user||SidebarView.current))void tick().then(bootDone)});
+ $effect(()=>{if(ready&&(!store.user||SidebarView.current&&(codeReady||code?.failed)))void tick().then(bootDone)});
  let menu=$state(false);let collapsed=$state(false);
  // The account menu at the top right; it closes on a press outside (see outside.ts), so a tap on its items works on iPads too.
  let account=$state<HTMLDetailsElement>();
@@ -152,21 +156,45 @@
  $effect(()=>{const key=bundleKey;void caughtUp;untrack(()=>void store.openPage(key).then(()=>{bundleDone=key}).catch(e=>{bundleDone=key;if((e as {status?:number}).status!==404)toast.error((e as Error).message)}))});
  // Not from the sign-in page: signing in lands on the overview, which needs no list.
  $effect(()=>{const k=pageKinds;if(store.user&&!route.path.startsWith('/login'))untrack(()=>void store.need(k).catch(e=>toast.error((e as Error).message)))});
- let pageReady=$derived(store.has(pageKinds)&&!(view.page==='form'&&bundleKey&&bundleDone!==bundleKey&&!store.records.some(r=>r.id===bundleKey.split('/')[1])));
- // Another page comes up from a little below, its parts one after another (app.css does that while data-arrive is there), so it does
- // not snap into place. A form only fades in, as it is typed into at once, and nothing moves for whoever asked for less motion.
+ // The code of the page on screen, and whether it came. A page whose code is on its way shows its outline, never nothing.
+ let code=$derived(codeOf(view));let codeReady=$derived(!code||!!code.current);
+ // A browser that failed to get a page's code once does not ask for it again until AnnexOne is loaded anew (tried in Chromium), so a line
+ // that dropped for a moment, or an update of AnnexOne, would leave that page shut. Opening such a page therefore loads it anew by
+ // itself: when the line is there, and at most once a minute. Nothing typed is lost, as the page before was left already, and a file being
+ // sent makes the browser ask first. Only when that did not help does the page say so (shut).
+ let shut=$state(false);
+ $effect(()=>{const c=code;if(!c?.failed||codeReady){shut=false;return}
+  const anew=()=>{let last=0;try{last=Number(sessionStorage.getItem('annex_anew')??0)}catch{/* no storage: once more is asked by hand */last=Date.now()}
+   if(!navigator.onLine||Date.now()-last<60_000){shut=true;return}
+   sessionStorage.setItem('annex_anew',String(Date.now()));location.reload()};
+  void c.preload().then(got=>{if(!got&&code===c)anew()});addEventListener('online',anew);return()=>removeEventListener('online',anew)});
+ let pageReady=$derived(codeReady&&store.has(pageKinds)&&!(view.page==='form'&&bundleKey&&bundleDone!==bundleKey&&!store.records.some(r=>r.id===bundleKey.split('/')[1])));
+ // Another page comes up from a little below, its parts one after another, so it does not snap into place: the parts that are there when
+ // it opens, and no others, so what its own requests bring later stands at once. A form, and a page that was waited for behind its grey
+ // outline, only fade in (soft): they are wanted now. Nothing moves for whoever asked for less motion.
  let pageEl=$state<HTMLElement>();
- let shownPath=route.path;let arriving:ReturnType<typeof setTimeout>|undefined;
- function arrive(from:number){const el=pageEl;if(!el||route.back||calm())return;
-  if(view.page==='form'){el.animate([{opacity:from},{opacity:1}],{duration:260,easing:'cubic-bezier(0.16, 1, 0.3, 1)'});return}
-  clearTimeout(arriving);el.dataset.arrive='';arriving=setTimeout(()=>{delete el.dataset.arrive},1400)}
+ let shownPath=route.path;const easing='cubic-bezier(0.16, 1, 0.3, 1)';
+ function arrive(soft:boolean){const el=pageEl;if(!el||route.back||calm())return;
+  if(soft||view.page==='form'){el.animate([{opacity:soft?0.4:0},{opacity:1}],{duration:180,easing});return}
+  // A page of one block is taken apart into its own parts. What has a rise of its own (the class) is left to that.
+  const one=el.children.length===1?el.children[0]:undefined;
+  [...(one??el).children].filter(x=>!x.matches('.rise,:has(> .rise)')).slice(0,12).forEach((x,i)=>x.animate([{opacity:0,translate:'0 0.6rem'},{opacity:1,translate:'none'}],{duration:360,delay:Math.min(i,4)*28,easing,fill:'backwards'}))}
  // A page come back to stands there at once, as it was left (still).
  let still=$state(route.back);
- $effect(()=>{const path=route.path;if(path===shownPath)return;shownPath=path;untrack(()=>{still=route.back;arrive(0)})});
- // What was waited for comes in over its grey outline the same way.
- $effect(()=>{if(!pageReady)return;return()=>{waited=true}});let waited=false;
- $effect(()=>{if(pageReady&&waited){waited=false;untrack(()=>arrive(0.3))}});
+ $effect(()=>{const path=route.path;if(path===shownPath)return;shownPath=path;untrack(()=>{still=route.back;if(drawn)arrive(false)})});
  let record=$derived('id' in view&&view.id?store.records.find(x=>x.id===view.id&&x.kind===view.kind):undefined);
+ // Whether the page itself is on screen, or its grey outline while its code, its lists or its record are on their way.
+ let drawn=$derived(pageReady&&!((view.page==='detail'||view.page==='generate-code')&&!record&&(!store.recordsLoaded||bundleDone!==bundleKey)));
+ let waited=false;
+ $effect(()=>{if(!drawn)waited=true;else if(waited){waited=false;untrack(()=>arrive(true))}});
+ // Pages made ready before they are opened (ahead.ts): the code of the ones used most, while nobody waits for anything, and the page of a
+ // link that is about to be pressed, with its record or the first rows of its list.
+ $effect(()=>{if(!store.user||!store.recordsLoaded||sparing())return;return whenFree([RecordsView,RecordDetailView,RecordFormView,CustomerStatementView].map(x=>()=>x.preload()),900)});
+ $effect(()=>{if(!store.user)return;return watchLinks(url=>{const v=viewOf(url.pathname),role=store.user?.role??'';void codeOf(v)?.preload();
+  if(!('kind' in v)||!canRead(role,v.kind)||!hasFeature(kindFeatures[v.kind]??''))return;
+  if(v.page==='detail')store.readyPage(`${v.kind}/${v.id}`);
+  // A list with something in its address (a tab, a date) opens as that says, which only the page itself knows.
+  else if(v.page==='list'&&v.kind!=='retail'&&!url.search)void import('$lib/components/general/Records.svelte').then(m=>m.listAhead(v.kind,store.metal,`${store.company.id}/${store.user?.id??''}`,store.view)).catch(()=>{/* the page says so when it opens */})})});
  // The list a record's page goes back to: Retail invoices (/retail) are a table of their own.
  let listHome=$derived('kind' in view?{label:kindLabels[view.kind].many,href:`/${kindPath(view.kind)}`}:{label:'',href:'/'});
  // Opening a gold or silver record (from search, a link or a scan) switches the app to its metal.
@@ -246,8 +274,9 @@
    const fresh='kind' in view&&canWrite(store.user.role,view.kind)?view.kind:newKind;
    if(to){e.preventDefault();go(to)}else if(e.code==='KeyN'&&fresh){e.preventDefault();go(`/${kindPath(fresh)}/new`)}
   };
-  // Nothing loads on focus, on the tab coming into view or on a hover (a browser's tab preview shows the page without a
-  // click): live updates keep the lists current, and a dropped stream reloads once when it comes back.
+  // Nothing reloads on focus, on the tab coming into view or on a hover over the tab (a browser's tab preview shows the page without
+  // a click): live updates keep the lists current, and a dropped stream reloads once when it comes back. The page of a link the
+  // pointer rests on is another matter (watchLinks above).
   addEventListener('keydown',key);
   return()=>{removeEventListener('keydown',key);document.removeEventListener('visibilitychange',back)};
  });
@@ -302,6 +331,7 @@
 <Toaster position={phone.current?'top-center':'bottom-right'} closeButton/><PreparingPDF/>
 <!-- The success animation after a save (celebrate in lib/success.svelte.ts). -->
 {#if success.n>0&&SuccessBurstView.current}{const C=$derived(SuccessBurstView.current)}<C/>{/if}
+{#snippet notLoaded()}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">This page could not load</p><p class="label">AnnexOne was updated, or the connection dropped. Reload to open it.</p><Button onclick={()=>location.reload()}>Reload</Button></div>{/snippet}
 <!-- A statement's Instant Print asks its page here first (askPrintOptions). -->
 {#if printAsk.current&&PrintOptionsView.current}{const C=$derived(PrintOptionsView.current)}<C/>{/if}
 <!-- A product's photos full screen, from any thumbnail (viewImages). -->
@@ -352,6 +382,8 @@
   {:else if gatedPage}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">{gatedPage}</p><p class="label">{'kind' in view?'Metal stock keeps fine, and an imitation metal such as General has none. Its stock is the products’ own, under Products.':'AnnexOne does not take payments for plans yet. Ask AnnexOne which plan suits your business.'}</p><Button variant="outline" href="/">Go to Overview</Button></div>
   <!-- Plans, downloads and the legal pages open here too, inside the workspace, for someone signed in. -->
   {:else if view.page==='site'}<div class="mx-auto max-w-6xl">{#if view.site==='plans'}{#if SitePlansView.current}{const C=$derived(SitePlansView.current)}<C access={store.access} signedIn/>{/if}{:else if view.site==='downloads'}{#if SiteDownloadsView.current}{const C=$derived(SiteDownloadsView.current)}<C root={!!user.root}/>{/if}{:else}<div class="mx-auto max-w-3xl">{#if SiteLegalView.current}{const C=$derived(SiteLegalView.current)}<C page={view.site}/>{/if}</div>{/if}</div>
+  <!-- The code of a page may be gone from the server: AnnexOne was updated while this tab stood open. A reload brings the new one. -->
+  {:else if shut&&!codeReady}{@render notLoaded()}
   {:else if !pageReady}<PageSkeleton shape={view.page==='detail'||view.page==='form'?view.page:'list'}/>
   {:else if view.page==='overview'}{#if DashboardView.current}{const C=$derived(DashboardView.current)}<C {store} records={store.view} company={store.company} who={user.id} metal={store.metal} stamp={store.changes.records??0} papers={r=>store.papers(r)} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)} liveRate={canLiveRate(user)}/>{/if}
   {:else if view.page==='list'&&view.kind==='retail'}{#if RetailPageView.current}{const C=$derived(RetailPageView.current)}<C {store}/>{/if}
@@ -420,7 +452,7 @@
  {#if newKind}<a class="fab no-print" href={`/${kindPath(newKind)}/new`} aria-label={`New ${kindLabels[newKind].one.toLowerCase()}`} title={`New ${kindLabels[newKind].one.toLowerCase()}`}><Plus class="size-6"/></a>{/if}
 {/if}
 
-<Dialog.Root bind:open={statementOpen}><Dialog.Content class={['max-h-[92vh] overflow-y-auto',record?.kind==='customers'?'sm:max-w-5xl':'sm:max-w-4xl']}><Dialog.Header><Dialog.Title>Account statement</Dialog.Title><Dialog.Description>{record?.kind==='employees'?'Opening balance, works, work payments and running balance.':'Opening amount, invoices, payments and running balance.'}</Dialog.Description></Dialog.Header>{#if statementOpen&&record?.kind==='customers'&&CustomerStatementView.current}{const C=$derived(CustomerStatementView.current)}<C customer={record} company={store.company} {store} metal={store.metal}/>{:else if statementOpen&&record?.kind==='employees'&&EmployeeStatementView.current}{const C=$derived(EmployeeStatementView.current)}<C employee={record} company={store.company} records={store.near} metal={store.metal}/>{/if}</Dialog.Content></Dialog.Root>
+<Dialog.Root bind:open={statementOpen}><Dialog.Content class={['max-h-[92vh] overflow-y-auto',record?.kind==='customers'?'sm:max-w-5xl':'sm:max-w-4xl']}><Dialog.Header><Dialog.Title>Account statement</Dialog.Title><Dialog.Description>{record?.kind==='employees'?'Opening balance, works, work payments and running balance.':'Opening amount, invoices, payments and running balance.'}</Dialog.Description></Dialog.Header>{#if statementOpen&&record?.kind==='customers'&&CustomerStatementView.current}{const C=$derived(CustomerStatementView.current)}<C customer={record} company={store.company} {store} metal={store.metal}/>{:else if statementOpen&&record?.kind==='employees'&&EmployeeStatementView.current}{const C=$derived(EmployeeStatementView.current)}<C employee={record} company={store.company} records={store.near} metal={store.metal}/>{:else if statementOpen&&(record?.kind==='employees'?EmployeeStatementView:CustomerStatementView).failed}{@render notLoaded()}{/if}</Dialog.Content></Dialog.Root>
 <Dialog.Root bind:open={keysOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Keyboard shortcuts</Dialog.Title><Dialog.Description>Alt shortcuts work anywhere; F keys and Alt S on a form.</Dialog.Description></Dialog.Header>
  {#each shortcuts as [group,rows]}<section class="grid gap-1"><h3 class="label font-medium tracking-wide uppercase">{group}</h3><dl class="grid gap-1">{#each rows as [keys,what]}<div class="flex items-center justify-between gap-3 border-b py-1 last:border-0"><dt>{what}</dt><dd class="flex shrink-0 gap-1">{#each keys.split(' ') as k}<kbd class="rounded border bg-muted px-1.5 py-0.5 text-xs font-medium">{k.replaceAll('_',' ')}</kbd>{/each}</dd></div>{/each}</dl></section>{/each}
 </Dialog.Content></Dialog.Root>

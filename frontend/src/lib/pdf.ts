@@ -631,8 +631,8 @@ const statementCopies = (company: Company) => printOf(company).perPage === 2 ? [
 // A report (low stock, cost estimates) on the statements' sheet, once a sheet.
 const reportSheet = (company: Company): Company => { const sheet = statementSheet(company); return { ...sheet, print: { ...printOf(sheet), perPage: 1 } }; };
 
-/** A customer statement in two parts, invoices then payments, each with its totals, after the balances; or, detailed
- * (range.detail), every entry in date order with its products, tax and payment rows and the running fine and amount.
+/** A customer statement in two parts, invoices then payments, each with its totals, after the balances. Detailed (range.detail)
+ * lists in each part every entry with its products, tax and payment rows, and the account's fine and amount after it.
  * `settled`: the period that settlement closed (see buildSettlementPDF). */
 async function drawCustomerStatementPDFPages(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts, settled?: Settlement) {
   company = statementSheet(forPage(company, 'statement'));
@@ -664,8 +664,9 @@ async function drawCustomerStatementPDFPages(customer: ERPRecord, company: Compa
         didParseCell: ({ section, row, cell }) => { if (section === 'body' && body.length && row.index === body.length) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } },
       });
     };
-    // Detailed: every entry in date order with what is in it, and the balance after it. A plus adds to what the customer owes.
-    const detailed = () => {
+    // A detailed part: every entry with what is in it, and the whole account's balance after it. A plus adds to what the customer owes.
+    // The first part opens with the balance before the period and the last one ends with the balance after it.
+    const detailed = (titleText: string, rows: typeof invoices, empty: string, place: 'first' | 'last') => {
       const unit = unitOf(settingsOf(company), metal);
       // The tables here print figures without ₹, and the entry's own row stands out from the rows under it.
       const plain = (text: string) => safeText(text).replaceAll('₹', '').replaceAll('×', 'x');
@@ -676,13 +677,15 @@ async function drawCustomerStatementPDFPages(customer: ERPRecord, company: Compa
       const widths = cut([fineShown ? 45 : 84, 18, 21, 19, 24, 24, 25]);
       const strong = new Set<number>(), body: string[][] = [];
       const entry = (row: string[]) => { strong.add(body.length); body.push(cut(row)); };
-      entry([range.from ? `Opening balance\n${date(range.from)}` : 'Opening balance', '', '', '', '', '', balance(statement.openingFine, statement.openingPaise)]);
-      for (const e of statement.entries) {
+      if (place === 'first') entry([range.from ? `Opening balance\n${date(range.from)}` : 'Opening balance', '', '', '', '', '', balance(statement.openingFine, statement.openingPaise)]);
+      if (!rows.entries.length) body.push(cut([empty, '', '', '', '', '', '']));
+      for (const e of rows.entries) {
         entry([`${safeText(e.reference)}  ·  ${date(e.date)}\n${safeText(e.description)}`, '', '', signedWeight(e.fineMg), '', signed(e.debitPaise - e.creditPaise), balance(e.fineBalanceMg, e.balancePaise)]);
         for (const l of statementLines(e, unit)) body.push(cut([`${plain(l.name)}${l.note ? `\n${plain(l.note)}` : ''}`, [l.weightMg ? weight(l.weightMg) : '', l.pieces ? `${l.pieces} pc` : ''].filter(Boolean).join('\n'), l.touch, l.fineMg ? signedWeight(l.fineMg) : '', plain(l.rate), l.paise ? signed(l.paise) : '', '']));
       }
-      entry([`Closing balance${range.to ? `\n${date(range.to)}` : ''}`, '', '', signedWeight(statement.closingFine - statement.openingFine), '', signed(statement.closingPaise - statement.openingPaise), balance(statement.closingFine, statement.closingPaise)]);
-      y = table({ startY: y + gap(10), head: [cut(['Particulars', 'Net weight (g)', 'Purity + wstg', `Fine ${metal.toLowerCase()} (g)`, 'Rate (INR)', 'Amount (INR)', 'Balance'])], body,
+      if (rows.entries.length) entry(['Total', '', '', signedWeight(rows.fineMg), '', signed(rows.debitPaise - rows.creditPaise), '']);
+      if (place === 'last') entry([`Closing balance${range.to ? `\n${date(range.to)}` : ''}`, '', '', '', '', '', balance(statement.closingFine, statement.closingPaise)]);
+      y = table({ startY: y + gap(10), head: [[{ content: titleText, colSpan: widths.length, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], cut(['Particulars', 'Net weight (g)', 'Purity + wstg', `Fine ${metal.toLowerCase()} (g)`, 'Rate (INR)', 'Amount (INR)', 'Balance'])], body,
         columnStyles: Object.fromEntries(widths.map((mm, i) => [i, { cellWidth: w(mm), halign: i ? 'right' as const : 'left' as const }])),
         styles: { fontSize: f(7.4), textColor: 70, cellPadding: { top: gap(1.7), right: 1.6, bottom: gap(1.7), left: 1.6 } },
         didParseCell: ({ section, row, column, cell }) => {
@@ -692,12 +695,9 @@ async function drawCustomerStatementPDFPages(customer: ERPRecord, company: Compa
         },
       });
     };
-    if (range.detail) detailed();
-    else {
-      part('PART 1 - INVOICES', invoices, 'No issued invoices in the selected period.');
-      part('PART 2 - PAYMENTS', payments, 'No payments in the selected period.');
-    }
-    y = table({ startY: y + gap(8), body: [[`Dr: payable by the customer; Cr: owed to the customer. Draft invoices and estimates are excluded. The opening balance includes the opening amount and everything before the start date. ${fineShown ? `Amounts and fine are for ${metal.toLowerCase()}.` : `Amounts are for ${metal.toLowerCase()}.`}`]],
+    const parts = [['PART 1 - INVOICES', invoices, 'No issued invoices in the selected period.', 'first'], ['PART 2 - PAYMENTS', payments, 'No payments in the selected period.', 'last']] as const;
+    for (const [titleText, rows, empty, place] of parts) if (range.detail) detailed(titleText, rows, empty, place); else part(titleText, rows, empty);
+    y = table({ startY: y + gap(8), body: [[`Dr: payable by the customer; Cr: owed to the customer. Draft invoices and estimates are excluded. The opening balance includes the opening amount and everything before the start date. ${range.detail ? 'A balance is the whole account\'s after that entry, invoices and payments together. ' : ''}${fineShown ? `Amounts and fine are for ${metal.toLowerCase()}.` : `Amounts are for ${metal.toLowerCase()}.`}`]],
       styles: { fontSize: f(8.5), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
     sign(y);
   });

@@ -81,6 +81,8 @@ pub async fn pay_retail(a: A, c: Ctx) -> Res {
   A record's page reads `GET /api/related/{kind}/{id}` (`related.rs`): the record whole, the rows beside it cut to what the
   page shows (`part: true`, never saved). What opens on a click has its own address there (`…/statement`, `…/bills`,
   `…/unpaid`, `/api/page/{kind}/hints`); do not put it into the first answer.
+- What pending (draft) invoices and works would move of each product is worked out from the lists in RAM, never stored:
+  `GET /api/page/products/pending` (`onhold.rs`). A new kind of document that can wait as pending goes there too.
 - A long list the browser need not hold is joined, searched and cut on the server, as Contacts is (`contact_list.rs`, 15 at a
   time): it is held beside the company's lists it is made from, and made anew when one of those moves or `moved` is called.
 - Pages open to everyone (links, `brochures.rs`) take `G::Visit(scope, n, secs)` (limits and places apart from the people at

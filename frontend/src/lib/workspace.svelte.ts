@@ -10,6 +10,7 @@ import { fileSent, hearing } from './waiting.svelte';
 import type { Restoring } from './backups.svelte';
 import type { LogoFit } from './logofit';
 import type { BillHints } from './picks';
+import type { Hold, Holds } from './onhold';
 import type { RetailBuyer } from './retailbuyers';
 import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, setFineSteps, type AesInvoice, type Contact, type ContactImport, type ContactInput, type ContactTag, type ContactTidy, type GSTSetup, type Marginer, type EmployeeCost, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type TaggedContact, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type RecordPage, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
@@ -138,6 +139,19 @@ export class WorkspaceStore {
   if (turn === this.turn) { this.pages.delete(key); this.pages.set(key, page); if (this.pages.size > 30) this.pages.delete(this.pages.keys().next().value!); }
   return page;
  }
+ // Pages asked for before they are opened (ahead.ts), each good for the next opening alone, a few seconds and until the next catch-up:
+ // whatever was saved since may have changed it.
+ private early = new Map<string, { at: number; stamp: number; ask: Promise<RecordPage> }>();
+ private earlyFor(key: string) { const e = this.early.get(key); return e && e.stamp === this.refreshed && Date.now() - e.at < 8000 ? e.ask : undefined; }
+ /** Asks for a record's page that is about to be opened; openPage then takes this answer. */
+ readyPage(key: string) {
+  if (key === this.pageKey || this.earlyFor(key)) return;
+  const ask = this.askPage(key);
+  // One that fails is asked for again, and says why, when the page is opened.
+  ask.catch(() => { if (this.early.get(key)?.ask === ask) this.early.delete(key); });
+  this.early.set(key, { at: Date.now(), stamp: this.refreshed, ask });
+  if (this.early.size > 12) this.early.delete(this.early.keys().next().value!);
+ }
  /** Loads what a record's page shows ("customers/<id>"), from memory first; '' closes the page. A record that is gone leaves the lists
   * and throws the API's 404. */
  async openPage(key: string) {
@@ -151,7 +165,9 @@ export class WorkspaceStore {
   if (!key) return;
   const turn = this.turn, ask = ++this.asks;
   try {
-   const before = this.pages.get(key), page = await this.askPage(key);
+   const before = this.pages.get(key), early = this.earlyFor(key);
+   this.early.delete(key);
+   const page = await (early ?? this.askPage(key));
    // Another page is open by now, or a later question was answered first.
    if (turn !== this.turn || this.pageKey !== key || ask < this.answered) return;
    this.answered = ask;
@@ -189,6 +205,18 @@ export class WorkspaceStore {
   if (turn === this.turn) { if (this.hinted.size > 40) this.hinted.clear(); this.hinted.set(`${metal}/${customer}`, h); }
   return h;
  }
+ // Products on hold (v2.20, onhold.ts): what pending invoices and works would move, by metal and product. The pages that list or pick
+ // products ask for it, again after each reload, and the server then sends it only when it changed.
+ holds = $state.raw<Record<string, Holds>>({});
+ private holdTags = new Map<string, string>();
+ async loadHolds(metal: Metal) {
+  if (!canRead(this.user?.role ?? '', 'products')) return;
+  const turn = this.turn, r = await api<{ same?: boolean; tag: string; data: Holds }>(`/page/products/pending?${new URLSearchParams({ metal, had: this.holdTags.get(metal) ?? '' })}`);
+  if (turn !== this.turn || r.same) return;
+  this.holdTags.set(metal, r.tag); this.holds = { ...this.holds, [metal]: r.data };
+ }
+ /** What is held of a product; none when nothing pending names it. */
+ holdOf(p: Pick<ERPRecord, 'id' | 'metal'>): Hold | undefined { return this.holds[p.metal]?.[p.id]; }
  /** A party's bills in a metal with something still to pay, for a payment that names one; also: the bill a saved payment is on. */
  async unpaidOf(customer: string, metal: Metal, also = '') { return (await api<Reply<ERPRecord[]>>(`/related/customers/${customer}/unpaid?${new URLSearchParams({ metal, also })}`)).data.map(normalize); }
  /** The retail counter's earlier buyers, read back from its bills by the server; except: the bill being edited. */
@@ -428,7 +456,7 @@ export class WorkspaceStore {
   if (any && !this.onlineCheck) this.onlineCheck = setInterval(() => { if (this.user && document.visibilityState === 'visible') void this.loadPrintingDevices(); }, 120000);
   else if (!any && this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; }
  }
- signedOut() { stopIdle(); this.turn++; this.loading = null; this.again = false; this.privacyRequests = []; this.categories = []; this.categoryPrices = {}; printing.labels = []; forgetPlaces(); this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.page = null; this.pageKey = ''; this.pages.clear(); this.statements.clear(); this.hinted.clear(); this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.contactTags = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { stopIdle(); this.turn++; this.loading = null; this.again = false; this.privacyRequests = []; this.categories = []; this.categoryPrices = {}; printing.labels = []; forgetPlaces(); this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.page = null; this.pageKey = ''; this.pages.clear(); this.early.clear(); this.holds = {}; this.holdTags.clear(); this.statements.clear(); this.hinted.clear(); this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.contactTags = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
  // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
  // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls
@@ -463,6 +491,8 @@ export class WorkspaceStore {
  private drop(id: string) { this.replaced([id]); const r = this.data.records.find(x => x.id === id); if (r) r.is_delete = true; }
  create(kind: Kind, input: ERPRecord) { return this.quick<ERPRecord>(api(`/records/${kind}`, 'POST', body(input)), r => this.put(r)); }
  update(input: ERPRecord) { if (input.part) return Promise.reject(new Error('Open the record first, then change it.')); return this.quick<ERPRecord>(api(`/records/${input.kind}/${input.id}`, 'PATCH', body(input)), r => this.put(r)); }
+ /** Several works of one employee made one: the oldest stays with all their figures, the others go. */
+ mergeWorks(ids: string[], date: string) { return this.quick<ERPRecord>(api('/records/works/merge', 'POST', { ids, date }), r => { this.put(r); for (const id of ids) if (id !== r.id) this.drop(id); }); }
  // One edit for many products or racks, all of them or, if the API refuses one, none.
  bulkEdit(edit: BulkEdit, kind: Kind) { return this.quick<ERPRecord[]>(api(`/records/${kind}`, 'PATCH', edit), rows => rows.forEach(r => this.put(r))); }
  // Several records at once (a run of racks), refreshing once at the end.

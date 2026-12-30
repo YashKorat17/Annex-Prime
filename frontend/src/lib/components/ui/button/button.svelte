@@ -31,6 +31,19 @@
 		},
 	});
 
+	// A page draws the same few kinds of button over and over: each kind's classes are put together once and kept.
+	const known = new Map<string, string>();
+	const classes = (variant: ButtonVariant, size: ButtonSize, more: ButtonProps["class"]) => {
+		if (more && typeof more !== "string") return cn(buttonVariants({ variant, size }), more);
+		const key = `${variant}|${size}|${more ?? ""}`;
+		let c = known.get(key);
+		if (c === undefined) {
+			if (known.size > 500) known.clear();
+			known.set(key, (c = cn(buttonVariants({ variant, size }), more)));
+		}
+		return c;
+	};
+
 	export type ButtonVariant = VariantProps<typeof buttonVariants>["variant"];
 	export type ButtonSize = VariantProps<typeof buttonVariants>["size"];
 
@@ -75,7 +88,7 @@
 	<a
 		bind:this={ref}
 		data-slot="button"
-		class={cn(buttonVariants({ variant, size }), className)}
+		class={classes(variant, size, className)}
 		href={disabled ? undefined : href}
 		aria-disabled={disabled}
 		role={disabled ? "link" : undefined}
@@ -88,7 +101,7 @@
 	<button
 		bind:this={ref}
 		data-slot="button"
-		class={cn(buttonVariants({ variant, size }), className)}
+		class={classes(variant, size, className)}
 		{type}
 		{disabled}
 		{...restProps}

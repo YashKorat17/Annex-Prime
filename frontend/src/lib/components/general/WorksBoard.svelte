@@ -1,6 +1,6 @@
 <script lang="ts">
  import * as Table from '$lib/components/ui/table';
- import { ChevronDown, ChevronRight, Eye, Pencil, Plus, Trash2, Hourglass, PackageCheck, X } from '@lucide/svelte';
+ import { ChevronDown, ChevronRight, Eye, Pencil, Plus, Trash2, Hourglass, Merge, PackageCheck, X } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
  import * as Tabs from '$lib/components/ui/tabs';
@@ -10,13 +10,16 @@
  import { loadWorkDue, type WorkDue } from '$lib/ai';
  import { money, grams, dateLabel, workCell, workTypes, workDetail, canEdit, canDelete, editLock, deleteLock, processStatuses, processHref, selfCustomer, selfLabel, isCommission, commissionType, worksByStep, workBilled, type ERPRecord, type Company, type Process, type ProcessStatus } from '$lib/types';
  import { pageMemory } from '$lib/router.svelte';
+ import { whyNotMerge } from '$lib/mergeworks';
+ import { shown as look } from '$lib/shown.svelte';
+ import MergeWorks from './MergeWorks.svelte';
  // Works as in Annex Enterprise: a tab for each work template with its type's own columns, and two views. Records: one row a work.
  // Grouped: one row a job (a product made for one customer) and employee, with the entries, weight, pieces and amount added up, opening to
  // the works it holds; Return adds the next work to it with the employee, template and process filled in. Works on no process group by
  // employee alone. Groups are worked out from the works, never stored, so an edit or delete can never leave a stale total.
  // chosen: the works ticked to delete together (by id, so ticks on another page, tab or closed group stay); tick adds or takes ids;
- // removeChosen asks to delete them all, after one confirmation that lists them.
- let { rows, records, company, writable, remove, chosen = [], tick = () => {}, removeChosen = () => {}, menu = () => [] }: { rows: ERPRecord[]; records: ERPRecord[]; company: Company; writable: boolean; remove: (r: ERPRecord) => void; chosen?: string[]; tick?: (ids: string[], on: boolean) => void; removeChosen?: () => void; menu?: (r: ERPRecord) => MenuList } = $props();
+ // removeChosen asks to delete them all, after one confirmation that lists them; merge makes one work of them (MergeWorks).
+ let { rows, records, company, writable, remove, chosen = [], tick = () => {}, removeChosen = () => {}, merge, menu = () => [] }: { rows: ERPRecord[]; records: ERPRecord[]; company: Company; writable: boolean; remove: (r: ERPRecord) => void; chosen?: string[]; tick?: (ids: string[], on: boolean) => void; removeChosen?: () => void; merge?: (ids: string[], date: string) => Promise<{ message: string }>; menu?: (r: ERPRecord) => MenuList } = $props();
  // Right-click a work (long-press on a phone) for its menu: each is marked with its place in rows.
  let at = $derived(new Map(rows.map((x, i) => [x.id, i])));
  const size = 15;
@@ -121,7 +124,9 @@
  function pick(id: string) { tab = id; page = 1; }
  // Only works that can be deleted tick; the box of a page or group ticks those of its works that can.
  const deletable = (r: ERPRecord) => writable && canDelete(r);
- let chosenCount = $derived(rows.filter(r => chosen.includes(r.id)).length);
+ let chosenWorks = $derived(rows.filter(r => chosen.includes(r.id))); let chosenCount = $derived(chosenWorks.length);
+ // Why the ticked works cannot be one, said beside the button, as a phone shows no title on a button that is off.
+ let apart = $derived(whyNotMerge(chosenWorks)); let mergeOpen = $state(false);
  const allTicked = (list: ERPRecord[]) => { const ok = list.filter(deletable); return ok.length > 0 && ok.every(r => chosen.includes(r.id)); };
  const someTicked = (list: ERPRecord[]) => list.some(r => chosen.includes(r.id)) && !allTicked(list);
  const tickAll = (list: ERPRecord[], on: boolean) => tick(list.filter(deletable).map(r => r.id), on);
@@ -137,7 +142,7 @@
  {#if r.open}{const s=$derived(dueState(r))}<span class={['mr-1 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap', s.tone]} title={dueBasis(r)}>{s.text}</span>{/if}
  {#if step}<span class={['rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap', tone(step.status)]}>{processStatuses[step.status]}{step.workId === r.id ? ' here' : ''}</span>{:else}<span class="label">Not linked</span>{/if}
 {/snippet}
-{#snippet box(r: ERPRecord)}<Checkbox class="relative z-10" aria-label={`Select ${r.code}`} title={deletable(r) ? 'Select to delete with others' : writable ? deleteLock(r) : 'Your role cannot delete'} disabled={!deletable(r)} checked={chosen.includes(r.id)} onCheckedChange={v => tick([r.id], v)}/>{/snippet}
+{#snippet box(r: ERPRecord)}<Checkbox class="relative z-10" aria-label={`Select ${r.code}`} title={deletable(r) ? 'Select to merge or delete with others' : writable ? deleteLock(r) : 'Your role cannot delete'} disabled={!deletable(r)} checked={chosen.includes(r.id)} onCheckedChange={v => tick([r.id], v)}/>{/snippet}
 {#snippet actions(r: ERPRecord)}<div class="flex justify-end gap-0.5">
  <Button variant="ghost" size="icon-sm" href={`/works/${r.id}`} aria-label={`View ${r.code}`} title="View"><Eye/></Button>
  {#if writable && canEdit(r)}<Button variant="ghost" size="icon-sm" href={`/works/${r.id}/edit`} aria-label={`Edit ${r.code}`} title="Edit"><Pencil/></Button>{:else}<Button variant="ghost" size="icon-sm" disabled aria-label={`${r.code} cannot be edited`} title={writable ? editLock(r) : 'Your role cannot edit'}><Pencil/></Button>{/if}
@@ -179,19 +184,20 @@
  </div>
  {#if writable && chosenCount}<div class="select-bar no-print" role="region" aria-label="Selected works">
   <span class="font-medium">{chosenCount} work{chosenCount === 1 ? '' : 's'} selected</span>
-  <span class="label">· {money(rows.filter(r => chosen.includes(r.id)).reduce((t, r) => t + r.amountPaise, 0))}</span>
-  <div class="ml-auto flex gap-2"><Button variant="ghost" size="sm" onclick={() => tick(chosen, false)}><X data-icon="inline-start"/>Clear</Button><Button variant="destructive" size="sm" onclick={removeChosen}><Trash2 data-icon="inline-start"/>Delete {chosenCount}</Button></div>
+  <span class="label">· {money(chosenWorks.reduce((t, r) => t + r.amountPaise, 0))}</span>
+  {#if merge && apart}<span class="label basis-full text-pretty sm:basis-auto">{apart}</span>{/if}
+  <div class="ml-auto flex gap-2"><Button variant="ghost" size="sm" onclick={() => tick(chosen, false)}><X data-icon="inline-start"/>Clear</Button>{#if merge}<Button variant="outline" size="sm" disabled={!!apart} title={apart || 'Make one work of these'} onclick={() => mergeOpen = true}><Merge data-icon="inline-start"/>Merge{apart ? '' : ` ${chosenCount}`}</Button>{/if}<Button variant="destructive" size="sm" onclick={removeChosen}><Trash2 data-icon="inline-start"/>Delete {chosenCount}</Button></div>
  </div>{/if}
 
  {#if view === 'records'}
-  <!-- Phones: a card a work; wider screens and printing: the table. -->
-  {#if pageRows.length}<div class="grid gap-2 md:hidden print:hidden">{#each pageRows as r (r.id)}{const step=$derived(stepOf(r))}
+  <!-- Phones: a card a work; wider screens and printing: the table. Only the one that shows is made (shown.svelte.ts). -->
+  {#if pageRows.length && look.cards}<div class="grid gap-2 md:hidden print:hidden">{#each pageRows as r (r.id)}{const step=$derived(stepOf(r))}
    <article data-menu={at.get(r.id)} class={['record-card', chosen.includes(r.id) && 'ring-2 ring-red-500/60']}>
     <div class="flex items-start justify-between gap-3">{#if writable}<span class="pt-1">{@render box(r)}</span>{/if}<div class="min-w-0 flex-1"><a class="block truncate font-semibold after:absolute after:inset-0 after:rounded-lg" href={`/works/${r.id}`}>{r.code}</a><div class="label truncate">{r.customerName || '—'} · {dateLabel(r.date)}</div></div><div class="shrink-0 text-right font-semibold tabular-nums">{money(r.amountPaise)}</div></div>
     <div class="label truncate">{r.name}{workDetail(r) ? ` · ${workDetail(r)}` : ''}</div>
     {#if step}<div class="flex min-w-0 items-center gap-2">{@render status(r)}<span class="label truncate">{productOf(r)?.name} · {step.name}</span></div>{/if}
    </article>{/each}</div>{/if}
-  <div class={['overflow-x-auto rounded-lg border px-2', pageRows.length && 'hidden md:block print:block']}>
+  {#if look.table || !pageRows.length}<div class={['overflow-x-auto rounded-lg border px-2', pageRows.length && 'hidden md:block print:block']}>
    {#if pageRows.length}<Table.Root class="data-table w-full"><thead><tr>
     {#if writable}<th class="no-print w-8"><Checkbox aria-label="Select every work on this page that can be deleted" disabled={!pageRows.some(deletable)} checked={allTicked(pageRows)} indeterminate={someTicked(pageRows)} onCheckedChange={v => tickAll(pageRows, !!v)}/></th>{/if}
     <th>Reference</th><th>Date</th><th>Employee</th><th>Job</th>
@@ -209,7 +215,7 @@
     </tr>{/each}
    </tbody></Table.Root>
    {:else}<p class="label px-4 py-12 text-center">No {template?.name ?? ''} works{rows.length ? ' here' : ' yet'}.</p>{/if}
-  </div>
+  </div>{/if}
  {:else}
   <p class="label">One row a job and employee: the works one employee hands back on one product made for a customer, added up. Works on no process group by employee.</p>
   <div class="overflow-x-auto rounded-lg border px-2">
@@ -239,3 +245,4 @@
  {/if}
  <div class="no-print flex flex-wrap items-center justify-between gap-2"><span class="label">{count ? `${(shown - 1) * size + 1}–${Math.min(shown * size, count)} of ${count} ${view === 'grouped' ? 'groups' : 'works'}` : '0 records'}{view === 'records' && list.length ? ` · ${money(totals.amount)} in all` : ''}</span><div class="flex gap-2"><Button variant="outline" size="sm" disabled={shown === 1} onclick={() => page = shown - 1}>Previous</Button><Button variant="outline" size="sm" disabled={shown * size >= count} onclick={() => page = shown + 1}>Next</Button></div></div>
 </TableMenu>
+{#if merge}<MergeWorks bind:open={mergeOpen} works={chosenWorks} {merge} done={() => tick(chosen, false)}/>{/if}

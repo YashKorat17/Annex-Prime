@@ -40,8 +40,9 @@ export function workShortages(rows: { productId: string; touchBps: number; weigh
   return out;
 }
 
-/** The shortfalls of a bill of `type` with these lines. posted: the bill as saved, when an edit reverses it first. */
-export function stockShortages(lines: Line[], records: ERPRecord[], type: string, imitation: boolean, posted?: Posted): Shortage[] {
+/** The shortfalls of a bill of `type` with these lines. posted: the bill as saved, when an edit reverses it first. pending: stock to count
+ * as gone already, by product|touch, as other documents hold it (heldOut in onhold.ts); a rack is not asked about it. */
+export function stockShortages(lines: Line[], records: ERPRecord[], type: string, imitation: boolean, posted?: Posted, pending: Record<string, { mg: number; pcs: number }> = {}): Shortage[] {
   if ((invoiceSign[type] ?? 1) <= 0) return [];
   const products = new Map(records.filter(r => r.kind === 'products' && !r.is_delete).map(r => [r.id, r]));
   const racks = new Map(records.filter(r => r.kind === 'racks' && !r.is_delete).map(r => [r.id, r]));
@@ -73,8 +74,8 @@ export function stockShortages(lines: Line[], records: ERPRecord[], type: string
     const parts = key.split('|'), rack = parts.length === 3 ? racks.get(parts[0]) : undefined;
     const product = products.get(parts.at(-2)!)!, touchBps = Number(parts.at(-1));
     const stock = product.stocks.find(s => s.touchBps === touchBps), item = rack?.rackItems.find(i => i.productId === product.id && i.touchBps === touchBps);
-    const held = rack ? item : stock, b = back.get(key);
-    const haveMg = (held?.weightMg ?? 0) + (b?.mg ?? 0), havePcs = (held?.pieces ?? 0) + (b?.pcs ?? 0);
+    const held = rack ? item : stock, b = back.get(key), gone = pending[key];
+    const haveMg = (held?.weightMg ?? 0) + (b?.mg ?? 0) - (gone?.mg ?? 0), havePcs = (held?.pieces ?? 0) + (b?.pcs ?? 0) - (gone?.pcs ?? 0);
     const shortMg = Math.max(0, q.mg - haveMg), shortPcs = Math.max(0, q.pcs - havePcs);
     if (!shortMg && !shortPcs) continue;
     // Stock on no rack now, as the API counts it before placing stock in hand on a rack (checkPlaced).

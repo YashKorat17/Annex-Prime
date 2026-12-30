@@ -158,6 +158,7 @@ async fn serve() -> anyhow::Result<()> {
         .route("/api/records/employees/{id}", patch(workforce::update_employee).delete(workforce::delete_employee))
         .route("/api/records/employees/{id}/costs", put(workforce::save_employee_costs))
         .route("/api/records/works", get(workforce::list_works).post(workforce::create_work))
+        .route("/api/records/works/merge", post(workforce::merge_works))
         .route("/api/records/works/{id}", patch(workforce::update_work).delete(workforce::delete_work))
         // Scanner
         .route("/api/scan/{channel}/events", get(scanner::scan_events))

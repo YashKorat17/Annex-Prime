@@ -4,13 +4,28 @@
  // They are one person's in one company (who): the next one to sign in on this tab starts with none of them.
  const pageCache=new Map<string,{at:number;records:unknown;reply:unknown}>();
  let cachedFor='';
- export const cacheFor=(who:string)=>{if(who!==cachedFor){cachedFor=who;pageCache.clear()}return pageCache};
+ export const cacheFor=(who:string)=>{if(who!==cachedFor){cachedFor=who;pageCache.clear();onWay.clear()}return pageCache};
+ // The pages on their way, by the same key, with the records they were asked beside: a list opened while its page was asked for ahead
+ // waits for that answer instead of asking twice.
+ const onWay=new Map<string,{records:unknown;reply:Promise<PageReply>}>();
+ type PageReply={data:ERPRecord[];total:number;page:number;counts:Record<string,number>;statuses:Record<string,number>;categories?:{name:string;count:number}[];months?:FlowMonth[]};
+ function askList(key:string,records:unknown):Promise<PageReply>{const on=onWay.get(key);if(on&&on.records===records)return on.reply;
+  const reply=api<PageReply>(`/page/${key}`).then(r=>({...r,data:r.data.map(normalize)})).finally(()=>{if(onWay.get(key)?.reply===reply)onWay.delete(key)});onWay.set(key,{records,reply});return reply}
+ const keep=(cache:typeof pageCache,key:string,records:unknown,reply:PageReply)=>{cache.set(key,{at:Date.now(),records,reply});if(cache.size>40)cache.delete(cache.keys().next().value!)};
+ // What each list is asked for when it is opened afresh, in the words and the order of srvQuery below.
+ const opening:Partial<Record<Kind,Record<string,string>>>={invoices:{stage:'all'},orders:{side:'received',progress:'unfinished'},products:{category:'all'},customers:{sort:'fine'},payments:{}};
+ /** Asks for the first page of a list that is about to be opened (ahead.ts), as srvQuery will. who: as cacheFor takes it. */
+ export function listAhead(kind:Kind,metal:Metal,who:string,records:unknown){const own=opening[kind];if(!own)return;
+  const key=`${kind}?${new URLSearchParams({metal,page:'1',limit:'15',filter:'all',...own})}`,cache=cacheFor(who),hit=cache.get(key);
+  if(hit&&hit.records===records&&Date.now()-hit.at<30_000)return;
+  askList(key,records).then(r=>{if(cachedFor===who)keep(cache,key,records,r)}).catch(()=>{/* the list asks again, and says why */})}
 </script>
 <!-- An invoice with samples out at purity places, whose purity, stock and rack may still change. -->
 {#snippet touchMark(r:ERPRecord)}{#if r.kind==='invoices'&&r.touchWait}<a class="relative z-10 mt-1 inline-flex w-fit items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-amber-800" href={`/purity?invoice=${r.id}`} title={r.afterTouch?'Confirmed by itself once its purity comes':'Samples out for purity'}><FlaskConical class="size-3"/>{r.afterTouch?'After purity':'Out for purity'}</a>{/if}{/snippet}
 <script lang="ts">
  import { fit } from '$lib/fit';
  import { untrack } from 'svelte';
+ import { shown as look } from '$lib/shown.svelte';
  import { api } from '$lib/api';
  import * as Table from '$lib/components/ui/table';
  import * as Tabs from '$lib/components/ui/tabs';
@@ -31,6 +46,8 @@
  import { NativeSelect } from '$lib/components/ui/native-select';
  import * as Dialog from '$lib/components/ui/dialog';
  import Status from './Status.svelte';
+ import OnHold from './OnHold.svelte';
+ import { rowButton, viewIcon, editIcon, deleteIcon, printIcon } from './RowButtons.svelte';
  import MetalStatement from '../commodities/MetalStatement.svelte';
  import MetalStockBook from '../commodities/MetalStockBook.svelte';
  import ProductBulkEdit from './ProductBulkEdit.svelte';
@@ -88,15 +105,16 @@
  // lists, and the products' range and low views, work from lists in memory as before (store.need loads them).
  const serverKinds:Kind[]=['invoices','customers','products','payments','orders','estimates','expenses'];
  let server=$derived(serverKinds.includes(kind)&&listView==='single');
- type PageReply={data:ERPRecord[];total:number;page:number;counts:Record<string,number>;statuses:Record<string,number>;categories?:{name:string;count:number}[];months?:FlowMonth[]};
- let srv=$state<PageReply|null>(null);let srvError=$state('');let srvAsk=0;
+ let srv=$state.raw<PageReply|null>(null);let srvError=$state('');let srvAsk=0;
  const srvQuery=(extra:Record<string,string>={})=>{const p=new URLSearchParams({metal,page:String(page),limit:String(size),filter,...extra});const q=query.trim();if(q)p.set('q',q);
   if(kind==='invoices')p.set('stage',invoiceStage);if(kind==='orders'){p.set('side',orderSide);p.set('progress',orderProgress)}if(kind==='products')p.set('category',catTab);if(kind==='customers')p.set('sort',custSort);
   if(hasRange){if(dateRange.from)p.set('from',dateRange.from);if(dateRange.to)p.set('to',dateRange.to)}return p};
  // Asked again when the request changes or any record changes here or elsewhere (records moves with every save and live update).
  $effect(()=>{if(!server)return;const p=srvQuery().toString();void records;const key=`${kind}?${p}`,pageCache=cacheFor(`${company.id}/${store.user?.id??''}`),hit=pageCache.get(key);
   if(hit){const reply=hit.reply as PageReply;untrack(()=>{srv=reply;srvError=''});if(hit.records===records&&Date.now()-hit.at<30_000)return}
-  const n=++srvAsk;const t=setTimeout(()=>api<PageReply>(`/page/${kind}?${p}`).then(r=>{if(n===srvAsk){const data=r.data.map(normalize);srv={...r,data};pageCache.set(key,{at:Date.now(),records:untrack(()=>records),reply:srv});if(pageCache.size>40)pageCache.delete(pageCache.keys().next().value!);srvError='';for(const x of data)seenRows[x.id]=x}}).catch(e=>{if(n===srvAsk)srvError=(e as Error).message}),query.trim()?250:0);return()=>clearTimeout(t)});
+  const n=++srvAsk;const t=setTimeout(()=>askList(key,untrack(()=>records)).then(r=>{if(n===srvAsk){srv=r;keep(pageCache,key,untrack(()=>records),r);srvError='';for(const x of r.data)seenRows[x.id]=x}}).catch(e=>{if(n===srvAsk)srvError=(e as Error).message}),query.trim()?250:0);return()=>clearTimeout(t)});
+ // The page after or before this one, asked for as the pointer comes to its button.
+ const pageAhead=(to:number)=>{if(!server||to<1||(to-1)*size>=(srv?.total??0))return;const key=`${kind}?${srvQuery({page:String(to)})}`,cache=cacheFor(`${company.id}/${store.user?.id??''}`),at=records;if(cache.get(key)?.records!==at)askList(key,at).then(r=>keep(cache,key,at,r)).catch(()=>{/* asked again on the press */})};
  // Every listed row (all its pages), for an export, the printed list, labels or a bulk edit of all listed.
  async function srvAll(){return (await api<PageReply>(`/page/${kind}?${srvQuery({all:'1',page:'1'}).toString()}`)).data.map(normalize)}
  // Lists that still work in memory load the lists they read the first time they open (v1.69: only those).
@@ -134,6 +152,8 @@
  // Categories are added and edited right here (Add category), and load when the Products page opens, so a new one shows as a tab at once.
  let catOpen=$state(false);
  $effect(()=>{if(kind==='products'&&!store.categories.length)void store.loadCategories().catch(()=>{})});
+ // The Pending tags (OnHold): which products pending invoices and works hold, asked again after each reload.
+ $effect(()=>{if(kind!=='products')return;void store.refreshed;const m=metal;untrack(()=>store.loadHolds(m).catch(()=>{/* the list shows without its tags */}))});
  let categoryTabs=$derived.by(()=>{
   if(kind!=='products')return [];
   const list:string[]=[];
@@ -282,16 +302,16 @@
   </div>
   <div class="flex items-center justify-between gap-2">
    <div class="flex min-w-0 flex-wrap items-center gap-2">
-    {#if !['customers','products','racks'].includes(kind)||['low','over','near'].includes(statusOf(r))}<Status value={statusOf(r)}/>{/if}{@render touchMark(r)}
+    {#if !['customers','products','racks'].includes(kind)||['low','over','near'].includes(statusOf(r))}<Status value={statusOf(r)}/>{/if}{@render touchMark(r)}{#if kind==='products'}<OnHold hold={store.holdOf(r)} stock={{mg:stockTotal(r),pcs:piecesOf(r.stocks)}}/>{/if}
     {#if kind==='customers'}<CreditScore score={r.credit??creditScore(r.id,store.records,undefined,metal)} compact/>{/if}
     {#if cardLine(r)}<span class="label inline-flex min-w-0 items-center gap-1.5 truncate">{#if kind==='products'&&r.category&&categoryColor(company,r.category)}<span class="size-2 shrink-0 rounded-full" style:background={categoryColor(company,r.category)}></span>{/if}{cardLine(r)}{#if kind==='products'&&r.category&&trendOf(r.category)}<TrendingUp class="size-3.5 shrink-0 text-emerald-600" aria-label="Trending"/>{/if}</span>{/if}
    </div>
    <div class="relative z-10 flex shrink-0 gap-0.5">
     {#if lowTab&&writable}<Button size="sm" href={`${view(r)}?fill=1`}><PackagePlus data-icon="inline-start"/>Fill</Button>{/if}
-    {#if writable&&canEdit(r)}<Button variant="ghost" size="icon-sm" href={`${view(r)}/edit`} aria-label={`Edit ${r.code}`}><Pencil/></Button>{/if}
-    {#if writable&&canDelete(r)}<Button variant="ghost" size="icon-sm" aria-label={`Delete ${r.code}`} onclick={()=>deleting=r}><Trash2/></Button>{/if}
-    {#if kind==='racks'}<Button variant="ghost" size="icon-sm" aria-label={`Print the label of ${r.name}`} onclick={()=>printRackSheets([r],records).catch(e=>toast.error((e as Error).message))}><Printer/></Button>
-    {:else}<Button variant="ghost" size="icon-sm" href={`${view(r)}?print=1`} aria-label={`Print ${r.code}`}><Printer/></Button>{/if}
+    {#if writable&&canEdit(r)}<a data-slot="button" class={rowButton} href={`${view(r)}/edit`} aria-label={`Edit ${r.code}`}>{@render editIcon()}</a>{/if}
+    {#if writable&&canDelete(r)}<button type="button" data-slot="button" class={rowButton} aria-label={`Delete ${r.code}`} onclick={()=>deleting=r}>{@render deleteIcon()}</button>{/if}
+    {#if kind==='racks'}<button type="button" data-slot="button" class={rowButton} aria-label={`Print the label of ${r.name}`} onclick={()=>printRackSheets([r],records).catch(e=>toast.error((e as Error).message))}>{@render printIcon()}</button>
+    {:else}<a data-slot="button" class={rowButton} href={`${view(r)}?print=1`} aria-label={`Print ${r.code}`}>{@render printIcon()}</a>{/if}
    </div>
   </div>
  </article>
@@ -360,14 +380,14 @@
 {:else if !ready}{#if srvError}<p class="label mt-6 py-12 text-center">{srvError}</p>{:else}<div class="mt-4"><PageSkeleton/></div>{/if}
 {:else if kind==='commodities'}<MetalStockBook {company} {records} rows={filtered} {metal} {writable} remove={r=>deleting=r} menu={rowMenu}/>
 <!-- Works: a tab for each work template and a grouped view by job and employee, as in Annex Enterprise. -->
-{:else if kind==='works'}<WorksBoard rows={filtered} {records} {company} {writable} remove={r=>deleting=r} {chosen} {tick} removeChosen={()=>bulkOpen=true} menu={rowMenu}/>
+{:else if kind==='works'}<WorksBoard rows={filtered} {records} {company} {writable} remove={r=>deleting=r} {chosen} {tick} removeChosen={()=>bulkOpen=true} merge={(ids,date)=>store.mergeWorks(ids,date)} menu={rowMenu}/>
 {:else if listView==='range'&&ranged}<div class="mt-4"><RangeGroups {store} {company} {records} {metal} {writable} query={query.trim()} menu={rowMenu}/></div>
 {:else if listView==='low'&&ranged}<div class="mt-4"><LowStock {store} {company} {records} {metal} writable={writable&&canWrite(store.user?.role??'','orders')} query={query.trim()} menu={rowMenu}/></div>
-{:else if listView==='group'&&kind==='racks'}<div class="mt-4"><GroupList {kind} rows={filtered} {writable} {ticks} {chosen} {tick} searching={!!query.trim()} {racksOf} {lowRack} edit={editGroup} menu={rowMenu} addInside={parent=>openGroup('',chosenRows.filter(x=>inGroup(x.group,parent)).map(x=>x.id),parent)}/></div>
+{:else if listView==='group'&&kind==='racks'}<div class="mt-4"><GroupList {kind} rows={filtered} {writable} {ticks} {chosen} {tick} searching={!!query.trim()} {racksOf} {lowRack} edit={editGroup} menu={rowMenu} hold={p=>store.holdOf(p)} addInside={parent=>openGroup('',chosenRows.filter(x=>inGroup(x.group,parent)).map(x=>x.id),parent)}/></div>
 {:else}
-<!-- Phones: a card per record; tablets and wider screens: the table. Printing always prints the table. -->
-{#if rows.length}<TableMenu {rows} menu={rowMenu} class="mt-3 grid gap-2 md:hidden print:hidden">{#each rows as r,i (r.id)}{@render card(r,i)}{/each}</TableMenu>{/if}
-<div class={['mt-4 overflow-x-auto rounded-lg border px-2',rows.length&&'hidden md:block print:block']}>
+<!-- Phones: a card per record; tablets and wider screens: the table. Printing always prints the table. Only the one that shows is made (shown.svelte.ts). -->
+{#if rows.length&&look.cards}<TableMenu {rows} menu={rowMenu} class="mt-3 grid gap-2 md:hidden print:hidden">{#each rows as r,i (r.id)}{@render card(r,i)}{/each}</TableMenu>{/if}
+{#if look.table||!rows.length}<div class={['mt-4 overflow-x-auto rounded-lg border px-2',rows.length&&'hidden md:block print:block']}>
  {#if rows.length}
  <TableMenu {rows} menu={rowMenu}><Table.Root class="data-table w-full"><thead><tr>
   {#if ticks}<th class="no-print"><Checkbox aria-label={`Select all ${label} on this page`} checked={rows.length>0&&rows.every(x=>chosen.includes(x.id))} onCheckedChange={v=>tick(rows.map(x=>x.id),!!v)}/></th>{/if}
@@ -388,21 +408,21 @@
   {:else if kind==='racks'}<td>{r.group||'—'}</td><td class="tabular-nums whitespace-nowrap">{r.qrCode}</td><td class="min-w-48">{#each r.rackItems as i}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{i.productName} · {imit?qtyLabel(i.weightMg,i.pieces):`${percent(i.touchBps)} · ${qtyLabel(i.weightMg,i.pieces)}`}</span>{:else}<span class="label">Empty</span>{/each}</td><td class="num">{qtyLabel(r.weightMg,piecesOf(r.rackItems))}{#if lowRack(r)}<div class="label">Low at {grams(rackLimit(r,settings))}</div>{/if}</td>
   {:else}<td>{kind==='expenses'?r.name:r.customerName||'—'}</td><td class="whitespace-nowrap">{dateLabel(kind==='orders'?r.dueDate:r.date)}</td>{#if lined&&!imit}<td class="num">{grams(docFine(r))}</td>{:else if hasWageWeight}<td class="num">{wageWeight(r)?grams(wageWeight(r)):'—'}{#if r.fineMg}<div class="label">Fine</div>{/if}</td>{/if}<td class={['num',kind==='expenses'&&(r.direction==='income'?'text-emerald-700':'text-red-700')]}>{kind==='payments'?paymentParts(r).map(p=>p.short).join(' + '):kind==='expenses'?`${flowSign(r)}${money(r.amountPaise)}`:money(r.amountPaise)}{#if kind==='invoices'&&r.paidPaise>0&&r.status!=='paid'}<div class="label">{money(r.paidPaise)} paid</div>{/if}</td>
    {#if posted}{#each [[r.balance?.beforePaise,r.balance?.beforeFineMg],[r.balance?.afterPaise,r.balance?.afterFineMg]] as [paise,fine]}<td class="num whitespace-nowrap">{#if r.balance}{#if imit}<Owed value={paise??0} format={money}/>{:else}<Owed value={fine??0} format={grams} suffix=" fine"/><div class="label mt-0.5">{owed(paise??0,money)}</div>{/if}{:else}<span class="label">{r.status==='draft'?'Not issued':'—'}</span>{/if}</td>{/each}{/if}{/if}
-  <td>{#if !['customers','products','racks'].includes(kind)||['low','over','near'].includes(statusOf(r))}<Status value={statusOf(r)}/>{:else}<span class="label">{kind==='products'?'In stock':''}</span>{/if}{@render touchMark(r)}{#if kind==='customers'&&statusOf(r)!=='active'}<div class="label tabular-nums">{limitRoom(usesOf(r)[0])}</div>{/if}</td>
+  <td>{#if !['customers','products','racks'].includes(kind)||['low','over','near'].includes(statusOf(r))}<Status value={statusOf(r)}/>{:else}<span class="label">{kind==='products'?'In stock':''}</span>{/if}{@render touchMark(r)}{#if kind==='products'&&store.holdOf(r)}<div class="mt-1"><OnHold hold={store.holdOf(r)} stock={{mg:stockTotal(r),pcs:piecesOf(r.stocks)}}/></div>{/if}{#if kind==='customers'&&statusOf(r)!=='active'}<div class="label tabular-nums">{limitRoom(usesOf(r)[0])}</div>{/if}</td>
   <td class="no-print"><div class="flex justify-end gap-0.5">
    {#if lowTab&&writable}<Button size="sm" href={`${view(r)}?fill=1`}><PackagePlus data-icon="inline-start"/>Fill</Button>{/if}
-   <Button variant="ghost" size="icon-sm" href={view(r)} aria-label={`View ${r.code}`} title="View"><Eye/></Button>
-   {#if writable&&canEdit(r)}<Button variant="ghost" size="icon-sm" href={`${view(r)}/edit`} aria-label={`Edit ${r.code}`} title="Edit"><Pencil/></Button>{:else}<Button variant="ghost" size="icon-sm" disabled aria-label={`${r.code} cannot be edited`} title={writable?editLock(r):'Your role cannot edit'}><Pencil/></Button>{/if}
-   {#if writable&&canDelete(r)}<Button variant="ghost" size="icon-sm" aria-label={`Delete ${r.code}`} title="Delete" onclick={()=>deleting=r}><Trash2/></Button>{:else}<Button variant="ghost" size="icon-sm" disabled aria-label={`${r.code} cannot be deleted`} title={writable?deleteLock(r):'Your role cannot delete'}><Trash2/></Button>{/if}
-   {#if kind==='racks'}<Button variant="ghost" size="icon-sm" aria-label={`Print the label of ${r.name}`} title="Print label" onclick={()=>printRackSheets([r],records).catch(e=>toast.error((e as Error).message))}><Printer/></Button>
-   {:else}<Button variant="ghost" size="icon-sm" href={`${view(r)}?print=1`} aria-label={`Print ${r.code}`} title="Print"><Printer/></Button>{/if}
+   <a data-slot="button" class={rowButton} href={view(r)} aria-label={`View ${r.code}`} title="View">{@render viewIcon()}</a>
+   {#if writable&&canEdit(r)}<a data-slot="button" class={rowButton} href={`${view(r)}/edit`} aria-label={`Edit ${r.code}`} title="Edit">{@render editIcon()}</a>{:else}<button type="button" data-slot="button" class={rowButton} disabled aria-label={`${r.code} cannot be edited`} title={writable?editLock(r):'Your role cannot edit'}>{@render editIcon()}</button>{/if}
+   {#if writable&&canDelete(r)}<button type="button" data-slot="button" class={rowButton} aria-label={`Delete ${r.code}`} title="Delete" onclick={()=>deleting=r}>{@render deleteIcon()}</button>{:else}<button type="button" data-slot="button" class={rowButton} disabled aria-label={`${r.code} cannot be deleted`} title={writable?deleteLock(r):'Your role cannot delete'}>{@render deleteIcon()}</button>{/if}
+   {#if kind==='racks'}<button type="button" data-slot="button" class={rowButton} aria-label={`Print the label of ${r.name}`} title="Print label" onclick={()=>printRackSheets([r],records).catch(e=>toast.error((e as Error).message))}>{@render printIcon()}</button>
+   {:else}<a data-slot="button" class={rowButton} href={`${view(r)}?print=1`} aria-label={`Print ${r.code}`} title="Print">{@render printIcon()}</a>{/if}
   </div></td>
  </tr>{/each}
  </tbody></Table.Root></TableMenu>
  {:else}<div class="grid justify-items-center gap-3 px-4 py-12 text-center"><p class="font-medium">{lowTab&&!query?'No racks are low':query||filter!=='all'||(kind==='products'&&catTab!=='all')||(hasPeriod&&period!=='all')?'No matching records':kind==='expenses'?`No entries in ${flowMonth?monthName(flowMonth):yearName(flowYear)}`:`No ${label} yet`}</p>{#if writable&&!query&&!lowTab&&filter==='all'&&!(kind==='products'&&catTab!=='all')&&!(hasPeriod&&period!=='all')}<Button href={`/${kindPath(kind)}/new${kind==='orders'&&orderSide==='sent'?'?type=purchase':''}`}><Plus data-icon="inline-start"/>{kind==='orders'&&orderSide==='sent'?'New purchase order':'Add the first one'}</Button>{/if}</div>{/if}
-</div>
+</div>{/if}
 {#if kind==='orders'&&orderSide==='sent'}{/if}
-<div class="no-print mt-3 flex flex-wrap items-center justify-between gap-2"><span class="label">{count?`${(shown-1)*size+1}–${Math.min(shown*size,count)} of ${count}`:'0 records'}</span><div class="flex gap-2"><Button variant="outline" size="sm" disabled={shown===1} onclick={()=>page=shown-1}>Previous</Button><Button variant="outline" size="sm" disabled={shown*size>=count} onclick={()=>page=shown+1}>Next</Button></div></div>
+<div class="no-print mt-3 flex flex-wrap items-center justify-between gap-2"><span class="label">{count?`${(shown-1)*size+1}–${Math.min(shown*size,count)} of ${count}`:'0 records'}</span><div class="flex gap-2"><Button variant="outline" size="sm" disabled={shown===1} onpointerenter={()=>pageAhead(shown-1)} onclick={()=>page=shown-1}>Previous</Button><Button variant="outline" size="sm" disabled={shown*size>=count} onpointerenter={()=>pageAhead(shown+1)} onclick={()=>page=shown+1}>Next</Button></div></div>
 {/if}
 {/if}
 <Dialog.Root open={!!deleting} onOpenChange={o=>{if(!o)deleting=null}}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Delete {deleting?.code}?</Dialog.Title><Dialog.Description>{deleting?.name||deleting?.customerName} disappears from lists but stays saved, with its history, in the activity log.{kind==='commodities'&&deleting?.direction!=='check'?' Its weight comes off (or back into) metal stock.':''}{deleting&&isPosted(deleting)?' What it posted is reversed: stock, the party balance and, for a fine payment, metal stock.':''}{kind==='works'||kind==='wages'?' The employee’s balance moves back.':''}</Dialog.Description></Dialog.Header><div class="flex justify-end gap-2"><Button variant="ghost" onclick={()=>deleting=null}>Keep</Button><Button variant="destructive" disabled={deleteBusy} onclick={confirmDelete}>{deleteBusy?'Deleting…':'Delete'}</Button></div></Dialog.Content></Dialog.Root>

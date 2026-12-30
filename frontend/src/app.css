@@ -619,43 +619,17 @@ html.desktop-frame {
 	}
 }
 @media (prefers-reduced-motion: no-preference) {
-	/* Another page comes up from a little below, its parts one after another. App.svelte sets data-arrive for as long as that takes; a
-	   page of one block is taken apart into its own parts. The animation is let go of when it is over (backwards, not both): held, it
-	   would carry what is fixed inside the page along with it. What has a rise of its own is left to that. */
-	main[data-arrive] > :not(:only-child, .rise, :has(> .rise)),
-	main[data-arrive] > :only-child:not([role='status']) > :not(.rise, :has(> .rise)) {
-		animation: rise 0.62s var(--ease-out-soft) calc(var(--at, 0) * 50ms) backwards;
-	}
-	main[data-arrive] > :nth-child(2),
-	main[data-arrive] > :only-child > :nth-child(2) {
-		--at: 1;
-	}
-	main[data-arrive] > :nth-child(3),
-	main[data-arrive] > :only-child > :nth-child(3) {
-		--at: 2;
-	}
-	main[data-arrive] > :nth-child(4),
-	main[data-arrive] > :only-child > :nth-child(4) {
-		--at: 3;
-	}
-	main[data-arrive] > :nth-child(5),
-	main[data-arrive] > :only-child > :nth-child(5) {
-		--at: 4;
-	}
-	main[data-arrive] > :nth-child(n + 6),
-	main[data-arrive] > :only-child > :nth-child(n + 6) {
-		--at: 5;
-	}
+	/* Another page comes up from a little below, its parts one after another: App.svelte does that (arrive), by the parts that are there. */
 	/* A few tiles or cards that come one after another, by their number (--n). A page come back to stands there at once. */
 	.rise {
-		animation: rise 0.62s var(--ease-out-soft) calc(var(--n, 0) * 45ms) backwards;
+		animation: rise 0.4s var(--ease-out-soft) calc(var(--n, 0) * 28ms) backwards;
 	}
 	main[data-still] .rise {
 		animation: none;
 	}
 	/* The part of a page another tab opens. */
 	[data-tabs-content][data-state='active'] {
-		animation: turn 0.42s var(--ease-out-soft) backwards;
+		animation: turn 0.24s var(--ease-out-soft) backwards;
 	}
 	main[data-still] [data-tabs-content] {
 		animation: none;
@@ -789,8 +763,7 @@ html.desktop-frame {
 @keyframes rise {
 	from {
 		opacity: 0;
-		translate: 0 1.1rem;
-		scale: 0.985;
+		translate: 0 0.6rem;
 	}
 }
 @keyframes turn {

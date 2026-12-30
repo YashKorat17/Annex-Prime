@@ -5,11 +5,13 @@
  import { Checkbox } from '$lib/components/ui/checkbox';
  import Status from './Status.svelte';
  import TableMenu from './TableMenu.svelte';
+ import OnHold from './OnHold.svelte';
+ import type { Hold } from '$lib/onhold';
  import type { MenuList } from '$lib/rowmenu';
  import { groupPaths, groupTree, grams, isLow, piecesOf, qtyLabel, stockChip, stockTotal, type ERPRecord, type GroupNode, type Kind } from '$lib/types';
  // The Group wise list: the listed products or racks under their groups, a group inside a group nested under it.
  // chosen and tick: the same ticks as the Single list. searching: every group stays open, so matches show.
- let {kind,rows,writable,ticks,chosen,tick,searching,racksOf,lowRack,edit,addInside,menu}: {kind:Kind;rows:ERPRecord[];writable:boolean;ticks:boolean;chosen:string[];tick:(ids:string[],on:boolean)=>void;searching:boolean;racksOf:(p:ERPRecord)=>{rack:ERPRecord;weightMg:number;pieces:number}[];lowRack:(r:ERPRecord)=>boolean;edit:(group:string)=>void;addInside:(group:string)=>void;menu:(r:ERPRecord)=>MenuList}=$props();
+ let {kind,rows,writable,ticks,chosen,tick,searching,racksOf,lowRack,edit,addInside,menu,hold}: {kind:Kind;rows:ERPRecord[];writable:boolean;ticks:boolean;chosen:string[];tick:(ids:string[],on:boolean)=>void;searching:boolean;racksOf:(p:ERPRecord)=>{rack:ERPRecord;weightMg:number;pieces:number}[];lowRack:(r:ERPRecord)=>boolean;edit:(group:string)=>void;addInside:(group:string)=>void;menu:(r:ERPRecord)=>MenuList;hold:(p:ERPRecord)=>Hold|undefined}=$props();
  // Right-click a row for the list's menu: each row is marked with its place in rows.
  let at=$derived(new Map(rows.map((x,i)=>[x.id,i])));
  let isRack=$derived(kind==='racks');let word=$derived(isRack?'rack':'product');
@@ -26,7 +28,7 @@
   {#if isRack}<thead><tr>{#if ticks}<th class="no-print"><span class="sr-only">Select</span></th>{/if}<th>Rack</th><th>Products</th><th class="num">Weight</th><th>Status</th></tr></thead><tbody>
    {#each g.rows as r (r.id)}<tr data-menu={at.get(r.id)}>{@render tickCell(r)}<td><a class="font-medium hover:underline" href={`/racks/${r.id}`}>{r.name}</a><div class="label">{r.code}</div></td><td class="min-w-48">{#each r.rackItems as i}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{i.productName} · {stockChip(i)}</span>{:else}<span class="label">Empty</span>{/each}</td><td class="num">{qtyLabel(r.weightMg,piecesOf(r.rackItems))}</td><td>{#if lowRack(r)}<Status value="low"/>{/if}</td></tr>{/each}
   </tbody>{:else}<thead><tr>{#if ticks}<th class="no-print"><span class="sr-only">Select</span></th>{/if}<th>Product</th><th>Stock</th><th>Racks</th><th class="num">Total</th><th>Status</th></tr></thead><tbody>
-   {#each g.rows as p (p.id)}<tr data-menu={at.get(p.id)}>{@render tickCell(p)}<td><a class="font-medium hover:underline" href={`/products/${p.id}`}>{p.name}</a><div class="label">{p.code}</div></td><td class="min-w-48">{#each p.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{stockChip(s)}</span>{:else}<span class="label">No stock</span>{/each}</td><td class="min-w-32">{#each racksOf(p) as x (x.rack.id)}<a class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name} · {qtyLabel(x.weightMg,x.pieces)}</a>{:else}<span class="label">None</span>{/each}</td><td class="num">{qtyLabel(stockTotal(p),piecesOf(p.stocks))}</td><td>{#if isLow(p)}<Status value="low"/>{:else}<span class="label">In stock</span>{/if}</td></tr>{/each}
+   {#each g.rows as p (p.id)}<tr data-menu={at.get(p.id)}>{@render tickCell(p)}<td><a class="font-medium hover:underline" href={`/products/${p.id}`}>{p.name}</a><div class="label">{p.code}</div></td><td class="min-w-48">{#each p.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{stockChip(s)}</span>{:else}<span class="label">No stock</span>{/each}</td><td class="min-w-32">{#each racksOf(p) as x (x.rack.id)}<a class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name} · {qtyLabel(x.weightMg,x.pieces)}</a>{:else}<span class="label">None</span>{/each}</td><td class="num">{qtyLabel(stockTotal(p),piecesOf(p.stocks))}</td><td>{#if isLow(p)}<Status value="low"/>{:else}<span class="label">In stock</span>{/if}{#if hold(p)}<div class="mt-1"><OnHold hold={hold(p)} stock={{mg:stockTotal(p),pcs:piecesOf(p.stocks)}}/></div>{/if}</td></tr>{/each}
   </tbody>{/if}
  </Table.Root></div>{/if}
  {#if g.kids.length}<div class="grid gap-3 border-t p-3">{#each g.kids as kid (kid.path)}{@render group(kid)}{/each}</div>{/if}{/if}

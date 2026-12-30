@@ -63,6 +63,17 @@ uses; what is not there is added as below.
 - Row menus: wrap tables in `TableMenu` with `data-menu={i}` rows (right-click / long-press).
 - In `Dialog` (translated on `sm` and up), keep `sticky` to `max-sm:`.
 
+## Speed (v2.20)
+
+- A page's code comes ahead (`ahead.ts`): the most used pages when the app is idle, any other when its link is pointed at or touched, with
+  its record (`store.readyPage`) or its first rows (`listAhead` in `Records.svelte`, which must ask in the very words of `srvQuery`). A new
+  page goes into `pageCodes` in `App.svelte`, which also draws its outline until its code is here.
+- A browser never asks again for a page's code that failed to come once: `App.svelte` (`shut`) loads such a page anew by itself, at most
+  once a minute. Try a change there with the chunk refused, once and for good.
+- Never draw a list twice and hide one: `{#if shown.cards}` / `{#if shown.table}` (`shown.svelte.ts`). In long rows use `rowButton` and its
+  icons (`RowButtons.svelte`), not the kit's Button with a Lucide icon.
+- What pending invoices and works hold of a product: `store.loadHolds(metal)`, `store.holdOf(p)`, shown by `OnHold.svelte` (`onhold.ts`).
+
 ## Images
 
 - Always `imageSrc(id, true)` (`?size=thumb`) in lists and grids, with `loading="lazy" decoding="async"`, fixed
@@ -76,7 +87,8 @@ uses; what is not there is added as below.
 ## Motion
 
 One place for the app: the end of `app.css` (`--ease-out-soft`, `--ease-sheet`, `--ease-snap`, `--ease-spring`), by `data-slot`; a
-link's page has `link.css`. A page's parts come up one after another by themselves (`main[data-arrive]`, not when come back to). Put
+link's page has `link.css`. A page's parts come up one after another by themselves (`arrive` in `App.svelte`,
+not when come back to; what was waited for behind an outline only fades in). Put
 on by hand: `rise` with `style="--n:2"` (its turn in a grid of tiles), `lift` (a tile that is a link), `press` (a button that is not
 the kit's), `drop` (a small panel that opens), `bar-up` (a bar that comes up from below). The mark of the chosen one slides with
 `{@attach slideMark}` and `mark-list` (`slidemark.ts`). A window that must be there at once takes `data-quick` (the search). Move only opacity, transform, translate and scale, nothing in long tables or forms, and nothing for reduced

@@ -64,6 +64,8 @@ export interface LabelRangeCount { pieces: number; netMg: number }
 export interface ProductLabelSummary { productId: string; total: LabelRangeCount; ranges: Record<string, LabelRangeCount> }
 /** A photo or document kept with an order; a photo is an image of the same ID (imageSrc). */
 export interface OrderFile { id: string; name: string; type: string; size: number; by?: string; at: string }
+/** A work merged into another (v2.20), as it was then. */
+export interface MergedWork { id: string; code: string; date: string; weightMg: number; returnMg?: number; netMg?: number; pieces?: number; amountPaise: number }
 export interface ERPRecord {
  id: string; kind: Kind; code: string; name: string; businessName: string; email: string; phones: string[]; address: string; city: string; state: string; gstin: string;
  // A customer's AnnexOne username; it or their GSTIN sends them their invoices, a GSTIN only to the company confirmed in aesOk.
@@ -126,6 +128,8 @@ export interface ERPRecord {
  returnMg?: number; netMg?: number; templateId?: string; templateIds?: string[]; pieceRows?: WorkPiece[]; workItems?: WorkItem[]; removeStock?: boolean; stockFull?: boolean; open?: boolean; doneDate?: string;
  // pending: asks the API to keep a work as Pending (Save as pending); it is never sent back, the work's status draft says it.
  pending?: boolean;
+ // Works: the works merged into this one, itself as it was among them.
+ merged?: MergedWork[];
  // Employees: an affiliate partner (employeeType 'affiliate') earns commission on the bills and works that name them: affInvoiceBps of a
  // bill's value before tax unless the bill sets its own, and per work template a percent of the work's amount or a fixed amount (affWorks).
  // Bills (invoices, retail) and works: the partner (affiliateId), the percent (affiliateBps) and the commission the API worked out

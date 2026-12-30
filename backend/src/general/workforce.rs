@@ -189,6 +189,13 @@ fn record_to_json(kind: &str, d: &Document, emp_names: &FxHashMap<String, String
         }).collect();
         if !rows.is_empty() { m.insert("workItems".into(), Value::Array(rows)); }
     }
+    if let Ok(arr) = d.get_array("mrg") {
+        let rows: Vec<Value> = arr.iter().filter_map(Bson::as_document).map(|w| json!({
+            "id": gstr(w, "id"), "code": gstr(w, "code"), "date": gstr(w, "date"), "weightMg": gi64(w, "wt"), "returnMg": gi64(w, "ret"),
+            "netMg": gi64(w, "net"), "pieces": gi64(w, "pcs"), "amountPaise": gi64(w, "amt"),
+        })).collect();
+        if !rows.is_empty() { m.insert("merged".into(), Value::Array(rows)); }
+    }
     if let Ok(bal) = d.get_document("bal") {
         let mut bm = Map::new();
         bm.insert("beforePaise".into(), json!(gi64(bal, "b_amt")));
@@ -1514,6 +1521,256 @@ pub async fn update_work(State(state): State<Arc<AppState>>, headers: HeaderMap,
     let code = gstr(&next, "code");
     spawn_audit(&state.db, &actor, "updated works", "works", &id, &code, "PATCH", &format!("/api/records/works/{id}"), Some(&before_j), Some(&after_j));
     ok_val(StatusCode::OK, &saved_line(&next, &code), after_j)
+}
+
+/// MergeBody is what merge_works is sent: the works, and the day the merged one counts on ("" for the earliest of theirs).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MergeBody {
+    pub ids: Vec<String>,
+    pub date: String,
+}
+
+fn work_rows<'a>(d: &'a Document, list: &str) -> impl Iterator<Item = &'a Document> {
+    d.get_array(list).ok().into_iter().flatten().filter_map(Bson::as_document)
+}
+
+/// unlike is why two works cannot become one, None when they can. One work holds one employee, one template, one rate and one
+/// process step, and is finished or not as a whole; a difference in any of them would be lost, or would change what the
+/// employee is owed or what is still out with them. The app checks the same (mergeworks.ts) to say so before it asks.
+fn unlike(a: &Document, b: &Document) -> Option<&'static str> {
+    let same = |fields: &[&str]| fields.iter().all(|f| gstr(a, f) == gstr(b, f));
+    let rate = |d: &Document, r: &str, m: &str| rate_milli_of(gi64(d, r), gi64(d, m));
+    let same_rate = |r: &str, m: &str| rate(a, r, m) == rate(b, r, m);
+    // Only a work with a picked product can take stock, so one without any goes with either kind.
+    let picks = |d: &Document| work_rows(d, "w_items").any(|i| !gstr(i, "pro_id").is_empty());
+    if !same(&["cus_id"]) {
+        return Some("are of different employees");
+    }
+    if !same(&["c"]) {
+        return Some("are of different metals");
+    }
+    if is_pending(a) != is_pending(b) {
+        return Some("are not both pending: finish the pending one first");
+    }
+    if !same(&["tpl_id", "type"]) {
+        return Some("are of different templates");
+    }
+    if gbool(a, "open") != gbool(b, "open") {
+        return Some("are not both finished: fill in what came back on the unfinished one first");
+    }
+    if !same_rate("rate", "rate_m") {
+        return Some("have different rates: give them one rate first");
+    }
+    if !same(&["prc_id", "prc_pro", "prc_cus"]) {
+        return Some("are for different processes");
+    }
+    if gbool(a, "prc_own") != gbool(b, "prc_own") || !same_rate("prc_g_rate", "prc_g_rate_m") || !same_rate("prc_p_rate", "prc_p_rate_m") {
+        return Some("have different customer's prices");
+    }
+    if !same(&["aff_id"]) || gi64(a, "aff_bps") != gi64(b, "aff_bps") {
+        return Some("have different affiliate commissions");
+    }
+    if picks(a) && picks(b) && (gbool(a, "rm_stk") != gbool(b, "rm_stk") || gbool(a, "stk_full") != gbool(b, "stk_full")) {
+        return Some("take their products off stock in different ways");
+    }
+    None
+}
+
+/// joined_work is works (the oldest first) as one: the first with every figure added up and the rows of all. Nothing is worked
+/// out anew, so to the paisa and the milligram it holds what they held together. Piece rows of one name and rate become one.
+fn joined_work(works: &[Document], date: &str) -> Result<Document, AppErr> {
+    let mut d = works[0].clone();
+    for f in ["wt", "ret_wt", "net", "fine", "amt", "aff_amt", "prc_c_amt", "prc_pcs"] {
+        set_i(&mut d, f, works.iter().map(|w| gi64(w, f)).sum());
+    }
+    if ["wt", "ret_wt", "net"].iter().any(|f| gi64(&d, f) > MAX_WEIGHT) || gi64(&d, "amt").abs() > MAX_MONEY {
+        return Err(AppErr::Biz("Together these works are outside the supported range".into()));
+    }
+    let mut pieces: Vec<Document> = Vec::new();
+    for p in works.iter().flat_map(|w| work_rows(w, "w_pcs")) {
+        let key = |x: &Document| (gstr(x, "name").to_lowercase(), rate_milli_of(gi64(x, "rate"), gi64(x, "rate_m")), rate_milli_of(gi64(x, "c_rate"), gi64(x, "c_rate_m")));
+        match pieces.iter_mut().find(|x| key(x) == key(p)) {
+            Some(x) => {
+                x.insert("pcs", gi64(x, "pcs") + gi64(p, "pcs"));
+                x.insert("amt", gi64(x, "amt") + gi64(p, "amt"));
+            }
+            None => pieces.push(p.clone()),
+        }
+    }
+    let items: Vec<Document> = works.iter().flat_map(|w| work_rows(w, "w_items")).cloned().collect();
+    if pieces.len() > 50 || items.len() > 100 {
+        return Err(AppErr::Biz("One work holds up to 50 rows of pieces and 100 products: merge fewer works at a time".into()));
+    }
+    let picks = |w: &&Document| work_rows(w, "w_items").any(|i| !gstr(i, "pro_id").is_empty());
+    let stock = works.iter().find(picks).unwrap_or(&works[0]);
+    set_b(&mut d, "rm_stk", gbool(stock, "rm_stk"));
+    set_b(&mut d, "stk_full", gbool(stock, "stk_full"));
+    // What the works were called and what was noted on them, each once.
+    let each = |f: &str| {
+        let mut out: Vec<String> = Vec::new();
+        for s in works.iter().map(|w| gstr(w, f).trim().to_string()).filter(|s| !s.is_empty()) {
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+        out
+    };
+    let (name, notes) = (each("name").join(", "), each("notes").join("\n"));
+    if notes.len() > 2000 {
+        return Err(AppErr::Biz("Their notes are too long for one work: shorten them first".into()));
+    }
+    // Names too long for one stay the first work's.
+    if name.len() <= 160 {
+        d.insert("name", name);
+    }
+    set_s(&mut d, "notes", &notes);
+    d.insert("date", date);
+    // Finished on the last day one of them was, and never before the day the merged work counts on.
+    let finished = works.iter().map(|w| gstr(w, "dn_d")).max().unwrap_or_default();
+    let finished = if gbool(&d, "open") { finished } else { finished.max(date.to_string()) };
+    set_s(&mut d, "dn_d", &finished);
+    let mut comments: Vec<Document> = works.iter().flat_map(|w| work_rows(w, "cmts")).cloned().collect();
+    comments.sort_by_key(|c| c.get_datetime("at").map(|t| t.timestamp_millis()).unwrap_or(0));
+    // What it is made of. A work that was itself merged brings its own list instead of itself.
+    let made_of: Vec<Document> = works
+        .iter()
+        .flat_map(|w| {
+            let own: Vec<Document> = work_rows(w, "mrg").cloned().collect();
+            if own.is_empty() {
+                let mut m = doc! { "id": gstr(w, "_id"), "code": gstr(w, "code"), "date": gstr(w, "date") };
+                for (to, from) in [("wt", "wt"), ("ret", "ret_wt"), ("net", "net"), ("amt", "amt")] {
+                    set_i(&mut m, to, gi64(w, from));
+                }
+                set_i(&mut m, "pcs", work_rows(w, "w_pcs").map(|p| gi64(p, "pcs")).sum());
+                vec![m]
+            } else {
+                own
+            }
+        })
+        .collect();
+    for (f, rows) in [("w_pcs", pieces), ("w_items", items), ("cmts", comments), ("mrg", made_of)] {
+        if rows.is_empty() {
+            d.remove(f);
+        } else {
+            d.insert(f, rows.into_iter().map(Bson::Document).collect::<Vec<_>>());
+        }
+    }
+    Ok(d)
+}
+
+/// merge_works: POST /api/records/works/merge {ids, date} makes one work of 2 to 50 works of one employee. The oldest stays
+/// (of works on one day, the first in ids), with the figures and rows of all (joined_work); the others are deleted. What they
+/// posted stays posted as it is: the employee's balance, the products' stock and what a process's customer is charged come to
+/// the same before and after, so only the works themselves, their commissions and the process step one of them finished are
+/// written.
+pub async fn merge_works(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<MergeBody>) -> Response {
+    let actor = match auth_wf(&state, &Method::POST, &headers, "works", true).await { Ok(a) => a, Err(r) => return r };
+    let tab = tab_header(&headers);
+    let tid = &actor.tenant_id;
+    let mut ids: Vec<String> = Vec::new();
+    for id in &body.ids {
+        if !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
+    if !(2..=50).contains(&ids.len()) {
+        return AppErr::Biz("Choose 2 to 50 works to merge".into()).into_response("merge_works");
+    }
+    let (sr, ar, ir, day) = (&state, &actor, &ids, &body.date);
+    let saved = tx(|| async move {
+        let (state, tid) = (sr, &ar.tenant_id);
+        let mut works: Vec<(Document, i64)> = Vec::with_capacity(ir.len());
+        for id in ir {
+            works.push(own_work(state, tid, id).await?);
+        }
+        // The first of them by date stays; of works on one day, the one sent first, as the window that asked has named it.
+        works.sort_by_key(|(d, _)| gstr(d, "date"));
+        let docs: Vec<Document> = works.iter().map(|(d, _)| d.clone()).collect();
+        let main = &docs[0];
+        for w in &docs {
+            if let Some(why) = unlike(main, w) {
+                return Err(AppErr::Biz(format!("{} and {} {why}", gstr(main, "code"), gstr(w, "code"))));
+            }
+            if !gstr(w, "prc_c_stl").is_empty() {
+                return Err(AppErr::Biz(format!("What {} charged its process's customer is settled with them; undo that settlement first", gstr(w, "code"))));
+            }
+        }
+        let (first, last) = (gstr(main, "date"), docs.iter().map(|d| gstr(d, "date")).max().unwrap_or_default());
+        let date = if day.is_empty() { first.clone() } else { day.clone() };
+        if !valid_day(&date) || date < first || date > last {
+            return Err(AppErr::Biz("Choose a date from the first of these works to the last".into()));
+        }
+        let mut next = joined_work(&docs, &date)?;
+        let (main_id, now) = (gstr(main, "_id"), bson_now_ms());
+        next.insert("u_at", now);
+        // Taken off and put on again, which comes to nothing: it says where the employee's balance stands with this work on it.
+        post_work_bal(state, tid, &next, -1).await?;
+        let bal = post_work_bal(state, tid, &next, 1).await?;
+        next.insert("bal", bal);
+        let mut gone = Vec::with_capacity(docs.len() - 1);
+        for (old, ver) in &works[1..] {
+            let id = gstr(old, "_id");
+            // A commission already settled with its partner stays as it is and counts for the merged work from now on; an open one
+            // goes with its work, and the merged work's own (sync_commission below) takes its place.
+            let lo = encode_str_key(&id);
+            for (c, cver) in state.db.query_idx_docs(&state.db.main_db, "works", "tid_1_aff_src_1", encode_str_key(tid), Some(lo.clone()), successor(&lo), false, false, None).await? {
+                if gbool(&c, "is_delete") || !gbool(&c, "is_settle") {
+                    continue;
+                }
+                let mut moved = c.clone();
+                moved.insert("aff_src", &main_id);
+                moved.insert("u_at", now);
+                state.db.replace_doc_cas(&state.db.main_db, "works", &gstr(&c, "_id"), cver, &c, &moved).await?;
+            }
+            let mut del = old.clone();
+            del.insert("is_delete", true);
+            del.insert("d_at", now);
+            del.insert("d_by", &ar.user_id);
+            del.insert("u_at", now);
+            // Its share of what the customer is charged is on the merged work now, so nothing may count it here again.
+            del.remove("prc_c_amt");
+            if !state.db.replace_doc_cas(&state.db.main_db, "works", &id, *ver, old, &del).await? {
+                return Err(AppErr::Conflict("One of these works changed meanwhile; try again".into()));
+            }
+            sync_commission(state, tid, &del, false).await?;
+            gone.push(old.clone());
+        }
+        if !state.db.replace_doc_cas(&state.db.main_db, "works", &main_id, works[0].1, main, &next).await? {
+            return Err(AppErr::Conflict("One of these works changed meanwhile; try again".into()));
+        }
+        sync_commission(state, tid, &next, true).await?;
+        // The process step one of the others finished is finished by the merged work now.
+        let step = gstr(main, "prc_id");
+        if !step.is_empty() {
+            let others: Vec<String> = gone.iter().map(|d| gstr(d, "_id")).collect();
+            state.db.update_doc_with(&state.db.main_db, "products", &gstr(main, "prc_pro"), |old| {
+                if old.get_str("tid").ok() != Some(tid.as_str()) { return Ok(None); }
+                let mut prc: Vec<Document> = work_rows(old, "prc").cloned().collect();
+                let Some(s) = prc.iter_mut().find(|s| gstr(s, "id") == step && others.contains(&gstr(s, "w_id"))) else { return Ok(None) };
+                s.insert("w_id", &main_id);
+                let mut next = old.clone();
+                next.insert("prc", prc.into_iter().map(Bson::Document).collect::<Vec<_>>());
+                next.insert("u_at", now);
+                Ok(Some((next, ())))
+            }).await?;
+        }
+        Ok((main.clone(), next, gone))
+    }).await;
+    let (before, next, gone) = match saved { Ok(v) => v, Err(e) => return e.into_response("merge_works") };
+    let names = batch_emp_names(&state, tid, std::slice::from_ref(&next)).await;
+    let (before_j, after_j) = (record_to_json("works", &before, &names), record_to_json("works", &next, &names));
+    let (id, code) = (gstr(&next, "_id"), gstr(&next, "code"));
+    let codes = gone.iter().map(|d| gstr(d, "code")).collect::<Vec<_>>().join(", ");
+    let path = "/api/records/works/merge";
+    spawn_audit(&state.db, &actor, "updated works", "works", &id, &format!("{code} · merged with {codes}"), "POST", path, Some(&before_j), Some(&after_j));
+    for old in &gone {
+        let old_id = gstr(old, "_id");
+        let _ = sync_reminder(&state, tid, ReminderLink { kind: "works".into(), id: old_id.clone(), want: false, ..Default::default() }).await;
+        spawn_audit(&state.db, &actor, "deleted works", "works", &old_id, &format!("{} · merged into {code}", gstr(old, "code")), "POST", path, Some(&record_to_json("works", old, &names)), None::<&Value>);
+    }
+    state.redis.publish_changed(tid, "records", &tab, true);
+    ok_val(StatusCode::OK, &format!("{} works merged into {code}", gone.len() + 1), after_j)
 }
 
 /// DELETE /api/records/works/:id

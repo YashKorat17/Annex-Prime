@@ -18,6 +18,7 @@
  import { NativeSelect } from '$lib/components/ui/native-select';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import Status from './Status.svelte';
+ import OnHold, { holdDocs } from './OnHold.svelte';
  import PriorityBadge from './PriorityBadge.svelte';
  import Combobox from './Combobox.svelte';
  import ScanPanel from './ScanPanel.svelte';
@@ -60,7 +61,7 @@
  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
  import { go, pageMemory, route } from '$lib/router.svelte';
  import { downloadBarcode, downloadQr, printBarcodeLabels, printLabels, productLabel, printRackSheets, getLabelSize, touchCode } from '$lib/labels';
- import { canRead, categoryPrice, countsPieces, stockCost, bagWeight, blankRecord, normalize, invoiceSign, wageNote, wageWeight, unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, plays, limitsTitle, limitState, limitUses, oldestFirst, ownText, ownPaise, money, grams, signedGrams, today, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, rangeTypeLabels, rangeTypeOf, weightRangeText, type Audit, type ERPRecord, type Company, type Kind, type LabelBatch, type Metal, type ProductLabel, type ProductLabelSummary, type Stock, type WeightRange } from '$lib/types';
+ import { unitWeight, canRead, categoryPrice, countsPieces, stockCost, bagWeight, blankRecord, normalize, invoiceSign, wageNote, wageWeight, unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, plays, limitsTitle, limitState, limitUses, oldestFirst, ownText, ownPaise, money, grams, signedGrams, today, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, rangeTypeLabels, rangeTypeOf, weightRangeText, type Audit, type ERPRecord, type Company, type Kind, type LabelBatch, type Metal, type ProductLabel, type ProductLabelSummary, type Stock, type WeightRange } from '$lib/types';
  import { withPDF } from '$lib/waiting.svelte';
  type Action='issue'|'convert'|'stock'|'finish'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
@@ -204,6 +205,8 @@
  let otherRacks=$derived(r.kind==='racks'?records.filter(x=>x.kind==='racks'&&x.id!==r.id&&x.metal===r.metal).map(x=>({value:x.id,label:x.name,hint:`${x.code} · ${qtyLabel(x.weightMg,piecesOf(x.rackItems))}`,text:`${x.name} ${x.code} ${x.qrCode}`,exact:[x.qrCode,x.code]})):[]);
  let party=$derived(r.balance?records.find(x=>x.id===r.customerId):undefined);
  let fine=$derived(fineLabel(r.lines));
+ // What the bill's goods weigh without their bags, in the unit its lines are shown in (LineTable).
+ let netShown=$derived.by(()=>{const mg=r.lines.reduce((s,l)=>s+(l.netWeightMg||0),0);return mg?unitWeight(mg,lineStyle(r)==='full'?unitOf(settings,r.metal):'g'):''});
  let racks=$derived(r.kind==='products'?(records??[]).filter(x=>x.kind==='racks'&&x.metal===r.metal).flatMap(rack=>(rack?.rackItems??[]).filter(i=>i.productId===r.id).map(i=>({rack,...i}))).sort((a,b)=>a.rack.name.localeCompare(b.rack.name)||b.touchBps-a.touchBps):[]);
  let onRacks=$derived(racks.reduce((s,x)=>s+x.weightMg,0));let onRackPieces=$derived(piecesOf(racks));
  // A customer's balance is the working metal's: another metal's bills never show here.
@@ -263,6 +266,9 @@
  let productOptions=$derived(products.map(p=>({value:p.id,label:`${p.name} · ${p.metal}`,hint:`${p.code} · ${p.stocks.map(stockChip).join(', ')||'no stock yet'}`,text:`${p.name} ${p.code} ${p.qrCode} ${p.category} ${p.metal}`,exact:[p.qrCode,p.code]})));
  let picked=$derived(products.find(p=>p.id===pickId));
  // The label encodes the record's QR code value, so any scanner or the search box finds it.
+ // A product's Pending tag: what invoices and works still pending hold of it, asked again after each reload.
+ $effect(()=>{if(r.kind!=='products'||!store)return;void store.refreshed;const m=r.metal;untrack(()=>store!.loadHolds(m).catch(()=>{/* the page shows without the tag */}))});
+ let hold=$derived(r.kind==='products'?store?.holdOf(r):undefined);
  $effect(()=>{if(r.kind==='products'||r.kind==='racks')qr=qrUrl(r.qrCode||r.code)});
  const when=(at:string)=>new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(at));
  // A Pending (draft) invoice is confirmed here: what its lines would take that is not there shows first (stockcheck.ts), to fill or to
@@ -470,6 +476,7 @@
   <dl class="facts"><div><dt>Employee</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Template</dt><dd>{workLabel(r,company)}</dd></div><div><dt>Work type</dt><dd>{workTypeOf(r)?.label||r.type}</dd></div>
    {#each workTypeOf(r)?.fields??[] as f (f.key)}<div class={f.type==='pieces'||f.type==='items'||f.type==='comment'?'sm:col-span-2':''}><dt>{f.label}</dt><dd>{workCell(r,f,{date:dateLabel,grams,rupees:money})||'—'}</dd></div>{/each}
    <div><dt>State</dt><dd>{#if r.status==='draft'}<span class="font-medium text-blue-700">Pending</span>: nothing is posted for it yet; finish it to count its amount, stock and process{:else if r.open}<span class="font-medium text-amber-800">Unfinished</span>: given out on {dateLabel(r.date)}, not back yet{:else}Finished{r.doneDate?` · came back on ${dateLabel(r.doneDate)}`:''}{/if}</dd></div>
+   {#if r.merged?.length}<div class="sm:col-span-2"><dt>Merged from {r.merged.length} works</dt><dd><ul class="grid gap-0.5 tabular-nums">{#each r.merged as m (m.id)}<li><span translate="no">{m.code}</span> <span class="label">· {[dateLabel(m.date),m.netMg?`${grams(m.netMg)} net`:m.weightMg?`${grams(m.weightMg)} given`:'',m.pieces?`${m.pieces.toLocaleString('en-IN')} pcs`:'',money(m.amountPaise)].filter(Boolean).join(' · ')}</span></li>{/each}</ul></dd></div>{/if}
    {#if r.workItems?.some(p=>!p.productId)}<div class="sm:col-span-2"><dt>Products typed by name</dt><dd>{r.workItems.filter(p=>!p.productId).map(p=>p.name).join(', ')}: not in your products, so stock never moves for them.</dd></div>{/if}
    {#if r.removeStock&&r.status==='draft'}<div class="sm:col-span-2"><dt>Product stock</dt><dd>The picked products’ weight comes off stock when this work is finished.</dd></div>
    {:else if r.removeStock}<div class="sm:col-span-2"><dt>Product stock</dt><dd>{!r.stockFull&&r.workItems?.some(p=>p.productId&&p.hasReturn)?'Products with a return weight keep that weight as the returned balance and remove only the difference from stock; products without a return weight remove their full given weight.':'The picked products’ weight was taken off stock.'} Editing this work moves stock by the change; deleting it puts the weight back.</dd></div>{/if}
@@ -510,6 +517,7 @@
     <div><dt>Total cost</dt><dd>{costRate?money(stockCost(stockTotal(r),piecesOf(r.stocks),costRate)):'No purchase rate or category price'}</dd></div>
     {#if !imit}<div><dt>Sale wastage</dt><dd>{percent(r.saleWastageBps)}</dd></div><div><dt>Purchase wastage</dt><dd>{percent(r.purchaseWastageBps)}</dd></div>{/if}
     <div><dt>Minimum stock</dt><dd>{r.minStockMg?grams(r.minStockMg):'No alert'}</dd></div><div><dt>Total stock</dt><dd>{qtyLabel(stockTotal(r),piecesOf(r.stocks))}</dd></div>
+    {#if hold}<div><dt>Pending</dt><dd><OnHold {hold} stock={{mg:stockTotal(r),pcs:piecesOf(r.stocks)}}/></dd></div>{/if}
     <div><dt>Groups</dt><dd>{ownRanges.map(v=>v.path).join(', ')||'—'}</dd></div>
     <!-- Product auto-remove (Settings → Racks): the weight this product's idle stock lines come off at, its own or the default. -->
     <div><dt>Auto-remove</dt><dd>{settings.productClear&&(r.clearMg||settings.productClearMg)?`At or under ${grams(r.clearMg||settings.productClearMg||0)}${r.clearMg?'':' (default)'}, unused ${settings.productClearUnit==='days'?`${settings.productClearAfter} day${settings.productClearAfter===1?'':'s'}`:`${settings.productClearAfter} month${settings.productClearAfter===1?'':'s'}`}`:'Off'}</dd></div>
@@ -523,6 +531,8 @@
     {#each [['overview','Stocks & details'],['racks','Racks'],['ranges','Range groups'],['weight','Weight ranges'],['batches','Batches'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="shrink-0 rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>
    <Tabs.Content value="overview" class="grid gap-4">
+    <!-- Stock that pending invoices and works will take (or bring): it still counts below until they go through. -->
+    {#if hold}<section class="overflow-hidden rounded-md border border-amber-500/50"><h3 class="border-b border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm font-medium text-amber-800">On pending invoices and works: still counted in the stock below</h3><div class="max-h-72 overflow-y-auto">{@render holdDocs(hold,{mg:stockTotal(r),pcs:piecesOf(r.stocks)})}</div></section>{/if}
     {#if onlyTouch}<div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm"><span>Scanned code: showing the {percent(onlyTouch)} stock only{shownStocks.length?'':' (none left at that purity)'}</span><Button variant="link" size="sm" class="h-auto p-0" onclick={()=>go(route.path,true)}>Show all purities</Button></div>{/if}
     {#if imit}<TableMenu rows={menuStocks} menu={stockMenu} class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Stock</th><th class="num">Weight</th><th class="num">Pieces</th><th class="no-print w-0"><span class="sr-only">Print</span></th></tr></thead><tbody>
      {#each shownStocks as s,i}<tr data-menu={i}><td>{s.unfinished?'Unfinished goods':'In stock'}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{(s.pieces??0).toLocaleString('en-IN')}</td><td class="no-print whitespace-nowrap text-right">
@@ -795,6 +805,7 @@
   {:else if rackable}<div class="no-print flex flex-wrap items-center gap-2"><Button type="button" size="sm" variant="outline" disabled={busy||rackBusy} onclick={rackFromBill}><Warehouse data-icon="inline-start"/>Create a rack from this invoice</Button><span class="label text-sm">All its products go on the new rack. Tick lines below to move only some.</span></div>{/if}
   <div class="overflow-x-auto rounded-md border px-2"><LineTable lines={r.lines} style={lineStyle(r)} unit={unitOf(settings,r.metal)} touched={!imit} bind:selected={()=>toRack?rackLines:undefined,v=>rackLines=v??[]}/></div>
   <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
+   {#if netShown}<div class="flex justify-between font-semibold"><dt>Net weight</dt><dd>{netShown}</dd></div>{/if}
    {#if fine}<div class="flex justify-between"><dt>Fine</dt><dd>{fine}</dd></div>{/if}
    <div class="flex justify-between"><dt>Subtotal</dt><dd>{money(subtotal)}</dd></div>
    {#if r.discountPaise}<div class="flex justify-between"><dt>Discount</dt><dd>−{money(r.discountPaise)}</dd></div>{/if}

@@ -84,6 +84,16 @@ pub static WORKITEM: [F; 7] = [
     F { b: "rsn", j: "reason", t: T::Plain },
     F { b: "touch", j: "touchBps", t: T::Plain },
 ];
+pub static MERGEDWORK: [F; 8] = [
+    F { b: "id", j: "id", t: T::Plain },
+    F { b: "code", j: "code", t: T::Plain },
+    F { b: "date", j: "date", t: T::Plain },
+    F { b: "wt", j: "weightMg", t: T::Plain },
+    F { b: "ret", j: "returnMg", t: T::Plain },
+    F { b: "net", j: "netMg", t: T::Plain },
+    F { b: "pcs", j: "pieces", t: T::Plain },
+    F { b: "amt", j: "amountPaise", t: T::Plain },
+];
 pub static PROCESS: [F; 20] = [
     F { b: "id", j: "id", t: T::Plain },
     F { b: "code", j: "code", t: T::Plain },
@@ -284,7 +294,7 @@ pub static AESACCEPTANCE: [F; 6] = [
     F { b: "undo_n", j: "undoByName", t: T::Plain },
     F { b: "undo_at", j: "undoAt", t: T::Time },
 ];
-pub static RECORD: [F; 138] = [
+pub static RECORD: [F; 139] = [
     F { b: "_id", j: "id", t: T::Plain },
     F { b: "code", j: "code", t: T::Plain },
     F { b: "name", j: "name", t: T::Plain },
@@ -359,6 +369,7 @@ pub static RECORD: [F; 138] = [
     F { b: "w_items", j: "workItems", t: T::Arr(&WORKITEM) },
     F { b: "rm_stk", j: "removeStock", t: T::Plain },
     F { b: "stk_full", j: "stockFull", t: T::Plain },
+    F { b: "mrg", j: "merged", t: T::Arr(&MERGEDWORK) },
     F { b: "open", j: "open", t: T::Plain },
     F { b: "dn_d", j: "doneDate", t: T::Plain },
     F { b: "prc_id", j: "processId", t: T::Plain },

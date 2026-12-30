@@ -5,6 +5,17 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.20', date: '2026-12-30',
+  changes: [
+   'The app feels smoother. Pages used most are made ready in the background, and a page starts to load as you point at or touch its link, so it opens sooner. No page goes blank while it loads, long lists appear much faster, and if the connection drops for a moment the page comes by itself when it is back.',
+   'Works: merge two or more works of the same employee into one. Tick them under Works and press Merge. You see what they come to together before you confirm. The employee’s balance, your stock and what a customer is charged stay exactly as they were, and the merged work lists the works it was made from. If some works cannot be merged, it says why.',
+   'Products on a pending invoice or work now carry a Pending tag that says how much of their stock is waiting to go out or come in. Press it to see which invoices and works they are. The tag shows in the product list, on the product’s page, and when you pick the product on a bill or a work.',
+   'A bill or a work that takes stock which other pending invoices or works are waiting for now warns you, and says how much will be missing for them. You can still save it.',
+   'The detailed customer statement now comes in two parts, as the summary does: invoices first, then payments, each with its own total. The same on screen, in print and in the PDF.',
+   'An invoice’s page shows the net weight of each line under a clear heading, and the total net weight above the fine.',
+  ],
+ },
+ {
   version: '2.19', date: '2026-12-30',
   changes: [
    'The new bill forms open faster still for a shop with many customers: the customer box now searches your customers on the server as you type — by name, business, phone, code or GSTIN — instead of the form downloading your whole customer list first.',
