@@ -5,6 +5,13 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.18', date: '2026-12-30',
+  changes: [
+   'New bill forms (invoices, estimates, orders and retail) open faster, above all for a shop with a large product range. They no longer download your whole product list first.',
+   'The product box on a bill searches as you type — by name, code or QR code — and finds products from the server, so misspellings still match. Picking, stock and totals work just as before.',
+  ],
+ },
+ {
   version: '2.17', date: '2026-12-30',
   changes: [
    'The home page opens faster, above all for a shop with many products. It now downloads only the items that are low on stock, not every product, so there is far less to load before you see your figures.',

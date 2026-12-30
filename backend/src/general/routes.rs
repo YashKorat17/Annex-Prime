@@ -70,6 +70,8 @@ pub fn router(a: &A) -> axum::Router {
     // PATCH (a bulk edit) is missing there, and none of those kinds takes one.
     let one = || vec![G::Permit(""), G::Own(OWN_RECORD)];
     r.api(get.clone(), "/api/records/:kind", vec![G::Permit("")], h(records::list_records));
+    // Whole rows by ID, for a form that searches the server instead of holding the whole list (RecordForm's product pool).
+    r.api(get.clone(), "/api/records/:kind/by-ids", vec![G::Permit("")], h(records::records_by_ids));
     r.api(post.clone(), "/api/records/:kind", vec![G::Permit("")], h(record_ops::create_record));
     r.api(patch.clone(), "/api/records/:kind", vec![G::Permit("")], h(record_ops::bulk_update));
     r.api(patch.clone(), "/api/records/:kind/:id", one(), h(record_ops::update_record));

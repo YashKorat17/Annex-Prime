@@ -198,6 +198,9 @@ export async function loadChanges(role: string, cursors: ListCursors): Promise<{
 }
 // Exact code or QR first, then the closest matches from the vector index (Qdrant), in any module or one.
 export const searchRecords = async (q: string, kind?: string) => (await api<Reply<ERPRecord[]>>(`/search?q=${encodeURIComponent(q)}${kind ? `&kind=${kind}` : ''}`)).data.map(normalize);
+// The whole rows of a few records by ID, for a form that searches the server rather than holding the kind's whole list and
+// still needs some records whole (the products on a bill it is editing). Live records only, in the order asked, up to 500.
+export const recordsByIds = async (kind: string, ids: string[]) => ids.length ? (await api<Reply<ERPRecord[]>>(`/records/${kind}/by-ids?ids=${ids.map(encodeURIComponent).join(',')}`)).data.map(normalize) : [];
 // Photos are made ready in the browser before they go up, so uploads stay small and quick on a shop's mobile data: the
 // file is decoded once, turned upright by its camera tag, and drawn at most 1600 px on its longest side, on white: a
 // transparent PNG signature would otherwise turn black. A photo goes up as WebP, about a quarter smaller than JPEG at

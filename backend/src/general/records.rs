@@ -1070,6 +1070,28 @@ pub async fn list_records(a: A, c: Ctx) -> Res {
     super::web::reply(200, &body)
 }
 
+/// records_by_ids: GET /api/records/:kind/by-ids?ids=a,b,c answers the whole rows of the records named, this company's
+/// alone. A form that picks from the server's search instead of holding the whole list still needs a few whole records:
+/// the products on a bill it is editing, the party it already has. Live records only (not deleted or settled), in the
+/// order asked, up to 500. Read access to the kind, as the list needs.
+pub async fn records_by_ids(a: A, c: Ctx) -> Res {
+    let kind = c.param("kind").to_string();
+    if prefix_of(&kind).is_none() {
+        return Err(fail(404, "Unknown module"));
+    }
+    require_read(&c, &kind)?;
+    let ids: Vec<String> = c.query("ids").split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+    if ids.len() > 500 {
+        return Err(fail(400, "Up to 500 records at a time"));
+    }
+    let role = c.actor().role.as_str();
+    let map = super::store::records_by_id(&a, c.tenant(), &kind, &ids).await?;
+    // In the order asked, each named record that is still live.
+    let mut rows: Vec<Record> = ids.iter().filter_map(|id| map.get(id).cloned()).filter(|r| !r.is_delete && !r.is_settle).collect();
+    with_names(&a, &mut rows).await;
+    super::web::reply(200, &json!({"message": format!("{} found", rows.len()), "data": shown(role, &kind, &rows)}))
+}
+
 /// shown is a list as a role reads it: products without who makes their steps and what they are paid, for a role that
 /// does not read works.
 fn shown(role: &str, kind: &str, rows: &[Record]) -> Value {
