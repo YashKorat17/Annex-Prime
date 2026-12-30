@@ -158,14 +158,14 @@
     {#if writable && canEdit(r)}<Button class="col-start-2 row-start-2 justify-self-end md:col-start-auto md:row-start-auto" variant="outline" size="sm" href={`/works/${r.id}/edit`} title="Fill in what came back"><PackageCheck data-icon="inline-start"/>Finish</Button>{:else}<span></span>{/if}
    </li>{/each}</ul>
  </section>{/if}
- {#if people.length > 1}<Tabs.Root value={who} onValueChange={v => { if (v) { who = v; page = 1; } }} class="no-print">
+ {#if people.length > 1}<Tabs.Root value={who} onValueChange={v => { if (v) { who = v; page = 1; } }} class="no-print min-w-0">
   <Tabs.List class="no-scrollbar w-full justify-start overflow-x-auto" aria-label="Employees">
    <Tabs.Trigger value="all" class="shrink-0">All employees{@render badge(openAll)}</Tabs.Trigger>
    {#each people as p (p.id)}<Tabs.Trigger value={p.id} class="shrink-0" title={`${p.count} work${p.count === 1 ? '' : 's'}${p.open ? `, ${p.open} unfinished` : ''}`}>{p.name}{@render badge(p.open)}</Tabs.Trigger>{/each}
   </Tabs.List>
  </Tabs.Root>{/if}
  <div class="no-print flex flex-wrap items-center justify-between gap-2">
-  <Tabs.Root value={tab} onValueChange={v => { if (v) pick(v as typeof tab) }}>
+  <Tabs.Root value={tab} onValueChange={v => { if (v) pick(v as typeof tab) }} class="max-w-full min-w-0">
    <Tabs.List variant="line" class="no-scrollbar w-full justify-start overflow-x-auto" aria-label="Work templates">
     {#each tabs as t (t.id)}<Tabs.Trigger value={t.id} class="shrink-0">{t.label} <span class="label tabular-nums">{t.count}</span></Tabs.Trigger>{/each}
    </Tabs.List>

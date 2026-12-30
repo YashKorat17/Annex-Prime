@@ -201,11 +201,16 @@ impl S3 {
         self.call(Method::DELETE, key, &[], Vec::new()).await.map(|_| ())
     }
 
+    /// keys are the backups in the bucket's folder.
+    pub async fn keys(&self) -> anyhow::Result<Vec<String>> {
+        let xml = self.call(Method::GET, "", &[("list-type", "2"), ("prefix", FOLDER)], Vec::new()).await?.text().await?;
+        Ok(xml.split("<Contents>").skip(1).filter_map(|c| tag(c, "Key")).filter(|k| k.starts_with(FOLDER) && k.ends_with(".zip")).map(str::to_string).collect())
+    }
+
     /// keep_newest deletes all but the newest keep backups of the bucket's folder, and answers the keys that went. The
     /// names start with their time, so S3's order by name is the order they were made in.
     pub async fn keep_newest(&self, keep: usize) -> anyhow::Result<Vec<String>> {
-        let xml = self.call(Method::GET, "", &[("list-type", "2"), ("prefix", FOLDER)], Vec::new()).await?.text().await?;
-        let mut keys: Vec<String> = xml.split("<Contents>").skip(1).filter_map(|c| tag(c, "Key")).filter(|k| k.starts_with(FOLDER) && k.ends_with(".zip")).map(str::to_string).collect();
+        let mut keys = self.keys().await?;
         keys.sort();
         keys.truncate(keys.len().saturating_sub(keep));
         for k in &keys {

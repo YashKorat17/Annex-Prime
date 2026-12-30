@@ -212,8 +212,8 @@ fn limits(method: &Method, p: &str) -> (usize, Duration) {
     if p.starts_with("/api/images") {
         (MAX_IMAGE + (1 << 20), mins(10))
     } else if p.starts_with("/api/backups") {
-        // Only the upload of a backup carries a file, which its route streams to disk.
-        (if p == "/api/backups" && m(&Method::POST) { 1 << 30 } else { SMALL_BODY }, mins(10))
+        // Only a part of a backup on its way back is large.
+        (if p.starts_with("/api/backups/uploads/") && m(&Method::PUT) { super::backup::UPLOAD_PART + (1 << 20) } else { SMALL_BODY }, mins(10))
     } else if p.starts_with("/api/root/downloads") || p.starts_with("/api/public/downloads") {
         (if p == "/api/root/downloads" && m(&Method::POST) { MAX_INSTALLER } else { SMALL_BODY }, mins(10))
     } else if p.starts_with("/api/records/") && p.ends_with("/email") {
@@ -249,7 +249,7 @@ fn limits(method: &Method, p: &str) -> (usize, Duration) {
 /// master_api is every API path the master console has; the rest of the API is not there.
 fn master_api(method: &Method, p: &str) -> bool {
     match p {
-        "/api/status" | "/api/auth/me" | "/api/live" => method == Method::GET,
+        "/api/status" | "/api/auth/me" | "/api/auth/first" | "/api/live" => method == Method::GET,
         "/api/auth/login" | "/api/auth/logout" | "/api/auth/keep" => method == Method::POST,
         _ if p == "/api/public/downloads" || p.starts_with("/api/public/downloads/") => method == Method::GET,
         _ => p == "/api/backups" || p.starts_with("/api/backups/") || p == "/api/root" || p.starts_with("/api/root/"),

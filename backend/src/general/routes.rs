@@ -37,6 +37,7 @@ pub fn router(a: &A) -> axum::Router {
     r.add(post.clone(), "/api/auth/otp", vec![auth_limit(), G::Risk("code")], h(mail::send_otp));
     r.add(post.clone(), "/api/auth/register", vec![auth_limit(), G::Risk("register")], h(auth::register));
     r.add(post.clone(), "/api/auth/login", vec![auth_limit(), G::Risk("sign-in")], h(auth::login));
+    r.add(get.clone(), "/api/auth/first", vec![G::LocalRate("public", 600, 60)], h(auth::first));
     r.add(post.clone(), "/api/auth/reset", vec![auth_limit(), G::Risk("reset")], h(auth::reset_password));
     r.add(get.clone(), "/api/auth/mpin", vec![auth_limit()], h(pins::pin_status));
     r.add(post.clone(), "/api/auth/mpin", vec![auth_limit(), G::Risk("M-Pin sign-in")], h(pins::pin_login));
@@ -200,9 +201,13 @@ pub fn router(a: &A) -> axum::Router {
     // taken down only through the root console (/api/root/downloads), behind master's emailed code and password.
     // They hold everybody's data, so they too open only with root's password confirmed lately, as the console does.
     r.api(get.clone(), "/api/backups", root_open(), h(backup::list_backups));
-    r.api_stream(post.clone(), "/api/backups", root_open(), h(backup::add_backup));
+    r.api(post.clone(), "/api/backups", root_open(), h(backup::create_backup));
+    // A downloaded one comes back in parts, many a minute, so they have a limit of their own.
+    r.api(post.clone(), "/api/backups/uploads", root_open(), h(backup::send_backup));
+    r.api(put.clone(), "/api/backups/uploads/:id", vec![G::RootOnly, G::Rate("backup-part", 2000, 60), G::RootUnlocked], h(backup::put_backup_part));
     r.api(get.clone(), "/api/backups/:id", root_open(), h(backup::download_backup));
     r.api(post.clone(), "/api/backups/:id/restore", root_open(), h(backup::restore_backup));
+    r.add(get.clone(), "/api/backups/restoring/:key", vec![G::LocalRate("restoring", 240, 60)], h(backup::restoring));
     r.api(delete.clone(), "/api/backups/:id", root_open(), h(backup::delete_backup));
 
     // The root console's blocked devices: {forGood: true} keeps a block until it is lifted; DELETE lifts it.

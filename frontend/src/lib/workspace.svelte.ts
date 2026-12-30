@@ -7,6 +7,7 @@ import { printing } from './printready.svelte';
 import { forgetPlaces } from './touch.svelte';
 import { setCodeLook } from './codes';
 import { fileSent, hearing } from './waiting.svelte';
+import type { Restoring } from './backups.svelte';
 import type { LogoFit } from './logofit';
 import type { BillHints } from './picks';
 import type { RetailBuyer } from './retailbuyers';
@@ -567,12 +568,10 @@ export class WorkspaceStore {
  // Fine of a metal's open bills, payments and opening fines to its decimals now (entries made before fine was kept to them).
  async roundOpenFine(metal: Metal) { const reply = await api<Reply<{ changed: number }>>('/company/fine-decimals', 'POST', { metal }); if (reply.data.changed) this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
  async updateSettings(input: Settings) { const reply = await api<Reply<Company>>('/company', 'PATCH', { settings: input }); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } this.setCompany(reply.data); this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
- // Backups hold the whole database (the root account alone): back it up now, make a zip of the database or of the uploaded files to
- // download (make), or upload a downloaded backup, all on POST /backups.
- async loadBackups() { this.opened.add('backups'); const reply = await api<Reply<Backup[]> & { bucket: string }>('/backups?limit=200'); this.backups = reply.data; this.backupBucket = reply.bucket; }
+ // Backups hold the whole database (the root account alone): back it up now, or make a zip of the database or of the uploaded files to
+ // download (make), both on POST /backups. Uploading one and restoring take minutes and are apart (backups.svelte.ts).
+ async loadBackups() { this.opened.add('backups'); const reply = await api<Reply<Backup[]> & { bucket: string; restoring?: Restoring | null }>('/backups?limit=200'); this.backups = reply.data; this.backupBucket = reply.bucket; return reply.restoring ?? null; }
  async backupNow(make: '' | 'database' | 'files' = '') { const reply = await api<Reply<Backup>>(`/backups${make ? `?make=${make}` : ''}`, 'POST'); await this.loadBackups(); return reply; }
- async uploadBackup(file: File) { const form = new FormData(); form.append('file', file); const reply = await api('/backups', 'POST', form); await this.loadBackups(); return reply; }
- async restoreBackup(b: Backup) { const reply = await api(`/backups/${b.id}/restore`, 'POST', { confirm: 'RESTORE' }); await Promise.all([this.refresh(), this.loadBackups()]); return reply; }
  async deleteBackup(b: Backup) { const reply = await api(`/backups/${b.id}`, 'DELETE'); await this.loadBackups(); return reply; }
  // Annex Ecosystem: invoices other companies on AnnexOne billed to this one, companies holding a customer's GSTIN, and a business to add as a customer.
  async loadAes() { this.opened.add('aes'); const [bills, matches] = await Promise.all([api<Reply<AesInvoice[]> & { processes?: AesJob[] }>('/aes?limit=500'), canWrite(this.user?.role ?? '', 'invoices') ? api<Reply<AesMatch[]>>('/aes/matches?limit=500') : Promise.resolve({ data: [] as AesMatch[] })]); this.aes = bills.data.map(r => ({ ...normalize(r), from: r.from, party: normalize(r.party) })); this.aesJobs = bills.processes ?? []; this.aesMatches = matches.data; }

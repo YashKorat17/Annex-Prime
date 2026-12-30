@@ -21,8 +21,8 @@ const CODE_WAIT: Duration = Duration::from_secs(60);
 const CODE_ATTEMPTS: i64 = 5;
 /// TRIES_IN_ALL is how many wrong tries from all clients end a sign-up or reset code (check_public_code).
 const TRIES_IN_ALL: i64 = 25;
-const CODES_A_DAY: i64 = 10;
-/// CODES_TO_AN_EMAIL is the same for the codes anyone may ask for without signing in (sign-up and reset), whoever asks:
+pub const CODES_A_DAY: i64 = 10;
+/// CODES_TO_AN_EMAIL is the same for the codes anyone may ask for without signing in (sign-up, reset and a new server's root), whoever asks:
 /// each asker has CODES_A_DAY, so one stranger cannot use up the day of the person whose email it is.
 const CODES_TO_AN_EMAIL: i64 = 40;
 
@@ -106,9 +106,9 @@ fn code_hash(purpose: &str, email: &str, code: &str) -> String {
     sha256_hex(&format!("{purpose}\0{email}\0{code}"))
 }
 
-/// code_digits: the master console's sign-in takes 10 digits, every other code 6.
+/// code_digits: the master console's sign-in takes 10 digits (the first one on a new server too), every other code 6.
 pub fn code_digits(purpose: &str) -> usize {
-    if purpose == "master" {
+    if purpose == "master" || purpose == "first" {
         10
     } else {
         6
@@ -145,11 +145,11 @@ pub async fn new_code(a: &A, purpose: &str, email: &str) -> Result<String, CodeE
     }
     match a.kv.one(Op::IncrWindow(format!("{key}:day"), 1, Duration::from_secs(24 * 3600))).await {
         Err(_) => return Err(UNAVAILABLE),
-        Ok(v) if v.int() > if purpose == "reset" || purpose == "register" { CODES_TO_AN_EMAIL } else { CODES_A_DAY } => return Err(CodeError(429, "Too many codes for this email today. Try again tomorrow.")),
+        Ok(v) if v.int() > if matches!(purpose, "reset" | "register" | "first") { CODES_TO_AN_EMAIL } else { CODES_A_DAY } => return Err(CodeError(429, "Too many codes for this email today. Try again tomorrow.")),
         _ => {}
     }
     let mut sent = format!("We sent a {digits}-digit code to {email}. It expires in 10 minutes.");
-    if purpose == "master" {
+    if purpose == "master" || purpose == "first" {
         sent = format!("We sent a {digits}-digit code to {}. It expires in 10 minutes.", mask_email(email));
     }
     if purpose == "reset" {
@@ -184,6 +184,8 @@ pub async fn new_code(a: &A, purpose: &str, email: &str) -> Result<String, CodeE
         "delete" => "delete your AnnexOne account",
         "password" => "change your AnnexOne password",
         "master" => "sign in to the AnnexOne master console",
+        // auth.rs open_first: the root account of a server that has none yet.
+        "first" => "open the master console of your new AnnexOne server",
         // firms.rs: registering another company on the account.
         "firm-new" => "register another company on your AnnexOne account",
         p if p.starts_with("firm-password:") => "give a private company of your AnnexOne account a new password",
@@ -193,10 +195,12 @@ pub async fn new_code(a: &A, purpose: &str, email: &str) -> Result<String, CodeE
     };
     let mut subject = format!("Your AnnexOne code: {code}");
     let mut text = format!("Your code to {what} is {code}.\r\n\r\nIt expires in 10 minutes. If you did not ask for it, ignore this email.\r\n");
-    if purpose == "master" {
+    if purpose == "master" || purpose == "first" {
         // The subject stays without the code: a lock screen showing it would hand the console to whoever holds the
         // phone.
         subject = "Your AnnexOne master console sign-in code".into();
+    }
+    if purpose == "master" {
         text += "\r\nIf this was not you, change your password at once: the password was right.\r\n";
     }
     // Every code answers at once and is mailed in the background, so the page never waits for the mail server (which

@@ -5,6 +5,18 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.16', date: '2026-12-30',
+  changes: [
+   'Pay slips: choose what the list of works shows, figure by figure. Tick only net weight, rate and amount, and each line reads net weight × rate = amount, with the total below. Usual, Net weight × rate, Amounts only and Everything set the boxes in one press.',
+   'Pay slips: more slips on one page. The less a slip shows, the more of them fit by themselves, or choose 1 to 12 slips on a page. A slip that is too long goes on in the next place, marked 1 of 2 and 2 of 2.',
+   'Pay slips: a preview shows the pages as they will print, and changes with every box you tick.',
+   'Works on a phone: many work templates no longer make the page wider than the screen.',
+   'Backups, for the server’s root account: moving AnnexOne to another server takes two uploads, the database and the files, and one press to restore both. Large uploads go up in parts and carry on when the line comes back.',
+   'The files backup holds every AnnexOne Desktop app you uploaded too, so the Downloads page of the new server has them all.',
+   'A new server with no data opens its master console for the root email in its .env file: choose a password there, enter the code from your email, and put your backups back.',
+  ],
+ },
+ {
   version: '2.15', date: '2026-12-30',
   changes: [
    'Product page, Stocks & details: right-click a stock row, or hold it on a phone, for its menu. Every purity can be removed, added to, deleted, marked finished or unfinished, and printed as a QR code or a barcode.',

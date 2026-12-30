@@ -1205,6 +1205,10 @@ model! {
         counts: Any => "counts" o, "counts";
         error: String => "err" o, "error" o;
         created_at: Time => "c_at" o, "createdAt";
+        /// made_at is the day an uploaded one was made, which its zip says: created_at is when it was uploaded.
+        made_at: Option<Time> => "made" o, "madeAt" o;
+        /// back_at is when it was last put back on this server. The page offers an uploaded one only until then (Backups.svelte).
+        back_at: Option<Time> => "back" o, "backAt" o;
         created_by: String => "c_by" o, "-";
         by_name: String => "by_n" o, "createdByName";
     }

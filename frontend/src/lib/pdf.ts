@@ -2,7 +2,7 @@ import { preparing, savePDF } from './waiting.svelte';
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import { drawQr as drawQR, pdfCodeLook } from './codes';
-import { bagIn, type WeightUnit, wageNote, wageWeight, forPage, forPDF, logoOf, pageOfRecord, billPaid, retailPaid, samplesMg, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fineOf, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type CodeLook, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
+import { bagIn, type WeightUnit, wageNote, wageWeight, forPage, forPDF, logoOf, pageOfRecord, billPaid, retailPaid, samplesMg, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fineOf, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, sheetOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type CodeLook, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementLines, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
 import { byNeed, lowNeed, lowTree, needWords, type LowGroup, type LowRow } from './lowstock.ts';
@@ -13,8 +13,6 @@ import { gstOf } from './industry.ts';
 /** The PDF fonts: each TrueType file as a binary string (what the app loads) or as base64 (what a QA script may pass). */
 export interface PDFFonts { regular: string; semibold: string }
 let fontPromise: Promise<PDFFonts> | undefined;
-// Portrait sheets in millimetres.
-const sheets: Record<string, [number, number]> = { A4: [210, 297], A5: [148, 210], Letter: [215.9, 279.4], Legal: [215.9, 355.6] };
 
 // Formatters are made once: a statement formats thousands of figures, and making a formatter costs far more than using one.
 const amountFormat = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -144,7 +142,7 @@ async function render(company: Company, title: string, reference: string, status
   const logoFit = fitOf(company.logoFit);
   // The small settings (Settings → Printing → Fine settings): each one left out follows the usual look.
   const fine = settings.fine ?? {};
-  const [pw, ph] = settings.pageSize === 'Custom' && fine.widthMm && fine.heightMm ? [fine.widthMm, fine.heightMm] : sheets[settings.pageSize] ?? sheets.A4;
+  const [pw, ph] = sheetOf(settings);
   // The fonts and images load together (each only once a page load); the document is then drawn in one go, without waiting.
   const [face, sign, logo] = await Promise.all([fonts || loadFonts(), imageData(settings.show.includes('signature') ? settings.signImage : ''), imageData(fine.letterheadMm ? '' : logoOf(company), logoFit)]);
   if (settings.perPage === 2) { const two = draw(2, ph, pw, false, false)!; return (two.pages === 2 && draw(2, ph, pw, true, true)?.doc) || two.doc; }

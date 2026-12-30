@@ -4,7 +4,8 @@
 # 2. Copy the project and its .env to the server (README, Configuration, names every setting),
 #    and set DOMAIN in .env to the server's domain, and MASTER_HOST when the console's address is not master.DOMAIN.
 # 3. docker compose -f compose.production.yaml up -d --build
-# Moving data: upload a backup .zip in the app's Backups page and restore it.
+# Moving from another server (README, Moving AnnexOne to another server): use that server's .env, open the master console here with
+#    the email in ROOT_EMAIL, and under Backups upload the database and the files downloaded there and restore both.
 name: annexprime-production
 services:
   app:

@@ -104,6 +104,9 @@ pub async fn pay_retail(a: A, c: Ctx) -> Res {
   `<tid>/.archive`, and these bring it back or take it out. A stored file never changes; a new one gets a new path.
 - Bodies are read whole up to their route's limit (`limits()` in guard.rs); post videos go up in parts that the
   handler streams to disk (`r.api_stream`, `c.stream`).
+- What moves AnnexOne to another server is two zips (`backup.rs`): every collection comes along by itself, and of the disk what is
+  under `UPLOAD_DIR` and the installers in `DOWNLOAD_DIR`. Files kept anywhere else stay behind until `write_backup`, `check` and
+  `restore_files` know them. A zip comes up in parts of 8 MB (`send_backup`), as a proxy may refuse a larger request.
 
 ## Config
 

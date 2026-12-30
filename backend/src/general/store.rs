@@ -502,7 +502,7 @@ const STOCK_KINDS: [&str; 5] = ["products", "racks", "invoices", "retail", "work
 
 /// watch_stock checks the company's low stock soon after a change that can move it.
 pub fn watch_stock(a: &A, route: &str, kind: &str, tid: &str) {
-    let mut moves = route == "/api/backups/:id/restore" || route == "/api/company/settings" || route == "/api/company";
+    let mut moves = route == "/api/company/settings" || route == "/api/company";
     if route.starts_with("/api/records/") {
         moves = STOCK_KINDS.contains(&kind) || route.ends_with("/stock") || route.ends_with("/shift") || route.ends_with("/convert") || route.ends_with("/issue");
     }

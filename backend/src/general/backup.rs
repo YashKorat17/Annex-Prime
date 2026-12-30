@@ -1,10 +1,15 @@
 //! Backups are of every company's data, and only the root account sees them. A backup is a zip holding manifest.json
 //! and one of two parts: the database, one <collection>.jsonl per collection of every database (MongoDB canonical
 //! extended JSON, so dates survive): the main one, the uploads' and the statistics' three; or the files,
-//! uploads/<path> for every file in UPLOAD_DIR, those packed away among them (archive.rs), in the zips they are in. What
+//! uploads/<path> for every file in UPLOAD_DIR, those packed away among them (archive.rs), in the zips they are in, and
+//! downloads/<name> for AnnexOne Desktop's installers in DOWNLOAD_DIR. What
 //! packing makes smaller is packed hard. The automatic daily backup is of the database alone and goes to S3
 //! (s3.rs) when .env holds its keys, the newest five kept; without them it stays on this server. Root downloads either
 //! part on its own.
+//!
+//! The two parts together move AnnexOne to another server: both are downloaded on the old one, uploaded on the new one (in parts,
+//! send_backup) and put back in one go (restore_backup). A new server opens for the person .env names as root before it holds
+//! anything (auth.rs open_first), and their own account takes the place of that one when the database comes (root_after).
 //!
 //! Version 6 is version 5 packed with Zstandard, which a server before v2.15 cannot read, so it refuses one by its number.
 //! Version 5 names each collection's database in its manifest, and one made before v1.73 holds both parts; version 4 is
@@ -26,19 +31,27 @@ use serde_json::{json, Value};
 
 use super::archive;
 use super::audit;
-use super::files::{upload_path, valid_upload};
+use super::files::{disk_full, upload_path, valid_upload, NO_ROOM};
+use super::guard::const_eq;
 use super::s3::S3;
+use super::site::installer_name;
 use crate::commodities::metals::{known_metal, settings_of, valid_metal_name, RECORD_KINDS};
 use super::store::{col, db_of, read_company, set_fields, stats_home, FILE_COLLECTIONS};
-use super::util::{ist, new_id, now};
-use super::web::{done, fail, list_limit, ok, reply, Ctx, Res, E};
+use super::util::{ist, new_id, now, random_token};
+use super::web::{done, fail, list_limit, ok, reply, reply_resp, Ctx, Res, E};
 use super::A;
 use crate::db::{Database, DbError, FindOpts};
+use crate::kv::Op;
 use crate::m::Time;
-use crate::mdl::{Any, Backup, MetalSetting};
+use crate::mdl::{Any, Backup, MetalSetting, User};
 use crate::models::is_zero_i64;
 
-const MAX_BACKUP_UPLOAD: u64 = 1 << 30;
+/// MAX_BACKUP_UPLOAD is the largest zip taken back: one of the files is as large as all of them. The disk's own room is looked at too.
+const MAX_BACKUP_UPLOAD: i64 = 64 << 30;
+/// UPLOAD_PART is how much of it comes in one request.
+pub const UPLOAD_PART: usize = 8 << 20;
+/// UNSENT is how long a zip that is not all here yet waits for the rest.
+const UNSENT: Duration = Duration::from_secs(3 * 24 * 3600);
 const BACKUP_VERSION: i64 = 6;
 /// DEFLATED_BACKUP is what backups were before v2.15, but for how they are packed.
 const DEFLATED_BACKUP: i64 = 5;
@@ -48,9 +61,12 @@ const COMPANY_BACKUP: i64 = 3;
 const KEEP_BACKUPS: i64 = 5;
 /// FILES is the part of a backup that holds the uploaded files; a blank part is the database.
 const FILES: &str = "files";
-/// What a backup may unpack to. An uploaded zip is untrusted: a few MB of zip can claim terabytes.
-const MAX_BACKUP_DOCS: u64 = 1 << 30;
+/// What a backup may unpack to: MAX_BACKUP_BYTES, or MAX_GROWTH times its own size when that is more. An uploaded zip is untrusted: a
+/// few MB of zip can claim terabytes.
 const MAX_BACKUP_BYTES: u64 = 8 << 30;
+const MAX_GROWTH: u64 = 20;
+/// MAX_LINE is the longest a document may be in a backup.
+const MAX_LINE: u64 = 64 << 20;
 
 // NOT_BACKED_UP are the collections a backup leaves out: device M-Pins, the 90-day request log (its day files keep
 // it) and the jobs still to do (jobs.rs), as a restore must not send old emails again. Everything else—including
@@ -91,6 +107,10 @@ struct Manifest {
     /// The files in uploads/.
     #[serde(skip_serializing_if = "is_zero_i64")]
     uploads: i64,
+    /// The installers in downloads/, each with the time it was published, as the Downloads page shows it (a zip's own times know no
+    /// time zone).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    downloads: BTreeMap<String, String>,
     created_at: String,
     counts: BTreeMap<String, i64>,
 }
@@ -173,8 +193,8 @@ fn ext_json(v: &Bson, out: &mut String) {
 
 type Zip = zip::ZipWriter<std::io::BufWriter<std::fs::File>>;
 
-/// write_backup writes every collection of every database, or (files) every file in UPLOAD_DIR, to one zip. It reads
-/// and writes as it goes, so a collection never sits in memory whole; it runs on a thread of its own (run_backup).
+/// write_backup writes every collection of every database, or (files) every file in UPLOAD_DIR and every installer, to one zip. It
+/// reads and writes as it goes, so a collection never sits in memory whole; it runs on a thread of its own (run_backup).
 async fn write_backup(a: &A, path: &Path, files: bool) -> anyhow::Result<(BTreeMap<String, i64>, i64)> {
     let mut counts: BTreeMap<String, i64> = BTreeMap::new();
     let lists = if files { BTreeMap::new() } else { backed_up(a).await? };
@@ -211,8 +231,10 @@ async fn write_backup(a: &A, path: &Path, files: bool) -> anyhow::Result<(BTreeM
                 }
             }
         }
+        let mut downloads = BTreeMap::new();
         if files {
             pack_uploads(Path::new(&a.cfg.upload_dir), &mut z, packed, &mut counts)?;
+            downloads = pack_downloads(Path::new(&a.cfg.download_dir), &mut z, packed, &mut counts)?;
         }
         let manifest = Manifest {
             version: BACKUP_VERSION,
@@ -220,6 +242,7 @@ async fn write_backup(a: &A, path: &Path, files: bool) -> anyhow::Result<(BTreeM
             collections: names,
             databases: (!files).then(|| lists.clone()),
             uploads: counts.get("uploads").copied().unwrap_or(0),
+            downloads,
             created_at: now().rfc3339(),
             counts: counts.clone(),
             ..Default::default()
@@ -242,9 +265,42 @@ async fn write_backup(a: &A, path: &Path, files: bool) -> anyhow::Result<(BTreeM
     }
 }
 
+/// pack_file writes one file into a backup under a name. One that is packed already (a photo, a video) goes in as it is, which is
+/// quicker and no larger; a mesh or a drawing is packed as packed says.
+fn pack_file(z: &mut Zip, path: &Path, name: String, packed: zip::write::SimpleFileOptions) -> std::io::Result<()> {
+    let mut f = std::fs::File::open(path)?;
+    let hard = !archive::packed_kind(path) && archive::shrinks(&mut f)?;
+    let how = if hard { packed } else { packed.compression_method(zip::CompressionMethod::Stored).compression_level(None) };
+    z.start_file(name, how).map_err(std::io::Error::other)?;
+    std::io::copy(&mut f, z).map(|_| ())
+}
+
+/// pack_downloads writes AnnexOne Desktop's installers into a backup of the files, so the server it is put back on offers the same
+/// downloads, and answers when each was published.
+fn pack_downloads(dir: &Path, z: &mut Zip, packed: zip::write::SimpleFileOptions, counts: &mut BTreeMap<String, i64>) -> anyhow::Result<BTreeMap<String, String>> {
+    let mut published = BTreeMap::new();
+    let mut entries: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(info) = e.metadata().ok().filter(|i| i.is_file() && installer_name(&name)) else { continue };
+        match pack_file(z, &e.path(), format!("downloads/{name}"), packed) {
+            Ok(()) => {
+                *counts.entry("downloads".into()).or_insert(0) += 1;
+                if let Ok(at) = info.modified() {
+                    published.insert(name, Time::from_chrono(at.into()).rfc3339());
+                }
+            }
+            // Taken down since its folder was read.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => *counts.entry("missingFiles".into()).or_insert(0) += 1,
+        }
+    }
+    Ok(published)
+}
+
 /// pack_uploads writes every file in UPLOAD_DIR into a backup, videos too: the records point at them, and without them a restore
-/// shows broken pictures. One that is packed already (a photo, a video) goes in as it is, which is quicker and no larger; a mesh or
-/// a drawing is packed as packed says.
+/// shows broken pictures.
 fn pack_uploads(root: &Path, z: &mut Zip, packed: zip::write::SimpleFileOptions, counts: &mut BTreeMap<String, i64>) -> anyhow::Result<()> {
     let stored = packed.compression_method(zip::CompressionMethod::Stored).compression_level(None);
     let place = |p: &Path| p.strip_prefix(root).map(|r| format!("uploads/{}", r.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")));
@@ -265,13 +321,7 @@ fn pack_uploads(root: &Path, z: &mut Zip, packed: zip::write::SimpleFileOptions,
             if e.file_name().to_string_lossy().starts_with(".upload-") {
                 continue;
             }
-            let name = place(&p)?;
-            let added = std::fs::File::open(&p).and_then(|mut f| {
-                let hard = !archive::packed_kind(&p) && archive::shrinks(&mut f)?;
-                z.start_file(name, if hard { packed } else { stored }).map_err(std::io::Error::other)?;
-                std::io::copy(&mut f, z).map(|_| ())
-            });
-            match added {
+            match pack_file(z, &p, place(&p)?, packed) {
                 Ok(()) => count("uploads", 1),
                 // Gone since its folder was read: deleted, or packed away just now, and then it is in a zip below.
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -367,34 +417,27 @@ async fn store_away(a: &A, b: &mut Backup) {
     }
 }
 
-/// list_backups: GET /backups?limit=, every backup of this server, newest first (15 unless asked, up to 200), and the
-/// S3 bucket the automatic ones go to, blank without one.
+/// list_backups: GET /backups?limit=, every backup of this server, newest first (15 unless asked, up to 200), the
+/// S3 bucket the automatic ones go to, blank without one, and how the restore under way stands, so a page opened anew follows it.
 pub async fn list_backups(a: A, c: Ctx) -> Res {
     require_root(&c)?;
     let limit = list_limit(&c, 200)?;
     let rows: Vec<Backup> = a.db.collection("backups").find_as(doc! {}, FindOpts::new().sort(doc! {"c_at": -1}).limit(limit)).await.map_err(E::from)?;
     let bucket = S3::of(&a.cfg, &a.http).map(|s| s.bucket).unwrap_or_default();
-    reply(200, &json!({"data": crate::m::json(&rows), "bucket": bucket, "limit": limit, "message": format!("{} backups", rows.len())}))
+    let restoring = told(&a).await.ok().flatten().filter(|r| !r.over());
+    reply(200, &json!({"data": crate::m::json(&rows), "bucket": bucket, "restoring": restoring, "limit": limit, "message": format!("{} backups", rows.len())}))
 }
 
-/// add_backup is POST /backups: a form with a file keeps that uploaded backup; ?make=database or ?make=files writes
-/// that part to a zip for root to download; without it the database is backed up now, as every day does.
-pub async fn add_backup(a: A, c: Ctx) -> Res {
-    if c.content_type().starts_with("multipart/") {
-        return upload_backup(a, c).await;
-    }
-    create_backup(a, c).await
-}
-
-/// create_backup starts a backup in the background; the list shows it as running until it is ready.
-async fn create_backup(a: A, c: Ctx) -> Res {
+/// create_backup: POST /backups starts a backup in the background; the list shows it as running until it is ready. ?make=database or
+/// ?make=files writes that part to a zip for root to download; without it the database is backed up now, as every day does.
+pub async fn create_backup(a: A, c: Ctx) -> Res {
     require_root(&c)?;
     let make = c.query("make").to_string();
     if !["", "database", FILES].contains(&make.as_str()) {
         return Err(fail(400, "Back up the database or the files"));
     }
     let files = make == FILES;
-    let what = if files { "the uploaded files" } else { "the database" };
+    let what = if files { "the uploaded files and desktop apps" } else { "the database" };
     let recent = Time::from_ms(now().ms() - 30 * 60 * 1000);
     if !matches!(a.db.collection("backups").count(doc! {"status": "running", "c_at": {"$gt": recent.bson()}}).await, Ok(0)) {
         return Err(fail(409, "A backup is already running; wait for it to finish"));
@@ -458,7 +501,7 @@ pub async fn download_backup(a: A, c: Ctx) -> Res {
     require_root(&c)?;
     let b = find_backup(&a, c.param("id")).await?;
     let what = if !b.whole { "company" } else if b.part == FILES { "files" } else { "database" };
-    let stamp = b.created_at.chrono().with_timezone(&ist()).format("%Y-%m-%d-%H%M");
+    let stamp = b.made_at.unwrap_or(b.created_at).chrono().with_timezone(&ist()).format("%Y-%m-%d-%H%M");
     let headers = [(header::CONTENT_DISPOSITION, format!("attachment; filename=AnnexOne-{what}-backup-{stamp}.zip"))];
     if !b.s3.is_empty() {
         // From the bucket through this server as it arrives, so its keys and its address stay here.
@@ -490,6 +533,9 @@ fn read_manifest(path: &Path) -> anyhow::Result<Manifest> {
     let mut raw = Vec::new();
     f.take(1 << 20).read_to_end(&mut raw)?;
     let m: Manifest = serde_json::from_slice(&raw)?;
+    if m.version > BACKUP_VERSION {
+        anyhow::bail!(Said("This backup is from a newer AnnexOne. Update AnnexOne on this server first, then upload it again.".into()));
+    }
     if ![BACKUP_VERSION, DEFLATED_BACKUP, WHOLE_BACKUP, COMPANY_BACKUP].contains(&m.version) {
         anyhow::bail!("unsupported backup version");
     }
@@ -506,63 +552,93 @@ fn manifest_time(m: &Manifest) -> String {
     chrono::DateTime::parse_from_rfc3339(&m.created_at).map(|t| t.with_timezone(&chrono::Utc).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_else(|_| "0001-01-01 00:00:00".into())
 }
 
-/// upload_backup adds a downloaded backup back to the list, for example on a new server: one of the whole database, or
-/// one company's from before.
-async fn upload_backup(a: A, mut c: Ctx) -> Res {
+/// SendIn is the zip somebody chose: the browser tells its name, its size and when it was last changed.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SendIn {
+    name: String,
+    size: i64,
+    modified: i64,
+}
+
+/// coming is where a zip on its way is kept until all of it is here, beside the whole-database backups.
+fn coming(a: &A, id: &str) -> PathBuf {
+    Path::new(&a.cfg.backup_dir).join("database").join(format!(".upload-{id}"))
+}
+
+/// send_backup: POST /backups/uploads {name, size, modified} brings a downloaded backup back to the list, for example on a new
+/// server. The zip comes in parts (put_backup_part), as one of the files may be larger than one request carries through a proxy, and
+/// a line that breaks should not cost what has come. This answers where to go on: a zip chosen again, after a dropped line or a closed
+/// page, is known by its name, size and time, and goes on where it stopped. Asked once all of it is here, it reads what the zip
+/// is and puts it in the list (201).
+pub async fn send_backup(a: A, c: Ctx) -> Res {
     require_root(&c)?;
-    // The zip is written as it arrives, never whole in memory, beside the whole-database backups.
-    let dir = Path::new(&a.cfg.backup_dir).join("database");
-    let file = match c.form_to_disk("file", &dir, MAX_BACKUP_UPLOAD).await {
-        Ok((_, Some(f))) => f,
-        Ok((_, None)) => return Err(fail(400, "Choose an AnnexOne backup .zip file")),
-        Err(r) if r.status() == 500 => return Err(fail(500, "The backup could not be stored")),
-        Err(_) => return Err(fail(400, "The file could not be read")),
-    };
+    let i: SendIn = c.bind("Send the file's name and size")?;
+    if !i.name.to_lowercase().ends_with(".zip") || i.size < 1 {
+        return Err(fail(400, "Choose an AnnexOne backup .zip file"));
+    }
+    if i.size > MAX_BACKUP_UPLOAD {
+        return Err(fail(413, "A backup can be up to 64 GB"));
+    }
     let u = c.actor();
+    let sum = <sha2::Sha256 as sha2::Digest>::digest(format!("{}\0{}\0{}\0{}", u.id, i.name, i.size, i.modified).as_bytes());
+    let id = uuid::Uuid::from_slice(&sum[..16]).map_err(|_| fail(500, "The backup could not be stored"))?.to_string();
+    let had: Option<Backup> = a.db.collection("backups").find_one_as(doc! {"_id": &id}, FindOpts::new()).await.map_err(E::from)?;
+    if let Some(b) = had {
+        return ok(201, "This backup is in the list already", &b);
+    }
+    let part = coming(&a, &id);
+    let here = tokio::fs::metadata(&part).await.map_or(0, |m| m.len() as i64);
+    if here < i.size {
+        let unstored = |_| fail(500, "The backup could not be stored");
+        tokio::fs::create_dir_all(part.parent().unwrap_or(Path::new("."))).await.map_err(unstored)?;
+        if disk_full(&a.cfg.backup_dir, i.size - here) {
+            return Err(fail(507, NO_ROOM));
+        }
+        tokio::fs::OpenOptions::new().create(true).append(true).open(&part).await.map_err(unstored)?;
+        return ok(200, "Send the backup in parts", &json!({"id": id, "chunk": UPLOAD_PART, "received": here}));
+    }
+    let p2 = part.clone();
+    let m = match tokio::task::spawn_blocking(move || read_manifest(&p2)).await {
+        Ok(Ok(m)) if here == i.size => m,
+        wrong => {
+            let _ = tokio::fs::remove_file(&part).await;
+            let said = wrong.ok().and_then(Result::err).and_then(|e| e.downcast::<Said>().ok());
+            return Err(fail(400, said.map_or_else(|| "This is not an AnnexOne backup, or it did not arrive whole. Download it again on the old server and upload it once more.".to_string(), |s| s.0)));
+        }
+    };
     let mut b = Backup {
-        id: new_id(),
+        id,
         tenant_id: c.tenant().to_string(),
         whole: true,
         status: "ready".into(),
-        size: file.size as i64,
-        counts: Any(Bson::Document(Document::new())),
+        size: here,
+        counts: Any(Bson::Document(m.counts.iter().map(|(k, v)| (k.clone(), Bson::Int64(*v))).collect())),
         created_at: now(),
+        made_at: chrono::DateTime::parse_from_rfc3339(&m.created_at).ok().map(|t| Time::from_chrono(t.into())),
         created_by: u.id.clone(),
         by_name: format!("{} (uploaded)", u.name),
         ..Default::default()
     };
-    // Stored as a whole-database backup until its manifest says otherwise, then moved beside its company's.
-    let mut path = backup_path(&a, &b);
-    if tokio::fs::rename(&file.path, &path).await.is_err() {
-        let _ = tokio::fs::remove_file(&file.path).await;
-        return Err(fail(500, "The backup could not be stored"));
-    }
-    let p2 = path.clone();
-    let mut m = tokio::task::spawn_blocking(move || read_manifest(&p2)).await.map_err(|e| anyhow::anyhow!("{e}")).and_then(|r| r);
-    if let Ok(man) = &m {
-        if man.version == COMPANY_BACKUP {
-            (b.whole, b.tenant_id, b.company) = (false, man.company_id.clone(), man.company.clone());
-            let moved = backup_path(&a, &b);
-            let res = if man.company_id.is_empty() || man.company_id.contains(['/', '\\', '.', ':']) {
-                Err(anyhow::anyhow!("no company"))
-            } else {
-                let dir = moved.parent().map(Path::to_path_buf).unwrap_or_default();
-                async { tokio::fs::create_dir_all(&dir).await?; tokio::fs::rename(&path, &moved).await }.await.map_err(anyhow::Error::from)
-            };
-            match res {
-                Ok(()) => path = moved,
-                Err(e) => m = Err(e),
-            }
+    if m.version == COMPANY_BACKUP {
+        // One company's, from before backups held them all: it is kept beside that company's others.
+        if uuid::Uuid::parse_str(&m.company_id).is_err() {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(fail(400, "This is not an AnnexOne backup"));
         }
-    }
-    let Ok(m) = m else {
-        let _ = tokio::fs::remove_file(&path).await;
-        return Err(fail(400, "This is not an AnnexOne backup"));
-    };
-    if holds_files(&m) {
+        (b.whole, b.tenant_id, b.company) = (false, m.company_id.clone(), m.company.clone());
+    } else if holds_files(&m) {
         b.part = FILES.into();
     }
-    b.counts = Any(Bson::Document(m.counts.iter().map(|(k, v)| (k.clone(), Bson::Int64(*v))).collect()));
+    let path = backup_path(&a, &b);
+    let moved = async {
+        tokio::fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).await?;
+        tokio::fs::rename(&part, &path).await
+    };
+    if let Err(e) = moved.await {
+        tracing::error!("backup {}: keeping the uploaded zip failed: {e}", b.id);
+        return Err(fail(500, "The backup could not be stored"));
+    }
     let detail = format!("Backup from {}", manifest_time(&m));
     let (ar, cr, br, dr) = (&a, &c, &b, &detail);
     let saved = audit::tx(&a, || async move {
@@ -571,16 +647,71 @@ async fn upload_backup(a: A, mut c: Ctx) -> Res {
     })
     .await;
     if let Err(e) = saved {
-        let _ = tokio::fs::remove_file(&path).await;
+        // All of it is here still: asking again needs no byte of it sent anew.
+        let _ = tokio::fs::rename(&path, &part).await;
         return Err(super::web::db_error(&e));
     }
     ok(201, "Backup uploaded. You can restore it from the list.", &b)
+}
+
+/// put_backup_part: PUT /backups/uploads/:id?at=, the next part of a zip on its way: the bytes from at on, UPLOAD_PART at most. at is
+/// the end of what is here; anything else answers 409 with where that is (received), and the browser goes on from there.
+pub async fn put_backup_part(a: A, c: Ctx) -> Res {
+    require_root(&c)?;
+    let gone = || fail(404, "This upload has ended; choose the file again");
+    let id = uuid::Uuid::parse_str(c.param("id")).map_err(|_| gone())?.to_string();
+    let Ok(at) = c.query("at").parse::<u64>() else { return Err(fail(400, "Say where this part begins")) };
+    if disk_full(&a.cfg.backup_dir, c.body.len() as i64) {
+        return Err(fail(507, NO_ROOM));
+    }
+    let (path, part) = (coming(&a, &id), c.body.clone());
+    match tokio::task::spawn_blocking(move || append(&path, at, &part)).await.map_err(std::io::Error::other).and_then(|r| r) {
+        Ok((true, n)) => ok(200, "Received", &json!({"received": n})),
+        Ok((false, n)) => Err(reply_resp(409, &json!({"error": "This part does not follow what is here", "received": n}))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(gone()),
+        Err(e) => {
+            tracing::error!("backup upload {id}: {e}");
+            Err(fail(500, "The backup could not be stored"))
+        }
+    }
+}
+
+/// append adds a part to a zip on its way when it begins where that one ends, and answers whether it did and how long the zip is now.
+/// The file is locked meanwhile: a part sent again after its line broke may arrive while the first is still being written, here or on
+/// another server of the same folder.
+fn append(path: &Path, at: u64, part: &[u8]) -> std::io::Result<(bool, u64)> {
+    let mut f = std::fs::OpenOptions::new().append(true).open(path)?;
+    f.lock()?;
+    let end = f.metadata()?.len();
+    if at != end {
+        return Ok((false, end));
+    }
+    f.write_all(part).inspect_err(|_| {
+        // Half a part is none: it is sent again from its beginning.
+        let _ = f.set_len(end);
+    })?;
+    Ok((true, end + part.len() as u64))
+}
+
+/// sweep deletes what was never finished beside the backups: a zip whose rest did not come within UNSENT, and one a server that stopped
+/// was writing.
+async fn sweep(a: &A) {
+    let Ok(mut entries) = tokio::fs::read_dir(Path::new(&a.cfg.backup_dir).join("database")).await else { return };
+    while let Ok(Some(e)) = entries.next_entry().await {
+        let name = e.file_name().to_string_lossy().to_string();
+        let old = e.metadata().await.and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d > UNSENT));
+        if old && (name.starts_with(".upload-") || name.starts_with(".backup-")) {
+            let _ = tokio::fs::remove_file(e.path()).await;
+        }
+    }
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct RestoreIn {
     confirm: String,
+    /// also is a second backup put back in the same go: the files beside the database, or the other way round.
+    also: String,
 }
 
 /// ONE_RESTORE is held by the restore running: two at once would mix two backups.
@@ -619,39 +750,189 @@ impl Drop for Closed {
     }
 }
 
-/// closed says a request has to wait for the restore: all but the restore's own page and the status.
+/// closed says a request has to wait for the restore: all but how the restore goes and the status.
 pub fn closed(path: &str) -> bool {
-    (closed_here() || ELSEWHERE.load(Ordering::Acquire)) && path != "/api/status" && !path.starts_with("/api/backups")
+    (closed_here() || ELSEWHERE.load(Ordering::Acquire)) && path != "/api/status" && !path.starts_with("/api/backups/restoring/")
 }
 
-/// restore_backup puts a backup back: a database backup replaces every collection it holds, every company's; a backup
-/// of the files writes each of them back and deletes none; a company backup from before replaces that company's records,
-/// images and files. A safety backup of the database is taken first, and stays on this server. Accounts keep their passwords, M-Pins and the request log stay as they are, and the safety backup and restored backup entries stay ready in the list. Not one
-/// transaction (a restore can be far larger than one holds); a failed restore is undone by restoring the safety backup.
-pub async fn restore_backup(a: A, c: Ctx) -> Res {
+/// Restoring is how a restore stands, for the page that waits for it.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Restoring {
+    /// key names this restore to the page that began it (restoring).
+    key: String,
+    /// step is fetch (a zip comes from S3), check (the zips are read through), safety (the database is saved as it is), files, database
+    /// or settle, and at the end done or failed.
+    step: String,
+    /// done of the step's all bytes are behind it; 0 of 0 when it has none to count.
+    done: u64,
+    all: u64,
+    /// message says how it ended.
+    message: String,
+    /// database: the records were put back too, so an open page is of before.
+    database: bool,
+}
+
+impl Restoring {
+    fn over(&self) -> bool {
+        self.step == "done" || self.step == "failed"
+    }
+}
+
+/// STANDS is that of the restore this server runs.
+static STANDS: parking_lot::Mutex<Restoring> = parking_lot::Mutex::new(Restoring { key: String::new(), step: String::new(), done: 0, all: 0, message: String::new(), database: false });
+
+fn step(name: &str, all: u64) {
+    let mut s = STANDS.lock();
+    (s.step, s.done, s.all) = (name.into(), 0, all);
+}
+
+fn went(bytes: usize) {
+    STANDS.lock().done += bytes as u64;
+}
+
+fn restoring_key(a: &A) -> String {
+    format!("annexprime:{}:restoring", a.cfg.database)
+}
+
+/// tell keeps a copy of STANDS in Redis (in RAM without one), where whichever server the page asks finds it: anew every second, and an
+/// hour longer once the restore is over. The copy of a server that stopped half-way is gone within a minute, and the page knows.
+async fn tell(a: A) {
+    loop {
+        let s = STANDS.lock().clone();
+        let _ = a.kv.one(Op::Set(restoring_key(&a), serde_json::to_vec(&s).unwrap_or_default(), Some(Duration::from_secs(if s.over() { 3600 } else { 60 })))).await;
+        if s.over() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// told reads that copy.
+async fn told(a: &A) -> anyhow::Result<Option<Restoring>> {
+    Ok(a.kv.one(Op::Get(restoring_key(a))).await?.bytes().and_then(|b| serde_json::from_slice(&b).ok()))
+}
+
+/// restoring: GET /backups/restoring/:key, how that restore goes. It asks for no sign-in, as the accounts themselves are being
+/// replaced meanwhile: the key, which only root's own page was given, says who may ask.
+pub async fn restoring(a: A, c: Ctx) -> Res {
+    match told(&a).await {
+        Ok(Some(r)) if const_eq(r.key.as_bytes(), c.param("key").as_bytes()) => ok(200, "How the restore goes", &r),
+        Ok(_) => Err(fail(404, "This restore is not running")),
+        Err(_) => Err(fail(503, "The server is busy; trying again")),
+    }
+}
+
+/// Said is what stopped a restore, in words for the person; any other error is only logged.
+#[derive(Debug)]
+struct Said(String);
+
+impl std::fmt::Display for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Said {}
+
+/// Zipped is a backup on its way back: its row, where its zip is, what its manifest says, and the copy fetched of one in S3, which goes
+/// when the restore is over.
+struct Zipped {
+    b: Backup,
+    path: PathBuf,
+    m: Manifest,
+    _fetched: Option<Fetched>,
+}
+
+/// restore_backup: POST /backups/:id/restore {confirm: "RESTORE", also} puts a backup back: a database backup replaces every collection it
+/// holds, every company's; a backup of the files writes each of them back, the installers too, and deletes none; a company backup from
+/// before replaces that company's records, images and files. also names the other part, which a server that takes over from another needs
+/// with it: the files go first, so everything the records name is there once they are.
+///
+/// It answers at once (202) with the key the page asks about it by (restoring), and goes on to its end whatever becomes of the page: a large
+/// one takes minutes, more than a proxy in front of the server waits for an answer.
+///
+/// Every zip is read to its end before anything changes, and a safety backup of the database is taken, which stays on this server.
+/// Accounts keep their passwords, M-Pins, the request log and the list of backups stay as they are. Not one transaction (a restore can be
+/// far larger than one holds); a failed restore is undone by restoring the safety backup.
+pub async fn restore_backup(a: A, mut c: Ctx) -> Res {
     require_root(&c)?;
-    if !c.json::<RestoreIn>().is_ok_and(|i| i.confirm == "RESTORE") {
+    let i = c.json::<RestoreIn>().unwrap_or_default();
+    if i.confirm != "RESTORE" {
         return Err(fail(400, "Type RESTORE to confirm"));
     }
-    let Ok(_one) = ONE_RESTORE.try_lock() else { return Err(fail(409, "A restore is running already; wait until it ends")) };
-    let b = find_backup(&a, c.param("id")).await?;
-    let path = backup_path(&a, &b);
-    // One in S3 is fetched beside the others first, and its copy goes when the restore ends.
-    let _fetched = if b.s3.is_empty() {
-        None
-    } else {
-        let s3 = S3::of(&a.cfg, &a.http).ok_or_else(|| fail(409, "This backup is in S3, and .env no longer holds its keys"))?;
-        fetch(&s3, &b.s3, &path).await.map_err(|e| {
-            tracing::error!("backup {}: {e}", b.id);
-            fail(502, "S3 did not give the backup, so nothing was restored; check its keys and try again")
-        })?;
-        Some(Fetched(path.clone()))
-    };
-    let p2 = path.clone();
-    let m = match tokio::task::spawn_blocking(move || read_manifest(&p2)).await {
-        Ok(Ok(m)) if b.whole || m.company_id == b.tenant_id => m,
-        _ => return Err(fail(400, "This backup cannot be read")),
-    };
+    let Ok(one) = ONE_RESTORE.try_lock() else { return Err(fail(409, "A restore is running already; wait until it ends")) };
+    let mut list = vec![find_backup(&a, c.param("id")).await?];
+    if !i.also.is_empty() {
+        list.push(find_backup(&a, &i.also).await?);
+        if list.iter().any(|b| !b.whole) || list.iter().filter(|b| b.part == FILES).count() != 1 {
+            return Err(fail(400, "Choose one backup of the database and one of the files"));
+        }
+        list.sort_by_key(|b| b.part != FILES);
+    }
+    let key = random_token();
+    *STANDS.lock() = Restoring { key: key.clone(), step: "check".into(), database: list.iter().any(|b| b.part != FILES), ..Default::default() };
+    let telling = tokio::spawn(tell(a.clone()));
+    tokio::spawn(async move {
+        let _one = one;
+        let ended = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(put_back(&a, &mut c, list))).await;
+        let (step, message) = match ended {
+            Ok(Ok(words)) => ("done", words),
+            Ok(Err(words)) => ("failed", words),
+            Err(_) => ("failed", HALF_WAY.to_string()),
+        };
+        {
+            let mut s = STANDS.lock();
+            (s.step, s.message) = (step.into(), message);
+        }
+        // The next restore begins once this one's end is told.
+        let _ = telling.await;
+    });
+    ok(202, "The restore has begun", &json!({"key": key}))
+}
+
+/// HALF_WAY is what is said of a restore that stopped after it began to change things.
+const HALF_WAY: &str = "The restore stopped part-way. Restore the safety backup made just before it.";
+
+/// put_back does the restore, and answers how it ended in words for the person, well or not.
+async fn put_back(a: &A, c: &mut Ctx, list: Vec<Backup>) -> Result<String, String> {
+    let mut zips = Vec::new();
+    for b in list {
+        let path = backup_path(a, &b);
+        // One in S3 is fetched beside the others first.
+        let fetched = if b.s3.is_empty() {
+            None
+        } else {
+            step("fetch", 0);
+            let s3 = S3::of(&a.cfg, &a.http).ok_or("This backup is in S3, and .env no longer holds its keys, so nothing was restored")?;
+            fetch(&s3, &b.s3, &path).await.map_err(|e| {
+                tracing::error!("backup {}: {e}", b.id);
+                "S3 did not give the backup, so nothing was restored; check its keys and try again"
+            })?;
+            Some(Fetched(path.clone()))
+        };
+        let (a2, p2, whole, h) = (a.clone(), path.clone(), b.whole, tokio::runtime::Handle::current());
+        let checked = tokio::task::spawn_blocking(move || {
+            let m = check(&p2, &a2.cfg.upload_dir)?;
+            if whole && !holds_files(&m) {
+                h.block_on(welcome(&a2, &p2, &m))?;
+            }
+            anyhow::Ok(m)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))
+        .and_then(|r| r);
+        let m = match checked {
+            Ok(m) if b.whole || m.company_id == b.tenant_id => m,
+            Ok(_) => return Err("This backup is not of the company it is kept under, so nothing was restored".into()),
+            Err(e) => {
+                tracing::error!("backup {} was not restored: {e}", b.id);
+                return Err(e.downcast_ref::<Said>().map_or_else(|| "This backup is damaged, so nothing was restored. Download it again and upload it once more.".into(), |s| s.0.clone()));
+            }
+        };
+        zips.push(Zipped { b, path, m, _fetched: fetched });
+    }
+    step("safety", 0);
     let u = c.actor().clone();
     let safety = Backup {
         id: new_id(),
@@ -664,71 +945,110 @@ pub async fn restore_backup(a: A, c: Ctx) -> Res {
         by_name: format!("Before restore by {}", u.name),
         ..Default::default()
     };
-    a.db.collection("backups").insert_one(crate::m::to_doc(&safety)).await.map_err(E::from)?;
-    let safety = run_backup(&a, safety, false).await;
+    let unsaved = "The safety backup failed, so nothing was restored";
+    a.db.collection("backups").insert_one(crate::m::to_doc(&safety)).await.map_err(|_| unsaved)?;
+    let safety = run_backup(a, safety, false).await;
     if safety.status != "ready" {
-        return Err(fail(500, "The safety backup failed, so nothing was restored"));
+        return Err(unsaved.into());
     }
+    let mut words = Vec::new();
+    for one in &zips {
+        words.push(put_one(a, c, one, &safety.id).await.map_err(|e| {
+            tracing::error!("restore of backup {} failed: {e}", one.b.id);
+            let before = if words.is_empty() { String::new() } else { format!("{}. ", words.join(". ")) };
+            before + &e.downcast_ref::<Said>().map_or_else(|| HALF_WAY.to_string(), |s| s.0.clone())
+        })?);
+    }
+    Ok(format!("{}. A safety backup of the database as it was before is in the list.", words.join(". ")))
+}
+
+/// put_one puts one backup back, and answers what came.
+async fn put_one(a: &A, c: &mut Ctx, one: &Zipped, safety: &str) -> anyhow::Result<String> {
     // The zip is read on a thread of its own: it is plain file work.
-    let (a2, p3, whole, files, tid, safety_id, bid, h) = (a.clone(), path.clone(), b.whole, holds_files(&m), b.tenant_id.clone(), safety.id.clone(), b.id.clone(), tokio::runtime::Handle::current());
-    let res = tokio::task::spawn_blocking(move || {
+    let (a2, path, whole, files, tid, h) = (a.clone(), one.path.clone(), one.b.whole, holds_files(&one.m), one.b.tenant_id.clone(), tokio::runtime::Handle::current());
+    let back = tokio::task::spawn_blocking(move || {
         // A record that comes back may name a file deleted since, which a zip still holds.
         archive::keep_deleted(Path::new(&a2.cfg.upload_dir));
         h.block_on(async {
             if files {
-                restore_files(&a2, &p3).map(|counts| (counts, Vec::new()))
+                restore_files(&a2, &path).map(|counts| Back { counts, ..Default::default() })
             } else if whole {
                 let _closed = Closed::now().await;
-                restore_database(&a2, &p3, &[safety_id.as_str(), bid.as_str()]).await
+                restore_database(&a2, &path).await
             } else {
-                restore_from(&a2, &tid, &p3).await.map(|counts| (counts, vec![tid.clone()]))
+                step("database", 0);
+                restore_from(&a2, &tid, &path).await.map(|counts| Back { counts, companies: vec![tid.clone()], root: None })
             }
         })
     })
     .await
     .map_err(|e| anyhow::anyhow!("{e}"))
-    .and_then(|r| r);
-    let (counts, companies) = match res {
-        Ok(x) => x,
-        Err(e) => {
-            tracing::error!("restore of backup {} failed: {e}", b.id);
-            return Err(fail(500, "The restore stopped part-way. Restore the safety backup made just before it."));
-        }
-    };
-    let what = if holds_files(&m) { "the uploaded files".to_string() } else if b.whole { "the whole database".to_string() } else { format!("company {}", if m.company.is_empty() { &b.tenant_id } else { &m.company }) };
-    let detail = format!("Restored {what} from the backup of {}; safety backup {}", manifest_time(&m), safety.id);
-    if let Err(e) = audit::change(&a, &c, "restored backup", "backups", &b.id, &detail, None, Some(&json!(counts))).await {
+    .and_then(|r| r)?;
+    if let Err(e) = a.db.collection("backups").update_one(doc! {"_id": &one.b.id}, doc! {"$set": {"back": now().bson()}}).await {
+        tracing::warn!("backup {}: saying that it was put back failed: {e}", one.b.id);
+    }
+    // The person's own account came with the database: from here on the changes are theirs, in their own company.
+    if let Some(u) = &back.root {
+        let (user_id, tenant_id) = (u.id.clone(), u.tenant_id.clone());
+        c.set_session(crate::mdl::Session { user_id, tenant_id, ..c.session().clone() });
+        c.set_user(u.clone());
+    }
+    let what = if files { "the uploaded files".to_string() } else if whole { "the whole database".to_string() } else { format!("company {}", if one.m.company.is_empty() { &one.b.tenant_id } else { &one.m.company }) };
+    let detail = format!("Restored {what} from the backup of {}; safety backup {safety}", manifest_time(&one.m));
+    if let Err(e) = audit::change(a, c, "restored backup", "backups", &one.b.id, &detail, None, Some(&json!(back.counts))).await {
         tracing::warn!("restore audit failed: {e}");
     }
-    if holds_files(&m) {
-        return ok(200, "The uploaded files are back", &counts);
+    let n = |k: &str| back.counts.get(k).copied().unwrap_or(0);
+    let of = |n: i64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let lost = if n("missingFiles") > 0 { format!(", {} could not be written", of(n("missingFiles"), "file", "files")) } else { String::new() };
+    if files {
+        return Ok(format!("{} and {} are back{lost}", of(n("uploads"), "uploaded file", "uploaded files"), of(n("downloads"), "desktop app", "desktop apps")));
     }
-    // Nothing RAM held before is right any more; Storage takes in the designs a backup from before v1.74 keeps apart.
+    step("settle", 0);
+    settle(a, whole, &back.companies).await;
+    super::store::check_low_soon(a, c.tenant());
+    Ok(if whole { format!("The database is back, with {}{lost}", of(n("companies"), "company", "companies")) } else { format!("{} is back{lost}", what.replacen("company ", "", 1)) })
+}
+
+/// settle makes the server stand on records put back just now: nothing it held in RAM is right any more, and records of an older day get what
+/// the start-up gives them (general::start).
+async fn settle(a: &A, whole: bool, companies: &[String]) {
+    a.lists.clear();
+    a.hot.users.clear();
+    a.hot.companies.clear();
+    a.hot.categories.clear();
+    a.old.auth.hot_users.clear();
+    a.old.auth.hot_companies.clear();
     super::ram::forget("");
-    super::storage::bring_cads(&a).await;
+    if whole {
+        super::auth::claim_root(a).await;
+        super::block::load_blocks(a).await;
+        super::loops::sync_company_usernames(a).await;
+        super::plans::desktop_parts_once(a).await;
+        a.self_emp_seen.lock().clear();
+        super::loops::ensure_self_employees(a).await;
+    }
+    // Storage takes in the designs a backup from before v1.74 keeps apart.
+    super::storage::bring_cads(a).await;
     // Records from before phone keys come back without theirs (and the mark that all have them may come back too).
-    a.phone_keys_ready.store(false, std::sync::atomic::Ordering::Relaxed);
+    a.phone_keys_ready.store(false, Ordering::Relaxed);
     if a.db.collection("meta").delete_one(doc! {"_id": "phone-keys-v1"}).await.is_ok() {
-        let b2 = a.clone();
-        tokio::spawn(async move { super::loops::fill_phone_keys(&b2).await });
+        let b = a.clone();
+        tokio::spawn(async move { super::loops::fill_phone_keys(&b).await });
     }
-    if b.whole {
-        // The root claim came back with the meta collection, and the whole search copy is rewritten.
-        super::auth::claim_root(&a).await;
-        super::search::index(&a).set_stale();
-        let b2 = a.clone();
-        tokio::spawn(async move { super::search::sync_search_index(&b2).await });
+    // The search copy is written again: the whole of it, or the company's.
+    let (b, tid) = (a.clone(), companies.first().cloned().unwrap_or_default());
+    if whole {
+        super::search::index(a).set_stale();
+        tokio::spawn(async move { super::search::sync_search_index(&b).await });
     } else {
-        let (b2, tid) = (a.clone(), b.tenant_id.clone());
-        tokio::spawn(async move { super::search::resync_company(&b2, &tid).await });
+        tokio::spawn(async move { super::search::resync_company(&b, &tid).await });
     }
-    // Every company restored reloads its pages; this one hears it from the reply.
-    for tid in companies.iter().filter(|t| t.as_str() != c.tenant()) {
-        super::forget_company(&a, tid);
-        super::live::changed(&a, tid, "all", "");
+    // Every company restored reloads its pages.
+    for tid in companies {
+        super::forget_company(a, tid);
+        super::live::changed(a, tid, "all", "");
     }
-    super::forget_company(&a, c.tenant());
-    ok(200, "Backup restored. A safety backup of the database was saved first.", &counts)
 }
 
 /// Fetched is a copy of a backup in S3, deleted when the restore that needed it is over.
@@ -758,22 +1078,65 @@ async fn fetch(s3: &S3, key: &str, path: &Path) -> anyhow::Result<()> {
 
 type Archive = zip::ZipArchive<std::fs::File>;
 
-/// backup_size refuses a zip that unpacks to more than this server accepts.
-fn backup_size(z: &mut Archive) -> anyhow::Result<()> {
-    let mut total = 0u64;
+/// check reads a whole backup before anything is changed for it, and answers its manifest. Every file in it has to unpack to what was
+/// packed (a zip keeps each one's size and checksum), every line of a collection has to be a document, no upload may leave its company's
+/// folder and no installer its own, and the disk needs room for it all. A zip that was cut short, damaged on its way or made up stops here,
+/// not half-way through a restore.
+fn check(path: &Path, upload_dir: &str) -> anyhow::Result<Manifest> {
+    let m = read_manifest(path)?;
+    let mut z = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    let mut all = 0u64;
     for i in 0..z.len() {
-        let f = z.by_index_raw(i)?;
-        total += f.size();
-        if total > MAX_BACKUP_BYTES || (f.name()?.ends_with(".jsonl") && f.size() > MAX_BACKUP_DOCS) {
-            anyhow::bail!("the backup unpacks to more than this server accepts");
+        all = all.saturating_add(z.by_index_raw(i)?.size());
+    }
+    if all > MAX_BACKUP_BYTES.max(path.metadata()?.len().saturating_mul(MAX_GROWTH)) {
+        anyhow::bail!(Said("This backup unpacks to more than this server accepts, so nothing was restored".into()));
+    }
+    if disk_full(upload_dir, all as i64) {
+        anyhow::bail!(Said(format!("This server's disk has no room for what the backup holds ({} MB, and 10 GB stay free), so nothing was restored", all >> 20)));
+    }
+    step("check", all);
+    uploads_in(&mut z)?;
+    downloads_in(&mut z)?;
+    let mut buf = vec![0u8; 1 << 20];
+    for i in 0..z.len() {
+        let mut f = z.by_index(i)?;
+        let (name, size) = (f.name()?.to_string(), f.size());
+        let mut read = 0u64;
+        // A size made up in the zip's list must not let more through than was looked at above.
+        let mut count = |n: usize| {
+            went(n);
+            read += n as u64;
+            anyhow::ensure!(read <= size, "{name}: longer than the zip says");
+            Ok(())
+        };
+        // An uploaded file may be called anything, so only a name without a folder is a collection's.
+        if let Some(col) = name.strip_suffix(".jsonl").filter(|c| !c.contains('/')) {
+            let paths = FILE_COLLECTIONS.contains(&col);
+            let mut r = DocReader { r: std::io::BufReader::with_capacity(1 << 20, f), name: col.to_string(), line: String::new() };
+            while let Some(d) = r.next_doc()? {
+                count(r.line.len())?;
+                // An uploaded zip is untrusted: every upload path a record names must stay inside its company's folder.
+                let rel = d.get_str("path").unwrap_or_default();
+                if paths && !rel.is_empty() && !valid_upload(d.get_str("tid").unwrap_or_default(), rel) {
+                    anyhow::bail!("the backup holds an upload outside its company's folder");
+                }
+            }
+        } else {
+            loop {
+                match f.read(&mut buf)? {
+                    0 => break,
+                    n => count(n)?,
+                }
+            }
         }
     }
-    Ok(())
+    Ok(m)
 }
 
 /// DocReader reads one collection of a backup line by line, so a large one never sits in memory whole.
 struct DocReader<'a> {
-    r: std::io::BufReader<std::io::Take<zip::read::ZipFile<'a, std::fs::File>>>,
+    r: std::io::BufReader<zip::read::ZipFile<'a, std::fs::File>>,
     name: String,
     line: String,
 }
@@ -783,14 +1146,14 @@ impl DocReader<'_> {
     fn next_doc(&mut self) -> anyhow::Result<Option<Document>> {
         loop {
             self.line.clear();
-            if self.r.read_line(&mut self.line)? == 0 {
+            if (&mut self.r).take(MAX_LINE).read_line(&mut self.line)? == 0 {
                 return Ok(None);
+            }
+            if self.line.len() as u64 == MAX_LINE {
+                anyhow::bail!("{}: a line is too long", self.name);
             }
             if self.line.trim().is_empty() {
                 continue;
-            }
-            if self.line.len() > 64 << 20 {
-                anyhow::bail!("{}: a line is too long", self.name);
             }
             let v: Value = serde_json::from_str(&self.line)?;
             let Bson::Document(d) = Bson::try_from(v)? else { anyhow::bail!("{}: a line is not a document", self.name) };
@@ -802,7 +1165,7 @@ impl DocReader<'_> {
 /// open_docs opens one collection of a backup; None: the backup has no such collection.
 fn open_docs<'a>(z: &'a mut Archive, name: &str) -> anyhow::Result<Option<DocReader<'a>>> {
     match z.by_name(&format!("{name}.jsonl")) {
-        Ok(file) => Ok(Some(DocReader { r: std::io::BufReader::with_capacity(1 << 20, file.take(MAX_BACKUP_DOCS)), name: name.to_string(), line: String::new() })),
+        Ok(file) => Ok(Some(DocReader { r: std::io::BufReader::with_capacity(1 << 20, file), name: name.to_string(), line: String::new() })),
         Err(zip::result::ZipError::FileNotFound) => Ok(None),
         Err(e) => Err(e.into()),
     }
@@ -869,15 +1232,150 @@ fn id_text(v: Option<&Bson>) -> String {
     }
 }
 
-/// restore_database replaces every collection a whole backup holds with its documents, each in its own database, and
-/// writes back the uploads it carries; uploads here that the backup lacks stay. Accounts keep the password hash they
-/// have now (a backup holds none); one the backup brings back that is no longer here has none, and signs in after an
-/// emailed reset. It answers the companies in it.
-async fn restore_database(a: &A, path: &Path, keep_backups: &[&str]) -> anyhow::Result<(BTreeMap<String, i64>, Vec<String>)> {
-    let m = read_manifest(path)?;
-    let mut z = zip::ZipArchive::new(std::fs::File::open(path)?)?;
-    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
-    backup_size(&mut z)?;
+/// as_now makes a row of a backup keep what it is today: a backup never sets a password, an M-Pin or a computer's token, and an account
+/// or company that is here (now) keeps those it has, and whether it is open.
+fn as_now(d: &mut Document, now: Option<&Document>) {
+    for k in SECRET_KEYS {
+        d.remove(k);
+    }
+    if let Some(now) = now {
+        for k in KEPT_NOW {
+            d.remove(k);
+        }
+        d.extend(now.iter().filter(|(k, _)| SECRET_KEYS.contains(&k.as_str()) || KEPT_NOW.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())));
+    }
+}
+
+/// Root is the root account as it is once a database is put back, with its company when the backup has none for it. other says it is not
+/// the account that is root now.
+struct Root {
+    user: Document,
+    company: Option<Document>,
+    other: bool,
+}
+
+/// root_after works out who is root after a restore, before anything is changed: the account goes in ahead of everybody else's, so root is
+/// never without one, and a restore cut off half-way leaves the way back to Backups open. A backup never says who root is (a claim of
+/// its own is left out), but it may hold root's account:
+/// - the same account: it comes back as the backup has it, with the password of today;
+/// - another account with root's email: the person moved here from another server, and signed in on this one before it held anything
+///   (auth.rs open_first) or signed up again. The backup's is their real one, with their company, so it is root from here on, with the
+///   password of today, and the one of this server goes, as its records do;
+/// - none: root's account and company stay beside what the backup brings. A name, GSTIN, email or company ID that somebody in the backup
+///   has too is theirs.
+async fn root_after(a: &A, z: &mut Archive, root_id: &str) -> anyhow::Result<Root> {
+    let users = a.db.collection("users");
+    let Some(mut now) = users.find_one(doc! {"_id": root_id}, FindOpts::new()).await? else { anyhow::bail!("there is no root account") };
+    let text = |d: &Document, k: &str| d.get_str(k).unwrap_or_default().to_string();
+    let (email, name) = (text(&now, "email"), text(&now, "uname"));
+    let (mut same, mut heir, mut name_taken) = (None, None, false);
+    each_doc(z, "users", |d| {
+        if id_text(d.get("_id")) == root_id {
+            same = Some(d);
+        } else if !email.is_empty() && text(&d, "email") == email {
+            heir = Some(d);
+        } else {
+            name_taken |= !name.is_empty() && text(&d, "uname") == name;
+        }
+        Ok(())
+    })?;
+    let other = same.is_none() && heir.is_some();
+    if other && heir.as_ref().is_some_and(|d| text(d, "role") != "owner") {
+        anyhow::bail!(Said(format!("In this backup {email} belongs to a team member, who cannot be the root account, so nothing was restored. Change that person's email on the old server, then download its database again.")));
+    }
+    let had = same.is_some() || heir.is_some();
+    let mut user = match same.or(heir) {
+        Some(mut d) => {
+            as_now(&mut d, Some(&now));
+            d
+        }
+        None => {
+            if name_taken {
+                now.remove("uname");
+            }
+            // The other companies it ran here go with their records.
+            for k in ["firms", "last_tid"] {
+                now.remove(k);
+            }
+            now
+        }
+    };
+    user.insert("root", true);
+    let tid = text(&user, "tid");
+    let mut held = false;
+    let mut company = a.db.collection("companies").find_one(doc! {"_id": &tid}, FindOpts::new()).await?;
+    let mut theirs: Vec<&str> = Vec::new();
+    each_doc(z, "companies", |d| {
+        held |= id_text(d.get("_id")) == tid;
+        if let Some(co) = &company {
+            theirs.extend(["slug", "uname", "gstin", "email"].into_iter().filter(|k| !text(co, k).is_empty() && text(co, k) == text(&d, k)));
+        }
+        Ok(())
+    })?;
+    if held {
+        company = None;
+    } else if company.is_none() {
+        anyhow::bail!(if had { "the backup has root's account without its company" } else { "root's company is missing" });
+    }
+    if let Some(co) = &mut company {
+        for k in theirs {
+            match k {
+                "slug" => co.insert(k, format!("{}-{}", text(co, k).chars().take(40).collect::<String>().trim_end_matches('-'), &new_id()[..6])),
+                _ => co.remove(k),
+            };
+        }
+    }
+    Ok(Root { user, company, other })
+}
+
+/// join_backups keeps the list of backups this server's own while a database is put back: the backup's list is of its own day, and of the
+/// server it was made on. A backup it names that is not listed here comes in only when its zip is within reach: on this server, or in the
+/// bucket, which a new server shares with the old one when it has its .env.
+async fn join_backups(a: &A, z: &mut Archive) -> anyhow::Result<i64> {
+    let mut rows = Vec::new();
+    each_doc(z, "backups", |d| {
+        rows.push(d);
+        Ok(())
+    })?;
+    let list = a.db.collection("backups");
+    let mut bucket: Option<Vec<String>> = None;
+    let mut n = 0;
+    for d in rows {
+        let Ok(b) = crate::m::from_doc::<Backup>(d.clone()) else { continue };
+        // An uploaded zip is untrusted, and a backup's IDs are its place on the disk.
+        let placed = uuid::Uuid::parse_str(&b.id).is_ok() && (b.whole || uuid::Uuid::parse_str(&b.tenant_id).is_ok());
+        if !placed || b.status != "ready" || list.count_limit(doc! {"_id": &b.id}, 1).await? > 0 {
+            continue;
+        }
+        let there = if b.s3.is_empty() {
+            backup_path(a, &b).is_file()
+        } else {
+            if bucket.is_none() {
+                bucket = Some(match S3::of(&a.cfg, &a.http) {
+                    Some(s3) => s3.keys().await.inspect_err(|e| tracing::warn!("backups in S3 could not be listed: {e}")).unwrap_or_default(),
+                    None => Vec::new(),
+                });
+            }
+            bucket.as_ref().is_some_and(|keys| keys.contains(&b.s3))
+        };
+        if there {
+            list.insert_one(d).await?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Back is what a restore brought: how many of everything, the companies it holds, and root's account when another one is root now.
+#[derive(Default)]
+struct Back {
+    counts: BTreeMap<String, i64>,
+    companies: Vec<String>,
+    root: Option<User>,
+}
+
+/// homes says which database each collection of a backup goes to, names them, and counts the bytes the backup unpacks to.
+fn homes(a: &A, m: &Manifest, z: &mut Archive) -> anyhow::Result<(HashMap<String, Database>, Vec<String>, u64)> {
     // A backup from version 5 on names each collection's database; one from before, the main database alone, goes where each
     // collection lives now. A collection of a part this server does not know is left out.
     let mut home: HashMap<String, Database> = HashMap::new();
@@ -892,8 +1390,10 @@ async fn restore_database(a: &A, path: &Path, keep_backups: &[&str]) -> anyhow::
         }
     }
     let mut names = Vec::new();
+    let mut all = 0;
     for i in 0..z.len() {
         let f = z.by_index_raw(i)?;
+        all += f.size();
         if let Some(name) = f.name()?.strip_suffix(".jsonl") {
             if !name.contains('/') && valid_collection(name) && !NOT_BACKED_UP.contains(&name) {
                 if !home.contains_key(name) && m.databases.is_none() {
@@ -906,49 +1406,40 @@ async fn restore_database(a: &A, path: &Path, keep_backups: &[&str]) -> anyhow::
         }
     }
     if !names.iter().any(|n| n == "companies") || !names.iter().any(|n| n == "users") {
-        anyhow::bail!("the backup holds no companies or accounts");
+        anyhow::bail!(Said("This backup holds no companies or accounts, so nothing was restored".into()));
     }
-    // An uploaded zip is untrusted: every upload path, in a record or of a file in it, must stay inside a company's
-    // folder. Checked for every one before anything is replaced.
-    for name in FILE_COLLECTIONS {
-        each_doc(&mut z, name, |d| {
-            let rel = d.get_str("path").unwrap_or_default();
-            if !rel.is_empty() && !valid_upload(d.get_str("tid").unwrap_or_default(), rel) {
-                anyhow::bail!("the backup holds an upload outside its company's folder");
-            }
-            Ok(())
-        })?;
-    }
+    Ok((home, names, all))
+}
+
+/// welcome finds out, before anything changes, what a backup of the database that is whole may still be refused for: it holds no accounts,
+/// or nobody in it can be root here. restore_database would find it out too, but the files that go back with it are here by then.
+async fn welcome(a: &A, path: &Path, m: &Manifest) -> anyhow::Result<()> {
+    let mut z = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    homes(a, m, &mut z)?;
+    let root = super::auth::claim_root(a).await;
+    root_after(a, &mut z, &root).await.map(|_| ())
+}
+
+/// restore_database replaces every collection a whole backup holds with its documents, each in its own database, and
+/// writes back the uploads it carries; uploads here that the backup lacks stay. Accounts keep the password hash they
+/// have now (a backup holds none); one the backup brings back that is no longer here has none, and signs in after an
+/// emailed reset. The zip was read through before (check).
+async fn restore_database(a: &A, path: &Path) -> anyhow::Result<Back> {
+    let m = read_manifest(path)?;
+    let mut z = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+    let (home, mut names, all) = homes(a, &m, &mut z)?;
+    // The companies, the accounts and the marks go first, one after another: whoever asks meanwhile (root's page) is known all along.
+    names.sort_by_key(|n| ["companies", "users", "meta"].iter().position(|x| x == n).unwrap_or(3));
     let uploads = uploads_in(&mut z)?;
     let mut hashes: HashMap<&str, HashMap<String, Document>> = HashMap::new();
     for name in KEPT_HASHES {
         hashes.insert(name, password_hashes(a, name).await?);
     }
-    // The root account, its company and the root claim as they are now: a backup from before root signed up would
-    // otherwise take them away, and with them the only way back to Backups and the safety backup.
-    let mut keep: Vec<(&str, Document)> = Vec::new();
     let root_id = super::auth::claim_root(a).await;
-    if !root_id.is_empty() {
-        if let Ok(Some(u)) = a.db.collection("users").find_one(doc! {"_id": &root_id}, FindOpts::new()).await {
-            if let Ok(Some(co)) = a.db.collection("companies").find_one(doc! {"_id": u.get_str("tid").unwrap_or_default()}, FindOpts::new()).await {
-                keep.push(("companies", co));
-            }
-            keep.push(("users", u));
-        }
-        if let Ok(Some(meta)) = a.db.collection("meta").find_one(doc! {"_id": "root"}, FindOpts::new()).await {
-            keep.push(("meta", meta));
-        }
-    }
-    // Keep the safety backup and the restored backup as they are now: a zip written with backups inside holds its own
-    // row as "running" and predates the safety backup taken just before this restore.
-    let mut kept_backups: Vec<Document> = Vec::new();
-    if names.iter().any(|n| n == "backups") {
-        for id in keep_backups {
-            if let Ok(Some(d)) = a.db.collection("backups").find_one(doc! {"_id": *id}, FindOpts::new()).await {
-                kept_backups.push(d);
-            }
-        }
-    }
+    let root = root_after(a, &mut z, &root_id).await?;
+    let person: User = crate::m::from_doc(root.user.clone())?;
+    let claim = doc! {"_id": "root", "user": &person.id, "email": &person.email, "at": now().bson()};
     // Who may see a Storage file stays as it is now, and no outside link comes back: one ended since the backup, or a
     // one-time download taken since, would open again.
     let mut shown: HashMap<String, Document> = HashMap::new();
@@ -957,88 +1448,79 @@ async fn restore_database(a: &A, path: &Path, keep_backups: &[&str]) -> anyhow::
             shown.insert(id_text(d.get("_id")), d);
         }
     }
-    let mut companies = Vec::new();
+    let mut companies: Vec<String> = root.company.iter().map(|d| id_text(d.get("_id"))).collect();
+    step("database", all);
     for name in &names {
+        if name == "backups" {
+            counts.insert(name.clone(), join_backups(a, &mut z).await?);
+            continue;
+        }
         let c = home[name].collection(name);
-        c.delete_many(doc! {}).await?;
-        let kept = KEPT_HASHES.contains(&name.as_str());
-        let (mut n, mut batch) = (0i64, Vec::with_capacity(500));
+        // The claim is never away, not for a moment: a server without one takes the next person .env names for its root.
+        c.delete_many(if name == "meta" { doc! {"_id": {"$ne": "root"}} } else { doc! {} }).await?;
+        let own = match name.as_str() {
+            "users" => Some(&root.user),
+            "companies" => root.company.as_ref(),
+            _ => None,
+        };
+        if let Some(d) = own {
+            c.insert_one(d.clone()).await.map_err(|e| anyhow::anyhow!("keeping the root account: {e}"))?;
+        }
+        if name == "users" {
+            a.db.collection("meta").replace_one(doc! {"_id": "root"}, claim.clone(), true).await?;
+            if root.other {
+                let n = super::auth::carry_sessions(a, &root_id, &person).await?;
+                tracing::info!("root account: {} came with the backup and is root now; {n} sessions are theirs", person.id);
+            }
+            a.forget_user(&[&root_id, &person.id]).await;
+        }
+        let (mut n, mut batch) = (i64::from(own.is_some()), Vec::with_capacity(500));
         // Read and written 500 documents at a time.
         if let Some(mut r) = open_docs(&mut z, name)? {
-            loop {
-                let next = r.next_doc().map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
-                let end = next.is_none();
-                if let Some(mut d) = next {
-                    // A backup never sets a password, an M-Pin or a computer's token.
-                    for k in SECRET_KEYS {
-                        d.remove(k);
-                    }
-                    if kept {
-                        if let Some(h) = hashes.get(name.as_str()).and_then(|m| m.get(&id_text(d.get("_id")))) {
-                            for k in KEPT_NOW {
-                                d.remove(k);
-                            }
-                            d.extend(h.clone());
-                        }
-                    }
-                    // Nor does it say who the root account is: that stays as it is here (keep, below).
-                    if name == "users" && !root_id.is_empty() && id_text(d.get("_id")) != root_id {
+            while let Some(mut d) = r.next_doc().map_err(|e| anyhow::anyhow!("{name}: {e}"))? {
+                went(r.line.len());
+                let id = id_text(d.get("_id"));
+                // Root's account is in place already, and so is the claim.
+                if (name == "users" && id == person.id) || (name == "meta" && id == "root") {
+                    continue;
+                }
+                as_now(&mut d, hashes.get(name.as_str()).and_then(|m| m.get(&id)));
+                match name.as_str() {
+                    "users" => {
                         d.remove("root");
                     }
-                    if name == "meta" && id_text(d.get("_id")) == "root" && !root_id.is_empty() {
-                        continue;
-                    }
-                    if name == "companies" {
-                        companies.push(id_text(d.get("_id")));
-                    }
-                    if name == "storage_items" {
+                    "companies" => companies.push(id),
+                    "storage_items" => {
                         for k in ["share_tok", "share_one", "links"] {
                             d.remove(k);
                         }
-                        if let Some(now) = shown.remove(&id_text(d.get("_id"))) {
+                        if let Some(now) = shown.remove(&id) {
                             for k in ["priv", "acc"] {
                                 d.remove(k);
                             }
                             d.extend(now.into_iter().filter(|(k, _)| k != "_id"));
                         }
                     }
-                    n += 1;
-                    batch.push(d);
-                    if batch.len() < 500 {
-                        continue;
-                    }
+                    _ => {}
                 }
-                if !batch.is_empty() {
+                n += 1;
+                batch.push(d);
+                if batch.len() == 500 {
                     c.insert_many(std::mem::take(&mut batch), false).await.map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
                 }
-                if end {
-                    break;
-                }
             }
+        }
+        if !batch.is_empty() {
+            c.insert_many(batch, false).await.map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
         }
         counts.insert(name.clone(), n);
     }
     put_uploads(a, &mut z, uploads, &mut counts)?;
-    for (name, d) in keep {
-        let id = d.get("_id").cloned().unwrap_or(Bson::Null);
-        if a.db.collection(name).count(doc! {"_id": id.clone()}).await? > 0 {
-            continue; // the backup brought it back
-        }
-        a.db.collection(name).insert_one(d).await.map_err(|e| anyhow::anyhow!("keeping the root account: {e}"))?;
-        if let (Bson::String(tid), "companies") = (&id, name) {
-            companies.push(tid.clone());
-        }
-    }
-    // Put back the safety backup and restored backup rows so neither vanishes or reverts to "running".
-    for d in kept_backups {
-        let id = d.get("_id").cloned().unwrap_or(Bson::Null);
-        a.db.collection("backups").replace_one(doc! {"_id": id}, d, true).await.map_err(|e| anyhow::anyhow!("keeping backup entries: {e}"))?;
-    }
     // Each company's metals and metal stock follow its restored records.
     for tid in &companies {
         restored_books(a, tid).await?;
     }
-    Ok((counts, companies))
+    Ok(Back { counts, companies, root: root.other.then_some(person) })
 }
 
 /// uploads_in are the places of the uploaded files in a backup. An uploaded zip is untrusted, so a file outside a
@@ -1061,10 +1543,41 @@ fn uploads_in(z: &mut Archive) -> anyhow::Result<Vec<usize>> {
     Ok(uploads)
 }
 
+/// downloads_in are the places of the installers in a backup. One with a name no installer has refuses the whole backup, as a file
+/// outside a company's folder does.
+fn downloads_in(z: &mut Archive) -> anyhow::Result<Vec<usize>> {
+    let mut found = Vec::new();
+    for i in 0..z.len() {
+        let f = z.by_index_raw(i)?;
+        if let Some(name) = f.name()?.strip_prefix("downloads/").filter(|n| !n.is_empty()) {
+            anyhow::ensure!(installer_name(name), "the backup holds a download that is no installer");
+            found.push(i);
+        }
+    }
+    Ok(found)
+}
+
+/// put_downloads writes AnnexOne Desktop's installers back into DOWNLOAD_DIR, each with the day it was published, and counts them.
+fn put_downloads(a: &A, z: &mut Archive, published: &BTreeMap<String, String>, counts: &mut BTreeMap<String, i64>) -> anyhow::Result<()> {
+    for i in downloads_in(z)? {
+        let mut f = z.by_index(i)?;
+        went(f.size() as usize);
+        let name = f.name()?.trim_start_matches("downloads/").to_string();
+        let path = Path::new(&a.cfg.download_dir).join(&name);
+        let put = unpack(&mut f, &path)?;
+        if let Some(at) = published.get(&name).and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).filter(|_| put) {
+            std::fs::File::options().write(true).open(&path)?.set_modified(at.into())?;
+        }
+        *counts.entry(if put { "downloads" } else { "missingFiles" }.into()).or_insert(0) += 1;
+    }
+    Ok(())
+}
+
 /// put_uploads writes those files back under UPLOAD_DIR, and counts them.
 fn put_uploads(a: &A, z: &mut Archive, uploads: Vec<usize>, counts: &mut BTreeMap<String, i64>) -> anyhow::Result<()> {
     for i in uploads {
         let mut f = z.by_index(i)?;
+        went(f.size() as usize);
         let rel = f.name()?.trim_start_matches("uploads/").to_string();
         let path = upload_path(a, &rel);
         let packed = path.parent().is_some_and(|d| d.ends_with(archive::FOLDER));
@@ -1078,13 +1591,19 @@ fn put_uploads(a: &A, z: &mut Archive, uploads: Vec<usize>, counts: &mut BTreeMa
     Ok(())
 }
 
-/// restore_files writes the files of a backup of the files alone back; uploads here that it lacks stay.
+/// restore_files writes the files of a backup of the files alone back, and the installers; what is here that it lacks stays.
 fn restore_files(a: &A, path: &Path) -> anyhow::Result<BTreeMap<String, i64>> {
+    let m = read_manifest(path)?;
     let mut z = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    let mut all = 0;
+    for i in 0..z.len() {
+        all += z.by_index_raw(i)?.size();
+    }
+    step("files", all);
     let mut counts = BTreeMap::new();
-    backup_size(&mut z)?;
     let uploads = uploads_in(&mut z)?;
     put_uploads(a, &mut z, uploads, &mut counts)?;
+    put_downloads(a, &mut z, &m.downloads, &mut counts)?;
     Ok(counts)
 }
 
@@ -1101,7 +1620,6 @@ fn record_kinds() -> Vec<&'static str> {
 async fn restore_from(a: &A, tid: &str, path: &Path) -> anyhow::Result<BTreeMap<String, i64>> {
     let mut z = zip::ZipArchive::new(std::fs::File::open(path)?)?;
     let mut counts = BTreeMap::new();
-    backup_size(&mut z)?;
     let uploads = ["images", "files", "folders"];
     let mut names = record_kinds();
     names.extend(uploads);
@@ -1243,6 +1761,7 @@ pub fn auto_backups(a: &A) {
         }
         loop {
             super::lead::turn().await;
+            sweep(&a).await;
             let _ = tokio::time::timeout(AUTO_BACKUP_LIMIT, backup_due(&a)).await;
             tokio::select! {
                 _ = a.quit.cancelled() => return,
@@ -1252,7 +1771,27 @@ pub fn auto_backups(a: &A) {
     });
 }
 
+/// nothing_yet says that this server holds nobody's work: a new one, with its root account at most. A backup of it is worth nothing, and
+/// it would do harm: a server that takes over from another has its .env, so both keep their backups in one bucket, where every backup of
+/// nothing pushes out one of the old server's five.
+async fn nothing_yet(a: &A) -> bool {
+    if !matches!(a.db.collection("companies").count_limit(doc! {}, 2).await, Ok(0 | 1)) {
+        return false;
+    }
+    // Every company has the employee Self from its first day.
+    for kind in RECORD_KINDS.iter().filter(|k| **k != "employees").chain(&["storage_items", "images"]) {
+        if !matches!(col(a, kind).count_limit(doc! {}, 1).await, Ok(0)) {
+            return false;
+        }
+    }
+    true
+}
+
 async fn backup_due(a: &A) {
+    // One made while a restore runs would hold half of each.
+    if ONE_RESTORE.try_lock().is_err() || nothing_yet(a).await {
+        return;
+    }
     let backups = a.db.collection("backups");
     let newest = FindOpts::new().sort(doc! {"c_at": -1});
     let last: Option<Backup> = backups.find_one_as(doc! {"auto": true, "all": true, "status": "ready"}, newest.clone()).await.ok().flatten();

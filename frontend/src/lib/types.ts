@@ -629,6 +629,9 @@ export const textScale = (t?: string) => textSizes.find(x => x[0] === (t === 'no
 export const landscapeOf = (p: PrintSettings) => p.perPage === 2 || p.orientation === 'landscape';
 export { printAccents, type PrintAccent } from './accents';
 export const pageSizes = ['A4','A5','Letter','Legal'] as const;
+// A document's sheet in millimetres, upright: one of the usual sizes, or the company's own.
+const sheets: Record<string, [number, number]> = { A4: [210, 297], A5: [148, 210], Letter: [215.9, 279.4], Legal: [215.9, 355.6] };
+export const sheetOf = (p: Pick<PrintSettings,'pageSize'|'fine'>): [number, number] => p.pageSize === 'Custom' && p.fine?.widthMm && p.fine.heightMm ? [p.fine.widthMm, p.fine.heightMm] : sheets[p.pageSize] ?? sheets.A4;
 export const copyNames = ['Original','Duplicate','Triplicate'];
 // The details a printout can show; the same list the API accepts.
 export const printParts: [group: string, parts: [key: string, label: string][]][] = [
@@ -791,8 +794,9 @@ export interface PrintJobPayload {
 export interface PinCompany { id: string; name: string; main: boolean; expiresAt?: string }
 export interface PinStatus { set: boolean; name?: string; companies?: PinCompany[]; expired?: boolean }
 // A backup of the whole database (whole), or, made before backups held it all, of one company (company: its name). part is files when it
-// holds the uploaded files alone; s3 is set when it is kept in the S3 bucket.
-export interface Backup { id: string; whole: boolean; part?: 'files'; s3?: string; company?: string; status: 'running'|'ready'|'failed'; auto: boolean; size: number; counts: Record<string,number>; error?: string; createdAt: string; createdByName: string }
+// holds the uploaded files alone, with AnnexOne Desktop's installers; s3 is set when it is kept in the S3 bucket. An uploaded one has the day
+// its zip was made (madeAt); createdAt is when it was uploaded. backAt is when it was last put back here.
+export interface Backup { id: string; whole: boolean; part?: 'files'; s3?: string; company?: string; status: 'running'|'ready'|'failed'; auto: boolean; size: number; counts: Record<string,number>; error?: string; createdAt: string; madeAt?: string; backAt?: string; createdByName: string }
 export interface Audit { id: string; actor: string; actorId?: string; actorEmail?: string; actorRole?: string; entity?: string; action: string; recordId: string; detail: string; at: string; ip?: string; changes?: { field: string; before: unknown; after: unknown }[]; master?: boolean; ms?: number; method?: string; path?: string }
 // One request to the API (the request log, v1.72): who sent it, what it asked, how it ended and how long it took (ms).
 export interface RequestLog { id: string; at: string; actor?: string; actorId?: string; actorRole?: string; method: string; path: string; route?: string; status: number; ms: number; ip?: string; userAgent?: string; requestId?: string }

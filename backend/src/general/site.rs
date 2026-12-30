@@ -1,6 +1,7 @@
 //! The public site's data: what the web app's /plans and /downloads pages show anyone, signed in or not. The plans are
 //! the ones root made in the root console (root.rs → Plans) and left on; the downloads are the installers in DOWNLOAD_DIR
-//! (AnnexOne Desktop's .msi, which scripts/Build-PrinterMsi.ps1 puts there). Nothing here reads a session; the public
+//! (AnnexOne Desktop's .msi, which root uploads in the root console, or scripts/Build-PrinterMsi.ps1 puts there). A backup of the
+//! files holds them too, so they come along to another server (backup.rs). Nothing the two pages ask reads a session; the public
 //! rate limit covers both.
 
 use std::cmp::Ordering;
@@ -148,6 +149,11 @@ struct Download {
 
 /// An installer's name: letters, digits, dots, dashes, underscores and spaces, ending .msi or .exe.
 static INSTALLER_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,150}\.(?i:msi|exe)$").expect("a fixed pattern"));
+/// installer_name says a file's name is an installer's, with no folder in it: what the page offers, and what a backup of the files carries
+/// (backup.rs).
+pub fn installer_name(name: &str) -> bool {
+    INSTALLER_NAME.is_match(name)
+}
 static VERSION_IN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\.(\d+)\.(\d+)").expect("a fixed pattern"));
 
 /// SUMS keeps each installer's SHA-256, worked out once for its size and time.

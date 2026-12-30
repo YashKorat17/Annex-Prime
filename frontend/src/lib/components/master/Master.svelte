@@ -6,7 +6,7 @@
  import { Toaster } from '$lib/components/ui/sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
- import { api, onSignedOut, type AuthResponse } from '$lib/api';
+ import { api, onSignedOut, type AuthResponse, type Reply } from '$lib/api';
  import { route, go } from '$lib/router.svelte';
  import { WorkspaceStore } from '$lib/workspace.svelte';
  import RootConsole from '../general/RootConsole.svelte';
@@ -15,21 +15,25 @@
  import Backups from '../general/Backups.svelte';
  // The master console, master.<DOMAIN>: the root account's own service. It signs in with the password and then a 10-digit code emailed to
  // the root account (no M-Pin, no main device), and its session opens this address only; the API refuses every other account here, and
- // has nothing of the workspace (backend root.rs).
+ // has nothing of the workspace (backend root.rs). A server that holds nothing yet has no account to sign in to: it opens for the email
+ // its .env names as root, with the password they choose here (backend auth.rs open_first).
  const store=new WorkspaceStore();store.master=true;
  let ready=$state(false);let startError=$state('');let busy=$state(false);let error=$state('');
  // step: the password first; once it is right the API emails a code, and the same sign-in goes again with it.
  let step=$state<'password'|'code'>('password');let login=$state('');let password=$state('');let code=$state('');let sent=$state('');let digits=$state(10);
+ let fresh=$state(false);
  const pages=[['console','Root console',Crown],['data','All data',Database],['backups','Backups',DatabaseBackup]] as const;
  let page=$derived(route.path==='/backups'?'backups':route.path==='/data'?'data':'console');
- function start(){startError='';ready=false;store.init().catch(e=>startError=(e as Error).message).finally(()=>ready=true)}
+ const askFirst=()=>api<Reply<{first:boolean}>>('/auth/first').then(r=>{fresh=r.data.first},()=>{/* the sign-in works all the same */});
+ function start(){startError='';ready=false;store.init().then(()=>store.user?undefined:askFirst()).catch(e=>startError=(e as Error).message).finally(()=>ready=true)}
  onMount(()=>{onSignedOut(()=>{if(store.user)void store.sessionLost().then(kept=>{if(!kept&&store.user){store.signedOut();toast.error('Your session ended. Please sign in again.')}})});start();document.title='AnnexOne Master'});
  type Login=AuthResponse&{codeNeeded?:boolean;digits?:number};
  async function signIn(e:SubmitEvent){e.preventDefault();error='';busy=true;
   try{const auth=await api<Login>('/auth/login','POST',{login,password,...(step==='code'?{code:code.trim()}:{})});
    if(auth.codeNeeded){step='code';sent=auth.message??'';digits=auth.digits??10;code='';return}
    if(!auth.root){await api('/auth/logout','POST').catch(()=>{});error='Email, username or password is incorrect';return}
-   await store.authenticate(auth);password='';code='';step='password';toast.success('Signed in to the master console')}
+   // A new server is empty: what comes next is bringing the data of the old one.
+   const first=fresh;await store.authenticate(auth);password='';code='';step='password';fresh=false;if(first)go('/backups');toast.success(first?'This server is yours. Upload the database and the files of the old one here.':'Signed in to the master console')}
   catch(err){error=(err as Error).message}finally{busy=false}}
  async function resend(){error='';busy=true;try{const r=await api<Login>('/auth/login','POST',{login,password});sent=r.message??'';toast.success('A new code is on its way')}catch(err){error=(err as Error).message}finally{busy=false}}
  function back(){step='password';code='';error='';sent=''}
@@ -42,10 +46,11 @@
 {:else if !store.user}
  <main class="grid min-h-dvh place-items-center bg-neutral-950 p-4">
   <form class="grid w-full max-w-sm gap-4 rounded-2xl bg-white p-6 shadow-2xl dark:bg-card" onsubmit={signIn}>
-   <div class="flex items-center gap-3"><span class="grid size-10 place-items-center rounded-lg bg-black text-white">{#if step==='code'}<MailCheck class="size-5"/>{:else}<ShieldCheck class="size-5"/>{/if}</span><div><h1 class="text-lg font-semibold">AnnexOne Master</h1><p class="label text-xs">{step==='code'?'Step 2 of 2 · the code from your email':'Step 1 of 2 · your password. Every sign-in here is logged.'}</p></div></div>
+   <div class="flex items-center gap-3"><span class="grid size-10 place-items-center rounded-lg bg-black text-white">{#if step==='code'}<MailCheck class="size-5"/>{:else}<ShieldCheck class="size-5"/>{/if}</span><div><h1 class="text-lg font-semibold">AnnexOne Master</h1><p class="label text-xs">{step==='code'?'Step 2 of 2 · the code from your email':fresh?'A new server, with no data yet':'Step 1 of 2 · your password. Every sign-in here is logged.'}</p></div></div>
    {#if step==='password'}
-    <label class="field"><span class="label">Email or username</span><Input name="login" required maxlength={254} autocomplete="username" autocapitalize="none" bind:value={login}/></label>
-    <label class="field"><span class="label">Password</span><Input name="password" type="password" required maxlength={72} autocomplete="current-password" bind:value={password}/></label>
+    {#if fresh}<p class="rounded-lg bg-muted p-3 text-sm">Its root account is the email in ROOT_EMAIL of the server's .env file. Enter that email and choose a password; a code comes by email.</p>{/if}
+    <label class="field"><span class="label">{fresh?'Email':'Email or username'}</span><Input name="login" required maxlength={254} autocomplete="username" autocapitalize="none" bind:value={login}/></label>
+    <label class="field"><span class="label">{fresh?'Choose a password (8 characters or more)':'Password'}</span><Input name="password" type="password" required minlength={fresh?8:undefined} maxlength={72} autocomplete={fresh?'new-password':'current-password'} bind:value={password}/></label>
    {:else}
     <p class="rounded-lg bg-muted p-3 text-sm">{sent||`We emailed you a ${digits}-digit code.`}</p>
     <label class="field"><span class="label">{digits}-digit code</span><Input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern={`[0-9]{${digits}}`} minlength={digits} maxlength={digits} placeholder={'0'.repeat(digits)} class="text-center font-mono text-lg tracking-[0.3em]" bind:value={code} oninput={()=>code=code.replace(/\D/g,'').slice(0,digits)}/></label>

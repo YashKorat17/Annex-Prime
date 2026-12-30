@@ -397,6 +397,12 @@ pub async fn login(a: A, mut c: Ctx) -> Res {
     }
     let (u, company, target) = match find_login_target(&a, &x.login).await {
         Ok(v) => v,
+        // A new server knows one person, the one .env names. There is no password to guess here, so a try is not a wrong one: the
+        // code emailed to that address is the check, with limits of its own.
+        Err(_) if c.master && x.login.trim().eq_ignore_ascii_case(&a.cfg.root_email) && first_root(&a).await => {
+            let _ = a.kv.one(Op::Del(vec![fails])).await;
+            return open_first(&a, &mut c, &x.password, &x.code).await;
+        }
         Err(_) => {
             dummy(&x.password).await;
             tokio::time::sleep_until(started + WRONG_TAKES).await;
@@ -732,6 +738,91 @@ async fn master_code(a: &A, c: &mut Ctx, u: &User, code: &str) -> Result<(), Res
     }
 }
 
+/// first_root says that this server waits for its root account: nobody is root here, and nobody has signed up with the email .env
+/// names (ROOT_EMAIL). A new server without data is one, and so is one whose restore was cut off before root was back in it.
+async fn first_root(a: &A) -> bool {
+    let (email, users) = (&a.cfg.root_email, a.db.collection("users"));
+    if email.is_empty() {
+        return false;
+    }
+    match a.db.collection("meta").find_one(doc! {"_id": "root"}, FindOpts::new()).await {
+        Ok(Some(d)) if !matches!(users.count_limit(doc! {"_id": d.get_str("user").unwrap_or("")}, 1).await, Ok(0)) => return false,
+        Err(_) => return false,
+        _ => {}
+    }
+    matches!(users.count_limit(doc! {"email": email}, 1).await, Ok(0))
+}
+
+/// first: GET /auth/first, on the master console alone: {first} is true while the server waits for its root account. Its sign-in page
+/// then says whose email opens it and that the password typed is the one they choose (open_first).
+pub async fn first(a: A, c: Ctx) -> Res {
+    if !c.master {
+        return err(404, "Not found");
+    }
+    let first = first_root(&a).await;
+    super::web::ok(200, if first { "This server has no root account yet" } else { "Sign in" }, &json!({"first": first}))
+}
+
+/// open_first is the first sign-in to the master console of a server without a root account. .env says whose it is: the password typed
+/// is the one that person chooses, a 10-digit code emailed to that address proves it is theirs, and with it their account is made, with
+/// a company of its own, as signing up in the app would make them. So a new server opens before it holds anything, and the old one's
+/// backups can be put back on it (backup.rs), which brings the person's real account and makes it root in place of this one.
+async fn open_first(a: &A, c: &mut Ctx, password: &str, code: &str) -> Res {
+    let email = a.cfg.root_email.clone();
+    if !valid_password(password) {
+        return err(400, "This server is new: choose a password of 8–72 characters for its root account");
+    }
+    if code.trim().is_empty() {
+        // Nobody needs a password to ask for this code, so each asker has as many a day as at sign-up.
+        if !mail::room(a, "codes", &format!("{}:{email}", super::util::net_of(&c.ip)), mail::CODES_A_DAY).await {
+            return err(429, "Too many codes for this email today. Try again tomorrow.");
+        }
+        return match mail::new_code(a, "first", &email).await {
+            Ok(sent) => reply(202, &json!({"codeNeeded": true, "digits": mail::code_digits("first"), "message": sent})),
+            Err(CodeError(status, msg)) => err(status, msg),
+        };
+    }
+    mail::check_public_code(a, c, "first", &email, code).await?;
+    let id = format!("root-{}", &random_token()[..8]);
+    let mut company = Company { name: "AnnexOne".into(), email, slug: id.clone(), business_type: "Other".into(), ..Default::default() };
+    born_migrated(&mut company);
+    let wrong = start_industry(&mut company, "other", "", "", Some(GstSetup { scheme: "none".into(), ..Default::default() }));
+    if !wrong.is_empty() {
+        return err(500, wrong);
+    }
+    create_company(a, c, company, "Root", &id, password).await
+}
+
+/// carry_sessions makes every session of one account another's, in the company that one registered, and answers how many there were. A
+/// restore on a new server does it, when the backup brings the person's own account back in place of the one they signed in with there.
+pub async fn carry_sessions(a: &A, from: &str, to: &User) -> anyhow::Result<usize> {
+    let keys = a.kv.one(Op::SMembers(user_sessions_key(from))).await?.strings();
+    let mut carried = Vec::new();
+    for key in keys {
+        // Written over the session as it stands, as keep does: a request beside this one may have marked it as used just now.
+        for _ in 0..4 {
+            let Some(old) = a.kv.one(Op::Get(key.clone())).await?.bytes() else { break };
+            let Ok(mut s) = crate::db::mode::with_json(|| serde_json::from_slice::<Session>(&old)) else { break };
+            (s.user_id, s.tenant_id, s.home) = (to.id.clone(), to.tenant_id.clone(), true);
+            let data = crate::db::mode::with_json(|| serde_json::to_vec(&s))?;
+            if a.kv.one(Op::Swap(key.clone(), old, data)).await?.int() == 1 {
+                a.hot.sessions.forget(&key);
+                a.old.auth.hot_sessions.remove(&key);
+                carried.push(key.clone());
+                break;
+            }
+        }
+    }
+    let n = carried.len();
+    let mut ops = vec![Op::Del(vec![user_sessions_key(from)])];
+    if n > 0 {
+        ops.push(Op::SAdd(user_sessions_key(&to.id), carried));
+        ops.push(Op::Expire(user_sessions_key(&to.id), SESSION_TTL));
+    }
+    a.kv.run(ops).await?;
+    Ok(n)
+}
+
 /// claim_root runs at start-up and after each sign-up: while no account has ever been root, the owner holding
 /// ROOT_EMAIL becomes it. It answers the root account's ID, or blank when there is none yet. The flag stays with that
 /// account for good: changing ROOT_EMAIL, or the account's own email, gives root to no one else.
@@ -741,6 +832,15 @@ pub async fn claim_root(a: &A) -> String {
         match meta.find_one(doc! {"_id": "root"}, FindOpts::new()).await {
             Ok(Some(d)) => {
                 let user = d.get_str("user").unwrap_or("").to_string();
+                // The account itself is gone, which only a restore cut off half-way leaves behind: the claim would keep everybody
+                // out of the master console for good. It is free again, for the email .env names.
+                if matches!(a.db.collection("users").count_limit(doc! {"_id": &user}, 1).await, Ok(0)) {
+                    tracing::warn!("root account: the one there was is gone, so ROOT_EMAIL names it again");
+                    if meta.delete_one(doc! {"_id": "root", "user": &user}).await.is_err() {
+                        return String::new();
+                    }
+                    continue;
+                }
                 // Claimed before; the flag is put back should a write have stopped half-way.
                 if let Err(e) = a.db.collection("users").update_one(doc! {"_id": &user, "root": {"$ne": true}}, doc! {"$set": {"root": true}}).await {
                     tracing::warn!("root account: {e}");

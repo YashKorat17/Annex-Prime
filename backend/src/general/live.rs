@@ -442,16 +442,12 @@ pub async fn live_events(a: A, c: Ctx) -> Res {
 }
 
 /// announce follows every signed-in change that worked: it is announced by the first part of its path (records,
-/// files, care…). A restore replaces everything. Scans, sign-outs, photos (until a record uses them) and the account's
-/// own password change nothing anyone else lists.
+/// files, care…). A restore says it itself, once it is over (backup.rs settle). Scans, sign-outs, photos (until a record uses
+/// them) and the account's own password change nothing anyone else lists.
 pub fn announce(a: &A, route: &str, tid: &str, tab: &str) {
     let rest = route.strip_prefix("/api/").unwrap_or(route);
-    let mut area = rest.split('/').next().unwrap_or("");
-    if route == "/api/backups/:id/restore" {
-        area = "all";
-    } else if matches!(area, "scan" | "auth" | "images" | "account" | "")
-        || route.starts_with("/api/storage/uploads")
-    {
+    let area = rest.split('/').next().unwrap_or("");
+    if matches!(area, "scan" | "auth" | "images" | "account" | "") || route.starts_with("/api/storage/uploads") || route.starts_with("/api/backups/uploads") {
         return;
     }
     // The app's own tabs are 12 characters; anything longer is not one of them.
