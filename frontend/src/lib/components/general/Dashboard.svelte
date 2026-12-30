@@ -24,12 +24,14 @@
  import { normalize, money, grams, dateLabel, lowList, metalStock, isImitation, qtyLabel, settingsOf, reminderDue, reminderState, reminderWhen, type ERPRecord, type Company, type Metal, type Reminder } from '$lib/types';
  import { pageMemory } from '$lib/router.svelte';
  import { withPDF } from '$lib/waiting.svelte';
+ import type { WorkspaceStore } from '$lib/workspace.svelte';
  // records are those of the metal the app works in, plus customers (whose amount and fine shown are that metal's). reminders: Annex Reminder's,
- // for those who see finance (none for the rest).
- let {records, company, who, metal, reminders=[], canWrite=()=>false, liveRate=false, stamp=0, papers}: {records:ERPRecord[];company:Company;who:string;metal:Metal;reminders?:Reminder[];canWrite?:(kind:string)=>boolean;liveRate?:boolean;stamp?:number;papers:RecordMenu['papers']}=$props();
+ // for those who see finance (none for the rest). store: to load the whole product list on demand for the low-stock PDF.
+ let {store, records, company, who, metal, reminders=[], canWrite=()=>false, liveRate=false, stamp=0, papers}: {store:WorkspaceStore;records:ERPRecord[];company:Company;who:string;metal:Metal;reminders?:Reminder[];canWrite?:(kind:string)=>boolean;liveRate?:boolean;stamp?:number;papers:RecordMenu['papers']}=$props();
  // v1.68: the figures, the latest invoices and the open orders come from the server (/overview), worked out from the lists it
- // holds, so the first page after sign-in downloads no whole list. Products come as name, minimum and stock alone, for the low
- // stock list worked out here as before. Asked again when the metal changes or records change elsewhere (stamp).
+ // holds, so the first page after sign-in downloads no whole list. v2.16: only the products that are low come (name, minimum and
+ // stock), not every product, so a big company's dashboard stays small; the same lowList draws them here. Asked again when the
+ // metal changes or records change elsewhere (stamp). The low-stock PDF needs every product, so it loads them on demand (lowPDF).
  type Overview={sales?:{amountPaise:number;count:number;duePaise:number;unpaid:number};customers?:{owedPaise:number;fineDueMg:number;count:number};products?:{count:number;weightMg:number;pieces:number;list:ERPRecord[]};invoices?:ERPRecord[];invoiceCount?:number;orders?:{count:number;list:ERPRecord[]}};
  // The figures read last stand from the first paint (a page come back to is as tall as it was, and scrolls back to its place).
  let ov=$state<Overview|null>(untrack(()=>keptFor===`${company.id}/${who}`?(kept.get(`${company.id}|${metal}`) as Overview|undefined)??null:null));let ovError=$state('');
@@ -51,10 +53,13 @@
  // Sales: issued sales invoices and retail bills (their own table, and retail invoices made before it).
  let products=$derived((ov?.products?.list??[]).map(normalize));
  let orders=$derived((ov?.orders?.list??[]).map(normalize));let orderCount=$derived(ov?.orders?.count??0);
- // Range groups and products at their minimum or less, the most urgent first.
+ // Range groups and products at their minimum or less, the most urgent first. The server sends only the low products, so this
+ // lists exactly what is low; lowList's per-product test gives the same rows as it would over every product.
  let low=$derived(lowList(company,products,metal));
  let due=$derived((reminders ?? []).filter(reminderDue));
- async function lowPDF(){try{await withPDF('low-stock',pdf=>pdf.exportLowStockPDF(company,products,metal))}catch(e){toast.error((e as Error).message)}}
+ // The PDF shows each group as "3 of 12 products low", so it needs every product, not only the low ones: load the whole list
+ // once (kept from then on), then draw it from the metal's records.
+ async function lowPDF(){try{await store.need(['products']);await withPDF('low-stock',pdf=>pdf.exportLowStockPDF(company,store.view,metal))}catch(e){toast.error((e as Error).message)}}
  // An imitation metal has no fine: its cards show the stock products hold and what customers owe in it instead.
  let imit=$derived(isImitation(settingsOf(company),metal));
  let owedHere=$derived(ov?.customers?.owedPaise??0);

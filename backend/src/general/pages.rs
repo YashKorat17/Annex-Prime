@@ -26,6 +26,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::auth::{fail_resp, load_company};
 use crate::docdb::{encode_datetime_key, encode_str_key};
+use crate::models::RangeGroup;
 use crate::general::contact_list::Book;
 use crate::general::rowjson;
 use crate::general::handlers::AppState;
@@ -761,10 +762,51 @@ pub(super) async fn company_names(state: &AppState, docs: &[Document]) -> FxHash
     out
 }
 
+/// low_product: whether this product is low in the overview's sense, the same test as the app's lowList. It is low when
+/// its total stock is at or under its own minimum, or when in some range group of this metal it holds its minimum there
+/// or less (its stock lines whose touch is in the group's range, added together). The dashboard is sent only the low
+/// products, so it shows the low list without downloading every product; it still loads them all for the low-stock PDF,
+/// which needs each group's full membership.
+fn low_product(d: &Document, metal: &str, groups: &[RangeGroup]) -> bool {
+    let min = gi64(d, "min_wt");
+    if min > 0 && stock_total(d) <= min {
+        return true;
+    }
+    let id = gstr(d, "_id");
+    let stocks = d.get_array("stk").ok();
+    groups.iter().filter(|g| g.metal == metal && g.product_ids.iter().any(|p| p == &id)).any(|g| {
+        let m = g.min_of(&id);
+        if m <= 0 {
+            return false;
+        }
+        let (lo, hi) = group_touch_range(groups, g);
+        let held: i64 = stocks.map(|a| a.iter().filter_map(Bson::as_document).filter(|s| { let t = gi64(s, "touch"); t >= lo && t <= hi }).map(|s| gi64(s, "wt")).sum()).unwrap_or(0);
+        held <= m
+    })
+}
+
+/// group_touch_range: a range group's touch range in basis points, inherited from the nearest ancestor that sets one (a
+/// group with no touch of its own counts every touch within its parent's). The whole range when none sets one, matching
+/// the app's groupRange and the server's metals.rs. Six levels at most (MAX_RANGE_DEPTH), so a cycle cannot loop here.
+fn group_touch_range(groups: &[RangeGroup], g: &RangeGroup) -> (i64, i64) {
+    let mut cur = g;
+    for _ in 0..=6 {
+        if cur.max_touch_bps > 0 {
+            return (cur.min_touch_bps, cur.max_touch_bps);
+        }
+        match groups.iter().find(|p| !cur.parent.is_empty() && p.id == cur.parent) {
+            Some(p) => cur = p,
+            None => break,
+        }
+    }
+    (0, i64::MAX)
+}
+
 /// GET /api/overview?metal=: the Dashboard's figures, so the first page after sign-in needs no whole list: sales and
 /// what is still owed on them, what customers owe in money and fine, product stock, the latest invoices and the open
-/// orders (5 of each, with their counts), and every product of the metal as its name, minimum and stock alone, from
-/// which the app works out what is low (range groups included) as before. Each part only for a role that reads it.
+/// orders (5 of each, with their counts), and the products of the metal that are low — on their own or in a range group —
+/// as name, minimum and stock alone, so the app shows the low list without downloading every product. The whole product
+/// list is still loaded only for the low-stock PDF. Each part only for a role that reads it.
 pub async fn get_overview(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
     let actor = match crate::auth::authenticate_actor(&headers, &state.db, &state.redis, &state.auth).await {
         Ok(a) => a,
@@ -849,8 +891,11 @@ pub async fn get_overview(State(state): State<Arc<AppState>>, headers: HeaderMap
     if can("products") {
         let weight: i64 = products.iter().map(|p| stock_total(p)).sum();
         let pieces: i64 = products.iter().map(|p| p.get_array("stk").map(|a| a.iter().filter_map(Bson::as_document).map(|s| gi64(s, "pcs")).sum::<i64>()).unwrap_or(0)).sum();
+        // Only the low products go to the browser: it runs the same lowList over them and draws the dashboard's low list.
+        // The counts and totals above are over every product, so the stock tiles stay right.
         let slim: Vec<Value> = products
             .iter()
+            .filter(|p| low_product(p, &metal, &co.range_groups))
             .map(|p| {
                 let stocks: Vec<Value> = p.get_array("stk").map(|a| a.iter().filter_map(Bson::as_document).map(|s| json!({ "touchBps": gi64(s, "touch"), "weightMg": gi64(s, "wt"), "pieces": gi64(s, "pcs") })).collect()).unwrap_or_default();
                 json!({ "id": gstr(p, "_id"), "kind": "products", "name": gstr(p, "name"), "code": gstr(p, "code"), "metal": metal, "minStockMg": gi64(p, "min_wt"), "stocks": stocks })

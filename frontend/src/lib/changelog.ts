@@ -5,6 +5,13 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.17', date: '2026-12-30',
+  changes: [
+   'The home page opens faster, above all for a shop with many products. It now downloads only the items that are low on stock, not every product, so there is far less to load before you see your figures.',
+   'The low-stock list and its PDF are exactly as before; the PDF loads the rest of your products only when you ask for it.',
+  ],
+ },
+ {
   version: '2.16', date: '2026-12-30',
   changes: [
    'Pay slips: choose what the list of works shows, figure by figure. Tick only net weight, rate and amount, and each line reads net weight × rate = amount, with the total below. Usual, Net weight × rate, Amounts only and Everything set the boxes in one press.',
