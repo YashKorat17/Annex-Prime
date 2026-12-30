@@ -126,9 +126,11 @@
  // What each form picks from. The bills before a new one are no part of it: their rates, buyers and unpaid bills are asked
  // for by themselves (store.hints, retailBuyers, unpaidOf).
  // v2.17: the bill forms no longer load the whole product list — the product picker searches the server and the form keeps a pool
- // of what it finds and of the record's own line products (RecordForm). Customers, racks and employees stay for now.
- const bill:Kind[]=['customers','racks','employees'];
- const formKinds:Partial<Record<Kind,Kind[]>>={invoices:bill,estimates:bill,orders:bill,retail:['racks','employees'],payments:['customers'],
+ // of what it finds and of the record's own line products (RecordForm). v2.19: customers go the same way (a shop can have
+ // thousands); the form searches for them and fetches the bill's own customer whole. Racks come from each product's related
+ // bundle, and the full rack list loads only for the stock-in flows that need it. Employees are few and still load whole.
+ const bill:Kind[]=['employees'];
+ const formKinds:Partial<Record<Kind,Kind[]>>={invoices:bill,estimates:bill,orders:bill,retail:['employees'],payments:[],
   products:['products','racks','customers','employees'],racks:['products','racks'],customers:['customers'],employees:['employees','works','wages'],works:['employees','works','products','customers'],wages:['employees','works','wages'],expenses:['expenses','employees','customers'],commodities:['commodities']};
  const kindOf=(v:View)=>('kind' in v?v.kind:undefined) as Kind|undefined;
  let pageKinds=$derived.by<Kind[]>(()=>{const k=kindOf(view);

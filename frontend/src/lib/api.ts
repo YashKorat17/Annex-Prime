@@ -201,6 +201,10 @@ export const searchRecords = async (q: string, kind?: string) => (await api<Repl
 // The whole rows of a few records by ID, for a form that searches the server rather than holding the kind's whole list and
 // still needs some records whole (the products on a bill it is editing). Live records only, in the order asked, up to 500.
 export const recordsByIds = async (kind: string, ids: string[]) => ids.length ? (await api<Reply<ERPRecord[]>>(`/records/${kind}/by-ids?ids=${ids.map(encodeURIComponent).join(',')}`)).data.map(normalize) : [];
+// The lean rack list for a bill form: each rack's name, box flag and totals, but not its per-placement stock lines.
+export const racksLean = async (): Promise<ERPRecord[]> => (await api<Reply<ERPRecord[]>>(`/records/racks/lean`)).data.map(normalize);
+// A product's rack placements, read from the product's related bundle (the racks come cut to just this product's lines).
+export const productRacks = async (id: string): Promise<ERPRecord[]> => (await api<{ data: { related: ERPRecord[] } }>(`/related/products/${encodeURIComponent(id)}`)).data.related.filter(r => r.kind === 'racks').map(normalize);
 // Photos are made ready in the browser before they go up, so uploads stay small and quick on a shop's mobile data: the
 // file is decoded once, turned upright by its camera tag, and drawn at most 1600 px on its longest side, on white: a
 // transparent PNG signature would otherwise turn black. A photo goes up as WebP, about a quarter smaller than JPEG at

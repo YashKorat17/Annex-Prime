@@ -35,7 +35,7 @@
  import PrintMenuButton from './PrintMenuButton.svelte';
  import ScaleBar from './ScaleBar.svelte';
  import { scale } from '$lib/scale.svelte';
- import { api, searchRecords, recordsByIds } from '$lib/api';
+ import { api, searchRecords, recordsByIds, racksLean, productRacks } from '$lib/api';
  import { instantOff } from '$lib/printroute';
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
@@ -181,7 +181,14 @@
  // Work and work payments take an employee where other documents take a customer.
  let forEmployee=$derived(kind==='works'||kind==='wages');
  // Parties are of the document's metal: each metal has its own customers and employees.
- let customers=$derived(records.filter(x=>x.kind===(forEmployee?'employees':'customers')&&(inMetal(x,recordMetal)||x.id===start.customerId)));
+ // v2.19: the bill forms no longer download every customer either (see App.svelte formKinds). The party picker searches the
+ // server, and what it finds, the party already on the record, and any held in memory make up the pool it works from. Employees
+ // (works and wages) are few and still load whole, so the pool holds customers only.
+ let custPool=$state<ERPRecord[]>([]);
+ const mergeCust=(rows:ERPRecord[])=>{const have=new Set(custPool.map(p=>p.id));const add=rows.filter(r=>r.kind==='customers'&&!have.has(r.id));if(add.length)custPool=[...custPool,...add]};
+ let customers=$derived.by(()=>{const want=forEmployee?'employees':'customers';const m=new Map<string,ERPRecord>();for(const r of records)if(r.kind===want&&(inMetal(r,recordMetal)||r.id===start.customerId))m.set(r.id,r);if(!forEmployee)for(const p of custPool)if(inMetal(p,recordMetal)||p.id===start.customerId)m.set(p.id,p);return [...m.values()]});
+ // Fetch the customer this record names whole, so an edited bill shows their balance, limits and fine without the whole list.
+ $effect(()=>{const id=start.customerId;if(!id||forEmployee)return;const have=new Set(customers.map(c=>c.id));if(have.has(id))return;let gone=false;untrack(()=>recordsByIds('customers',[id])).then(rows=>{if(!gone)mergeCust(rows)}).catch(()=>{/* the bill keeps the party it was saved with */});return()=>{gone=true}});
  // v2.17: the bill forms no longer download every product (see App.svelte formKinds). The product pickers search the server,
  // and what they find, the products already on the record being edited, and any held in memory make up the pool the form works
  // from. Everything that needs a product whole (its stock for the panel, its tax-by-price for a line's tax) reads the pool.
@@ -195,8 +202,24 @@
  const freshProduct=untrack(()=>kind==='products'&&!start.id&&!start.name),gstStart=untrack(()=>gstSet);
  let prodHsn=$state(freshProduct?start.hsn||gstStart.hsn:start.hsn);let prodTax=$state<number|undefined>((freshProduct?gstStart.taxBps:start.taxBps)/100);
  let prodByPrice=$state(freshProduct?!!gstStart.priceSlab:!!start.taxByPrice);
- // A bill's lines go on or come off racks of its own metal.
- let racks=$derived(records.filter(x=>x.kind==='racks'&&x.metal===recordMetal));
+ // A bill's lines go on or come off racks of its own metal. v2.19: a bill form no longer downloads every rack with all its stock
+ // lines (a rack carries a line per product and touch stored on it, so the whole list is heavy). It reads the lean racks — names,
+ // box flag and totals — for the rack picker, the "store on a rack" choice and the box options, and fills in a picked product's
+ // placements on demand from the product's related bundle (rackPool). A shop that keeps boxes also pulls the full racks, since a
+ // box sells its whole contents. On a rack's own form (not a bill) the whole racks stay in the records list.
+ let billForm=$derived(['invoices','estimates','orders','retail'].includes(kind));
+ let leanRacks=$state<ERPRecord[]>([]);let rackPool=$state<ERPRecord[]>([]);let fullRacks=$state(false);
+ const askedRacks=new Set<string>();let leanAsked=false,fullAsked=false;
+ // Lay a product's placements into the pool: refresh that product's lines on each rack, keep other products' lines, so several picks add up.
+ const mergeRacks=(rows:ERPRecord[])=>{let next=[...rackPool];for(const r of rows){if(r.kind!=='racks')continue;const items=r.rackItems??[],prods=new Set(items.map(i=>i.productId)),at=next.findIndex(x=>x.id===r.id);if(at<0)next=[...next,{...r,rackItems:items}];else next[at]={...next[at],...r,rackItems:[...(next[at].rackItems??[]).filter(i=>!prods.has(i.productId)),...items]}}rackPool=next};
+ // The racks of this metal: the full records when they are loaded (a rack form, or a box shop), else the lean list with each picked product's placements laid in.
+ let racks=$derived.by(()=>{if(!billForm||fullRacks)return records.filter(x=>x.kind==='racks'&&x.metal===recordMetal);const m=new Map<string,ERPRecord>();for(const r of leanRacks)if(r.metal===recordMetal)m.set(r.id,{...r,rackItems:[]});for(const r of rackPool)if(r.metal===recordMetal){const ex=m.get(r.id);if(ex)ex.rackItems=r.rackItems;else m.set(r.id,{...r})}return [...m.values()]});
+ // A box sells its whole contents, so a box shop needs the racks with their lines: load them once, after which they win over the lean list.
+ function pullFullRacks(){if(fullAsked||!store)return;fullAsked=true;untrack(()=>store!.need(['racks'])).then(()=>fullRacks=true).catch(()=>{fullAsked=false})}
+ // Load the lean rack list once for a bill form; if any rack is a box, pull the full racks too.
+ $effect(()=>{if(!billForm||!store||leanAsked)return;leanAsked=true;let gone=false;untrack(()=>racksLean()).then(rows=>{if(gone)return;leanRacks=rows;if(rows.some(r=>r.box))pullFullRacks()}).catch(()=>{leanAsked=false});return()=>{gone=true}});
+ // Pull a product's rack placements the first time it is on a line or picked (a product with none is remembered, so it is not asked again).
+ $effect(()=>{if(!billForm||fullRacks)return;const ids=[...new Set([lineProduct,...(start.lines??[]).map(l=>l.productId)].filter(Boolean))] as string[];const miss=ids.filter(id=>!askedRacks.has(id));if(!miss.length)return;for(const id of miss)askedRacks.add(id);let gone=false;Promise.all(miss.map(id=>untrack(()=>productRacks(id)).catch(()=>[] as ERPRecord[]))).then(lists=>{if(!gone)mergeRacks(lists.flat())});return()=>{gone=true}});
  let metalProducts=$derived(products.filter(p=>p.metal===recordMetal));
  // The bill forms do not hold the whole product list, so an empty picker means "type to search", not "no products exist".
  let lazyProducts=$derived(['invoices','estimates','orders','retail'].includes(kind));
@@ -224,6 +247,8 @@
  const option=(p:ERPRecord)=>({value:p.id,label:`${p.name} · ${p.metal}`,hint:`${p.code}${p.category?` · ${p.category}`:''} · ${qtyLabel(stockTotal(p),piecesOf(p.stocks))} in stock`,text:`${p.name} ${p.code} ${p.qrCode} ${p.category} ${p.hsn} ${p.metal}`,exact:[p.qrCode,p.code]});
  // Product pickers also ask the API's vector search, so misspelt names ("paayal") still find products.
  const productSearch=(q:string)=>searchRecords(q,'products').then(rows=>{mergePool(rows);return rows.map(x=>x.id)});
+ // The customer picker also asks the API's search, so a shop with thousands of customers need not download them all; misspellings still match.
+ const customerSearch=(q:string)=>searchRecords(q,'customers').then(rows=>{mergeCust(rows);return rows.map(x=>x.id)});
  // The closest match comes first in them, then the products searched for and picked most, then the most billed.
  let wanted=$derived(productRank(company.id,hints.billed));
  // Bills and racks take products of their own metal only.
@@ -1414,7 +1439,7 @@
      {/if}
      {#if kind==='retail'}<div class="field"><span class="label">Tax</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={String(noTax)} onValueChange={v=>{if(v)noTax=v==='true'}} aria-label="Tax">{#each [['false','With tax'],['true','Without tax']] as [value,label] (value)}<ToggleGroup.Item {value} disabled={gstFree&&value==='false'} title={gstFree&&value==='false'?gstNote:undefined}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root><span class="label">{gstFree?gstNote:`New retail bills start ${settingsOf(company).retailNoTax?'without':'with'} tax: Settings → Metal and weights → Retail bills.`}</span></div>{/if}
      {#if kind==='orders'}<label class="field"><span class="label">Order title (optional)</span><Input name="name" minlength={2} maxlength={160} value={start.name} oninput={title} placeholder="e.g. Wedding Set For Priya"/></label>{/if}
-     {#if kind!=='retail'}<div class="field"><span class="label">{isVendor?'Supplier':isRetail?'Saved customer (optional)':'Customer'}: search by name, business, phone or code</span><Combobox label={isVendor?'Supplier':'Customer'} placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId} onchange={()=>shopper=fromCustomer(customer)}/></div>{/if}
+     {#if kind!=='retail'}<div class="field"><span class="label">{isVendor?'Supplier':isRetail?'Saved customer (optional)':'Customer'}: search by name, business, phone or code</span><Combobox label={isVendor?'Supplier':'Customer'} placeholder="Start typing a name or phone" options={customerOptions} search={customerSearch} bind:value={customerId} onchange={()=>shopper=fromCustomer(customer)}/></div>{/if}
      {#if isRetail}
       <div class="grid gap-3 @md:grid-cols-2">
        <label class="field"><span class="label">{kind==='retail'?'Buyer name *':'Name *'}</span>{#if kind==='retail'}<BuyerField maxlength={160} {buyers} onpick={pickBuyer} oninput={title} bind:value={shopper.name} placeholder={buyers.length?'Type to find an earlier buyer':'e.g. Ramesh Patel'}/>{:else}<Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.name} placeholder="e.g. Ramesh Patel"/>{/if}</label>

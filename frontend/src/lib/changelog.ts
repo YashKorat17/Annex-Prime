@@ -5,6 +5,13 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.19', date: '2026-12-30',
+  changes: [
+   'The new bill forms open faster still for a shop with many customers: the customer box now searches your customers on the server as you type — by name, business, phone, code or GSTIN — instead of the form downloading your whole customer list first.',
+   'Bill forms also stop downloading every rack with all its stock. A line still shows which racks hold the product you pick, and storing stock on a rack, choosing a rack by hand and selling a box all work exactly as before.',
+  ],
+ },
+ {
   version: '2.18', date: '2026-12-30',
   changes: [
    'New bill forms (invoices, estimates, orders and retail) open faster, above all for a shop with a large product range. They no longer download your whole product list first.',

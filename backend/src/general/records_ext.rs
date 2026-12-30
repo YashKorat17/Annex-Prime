@@ -1635,6 +1635,32 @@ pub async fn list_racks(State(state): State<Arc<AppState>>, headers: HeaderMap, 
     list_kind_impl(&state, &headers, "racks", q).await
 }
 
+/// lean_racks: GET /api/records/racks/lean lists this company's racks WITHOUT their per-placement stock lines (rackItems),
+/// so a bill form can offer the rack picker, the "store on a rack" choice and the box options without downloading every
+/// rack's whole stock. The form fills in a picked product's placements on demand from the product's related bundle. Racks
+/// are bounded by a shop's physical storage, so the whole (names-only) list is light. Read access to racks.
+pub async fn lean_racks(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let actor = match auth_kind(&state, &Method::GET, &headers, "racks", false).await { Ok(a) => a, Err(r) => return r };
+    let tid = &actor.tenant_id;
+    let all = match super::pages::list(&state, tid, "racks").await {
+        Ok(v) => v,
+        Err(e) => return AppErr::Internal(e).into_response("lean_racks"),
+    };
+    let names = load_name_maps(&state, tid, &all).await;
+    let data: Vec<Value> = all
+        .iter()
+        .map(|d| {
+            let mut v = record_to_json("racks", d, &names);
+            // Drop the stock lines; the form reads a product's placements from its related bundle instead.
+            if let Some(o) = v.as_object_mut() {
+                o.remove("rackItems");
+            }
+            v
+        })
+        .collect();
+    (StatusCode::OK, Json(json!({ "message": format!("{} racks", data.len()), "data": data }))).into_response()
+}
+
 pub async fn create_rack(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let actor = match auth_kind(&state, &Method::POST, &headers, "racks", true).await { Ok(a) => a, Err(r) => return r };
     let tid = &actor.tenant_id;
