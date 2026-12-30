@@ -16,6 +16,7 @@ use super::A;
 use crate::db::{Collection, Database, DbError, FindOpts, UpdateOpts};
 use crate::m::Time;
 use crate::mdl::{Company, Record};
+use super::web::Ctx;
 
 /// FILE_COLLECTIONS describe the uploads; they live in a database of their own (FILES_DATABASE), apart from the
 /// records that point at them; the bytes themselves stay in UPLOAD_DIR.
@@ -599,3 +600,7 @@ async fn merge_collection(from: &Collection, to: &Collection) -> Result<(), DbEr
     from.drop().await
 }
 
+/// mine matches the document the address names by its ID, of the signed-in company alone.
+pub fn mine(c: &Ctx) -> Document {
+    doc! {"_id": c.param("id"), "tid": c.tenant()}
+}

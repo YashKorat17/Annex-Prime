@@ -801,7 +801,7 @@ pub fn clean_range_type(raw: &str) -> String {
     }
 }
 
-fn clean_range_size(raw: &str) -> String {
+pub fn clean_range_size(raw: &str) -> String {
     raw.trim().chars().take(24).collect()
 }
 

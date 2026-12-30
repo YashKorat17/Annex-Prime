@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use super::calendar;
 use crate::general::audit;
 use crate::general::book::{day_string, ist_day_of_millis, today_number};
-use crate::general::util::{ist, now, today};
+use crate::general::util::{date_label, ist, now, today};
 use crate::general::web::{fail, ok, Ctx, Res, E};
 use crate::general::A;
 use crate::db::{FindOpts, WriteModel};
@@ -176,7 +176,7 @@ fn quote_unit(factor: f64) -> String {
 }
 
 /// paise_kg turns a rupee price in the quote's unit into integer paise a kilogram.
-fn paise_kg(rupees: f64, factor: f64) -> i64 {
+pub fn paise_kg(rupees: f64, factor: f64) -> i64 {
     (rupees * factor * 100.0).round() as i64
 }
 
@@ -187,11 +187,6 @@ fn kg_string(v: &str, factor: f64) -> String {
         Ok(f) => format!("{:.2}", (f * factor * 100.0).round() / 100.0),
         Err(_) => v.to_string(),
     }
-}
-
-/// date_label writes a YYYY-MM-DD date as people read it, "4 Dec 2026"; anything else stays as it is.
-pub fn date_label(d: &str) -> String {
-    NaiveDate::parse_from_str(d, "%Y-%m-%d").map(|t| t.format("%-d %b %Y").to_string()).unwrap_or_else(|_| d.to_string())
 }
 
 /// read_up_to reads an outside server's reply and stops with an error once it passes max bytes, so no reply of theirs
@@ -545,16 +540,6 @@ pub async fn mcx_prices(a: A, c: Ctx) -> Res {
     *LIVE.lock() = Some((Instant::now(), data.clone()));
     *failed = None;
     ok(200, "MCX prices loaded", &data)
-}
-
-/// mcx_expiries: GET /mcx/expiries is the active expiry dates of SILVER and GOLD, the default marked.
-pub async fn mcx_expiries(a: A, c: Ctx) -> Res {
-    if !can_live_rate(&c) {
-        return Err(fail(403, "Live rates are for the root account and the people it lets in"));
-    }
-    let (silver, gold) = tokio::join!(ensure_active(&a, "SILVER"), ensure_active(&a, "GOLD"));
-    let (Ok(silver), Ok(gold)) = (silver, gold) else { return Err(fail(502, "Could not load MCX expiry dates")) };
-    ok(200, "MCX expiries loaded", &json!({"gold": gold, "silver": silver}))
 }
 
 // ----- the master console's MCX tab (root only) -----
@@ -1072,63 +1057,4 @@ async fn store_contracts(a: &A, sym: &str, def: &str, mut contracts: Vec<Contrac
         tracing::info!("mcx history {sym}: {} days and {} hours stored from {} contracts", days.len(), hours.len(), contracts.len());
     }
     Ok(())
-}
-
-/// mcx_history: GET /mcx/history?symbol=GOLD&hours=168&days=365 is the stored hourly prices and daily closes of a
-/// symbol, every price in paise a kilogram.
-pub async fn mcx_history(a: A, c: Ctx) -> Res {
-    if !can_live_rate(&c) {
-        return Err(fail(403, "Live rates are for the root account and the people it lets in"));
-    }
-    let sym = c.query_or("symbol", "GOLD").trim().to_uppercase();
-    if !SYMBOLS.contains(&sym.as_str()) {
-        return Err(fail(400, "Choose GOLD or SILVER"));
-    }
-    let hours = c.query_or("hours", "168").parse::<i64>().unwrap_or(0).clamp(1, 24 * 90);
-    let days = c.query_or("days", "365").parse::<i64>().unwrap_or(0).clamp(1, 800);
-    let since = Time::from_ms(now().ms() - hours * 3600 * 1000);
-    let from = (Utc::now().with_timezone(&ist()).date_naive() - chrono::Duration::days(days)).format("%Y-%m-%d").to_string();
-    let ticks = a.db.collection("mcx_ticks").find(doc! {"sym": &sym, "at": {"$gte": since.bson()}}, FindOpts::new().sort(doc! {"at": 1})).await.map_err(E::from)?;
-    let closes = a.db.collection("mcx_days").find(doc! {"sym": &sym, "day": {"$gte": from}}, FindOpts::new().sort(doc! {"day": 1})).await.map_err(E::from)?;
-    let i = |d: &Document, k: &str| crate::general::util::bson_i64(d.get(k));
-    let s = |d: &Document, k: &str| d.get_str(k).unwrap_or_default().to_string();
-    let put = |m: &mut serde_json::Map<String, Value>, k: &str, v: i64| {
-        if v != 0 {
-            m.insert(k.into(), v.into());
-        }
-    };
-    let hours_out: Vec<Value> = ticks
-        .iter()
-        .map(|t| {
-            let at = t.get_datetime("at").map(|x| Time::from_ms(x.timestamp_millis())).unwrap_or_default();
-            let mut m = serde_json::Map::new();
-            m.insert("symbol".into(), s(t, "sym").into());
-            m.insert("expiry".into(), s(t, "exp").into());
-            m.insert("at".into(), at.rfc3339().into());
-            put(&mut m, "openPaise", i(t, "o"));
-            put(&mut m, "highPaise", i(t, "h"));
-            put(&mut m, "lowPaise", i(t, "l"));
-            m.insert("pricePaise".into(), i(t, "px").into());
-            put(&mut m, "volume", i(t, "vol"));
-            put(&mut m, "openInterest", i(t, "oi"));
-            m.insert("source".into(), s(t, "src").into());
-            Value::Object(m)
-        })
-        .collect();
-    let days_out: Vec<Value> = closes
-        .iter()
-        .map(|d| {
-            let mut m = serde_json::Map::new();
-            m.insert("symbol".into(), s(d, "sym").into());
-            m.insert("day".into(), s(d, "day").into());
-            m.insert("expiry".into(), s(d, "exp").into());
-            put(&mut m, "openPaise", i(d, "o"));
-            put(&mut m, "highPaise", i(d, "h"));
-            put(&mut m, "lowPaise", i(d, "l"));
-            m.insert("closePaise".into(), i(d, "c").into());
-            m.insert("source".into(), s(d, "src").into());
-            Value::Object(m)
-        })
-        .collect();
-    ok(200, "MCX history", &json!({"days": days_out, "hours": hours_out, "symbol": sym, "unit": "kg"}))
 }

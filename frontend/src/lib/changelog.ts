@@ -5,6 +5,17 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.15', date: '2026-12-30',
+  changes: [
+   'Product page, Stocks & details: right-click a stock row, or hold it on a phone, for its menu. Every purity can be removed, added to, deleted, marked finished or unfinished, and printed as a QR code or a barcode.',
+   'Removing stock now takes it off your racks too. Choose the rack it comes off, or leave the choice to AnnexOne: stock on no rack goes first, then the racks that hold the most. The form shows which racks change before you save.',
+   'Deleting all stock of a purity takes it off every rack that holds it, and names those racks before you confirm.',
+   'Phones: the button of a form no longer misses your tap while the keyboard closes.',
+   'Storage: files nobody opened for 3 months are packed into a zip on the server to save space. They stay in their folders and open as always; the first time takes a moment longer.',
+   'Backups take less space. To look into a downloaded one on a computer, use 7-Zip 24 or newer; to put it back, upload it on the Backups page as before.',
+  ],
+ },
+ {
   version: '2.14', date: '2026-12-29',
   changes: [
    'Touch is now called Purity everywhere: on invoices, stock, racks, labels and PDFs, in Hindi and Gujarati too. Pending touch is the Purity Counter, in the same place in the menu under Sales.',

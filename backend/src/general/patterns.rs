@@ -5,12 +5,12 @@ use bson::{doc, Bson, DateTime as BsonDateTime, Document};
 use chrono::Utc;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::algorithms::quant::base::{clamp, round_to};
-use crate::general::book::{day_number, day_string, ymd_of_day};
+use crate::general::book::{civil_day, day_number, day_string, weekday_of_day, ymd_of_day};
 use crate::docdb::DocDb;
 use crate::models::{is_zero_usize, metal_to_bson};
+use crate::general::stats::stat_pred_id;
 
 pub const STATUS_ACTIVE: &str = "active";
 pub const STATUS_WEAK: &str = "weak";
@@ -20,15 +20,6 @@ pub const STATUS_LEARNING: &str = "learning";
 const GAIN_TO_USE: f64 = 0.03;
 const LOSS_TO_BLAME: f64 = -0.03;
 const LEVEL_DAYS: usize = 28;
-
-const fn civil_day(y: i32, m: i32, d: i32) -> i32 {
-    let y = y - if m <= 2 { 1 } else { 0 };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
 
 fn month_bounds(y: i32, m: u32) -> (i32, i32) {
     let first = civil_day(y, m as i32, 1);
@@ -216,7 +207,7 @@ impl Pattern {
     pub fn factor(&self, day: i32) -> f64 {
         let k = match self.slot {
             SlotFn::None => return 1.0,
-            SlotFn::Weekday => weekday_of(day) as isize,
+            SlotFn::Weekday => weekday_of_day(day) as isize,
             SlotFn::Monthday => monthday_slot(day) as isize,
             SlotFn::Yearly => month_of(day) as isize,
             SlotFn::Festival(fi) => {
@@ -234,11 +225,6 @@ impl Pattern {
             self.factors[k as usize]
         }
     }
-}
-
-#[inline]
-fn weekday_of(day: i32) -> usize {
-    (day + 3).rem_euclid(7) as usize
 }
 
 #[inline]
@@ -689,7 +675,7 @@ fn weekday_factors(y: &[f64], start: i32) -> Vec<f64> {
     let skip = y.len() % 7;
     let (mut s, mut cnt) = ([0.0; 7], [0.0; 7]);
     for (i, &yi) in y.iter().enumerate().skip(skip) {
-        let w = weekday_of(start + i as i32);
+        let w = weekday_of_day(start + i as i32);
         s[w] += yi;
         cnt[w] += 1.0;
     }
@@ -1061,15 +1047,6 @@ pub fn find_patterns(y: &[f64], start: i32) -> Vec<Pattern> {
         p.strength = strength(&p.factors);
     }
     out
-}
-
-fn stat_pred_id(parts: &[&str]) -> String {
-    let mut h = Sha256::new();
-    for p in parts {
-        h.update(p.as_bytes());
-        h.update([0u8]);
-    }
-    hex::encode(&h.finalize()[..16])
 }
 
 fn pattern_to_bson(p: &Pattern) -> Document {

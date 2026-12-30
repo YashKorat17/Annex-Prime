@@ -12,7 +12,6 @@
 use std::sync::Arc;
 
 use bson::Document;
-use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
 use serde_json::{json, Map, Value};
 
@@ -22,6 +21,7 @@ use crate::general::handlers::AppState;
 use crate::mdl::{Company, Record};
 use crate::ops::{ist_now, AppErr};
 use crate::general::records_ext::gstr;
+use crate::general::util::date_label;
 
 /// SOURCES are the modules AnnexOne Desktop reads: kind, name and the layout types a record of it fills.
 pub const SOURCES: [(&str, &str, &[&str]); 13] = [
@@ -115,9 +115,6 @@ fn owed(v: i64, f: fn(i64) -> String) -> String {
     } else {
         "Nil".into()
     }
-}
-fn day(d: &str) -> String {
-    NaiveDate::parse_from_str(d, "%Y-%m-%d").map(|t| t.format("%-d %b %Y").to_string()).unwrap_or_else(|_| d.to_string())
 }
 fn status(s: &str) -> String {
     match s {
@@ -387,8 +384,8 @@ fn bill_vars(m: &mut Map<String, Value>, kind: &str, r: &Record, co: &Company, r
     put(m, "number", r.code.clone());
     put(m, "code", r.code.clone());
     put(m, "qrCode", if r.qr_code.is_empty() { r.code.clone() } else { r.qr_code.clone() });
-    put(m, "date", day(&r.date));
-    put(m, "dueDate", if r.due_date.is_empty() { String::new() } else { day(&r.due_date) });
+    put(m, "date", date_label(&r.date));
+    put(m, "dueDate", if r.due_date.is_empty() { String::new() } else { date_label(&r.due_date) });
     put(m, "status", status(&r.status));
     put(m, "copy", "Original");
     put(m, "metal", r.metal.to_string());
@@ -444,7 +441,7 @@ fn bill_vars(m: &mut Map<String, Value>, kind: &str, r: &Record, co: &Company, r
         put(m, "upiQr", "");
     }
     if kind == "retail" {
-        put(m, "payments", r.pays.iter().map(|p| json!({ "date": day(&p.date), "method": p.parts.iter().map(|x| x.method.clone()).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", "), "amount": money(p.amount_paise) })).collect::<Vec<_>>());
+        put(m, "payments", r.pays.iter().map(|p| json!({ "date": date_label(&p.date), "method": p.parts.iter().map(|x| x.method.clone()).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", "), "amount": money(p.amount_paise) })).collect::<Vec<_>>());
     }
     // The buyer as the bill names them (a retail bill keeps its own), else the party's.
     let party = recs.record("customers", &r.customer_id);
@@ -479,7 +476,7 @@ fn payment_vars(m: &mut Map<String, Value>, r: &Record, recs: &Records) {
     put(m, "number", r.code.clone());
     put(m, "code", r.code.clone());
     put(m, "qrCode", if r.qr_code.is_empty() { r.code.clone() } else { r.qr_code.clone() });
-    put(m, "date", day(&r.date));
+    put(m, "date", date_label(&r.date));
     put(m, "status", status(&r.status));
     put(m, "notes", r.notes.clone());
     put(m, "metal", r.metal.to_string());
@@ -514,8 +511,8 @@ fn work_vars(m: &mut Map<String, Value>, kind: &str, r: &Record, co: &Company, r
     put(m, "number", r.code.clone());
     put(m, "code", r.code.clone());
     put(m, "qrCode", if r.qr_code.is_empty() { r.code.clone() } else { r.qr_code.clone() });
-    put(m, "date", day(&r.date));
-    put(m, "returnDate", if r.due_date.is_empty() { day(&r.done_date) } else { day(&r.due_date) });
+    put(m, "date", date_label(&r.date));
+    put(m, "returnDate", if r.due_date.is_empty() { date_label(&r.done_date) } else { date_label(&r.due_date) });
     put(m, "status", status(&r.status));
     put(m, "notes", r.notes.clone());
     put(m, "metal", r.metal.to_string());
@@ -557,18 +554,18 @@ fn row_of(kind: &str, r: &Record) -> Value {
             let tax: i64 = r.lines.iter().map(|l| l.tax_paise).sum();
             let total = if r.amount_paise != 0 { r.amount_paise } else { subtotal + tax };
             json!({
-                "id": r.id, "number": r.code, "qrCode": qr, "date": day(&r.date), "status": status(&r.status), "metal": r.metal.to_string(),
+                "id": r.id, "number": r.code, "qrCode": qr, "date": date_label(&r.date), "status": status(&r.status), "metal": r.metal.to_string(),
                 "weight": wt(r.lines.iter().map(|l| l.weight_mg).sum()), "net": wt(r.lines.iter().map(|l| l.net_weight_mg).sum()),
                 "fine": wt(r.lines.iter().map(|l| l.fine_mg).sum()), "pieces": r.lines.iter().map(|l| l.pieces).sum::<i64>().to_string(),
                 "total": money(total), "paid": money(r.paid_paise), "due": money((total - r.paid_paise).max(0)), "notes": r.notes,
             })
         }
         "payments" | "wages" | "expenses" => json!({
-            "id": r.id, "number": r.code, "qrCode": qr, "date": day(&r.date), "direction": if r.direction == "paid" { "Paid" } else { "Received" },
+            "id": r.id, "number": r.code, "qrCode": qr, "date": date_label(&r.date), "direction": if r.direction == "paid" { "Paid" } else { "Received" },
             "amount": money(r.amount_paise), "fine": wt(r.fine_mg), "weight": wt(r.weight_mg), "rate": money(r.rate_paise), "method": r.method, "category": r.category, "notes": r.notes,
         }),
         "works" => json!({
-            "id": r.id, "number": r.code, "qrCode": qr, "date": day(&r.date), "status": status(&r.status), "weight": wt(r.weight_mg),
+            "id": r.id, "number": r.code, "qrCode": qr, "date": date_label(&r.date), "status": status(&r.status), "weight": wt(r.weight_mg),
             "returnWeight": wt(r.return_mg), "netWeight": wt(r.net_mg), "fine": wt(r.fine_mg), "amount": money(r.amount_paise), "notes": r.notes,
         }),
         "products" => {
@@ -658,7 +655,7 @@ pub async fn base_data(state: &AppState, actor: &AuthedActor, type_key: &str, ki
         _ => {
             party_vars(&mut m, "", &r);
             put(&mut m, "number", r.code.clone());
-            put(&mut m, "date", day(&r.date));
+            put(&mut m, "date", date_label(&r.date));
             put(&mut m, "amount", rs(r.amount_paise));
             put(&mut m, "qrCode", if r.qr_code.is_empty() { r.code.clone() } else { r.qr_code.clone() });
         }
@@ -679,7 +676,7 @@ pub async fn base_data(state: &AppState, actor: &AuthedActor, type_key: &str, ki
                     (x.amount_paise, 0)
                 };
                 let fine = if k == "payments" { x.fine_mg } else { x.lines.iter().map(|l| l.fine_mg).sum() };
-                entries.push((x.date.clone(), json!({ "date": day(&x.date), "reference": x.code, "description": title_of(k, &x), "fine": wt(fine), "debit": rs(debit), "credit": rs(credit) })));
+                entries.push((x.date.clone(), json!({ "date": date_label(&x.date), "reference": x.code, "description": title_of(k, &x), "fine": wt(fine), "debit": rs(debit), "credit": rs(credit) })));
             }
         }
         entries.sort_by(|a, b| a.0.cmp(&b.0));
@@ -734,7 +731,7 @@ pub async fn records_of(state: &AppState, actor: &AuthedActor, kind: &str, q: &s
         .map(|r| {
             let name = if matches!(kind, "products" | "racks" | "customers" | "employees" | "commodities") { r.name.clone() } else { party(&r) };
             let mut sub: Vec<String> = Vec::new();
-            for s in [day(&r.date), r.metal.to_string(), r.group.clone(), r.city.clone()] {
+            for s in [date_label(&r.date), r.metal.to_string(), r.group.clone(), r.city.clone()] {
                 if !s.is_empty() {
                     sub.push(s);
                 }

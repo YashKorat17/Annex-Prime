@@ -3,7 +3,7 @@ use std::f64::consts::{LN_2, PI};
 use serde::Serialize;
 
 use super::arima::chi_sq_sf;
-use super::base::{flat_inverse_into, mean, minimize, round_to, std_dev, sum, var};
+use super::base::{flat_inverse_into, mean, minimize, round_to, sigmoid, std_dev, sum, var};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Obs {
@@ -77,11 +77,6 @@ impl GarchKind {
             Self::Egarch => "EGARCH(1,1)",
         }
     }
-}
-
-#[inline]
-fn sigmoid(x: f64) -> f64 {
-    1.0 / (1.0 + (-x).exp())
 }
 
 fn garch_ll(kind: GarchKind, r: &[f64], x: &[f64], v0: f64) -> (f64, GarchModel) {

@@ -24,7 +24,7 @@ use crate::algorithms::quant::{
     volatility::{fit_gbm, fit_ou, garch, returns, GbmFit, Obs},
 };
 use crate::algorithms::rng::Rng;
-use crate::general::book::{day_number, day_string, measure_of, product_group_names, sale_sign, AiBook};
+use crate::general::book::{day_number, day_string, measure_of, product_group_names, sale_sign, weekday_of_day, AiBook};
 use crate::models::{is_zero_i64, Record};
 
 type BlMove = (Option<f64>, Option<f64>, Option<f64>);
@@ -39,11 +39,6 @@ const WEEKDAY_NAMES: [&str; 7] = [
     "Saturday",
     "Sunday",
 ];
-
-#[inline]
-fn weekday_of_day(day: i32) -> usize {
-    (day + 3).rem_euclid(7) as usize
-}
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]

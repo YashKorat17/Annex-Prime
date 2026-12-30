@@ -31,7 +31,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::desktopdata::money;
-use super::files::{serve_content, upload_path};
+use super::files::serve_upload;
 use super::guard::NoGzip;
 use super::hot::Hot;
 use super::plans::access_for;
@@ -669,10 +669,10 @@ pub async fn brochure_photo(a: A, c: Ctx) -> Res {
             }
         };
         let (path, kind) = if small && !img.thumb.is_empty() { (&img.thumb, &img.thumb_type) } else { (&img.path, &img.mime) };
-        match serve_content(&c, &upload_path(&a, path), kind, Some(img.created_at), &[]).await {
+        match serve_upload(&a, &c, path, kind, Some(img.created_at), &[]).await {
             Ok(r) => r,
             // A small copy that went missing: the whole photo in its place.
-            Err(_) if small => serve_content(&c, &upload_path(&a, &img.path), &img.mime, Some(img.created_at), &[]).await.map_err(|_| missing())?,
+            Err(_) if small => serve_upload(&a, &c, &img.path, &img.mime, Some(img.created_at), &[]).await.map_err(|_| missing())?,
             Err(_) => return Err(missing()),
         }
     } else if let Some(file) = id.strip_prefix("file-").filter(|f| v.files.contains(*f)) {

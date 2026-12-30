@@ -126,6 +126,11 @@ impl Zero for Time {
     }
 }
 
+/// is_zero_time is whether a time was never set: serde leaves such a one out of a reply.
+pub fn is_zero_time(t: &Time) -> bool {
+    t.is_zero()
+}
+
 impl Time {
     pub fn now() -> Time {
         Time(Utc::now().timestamp_millis())

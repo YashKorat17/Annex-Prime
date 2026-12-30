@@ -1,6 +1,7 @@
 //! Small helpers every module uses: tokens and hashes, device cookies and names, text tidying, India's day.
 
-use chrono::{DateTime, FixedOffset, TimeZone, Utc};
+use bson::Document;
+use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Utc};
 use sha2::{Digest, Sha256};
 
 use super::web::Ctx;
@@ -269,4 +270,30 @@ pub fn bson_i64(v: Option<&bson::Bson>) -> i64 {
         Some(bson::Bson::Double(f)) => *f as i64,
         _ => 0,
     }
+}
+
+/// bound cuts text to at most limit bytes, on a character boundary.
+pub fn bound(s: &str, limit: usize) -> String {
+    if s.len() <= limit {
+        return s.to_string();
+    }
+    let mut end = limit;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+/// dt_rfc reads a time as the app does, 2026-12-30T09:15:00.000Z; blank when there is none.
+pub fn dt_rfc(d: &Document, k: &str) -> String {
+    d.get_datetime(k)
+        .ok()
+        .and_then(|dt| DateTime::<Utc>::from_timestamp_millis(dt.timestamp_millis()))
+        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        .unwrap_or_default()
+}
+
+/// date_label writes a YYYY-MM-DD date as people read it, "4 Dec 2026"; anything else stays as it is.
+pub fn date_label(d: &str) -> String {
+    NaiveDate::parse_from_str(d, "%Y-%m-%d").map(|t| t.format("%-d %b %Y").to_string()).unwrap_or_else(|_| d.to_string())
 }

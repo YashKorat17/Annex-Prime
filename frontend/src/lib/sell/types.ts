@@ -7,14 +7,3 @@ export interface Tier { minQty: number; wastageBps: number; ratePaise: number }
 export interface Variant { id: string; name: string; touchBps: number; wastageBps: number; ratePaise: number; rateUnit: RateUnit; tiers: Tier[] | null; weightMg: number; pricePaise: number; minQty: number; inStock: boolean }
 // One part of a description: text, or text beside a photo.
 export interface Block { text: string; image?: string }
-
-type Priced = Pick<Variant, 'pricePaise' | 'weightMg' | 'ratePaise' | 'touchBps' | 'wastageBps'> & { rateUnit?: RateUnit; tiers?: Tier[] | null };
-// The wastage and rate of the highest tier an order of qty pieces reaches.
-export function at<T extends Priced>(v: T, qty: number): T {
- let best = 0, out = v;
- for (const t of v.tiers ?? []) if (t.minQty > best && qty >= t.minQty) { best = t.minQty; out = { ...out, wastageBps: t.wastageBps, ratePaise: t.ratePaise > 0 ? t.ratePaise : v.ratePaise }; }
- return out;
-}
-
-const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 });
-export const money = (paise: number) => inr.format(paise / 100);

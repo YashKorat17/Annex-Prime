@@ -5,7 +5,6 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use axum::Json;
 use bson::{doc, Bson, DateTime as BsonDateTime, Document};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -20,6 +19,7 @@ use crate::ops::{
     bson_now_ms, code_of, create_notice, new_token, new_uuid, ok_val, spawn_audit,
     title_words, valid_email, valid_phone, AppErr,
 };
+use crate::general::util::dt_rfc;
 
 const CARE_TOPICS: &[&str] = &["bill", "order", "payment", "account", "fraud", "privacy", "other"];
 const SAFETY_TOPICS: &[&str] = &["fraud", "privacy"];
@@ -35,14 +35,6 @@ fn is_hex_32(s: &str) -> bool {
 fn short_text(s: &str, max_chars: usize) -> String {
     let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
     flat.chars().take(max_chars).collect()
-}
-
-fn dt_rfc3339(d: &Document, k: &str) -> String {
-    d.get_datetime(k)
-        .ok()
-        .and_then(|dt| DateTime::<Utc>::from_timestamp_millis(dt.timestamp_millis()))
-        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-        .unwrap_or_default()
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -65,7 +57,7 @@ fn decode_msgs(d: &Document) -> Vec<TicketMsgJson> {
                     from: m.get_str("from").unwrap_or_default().into(),
                     by: m.get_str("by").unwrap_or_default().into(),
                     text: m.get_str("text").unwrap_or_default().into(),
-                    at: dt_rfc3339(m, "at"),
+                    at: dt_rfc(m, "at"),
                 })
                 .collect()
         })
@@ -82,8 +74,8 @@ fn ticket_to_json(d: &Document) -> Value {
         "phone": d.get_str("phone").unwrap_or_default(),
         "email": d.get_str("email").unwrap_or_default(),
         "messages": decode_msgs(d),
-        "createdAt": dt_rfc3339(d, "c_at"),
-        "updatedAt": dt_rfc3339(d, "u_at"),
+        "createdAt": dt_rfc(d, "c_at"),
+        "updatedAt": dt_rfc(d, "u_at"),
     })
 }
 
@@ -101,8 +93,8 @@ fn problem_to_json(d: &Document) -> Value {
         "device": d.get_str("dev_n").unwrap_or_default(),
         "version": d.get_str("ver").unwrap_or_default(),
         "messages": decode_msgs(d),
-        "createdAt": dt_rfc3339(d, "c_at"),
-        "updatedAt": dt_rfc3339(d, "u_at"),
+        "createdAt": dt_rfc(d, "c_at"),
+        "updatedAt": dt_rfc(d, "u_at"),
     })
 }
 
@@ -114,7 +106,7 @@ fn public_ticket_json(d: &Document, seller: &str) -> Value {
         "name": d.get_str("name").unwrap_or_default(),
         "messages": decode_msgs(d),
         "seller": seller,
-        "createdAt": dt_rfc3339(d, "c_at"),
+        "createdAt": dt_rfc(d, "c_at"),
     })
 }
 

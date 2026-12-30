@@ -22,8 +22,9 @@ use super::util::{bson_i64, ist, now};
 use super::web::{biz, done, fail, list_limit, ok, reply, Ctx, Res, E};
 use super::A;
 use crate::db::{FindAndModify, FindOpts};
-use crate::m::Time;
+use crate::m::{is_zero_time, Time};
 use crate::mdl::{metal_bson, AesAcceptance, Company, Notice, Record, NOTICE_AES};
+use crate::models::is_zero_i64;
 
 /// AES_KINDS are the records AES carries from one business to another.
 const AES_KINDS: [&str; 3] = ["invoices", "payments", "orders"];
@@ -326,25 +327,17 @@ struct AesJob {
     name: String,
     status: String,
     rate_paise: i64,
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_zero_i64")]
     piece_rate_paise: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
     unit: String,
     amount_paise: i64,
-    #[serde(skip_serializing_if = "zero_time")]
+    #[serde(skip_serializing_if = "is_zero_time")]
     created_at: Time,
     #[serde(skip_serializing_if = "Option::is_none")]
     completed_at: Option<Time>,
     product: Record,
     from: Company,
-}
-
-fn is_zero(n: &i64) -> bool {
-    *n == 0
-}
-
-fn zero_time(t: &Time) -> bool {
-    t.is_zero()
 }
 
 /// aes_parties are the customers of other companies that are this company on AES, as their invoices would reach it:

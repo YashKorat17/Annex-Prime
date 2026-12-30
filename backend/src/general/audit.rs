@@ -14,12 +14,13 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 
-use super::util::{ist_day, new_id, now};
+use super::util::{bound, ist_day, new_id, now};
 use super::web::Ctx;
 use super::A;
 use crate::db::DbError;
 use crate::m::Time;
 use crate::mdl::{Any, Audit, AuditChange, Record};
+use crate::models::is_zero_i64;
 
 tokio::task_local! {
     /// BATCH holds a transaction's entries until it commits; a retry starts over.
@@ -98,18 +99,6 @@ fn changes(before: &Map<String, Value>, after: &Map<String, Value>) -> Vec<Audit
         }
     }
     out
-}
-
-/// bound cuts text to at most limit bytes, on a character boundary.
-fn bound(s: &str, limit: usize) -> String {
-    if s.len() <= limit {
-        return s.to_string();
-    }
-    let mut end = limit;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s[..end].to_string()
 }
 
 /// change logs one change by the signed-in person: action, the entity and record, a line for people, and the whole
@@ -324,12 +313,8 @@ struct LogLine<'a> {
     request_id: &'a str,
     #[serde(skip_serializing_if = "<[AuditChange]>::is_empty")]
     changes: &'a [AuditChange],
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_zero_i64")]
     ms: i64,
-}
-
-fn is_zero(v: &i64) -> bool {
-    *v == 0
 }
 
 type Files = HashMap<String, std::io::BufWriter<std::fs::File>>;

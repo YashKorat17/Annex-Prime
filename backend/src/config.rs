@@ -34,6 +34,10 @@ pub struct Config {
     /// its devices are lost. Set for that one reset, then taken out again.
     pub root_reset: bool,
     pub domain: String,
+    /// master_host is the root console's address (general/settings.rs on_master, master_host()). It defaults to
+    /// master.<DOMAIN>, but MASTER_HOST may set a first-level name such as master.anxme.in so Cloudflare's wildcard
+    /// certificate covers it and the console can sit behind the proxy.
+    pub master_host: String,
     pub backup_dir: String,
     /// The S3 bucket the database backups go to (general/s3.rs), in production with both keys; a blank bucket name
     /// makes one of this account's own, and s3_endpoint is for a store other than Amazon's.
@@ -120,6 +124,13 @@ impl Config {
             root_email: env_str("ROOT_EMAIL", "").trim().to_lowercase(),
             root_reset: env_yes("ROOT_RESET"),
             domain: env_str("DOMAIN", "").trim().trim_matches('.').to_lowercase(),
+            // MASTER_HOST overrides the console's address; empty keeps the default master.<DOMAIN> (master.localhost
+            // when no DOMAIN is set, as in development).
+            master_host: {
+                let m = env_str("MASTER_HOST", "").trim().trim_matches('.').to_lowercase();
+                let d = env_str("DOMAIN", "").trim().trim_matches('.').to_lowercase();
+                if !m.is_empty() { m } else if d.is_empty() { "master.localhost".into() } else { format!("master.{d}") }
+            },
             backup_dir,
             // Development never reads the keys: its backups would push the business's own out of the newest five.
             aws_key: if prod { env_str("AWS_ACCESS_KEY_ID", "") } else { String::new() },

@@ -19,13 +19,10 @@
     "@types/qrcode": "^1.5.6",
     "@types/three": "^0.188.0",
     "embla-carousel-svelte": "^8.6.0",
-    "layerchart": "^2.17.0",
-    "paneforge": "^1.0.2",
     "svelte": "^5.63.0",
     "svelte-check": "^4.8.2",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.1.2",
-    "vaul-svelte": "^1.0.0-next.7",
     "vite": "^8.4.5"
   },
   "dependencies": {

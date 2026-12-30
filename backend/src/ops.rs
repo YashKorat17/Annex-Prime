@@ -157,6 +157,7 @@ pub fn clean_list(items: Vec<String>) -> Vec<String> {
     items.into_iter().map(|it| it.trim().to_string()).filter(|t| !t.is_empty() && seen.insert(t.clone())).collect()
 }
 
+/// half_away divides, rounding half away from zero, so a minus row rounds as its plus row does.
 pub fn half_away(num: i64, den: i64) -> i64 {
     if den <= 0 || num == 0 {
         return 0;
@@ -167,6 +168,7 @@ pub fn half_away(num: i64, den: i64) -> i64 {
     if num < 0 { -q } else { q }
 }
 
+/// round_fine rounds a fine to its metal's step (fine_step), half away from zero.
 pub fn round_fine(mg: i64, step: i64) -> i64 {
     if step <= 1 { mg } else { half_away(mg, step) * step }
 }

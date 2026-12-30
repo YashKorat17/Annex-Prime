@@ -6,6 +6,7 @@
 use crate::general::web::{biz, E};
 use crate::general::A;
 use crate::db::DbError;
+pub use crate::ops::{half_away, round_fine};
 use crate::mdl::{Company, MetalSetting, RangeGroup, Record, Settings};
 
 /// MAX_MONEY and MAX_WEIGHT bound what a record may hold: ₹10,000 crore in paise, 100 tonnes in milligrams.
@@ -75,24 +76,6 @@ pub fn fine_step(s: &Settings, m: &str) -> i64 {
 /// use kg.
 pub fn gram_step(s: &Settings, m: &str) -> i64 {
     metals_of(s).iter().find(|x| x.name == m).map(|x| step_of(x, false)).unwrap_or(1)
-}
-
-/// half_away divides, rounding half away from zero, so a minus row rounds as its plus row does.
-pub fn half_away(n: i64, d: i64) -> i64 {
-    if n < 0 {
-        -((-n + d / 2) / d)
-    } else {
-        (n + d / 2) / d
-    }
-}
-
-/// round_fine rounds a fine to its metal's step (fine_step), half away from zero.
-pub fn round_fine(mg: i64, step: i64) -> i64 {
-    if step <= 1 {
-        mg
-    } else {
-        half_away(mg, step) * step
-    }
 }
 
 pub fn known_metal(s: &Settings, m: &str) -> bool {

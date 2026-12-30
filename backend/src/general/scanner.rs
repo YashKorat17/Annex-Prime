@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::auth::{authenticate_actor, enforce_csrf, enforce_plan, enforce_rate_limit_named, fail_resp};
 use crate::general::handlers::AppState;
 use crate::ops::{ok_val, MAX_WEIGHT};
+use crate::models::is_zero_i64;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,10 +18,10 @@ pub struct ScanPayload {
     #[serde(default)] pub product_id: String,
     #[serde(default)] pub rack_id: String,
     #[serde(default)] pub touch_bps: i64,
-    #[serde(default, skip_serializing_if = "is_zero")] pub gross_mg: i64,
-    #[serde(default, skip_serializing_if = "is_zero")] pub bag_mg: i64,
-    #[serde(default, skip_serializing_if = "is_zero")] pub weight_mg: i64,
-    #[serde(default, skip_serializing_if = "is_zero")] pub pieces: i64,
+    #[serde(default, skip_serializing_if = "is_zero_i64")] pub gross_mg: i64,
+    #[serde(default, skip_serializing_if = "is_zero_i64")] pub bag_mg: i64,
+    #[serde(default, skip_serializing_if = "is_zero_i64")] pub weight_mg: i64,
+    #[serde(default, skip_serializing_if = "is_zero_i64")] pub pieces: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")] pub tag: String,
     #[serde(default, skip_serializing_if = "String::is_empty")] pub range_id: String,
     #[serde(default)] pub by: String,
@@ -33,9 +34,6 @@ pub struct ScanPayload {
 /// ENDED_SECS is how long an ended link is remembered, so a phone still paired to it is told; a channel is a random ID
 /// of one page, used by no other.
 const ENDED_SECS: u64 = 24 * 3600;
-
-#[inline]
-fn is_zero(v: &i64) -> bool { *v == 0 }
 
 #[inline]
 fn valid_label_tag(tag: &str) -> bool {

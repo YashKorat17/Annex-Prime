@@ -234,7 +234,7 @@ fn period_range(y: i32, m: u32, d: u32, today_str: &str, params: &SummaryParams)
 }
 
 #[inline]
-fn stock_total(p: &Record) -> i64 {
+pub fn stock_total(p: &Record) -> i64 {
     p.stocks.iter().map(|s| s.weight_mg).sum()
 }
 

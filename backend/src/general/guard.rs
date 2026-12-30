@@ -120,7 +120,6 @@ const MAX_INSTALLER: usize = 1 << 30;
 const UPLOAD_CHUNK: usize = 8 << 20;
 const MAX_IMAGE: usize = 5 << 20;
 const MAX_THUMB: usize = 512 << 10;
-const MAX_STORAGE_SINGLE: usize = 250 << 20;
 const PRINT_BODY: usize = 16 << 20;
 
 /// ANON_BODY is the largest body taken from somebody not signed in: a form's worth.
@@ -228,7 +227,7 @@ fn limits(method: &Method, p: &str) -> (usize, Duration) {
         // A phone's whole address book (contacts.rs), without its photos.
         (8 << 20, mins(2))
     } else if p == "/api/storage/files" && m(&Method::POST) {
-        (MAX_STORAGE_SINGLE + (1 << 20), mins(10))
+        (super::storage::MAX_SINGLE_UPLOAD as usize + (1 << 20), mins(10))
     } else if p.starts_with("/api/storage/uploads/") && m(&Method::PUT) {
         (UPLOAD_CHUNK + (1 << 20), mins(10))
     } else if p.starts_with("/api/storage/uploads/") && p.ends_with("/finish") && m(&Method::POST) {

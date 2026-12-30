@@ -12,12 +12,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use bson::{doc, Document};
+use bson::doc;
 use serde::Deserialize;
 use serde_json::json;
 
 use super::ledger::ch;
-use super::store::{find_records, index_records, live_scope, records_by_id, save_record};
+use super::store::{find_records, index_records, live_scope, mine, records_by_id, save_record};
 use super::util::{digits_of, new_id, now, phone_key, phone_keys, short_text, title_words};
 use super::web::{biz, done, fail, ok, Ctx, Res, E};
 use super::{audit, contact_list, contact_tags, live, A};
@@ -130,11 +130,6 @@ fn clean(i: &ContactIn) -> Result<Contact, E> {
         notes,
         ..Default::default()
     })
-}
-
-/// mine matches the contact in the address, of the signed-in company alone.
-fn mine(c: &Ctx) -> Document {
-    doc! {"_id": c.param("id"), "tid": c.tenant()}
 }
 
 async fn find(a: &A, c: &Ctx) -> Result<Contact, E> {

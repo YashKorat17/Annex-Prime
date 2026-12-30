@@ -12,9 +12,7 @@ use crate::algorithms::aimath::{
 };
 use crate::algorithms::quant::base::{clamp, mean, quantile, round_to, sum, var};
 use crate::auth::decode_company_bson;
-use crate::general::book::{
-    day_string, ist_day_of_millis, measure_of, ordinal0_of_day, sale_sign, ymd_of_day, AiBook,
-};
+use crate::general::book::{civil_day, day_string, ist_day_of_millis, measure_of, ordinal0_of_day, sale_sign, weekday_of_day, ymd_of_day, AiBook};
 use crate::docdb::DocDb;
 use crate::general::intel::{build_intel_data, EngineBrief, LearnedRule, PayInsight, Rhythm};
 use crate::models::{
@@ -27,6 +25,7 @@ use crate::general::patterns::{
 use crate::general::stats::{
     clamp_float, evaluate_past_predictions, persist_ai_insights, persist_reorder_predictions,
 };
+use crate::general::summary::stock_total;
 
 const Z80: f64 = 1.2816;
 
@@ -42,21 +41,6 @@ const WEEKDAY_NAMES: [&str; 7] = [
 const SHORT_MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
-
-#[inline]
-const fn civil_day(y: i32, m: i32, d: i32) -> i32 {
-    let y = y - if m <= 2 { 1 } else { 0 };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
-
-#[inline]
-fn weekday_of_day(n: i32) -> usize {
-    (n + 3).rem_euclid(7) as usize
-}
 
 #[inline]
 fn ym_id(day: i32) -> i32 {
@@ -544,11 +528,6 @@ fn open_order(r: &Record) -> bool {
     r.converted_id.is_empty() && matches!(r.status.as_str(), "open" | "in_progress" | "ready")
 }
 
-#[inline]
-fn stock_of(p: &Record) -> i64 {
-    p.stocks.iter().map(|s| s.weight_mg).sum()
-}
-
 pub fn compute_demand(b: &AiBook, season: f64) -> Vec<ProductDemand> {
     let year_ago = b.today - 364;
     let start = b.data_start();
@@ -609,7 +588,7 @@ pub fn compute_demand(b: &AiBook, season: f64) -> Vec<ProductDemand> {
             name: p.name.clone(),
             code: p.code.clone(),
             group: b.group_of.get(pid).cloned().unwrap_or_default(),
-            stock: stock_of(p),
+            stock: stock_total(p),
             committed: committed.get(pid).copied().unwrap_or(0),
             on_order: on_order.get(pid).copied().unwrap_or(0),
             returned: returned.get(pid).copied().unwrap_or(0.0),

@@ -1,12 +1,7 @@
 use serde::Serialize;
 
-use super::base::{clamp, mean, quantile, round_to};
+use super::base::{clamp, mean, quantile, round_to, sigmoid};
 use crate::algorithms::rng::Rng;
-
-#[inline]
-fn sigmoid(x: f64) -> f64 {
-    1.0 / (1.0 + (-x).exp())
-}
 
 #[derive(Clone, Debug)]
 struct TreeNode {

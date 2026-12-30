@@ -331,10 +331,6 @@ fn opens(actor: &AuthedActor) -> Result<(), Response> {
     Err(fail_resp(403, roles::CLOSED))
 }
 
-pub fn user_sessions_key(user_id: &str) -> String {
-    format!("annexprime:user-sessions:{user_id}")
-}
-
 pub async fn active_user_public(
     db: &DocDb,
     redis: &RedisCache,

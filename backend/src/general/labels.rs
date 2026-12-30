@@ -5,7 +5,6 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use axum::Json;
 use bson::{doc, Bson, DateTime as BsonDateTime, Document};
-use chrono::{DateTime, Utc};
 use futures::stream::{self, StreamExt};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -18,6 +17,8 @@ use crate::auth::{
 use crate::docdb::{encode_str_key, successor};
 use crate::general::handlers::AppState;
 use crate::ops::{bson_now_ms, new_uuid, ok_val, AppErr, MAX_WEIGHT};
+use crate::general::util::dt_rfc;
+use crate::general::records::{clean_range_size, label_tag};
 
 const MAX_WEIGHT_RANGES: usize = 50;
 /// MAX_PRODUCT_LABELS is how many labels a product keeps at once: a product's or a batch's labels are read whole.
@@ -26,23 +27,12 @@ const MAX_PRODUCT_LABELS: i64 = 10_000;
 pub const MAX_BILL_LABELS: usize = 1000;
 
 #[inline]
-pub fn valid_label_tag(s: &str) -> bool {
-    (4..=12).contains(&s.len())
-        && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-}
-
-#[inline]
 pub fn clean_range_type(raw: &str) -> &'static str {
     match raw.trim() {
         "size_to_weights" => "size_to_weights",
         "weight_to_sizes" => "weight_to_sizes",
         _ => "",
     }
-}
-
-#[inline]
-fn clean_range_size(raw: &str) -> String {
-    raw.trim().chars().take(24).collect()
 }
 
 fn clean_range_sizes(items: &[String]) -> Vec<String> {
@@ -97,14 +87,6 @@ fn gi64(d: &Document, k: &str) -> i64 {
     d.get_i64(k)
         .or_else(|_| d.get_i32(k).map(i64::from))
         .unwrap_or(0)
-}
-
-fn dt_rfc(d: &Document, k: &str) -> String {
-    d.get_datetime(k)
-        .ok()
-        .and_then(|dt| DateTime::<Utc>::from_timestamp_millis(dt.timestamp_millis()))
-        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-        .unwrap_or_default()
 }
 
 fn read_product_ranges(prod: &Document) -> (String, Vec<WeightRangeRec>) {
@@ -786,7 +768,7 @@ pub async fn create_product_label(
     let mut rack_id = body.rack_id.trim().to_string();
     let tag = body.tag.trim().to_ascii_uppercase();
     let size = clean_range_size(&body.size);
-    if pid.is_empty() || !valid_label_tag(&tag) {
+    if pid.is_empty() || !label_tag(&tag) {
         return fail_resp(400, "Send a valid product and label tag");
     }
     if !(1..=MAX_WEIGHT).contains(&body.net_mg) || !(0..=MAX_WEIGHT).contains(&body.gross_mg) || !(0..=MAX_WEIGHT).contains(&body.bag_mg) {
@@ -868,7 +850,7 @@ pub async fn create_product_labels_bulk(
     let mut tags = Vec::with_capacity(body.labels.len());
     for l in &mut body.labels {
         l.tag = l.tag.trim().to_ascii_uppercase();
-        if !valid_label_tag(&l.tag) { return fail_resp(400, "Each label needs a valid tag"); }
+        if !label_tag(&l.tag) { return fail_resp(400, "Each label needs a valid tag"); }
         if !(1..=MAX_WEIGHT).contains(&l.net_mg) || !(0..=MAX_WEIGHT).contains(&l.gross_mg) || !(0..=MAX_WEIGHT).contains(&l.bag_mg) {
             return fail_resp(400, "Enter valid label weights");
         }
@@ -1200,7 +1182,7 @@ async fn upsert_batch_labels(
     let mut tags = Vec::with_capacity(inputs.len());
     for l in inputs.iter_mut() {
         l.tag = l.tag.trim().to_ascii_uppercase();
-        if !valid_label_tag(&l.tag) { return Err(AppErr::Biz("Each label needs a valid tag".into())); }
+        if !label_tag(&l.tag) { return Err(AppErr::Biz("Each label needs a valid tag".into())); }
         if !(1..=MAX_WEIGHT).contains(&l.net_mg) || !(0..=MAX_WEIGHT).contains(&l.gross_mg) || !(0..=MAX_WEIGHT).contains(&l.bag_mg) {
             return Err(AppErr::Biz("Each label needs a valid net weight".into()));
         }

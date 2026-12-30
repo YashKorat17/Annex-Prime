@@ -1332,19 +1332,6 @@ pub async fn device_input_stream(State(state): State<Arc<AppState>>, headers: He
     crate::general::live::old_stream(&actor.user_id, &headers, &print_input_chan(&state, &actor.tenant_id), "device_input", "Live input stream is unavailable; check that Redis is running").await
 }
 
-pub async fn send_device_input(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(mut body): Json<Value>) -> Response {
-    let actor = match auth_printing(&state, &Method::POST, &headers, "printing").await { Ok(a) => a, Err(r) => return r };
-    if actor.role == "viewer" { return fail_resp(403, "Your role does not allow this"); }
-    let Some(bo) = body.as_object_mut() else { return fail_resp(400, "Send the device's input as a JSON object") };
-    // What a page types is never shown as a scale's or a scanner's: those send theirs through AnnexOne Desktop.
-    bo.insert("deviceId".into(), json!("WEB-MANUAL"));
-    bo.insert("deviceName".into(), json!("Manual Device Entry"));
-    if bo.get("port").and_then(Value::as_str).unwrap_or("").is_empty() { bo.insert("port".into(), json!("VIRTUAL")); }
-    bo.insert("timestamp".into(), json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)));
-    let _ = state.redis.publish_raw(&print_input_chan(&state, &actor.tenant_id), &body.to_string()).await;
-    ok_val(StatusCode::OK, "Input broadcasted to SSE stream", body)
-}
-
 /// GET /api/printing/labels: the layouts made on the company's own APIs (apis.rs), light ({id, name, paper, kind}), each with
 /// the kind of record it prints: the web app offers them in that record's menu and on its page.
 pub async fn list_api_labels(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {

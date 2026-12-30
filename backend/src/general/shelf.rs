@@ -26,6 +26,7 @@ use super::handlers::AppState;
 use crate::auth::{can_read, can_write};
 use crate::kv::Op;
 use crate::ops::{set_opt_i64, set_opt_str};
+use crate::general::records_ext::gstr;
 
 /// A shelf is read whole again after this long, whatever Redis says of it (version_key).
 const AGAIN: Duration = Duration::from_secs(900);
@@ -251,29 +252,25 @@ pub fn int_of(d: &Document, k: &str) -> i64 {
     d.get_i64(k).or_else(|_| d.get_i32(k).map(i64::from)).unwrap_or(0)
 }
 
-fn text(d: &Document, k: &str) -> String {
-    d.get_str(k).unwrap_or_default().to_string()
-}
-
 /// cat_prices reads the CAD categories' prices, kept as rows of name and paise a gram: a name may hold a dot, which a
 /// field's name should not.
 pub fn cat_prices(d: &Document) -> Vec<(String, i64)> {
     let rows = d.get_array("cat_px").map(|a| a.as_slice()).unwrap_or_default().iter().filter_map(Bson::as_document);
-    rows.map(|r| (text(r, "n"), int_of(r, "p"))).filter(|(n, p)| !n.is_empty() && *p > 0).collect()
+    rows.map(|r| (gstr(r, "n"), int_of(r, "p"))).filter(|(n, p)| !n.is_empty() && *p > 0).collect()
 }
 
 impl Specs {
     pub fn from_doc(d: &Document) -> Specs {
         let rows = |k: &str| d.get_array(k).map(|a| a.as_slice()).unwrap_or_default().iter();
         Specs {
-            code: text(d, "code"),
-            category: text(d, "cat"),
-            notes: text(d, "notes"),
+            code: gstr(d, "code"),
+            category: gstr(d, "cat"),
+            notes: gstr(d, "notes"),
             weight_mg: int_of(d, "wt"),
             x_um: int_of(d, "x_um"),
             y_um: int_of(d, "y_um"),
             z_um: int_of(d, "z_um"),
-            stones: rows("stones").filter_map(Bson::as_document).map(|s| Stone { shape: text(s, "shape"), size: text(s, "size"), pieces: int_of(s, "pcs"), carat_milli: int_of(s, "ct_m") }).collect(),
+            stones: rows("stones").filter_map(Bson::as_document).map(|s| Stone { shape: gstr(s, "shape"), size: gstr(s, "size"), pieces: int_of(s, "pcs"), carat_milli: int_of(s, "ct_m") }).collect(),
             images: rows("imgs").filter_map(Bson::as_str).map(String::from).collect(),
         }
     }
@@ -327,7 +324,7 @@ pub fn grants_doc(list: &[Grant]) -> Vec<Bson> {
 
 impl Link {
     pub fn from_doc(d: &Document) -> Link {
-        Link { token: text(d, "t"), until: when(d, "to"), once: d.get_bool("one").unwrap_or(false), by: text(d, "by"), uid: text(d, "uid"), at: when(d, "at").unwrap_or_else(Utc::now) }
+        Link { token: gstr(d, "t"), until: when(d, "to"), once: d.get_bool("one").unwrap_or(false), by: gstr(d, "by"), uid: gstr(d, "uid"), at: when(d, "at").unwrap_or_else(Utc::now) }
     }
 
     pub fn to_doc(&self) -> Document {
@@ -345,19 +342,19 @@ impl Link {
 impl StorageItem {
     pub fn from_doc(d: &Document) -> StorageItem {
         let mut it = StorageItem {
-            id: text(d, "_id"),
-            tenant_id: text(d, "tid"),
-            parent_id: text(d, "parent"),
+            id: gstr(d, "_id"),
+            tenant_id: gstr(d, "tid"),
+            parent_id: gstr(d, "parent"),
             kind: d.get_str("type").unwrap_or("file").into(),
-            name: text(d, "name"),
-            mime: text(d, "mime"),
+            name: gstr(d, "name"),
+            mime: gstr(d, "mime"),
             size: int_of(d, "size"),
-            path: text(d, "path"),
-            thumb_path: text(d, "thumb"),
-            med_path: text(d, "med"),
-            low_path: text(d, "low"),
-            share_token: text(d, "share_tok"),
-            share_by: text(d, "share_by"),
+            path: gstr(d, "path"),
+            thumb_path: gstr(d, "thumb"),
+            med_path: gstr(d, "med"),
+            low_path: gstr(d, "low"),
+            share_token: gstr(d, "share_tok"),
+            share_by: gstr(d, "share_by"),
             share_once: d.get_bool("share_one").unwrap_or(false),
             links: d.get_array("links").map(|a| a.as_slice()).unwrap_or_default().iter().filter_map(Bson::as_document).filter(|l| !l.contains_key("took")).map(Link::from_doc).collect(),
             given: d.contains_key("share_one") || d.get_array("links").is_ok_and(|l| !l.is_empty()),
@@ -366,7 +363,7 @@ impl StorageItem {
             cat_prices: cat_prices(d),
             specs: d.get_document("spec").ok().map(Specs::from_doc),
             downloaded_at: when(d, "dl_at"),
-            downloaded_by: text(d, "dl_by"),
+            downloaded_by: gstr(d, "dl_by"),
             private: d.get_bool("priv").unwrap_or(false),
             access: d
                 .get_array("acc")
@@ -374,10 +371,10 @@ impl StorageItem {
                 .unwrap_or_default()
                 .iter()
                 .filter_map(Bson::as_document)
-                .map(|g| Grant { user: text(g, "u"), level: Level::of(g.get_str("lv").unwrap_or_default()), used: when(g, "used"), until: when(g, "to") })
+                .map(|g| Grant { user: gstr(g, "u"), level: Level::of(g.get_str("lv").unwrap_or_default()), used: when(g, "used"), until: when(g, "to") })
                 .collect(),
-            created_by: text(d, "c_by"),
-            created_by_name: text(d, "c_by_name"),
+            created_by: gstr(d, "c_by"),
+            created_by_name: gstr(d, "c_by_name"),
             created_at: when(d, "c_at").unwrap_or_else(Utc::now),
             updated_at: when(d, "u_at").unwrap_or_else(Utc::now),
             ..Default::default()

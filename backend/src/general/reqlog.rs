@@ -22,7 +22,7 @@ use serde_json::json;
 use tokio::sync::{mpsc, Semaphore};
 
 use super::guard::require_write;
-use super::util::{ist_day, new_id, now};
+use super::util::{bound, ist_day, new_id, now};
 use super::web::{fail, ok, Ctx, Res};
 use super::A;
 use crate::db::FindOpts;
@@ -89,18 +89,6 @@ pub fn elapsed_ms() -> Option<i64> {
     REQ.try_with(|h| h.start.elapsed().as_millis() as i64).ok()
 }
 
-/// cut keeps text to at most limit bytes, on a character boundary.
-fn cut(s: &str, limit: usize) -> String {
-    if s.len() <= limit {
-        return s.to_string();
-    }
-    let mut end = limit;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s[..end].to_string()
-}
-
 /// One request as guard::global saw it.
 pub struct Seen<'a> {
     pub method: &'a str,
@@ -130,12 +118,12 @@ pub fn record(a: &A, here: &Here, s: Seen) {
         actor_id: who.uid,
         actor_role: who.role,
         method: s.method.to_string(),
-        path: cut(path, 512),
-        route: if s.route == path { String::new() } else { cut(s.route, 200) },
+        path: bound(path, 512),
+        route: if s.route == path { String::new() } else { bound(s.route, 200) },
         status: s.status as i64,
         ms: s.took.as_millis() as i64,
         ip: s.ip.to_string(),
-        user_agent: cut(s.agent, 256),
+        user_agent: bound(s.agent, 256),
         request_id: s.req_id.to_string(),
         master: s.master,
     };

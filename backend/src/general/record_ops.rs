@@ -13,7 +13,7 @@ use super::audit;
 use super::guard::require_write;
 use super::ledger::{
     book_metal, ch, change_stock, commission_fixed, held_on, invoice_sign, move_metal, move_rack, post_invoice, post_payment, post_work, price_affiliate, rack_lines, signed_metal, singular, stock_at,
-    sync_commission, type_of, unpost_invoice, unpost_payment, work_stock, AFFILIATE_KINDS,
+    sync_commission, take_off_racks, type_of, unpost_invoice, unpost_payment, work_stock, StockCut, AFFILIATE_KINDS,
 };
 use crate::commodities::metals::{check_metal, is_imitation, purity_rules, rack_holds, settings_for, valid_touch, LINE_KINDS, MAX_WEIGHT, METAL_KINDS};
 use crate::commodities::touch::clean_tests;
@@ -1087,24 +1087,6 @@ pub async fn bulk_update(a: A, c: Ctx) -> Res {
     ok(200, &format!("{} {one}{} updated", saved.len(), if saved.len() == 1 { "" } else { "s" }), &saved)
 }
 
-/// unsupported: a record action on a kind that has none (a rack's shift, an employee's costs and a rack's history are the
-/// older modules' own routes; every other kind answers here).
-pub async fn unsupported(_a: A, _c: Ctx) -> Res {
-    Err(fail(404, "Unsupported action"))
-}
-
-/// unknown_module: an employee's costs asked of another kind.
-pub async fn unknown_module(_a: A, _c: Ctx) -> Res {
-    Err(fail(404, "Unknown module"))
-}
-
-/// no_bulk: PATCH on a list the older modules answer, whose kinds take no bulk edit.
-pub async fn no_bulk(_a: A, c: Ctx) -> Res {
-    let kind = c.param("kind").to_string();
-    let _ = kind;
-    Err(fail(404, "Unknown module"))
-}
-
 /// archive_record: DELETE /records/:kind/:id deletes a record (softly: it stays in the log and its history); what it
 /// posted is reversed first.
 pub async fn archive_record(a: A, c: Ctx) -> Res {
@@ -1519,8 +1501,9 @@ pub async fn convert_to_invoice(a: A, c: Ctx) -> Res {
     ok(201, &format!("Invoice {} issued. Stock and the customer balance are posted.", result.code), &result)
 }
 
-/// adjust_stock: POST /records/products/:id/stock adds or removes weight (milligrams). Products hold weight per touch;
-/// a new touch starts a new stock line.
+/// adjust_stock: POST /records/products/:id/stock {delta, pieces, touchBps, reason, rackId} adds or removes weight
+/// (milligrams). Products hold weight per touch; a new touch starts a new stock line. What is removed comes off the racks
+/// too: off the one rackId names first; without one, stock on no rack goes before the racks (ledger.rs take_off_racks).
 pub async fn adjust_stock(a: A, c: Ctx) -> Res {
     let kind = c.param("kind").to_string();
     if kind != "products" {
@@ -1535,6 +1518,7 @@ pub async fn adjust_stock(a: A, c: Ctx) -> Res {
         pieces: i64,
         touch_bps: i64,
         reason: String,
+        rack_id: String,
     }
     let input: In = match c.json::<In>() {
         Ok(i)
@@ -1549,8 +1533,12 @@ pub async fn adjust_stock(a: A, c: Ctx) -> Res {
         }
         _ => return Err(fail(400, "Enter a non-zero weight, a purity of 0.01–100% and a reason of at least 3 characters")),
     };
+    // Saying which rack gives it up changes that rack, which is the racks' right.
+    if !input.rack_id.is_empty() {
+        require_write(&c, "racks")?;
+    }
     let (ar, cr, ir) = (&a, &c, &input);
-    audit::tx(&a, || async move {
+    let off = audit::tx(&a, || async move {
         let (a, c) = (ar, cr);
         let tid = c.tenant();
         let r = get_record(a, tid, "products", c.param("id")).await?;
@@ -1560,11 +1548,22 @@ pub async fn adjust_stock(a: A, c: Ctx) -> Res {
         if !valid_touch(imitation, ir.touch_bps) || (ir.delta == 0 && pieces == 0) {
             return Err(crate::commodities::metals::touch_error(r.metal.as_str(), imitation));
         }
+        let mut off = Vec::new();
+        if ir.delta < 0 || pieces < 0 {
+            let cut = StockCut { touch: ir.touch_bps, delta: ir.delta, pieces, rack_id: &ir.rack_id, reason: &ir.reason };
+            off = take_off_racks(a, c, &r, &cut).await?;
+        }
         change_stock(a, c, r, ir.touch_bps, ir.delta, pieces, &ir.reason).await?;
-        Ok::<_, E>(())
+        Ok::<_, E>(off)
     })
     .await?;
-    super::web::done(200, "Stock saved")
+    if off.is_empty() {
+        return super::web::done(200, "Stock saved");
+    }
+    // The first racks by name; a product may sit on many.
+    let more = off.len().saturating_sub(3);
+    let racks = off.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    super::web::done(200, &format!("Stock saved. Taken off {racks}{}", if more > 0 { format!(" and {more} more") } else { String::new() }))
 }
 
 /// finish_stock: POST /records/products/:id/finish {touchBps, finished} marks a product's stock at one touch finished

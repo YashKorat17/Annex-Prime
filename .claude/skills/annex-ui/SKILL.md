@@ -34,7 +34,8 @@ description: Build or change AnnexOne web app UI (frontend/, Svelte 5 runes, sha
 ## Components: shadcn-svelte first
 
 Build from `$lib/components/ui/*` (Button, Input, NativeSelect, Tabs, ToggleGroup, Table, Popover, Dialog, Sheet,
-Card, Badge, Tooltip, DropdownMenu, ContextMenu, ScrollArea, Skeleton, Empty, Command…), not hand-rolled divs.
+Card, Badge, DropdownMenu, ContextMenu, Skeleton, Empty…), not hand-rolled divs. The folder holds only the parts some page
+uses; what is not there is added as below.
 
 - Missing component: in `frontend/`, copy `package.json` first, run
   `npx shadcn-svelte@1.8.1 add <names> --no-deps-install -y`, then restore `package.json` (the CLI downgrades

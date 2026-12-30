@@ -71,11 +71,6 @@ pub fn router(a: &A) -> axum::Router {
     r.api(get.clone(), "/api/records/:kind", vec![G::Permit("")], h(records::list_records));
     r.api(post.clone(), "/api/records/:kind", vec![G::Permit("")], h(record_ops::create_record));
     r.api(patch.clone(), "/api/records/:kind", vec![G::Permit("")], h(record_ops::bulk_update));
-    r.api(patch.clone(), "/api/records/employees", vec![G::Permit("employees")], h(record_ops::no_bulk));
-    r.api(patch.clone(), "/api/records/works", vec![G::Permit("works")], h(record_ops::no_bulk));
-    r.api(patch.clone(), "/api/records/expenses", vec![G::Permit("expenses")], h(record_ops::no_bulk));
-    r.api(patch.clone(), "/api/records/commodities", vec![G::Permit("commodities")], h(record_ops::no_bulk));
-    r.api(patch.clone(), "/api/records/orders", vec![G::Permit("orders")], h(record_ops::no_bulk));
     r.api(patch.clone(), "/api/records/:kind/:id", one(), h(record_ops::update_record));
     r.api(delete.clone(), "/api/records/:kind/:id", one(), h(record_ops::archive_record));
     r.api(post.clone(), "/api/records/:kind/:id/issue", one(), h(record_ops::issue_invoice));
@@ -97,8 +92,6 @@ pub fn router(a: &A) -> axum::Router {
     r.api(patch.clone(), "/api/records/:kind/:id/processes/:pid", one(), h(process::update_process));
     r.api(delete.clone(), "/api/records/:kind/:id/processes/:pid", one(), h(process::delete_process));
     r.api(post.clone(), "/api/records/:kind/:id/settle", one(), h(record_more::settle_party));
-    r.api(post.clone(), "/api/records/:kind/:id/shift", one(), h(record_ops::unsupported));
-    r.api(put.clone(), "/api/records/:kind/:id/costs", one(), h(record_ops::unknown_module));
     let mut email = one();
     email.push(G::Rate("record-email", 60, 3600));
     r.api(post.clone(), "/api/records/:kind/:id/email", email, h(record_more::email_record));
@@ -185,8 +178,6 @@ pub fn router(a: &A) -> axum::Router {
     // same for every company and only root changes them (/api/root/mcx). Prices are rupees a kilogram for both metals;
     // history is what the hourly store keeps.
     r.api(get.clone(), "/api/mcx/prices", vec![], h(market::mcx_prices));
-    r.api(get.clone(), "/api/mcx/history", vec![], h(market::mcx_history));
-    r.api(get.clone(), "/api/mcx/expiries", vec![], h(market::mcx_expiries));
     r.api(get.clone(), "/api/root/mcx", root_open(), h(market::root_mcx));
     let mut refresh = root_open();
     refresh.push(G::Rate("mcx-refresh", 6, 600));
@@ -245,7 +236,6 @@ pub fn router(a: &A) -> axum::Router {
     r.api(put.clone(), "/api/root/accounts/:id/subscription", root_open(), h(root::give_subscription));
     r.api(delete.clone(), "/api/root/accounts/:id/subscription", root_open(), h(root::end_subscription));
     r.api(post.clone(), "/api/root/accounts/:id/suspend", root_open(), h(root::suspend_account));
-    r.api(post.clone(), "/api/root/people/:id/ai", root_open(), h(root::ai_access));
     r.api(post.clone(), "/api/root/people/:id/live-rate", root_open(), h(root::live_rate_access));
     r.api(patch.clone(), "/api/root/accounts/:id/storage", root_open(), h(root::set_storage_limit));
     // Subscription plans (root.rs), not the companies' own Planner.

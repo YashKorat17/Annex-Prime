@@ -209,10 +209,15 @@ pub async fn change_stock(a: &A, c: &Ctx, r: Record, touch: i64, delta: i64, pcs
         return Err(biz("Stock changed while saving; retry"));
     }
     let after = get_record(a, tid, "products", &r.id).await?;
-    let detail = format!("{}: {}{} · {}", r.code, signed_qty(delta, pcs), touch_at(touch), reason);
+    let detail = stock_note(&r, touch, delta, pcs, reason);
     trim_racks(a, c, &after, touch, &detail).await?;
     ch(a, c, "adjusted stock", "products", &r.id, &detail, Some(&r), Some(&after)).await?;
     Ok(after)
+}
+
+/// stock_note is a stock change by hand in the history, the product's and that of the racks it touched.
+fn stock_note(r: &Record, touch: i64, delta: i64, pcs: i64, reason: &str) -> String {
+    format!("{}: {}{} · {}", r.code, signed_qty(delta, pcs), touch_at(touch), reason)
 }
 
 /// signed_qty is a change of weight, and of pieces when there are any: "+1.500 g", "-0.200 g · -3 pcs".
@@ -285,6 +290,62 @@ pub async fn trim_racks(a: &A, c: &Ctx, p: &Record, touch: i64, detail: &str) ->
     Ok(())
 }
 
+/// StockCut is stock taken off a product by hand: its touch, the change of weight and pieces (below zero, as asked), the
+/// rack it was picked from (blank: none) and the reason.
+pub struct StockCut<'a> {
+    pub touch: i64,
+    pub delta: i64,
+    pub pieces: i64,
+    pub rack_id: &'a str,
+    pub reason: &'a str,
+}
+
+/// take_off_racks takes what is removed from a product's stock by hand off the racks holding it, before the stock itself
+/// changes: off the rack picked first; what is more than that rack holds comes off stock on no rack, then off the other
+/// racks, the heaviest line first. Once nothing is left at that touch every rack gives up its line, one that counts only
+/// pieces too: gold and silver keep no pieces in stock, so trim_racks finds nothing to take there. The racks' refill marks
+/// come down as well, as when stock is taken off on a rack's own page, so no rack asks for what was deleted. It answers
+/// what came off each rack, in words.
+pub async fn take_off_racks(a: &A, c: &Ctx, p: &Record, cut: &StockCut<'_>) -> Result<Vec<String>, E> {
+    let stock = stock_at(p, cut.touch);
+    let after = (stock.weight_mg + cut.delta, stock.pieces + cut.pieces);
+    // More than there is: change_stock refuses it, and says where the stock is.
+    if after.0 < 0 || after.1 < 0 {
+        return Ok(Vec::new());
+    }
+    let (mut lines, held) = rack_lines(a, c.tenant(), &p.id, cut.touch).await?;
+    let picked = lines.iter().position(|l| l.rack_id == cut.rack_id);
+    // The rack was emptied since the page was read: nothing is taken from another one unasked.
+    if picked.is_none() && !cut.rack_id.is_empty() {
+        return Err(biz("The rack you picked no longer holds this stock. Pick where to take it from again."));
+    }
+    if let Some(i) = picked {
+        let line = lines.remove(i);
+        lines.insert(0, line);
+    }
+    let detail = stock_note(p, cut.touch, cut.delta, cut.pieces, cut.reason);
+    let (mut left, mut left_pcs) = ((-cut.delta).max(0), (-cut.pieces).max(0));
+    let mut off = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        // Past the rack picked, stock on no rack goes before the other racks.
+        if i == usize::from(picked.is_some()) {
+            left -= (stock.weight_mg - held.weight_mg).clamp(0, left);
+            left_pcs -= (stock.pieces - held.pieces).clamp(0, left_pcs);
+        }
+        // Pieces of gold and silver are only the rack's own count: they go with the last of their weight.
+        let whole = after == (0, 0) || (cut.touch > 0 && l.weight_mg > 0 && left >= l.weight_mg);
+        let (take, take_pcs) = if whole { (l.weight_mg, l.pieces) } else { (left.min(l.weight_mg), left_pcs.min(l.pieces)) };
+        if take == 0 && take_pcs == 0 {
+            continue;
+        }
+        let rack = move_line(a, c, &l.rack_id, &p.id, cut.touch, (-take, -take_pcs), &detail, true).await?;
+        off.push(format!("{} ({})", rack.name, qty_label(take, take_pcs)));
+        left = (left - take).max(0);
+        left_pcs = (left_pcs - take_pcs).max(0);
+    }
+    Ok(off)
+}
+
 /// fill_rack checks each rack line's product is of the rack's metal, copies its name and totals the rack weight.
 pub async fn fill_rack(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
     r.weight_mg = 0;
@@ -308,6 +369,12 @@ pub async fn fill_rack(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
 /// move_rack puts weight and pieces of a product at one touch on a rack, or takes them off it.
 #[allow(clippy::too_many_arguments)]
 pub async fn move_rack(a: &A, c: &Ctx, rack_id: &str, product_id: &str, touch: i64, delta: i64, pcs: i64, detail: &str) -> Result<Record, E> {
+    move_line(a, c, rack_id, product_id, touch, (delta, pcs), detail, false).await
+}
+
+/// move_line is move_rack, saying whether a person took the stock off by hand (by_hand: the refill mark comes down with it).
+#[allow(clippy::too_many_arguments)]
+async fn move_line(a: &A, c: &Ctx, rack_id: &str, product_id: &str, touch: i64, (delta, pcs): (i64, i64), detail: &str, by_hand: bool) -> Result<Record, E> {
     let tid = c.tenant();
     let mut r = get_record(a, tid, "racks", rack_id).await.map_err(|_| biz("A selected rack is unavailable"))?;
     let before = r.clone();
@@ -341,7 +408,7 @@ pub async fn move_rack(a: &A, c: &Ctx, rack_id: &str, product_id: &str, touch: i
         }
         None => r.rack_items.push(RackItem { product_id: product_id.into(), touch_bps: touch, weight_mg: delta, pieces: pcs, added_at: at, used_at: at, ..Default::default() }),
     }
-    mark_fill(&mut r, product_id, touch, &held, delta, pcs);
+    mark_fill(&mut r, product_id, touch, &held, (delta, pcs), by_hand);
     fill_rack(a, tid, &mut r).await?;
     super::records::validate_record(&r)?;
     r.updated_at = at;
@@ -392,14 +459,25 @@ pub async fn retouch_rack(a: &A, c: &Ctx, s: &RackShift<'_>, detail: &str) -> Re
 
 /// mark_fill keeps a normal rack's refill marks as records_ext.rs's mark_fill does: stock coming on raises the line's
 /// mark to what the rack now holds; stock leaving on a bill or a trim leaves the mark (set to what the rack held
-/// before, if it had none), so mark − now is what a temporary rack can refill. Temporary racks and boxes keep none.
-fn mark_fill(r: &mut Record, product_id: &str, touch: i64, held: &RackItem, delta: i64, pcs: i64) {
+/// before, if it had none), so mark − now is what a temporary rack can refill. Stock taken off by hand brings the mark
+/// down to what is left. Temporary racks and boxes keep none.
+fn mark_fill(r: &mut Record, product_id: &str, touch: i64, held: &RackItem, (delta, pcs): (i64, i64), by_hand: bool) {
     if r.temp || r.is_box {
         r.fills.clear();
         return;
     }
     let i = r.fills.iter().position(|x| x.product_id == product_id && x.touch_bps == touch);
     let (now_wt, now_pcs) = (held.weight_mg + delta, held.pieces + pcs);
+    if by_hand {
+        if let Some(i) = i {
+            let f = &mut r.fills[i];
+            (f.weight_mg, f.pieces) = (f.weight_mg.min(now_wt), f.pieces.min(now_pcs));
+            if f.weight_mg <= 0 && f.pieces <= 0 {
+                r.fills.remove(i);
+            }
+        }
+        return;
+    }
     match i {
         None if delta > 0 || pcs > 0 => r.fills.push(RackItem { product_id: product_id.into(), touch_bps: touch, weight_mg: now_wt, pieces: now_pcs, ..Default::default() }),
         Some(i) if delta > 0 || pcs > 0 => {

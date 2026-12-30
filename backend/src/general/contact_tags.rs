@@ -8,11 +8,11 @@
 
 use std::collections::HashSet;
 
-use bson::{doc, Document};
+use bson::doc;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::store::records_by_id;
+use super::store::{mine, records_by_id};
 use super::util::{new_id, now, short_text};
 use super::web::{biz, done, fail, ok, Ctx, Res, E};
 use super::{audit, contact_list, A};
@@ -75,10 +75,6 @@ fn opens(role: &str, from: &str) -> bool {
         "employees" | "retail" => can_read(role, from),
         _ => false,
     }
-}
-
-fn mine(c: &Ctx) -> Document {
-    doc! {"_id": c.param("id"), "tid": c.tenant()}
 }
 
 async fn find(a: &A, c: &Ctx) -> Result<Tag, E> {

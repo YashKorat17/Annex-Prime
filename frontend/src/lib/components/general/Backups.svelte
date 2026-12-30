@@ -48,7 +48,9 @@
 <div class="grid gap-4">
  <section class="grid gap-4 rounded-lg border p-5 sm:grid-cols-[1fr_auto] sm:items-center">
   <div class="flex gap-3"><DatabaseBackup class="size-6 shrink-0"/><div><h2 class="font-semibold">Backups of the whole database</h2><p class="label mt-1 max-w-2xl text-sm">A backup is made automatically every day and the newest five are kept. It holds every collection of every database (including minute prices and the backups list), except device M-Pins, request logs, and account or company password and firm M-Pin hashes. Product images and files are not in it: download them on their own.</p>
-   <p class="mt-2 text-sm">{#if store.backupBucket}Kept in S3, bucket <span class="font-medium" translate="no">{store.backupBucket}</span>{:else if !loading}Kept on this server. Add the AWS keys to the server's .env to keep them in S3.{/if}</p></div></div>
+   <p class="mt-2 text-sm">{#if store.backupBucket}Kept in S3, bucket <span class="font-medium" translate="no">{store.backupBucket}</span>{:else if !loading}Kept on this server. Add the AWS keys to the server's .env to keep them in S3.{/if}</p>
+   <p class="label mt-1 max-w-2xl text-sm">Backups are packed hard to save space. To look into a downloaded one, use 7-Zip 24 or newer; to put it back, upload it here.</p>
+   <p class="label mt-1 max-w-2xl text-sm">Uploaded files nobody opened for 3 months are packed into a zip on this server to save space. They still open as always; the first time takes a moment longer.</p></div></div>
   <div class="flex flex-wrap gap-2">
    <Button disabled={busy||running} onclick={()=>run(()=>store.backupNow())}><DatabaseBackup data-icon="inline-start"/>{running?'Backing up…':'Back up now'}</Button>
    <Button variant="outline" disabled={busy||running} onclick={()=>fetchZip('database')}><Download data-icon="inline-start"/>Download database</Button>

@@ -8,6 +8,7 @@ pub mod aes;
 pub mod aes_pages;
 pub mod ai;
 pub mod apis;
+pub mod archive;
 pub mod audit;
 pub mod auth;
 pub mod backup;
@@ -285,13 +286,10 @@ impl App {
         self.record_locks[hot::shard_of_wide(id) % 2048].lock().await
     }
 
-    /// on_master: the request came to the master console's address.
+    /// master_host: the root console's address (config MASTER_HOST, else master.<DOMAIN>). The one place that names
+    /// it, so settings::on_master and the guards all agree.
     pub fn master_host(&self) -> String {
-        if self.cfg.domain.is_empty() {
-            "master.localhost".into()
-        } else {
-            format!("master.{}", self.cfg.domain)
-        }
+        self.cfg.master_host.clone()
     }
 
     pub fn user_key(&self, id: &str) -> String {

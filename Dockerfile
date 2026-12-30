@@ -7,8 +7,9 @@ RUN npm ci
 COPY frontend/ ./
 # The app's version, at the project's root, as vite.config.ts reads it.
 COPY VERSION /src/VERSION
-# The app's own address (the master console's is master.DOMAIN); .env is not copied in, so compose passes DOMAIN here.
+# The app's own address, and the master console's (master.DOMAIN when it is blank); .env is not copied in, so compose passes both.
 ARG DOMAIN=
+ARG MASTER_HOST=
 RUN npm run build
 
 FROM rust:alpine AS api

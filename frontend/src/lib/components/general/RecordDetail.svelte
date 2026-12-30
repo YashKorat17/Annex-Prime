@@ -9,7 +9,7 @@
  import { qrUrl } from '$lib/codes';
  import { Tabs } from 'bits-ui';
  import { slideMark } from '$lib/slidemark';
- import { Barcode, BadgeCheck, Check, ChevronDown, Truck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap, Ellipsis, Tag, QrCode, ImagePlus, Warehouse, X } from '@lucide/svelte';
+ import { Barcode, BadgeCheck, Check, ChevronDown, Truck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackageMinus, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap, Ellipsis, Tag, QrCode, ImagePlus, Warehouse, X } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Badge } from '$lib/components/ui/badge';
  import { Button } from '$lib/components/ui/button';
@@ -26,6 +26,8 @@
  import LineTable from './LineTable.svelte';
  import TouchCard from '../commodities/TouchCard.svelte';
  import GoToRack from './GoToRack.svelte';
+ import TableMenu from './TableMenu.svelte';
+ import type { MenuList } from '$lib/rowmenu';
  import StockShortages from './StockShortages.svelte';
  import { stockShortages } from '$lib/stockcheck';
  import PayDialog from './PayDialog.svelte';
@@ -80,9 +82,22 @@
  let shownStocks=$derived(onlyTouch?r.stocks.filter(x=>x.touchBps===onlyTouch):r.stocks);
  // Finished stock goes on bills; unfinished stock (still being made) is listed apart, under Unfinished goods.
  let finishedStocks=$derived(shownStocks.filter(x=>!x.unfinished));let unfinishedStocks=$derived(shownStocks.filter(x=>x.unfinished));
- // A touch's whole stock taken off at once (a line entered by mistake): the same stock change as Adjust stock, with its reason.
- function deleteTouch(s:Stock){const at=imit?'':` at ${percent(s.touchBps)}`;if(!confirm(`Delete all ${qtyLabel(s.weightMg,s.pieces??0)} of ${r.name}${at}? Racks holding it are emptied of it too.`))return;
+ // A touch's whole stock taken off at once (a line entered by mistake): the same stock change as Adjust stock, with its reason. Every
+ // rack holding it gives it up too, and the question names them.
+ function deleteTouch(s:Stock){const at=imit?'':` at ${percent(s.touchBps)}`,on=racks.filter(x=>x.touchBps===s.touchBps).map(x=>`${x.rack.name} (${qtyLabel(x.weightMg,x.pieces??0)})`);
+  if(!confirm(`Delete all ${qtyLabel(s.weightMg,s.pieces??0)} of ${r.name}${at}?${on.length?` It also comes off ${on.length===1?'rack':'racks'} ${on.slice(0,6).join(', ')}${on.length>6?` and ${on.length-6} more`:''}.`:''}`))return;
   run('stock',{delta:-s.weightMg,pieces:-(s.pieces??0),touchBps:s.touchBps,reason:`Deleted the stock${at}`})}
+ // Opens the stock form on a row's touch, from its menu, with the weight (or the pieces) ready to type.
+ function openAdjust(s:Stock,out:boolean){adjTouch=s.touchBps/100;adjOut=out;adjWeight=adjPieces=adjFrom=undefined;stockOpen=true;setTimeout(()=>focusInput(imit?'adjust-pieces':'adjust-weight'),60)}
+ // Right-click a stock row (long-press on a phone): change that stock, or print its code.
+ const stockMenu=(s:Stock):MenuList=>{const t=imit?undefined:s.touchBps;return [
+  writable&&{label:'Remove some…',icon:PackageMinus,run:()=>openAdjust(s,true)},
+  writable&&{label:'Add more…',icon:PackagePlus,run:()=>openAdjust(s,false)},
+  writable&&{label:s.unfinished?'Mark finished (goes on bills)':'Mark unfinished (off bills)',icon:Hammer,run:()=>markFinished(s,!!s.unfinished)},
+  {label:'Print QR code',icon:QrCode,separator:true,run:()=>printLabels([productLabel(r,t)]).catch(e=>error=(e as Error).message)},
+  {label:'Print barcode',icon:Barcode,run:()=>printBarcodeLabels([productLabel(r,t)]).catch(e=>error=(e as Error).message)},
+  {label:'Generate Barcode',icon:Tag,href:`/products/${r.id}/generate-code${t?`?touch=${t}`:''}`},
+  writable&&{label:imit?'Delete all of this stock':`Delete all ${percent(s.touchBps)} stock`,icon:Trash2,danger:true,separator:true,run:()=>deleteTouch(s)}]};
  const markFinished=(s:Stock,finished:boolean)=>run('finish',{touchBps:s.touchBps,finished});
  // Rack lines name their product as it is now: a product renamed after it went on the rack shows its new name.
  let productNames=$derived(new Map(records.filter(x=>x.kind==='products').map(x=>[x.id,x.name])));
@@ -153,6 +168,8 @@
  let wUnit=$derived(unitOf(settings,r.metal));
  // An imitation metal (Brass) has no touch or fine: stock and racks show weight and pieces. A customer's page is in the metal the app works in.
  let imit=$derived(isImitation(settings,r.metal||metal));
+ // The rows the stock tables' right-click menu counts: as they are listed, finished stock before unfinished.
+ let menuStocks=$derived(imit?shownStocks:[...finishedStocks,...unfinishedStocks]);
  // What a product costs a gram (a piece when its metal counts in pieces): its purchase rate, or its category's default price.
  let costRate=$derived(r.kind==='products'?r.purchaseRatePaise||categoryPrice(store.categoryPrices,r.category):0);
  let costPer=$derived(countsPieces(settings,r.metal||metal)?'pc':'g');
@@ -307,6 +324,24 @@
  let adjHeld=$derived(r.kind==='products'?r.stocks.find(s=>s.touchBps===adjTouchBps):undefined);
  let adjAfter=$derived({mg:(adjHeld?.weightMg??0)+adjDelta,pcs:(adjHeld?.pieces??0)+adjPcs});
  let adjShort=$derived(adjAfter.mg<0||adjAfter.pcs<0);
+ // Stock removed comes off the racks too: off the rack picked (at first the one holding most of that touch), then, past what it holds,
+ // off stock on no rack, then off the other racks, the heaviest first. A touch removed whole leaves every rack. The server does the same
+ // (ledger.rs take_off_racks); adjMoves shows it before it is saved.
+ let adjFrom=$state<string|undefined>();
+ let adjLines=$derived(racks.filter(x=>x.touchBps===adjTouchBps).sort((a,b)=>b.weightMg-a.weightMg||(b.pieces??0)-(a.pieces??0)));
+ // Gold and silver stock is weight alone: a rack that counts only pieces has none of it to give until the touch is gone.
+ let adjRacks=$derived(adjLines.filter(x=>x.weightMg>0||imit&&(x.pieces??0)>0));
+ let adjLoose=$derived({mg:Math.max(0,(adjHeld?.weightMg??0)-adjLines.reduce((t,x)=>t+x.weightMg,0)),pcs:imit?Math.max(0,(adjHeld?.pieces??0)-piecesOf(adjLines)):0});
+ let adjRack=$derived(!mayRack?'':adjFrom!==undefined&&(adjFrom?adjRacks.some(x=>x.rack.id===adjFrom):adjLoose.mg+adjLoose.pcs>0)?adjFrom:adjRacks[0]?.rack.id??'');
+ let adjMoves=$derived.by(()=>{
+  if(!adjOut||adjShort||!(adjDelta||adjPcs))return [];
+  const all=!adjAfter.mg&&!adjAfter.pcs;let mg=Math.max(0,-adjDelta),pcs=Math.max(0,-adjPcs);
+  const off=(x:typeof adjLines[number])=>{const held=x.pieces??0,w=all?x.weightMg:Math.min(mg,x.weightMg),p=all?held:Math.min(pcs,held);mg=Math.max(0,mg-w);pcs=Math.max(0,pcs-p);
+   const gone=w===x.weightMg&&(p===held||!imit&&w>0);return {id:x.rack.id,name:x.rack.name,was:qtyLabel(x.weightMg,held),now:gone?'':qtyLabel(x.weightMg-w,held-p),moved:w+p>0}};
+  const first=adjLines.filter(x=>x.rack.id===adjRack).map(off);
+  mg-=Math.min(mg,adjLoose.mg);pcs-=Math.min(pcs,adjLoose.pcs);
+  return [...first,...adjLines.filter(x=>x.rack.id!==adjRack).map(off)].filter(x=>x.moved);
+ });
  const minusPicksRemove=(e:Event)=>{if((e.currentTarget as HTMLInputElement).valueAsNumber<0)adjOut=true};
  let adjAt=$derived(imit?'':` at ${percent(adjTouchBps)}`);
  // The range groups this touch goes to: those of the product whose range holds it.
@@ -316,7 +351,7 @@
  async function adjust(e:SubmitEvent){e.preventDefault();error='';const reason=String(new FormData(e.currentTarget as HTMLFormElement).get('reason')??'');
   if(!adjDelta&&!adjPcs){error=`Enter ${imit?'a weight or pieces':'a weight'} to ${adjOut?'remove':'add'}.`;return}
   if(adjShort){error=`Only ${qtyLabel(adjHeld?.weightMg??0,adjHeld?.pieces??0)} in stock${adjAt}: that is less than what comes off.`;return}
-  await run('stock',{delta:adjDelta,pieces:adjPcs,touchBps:adjTouchBps,reason});if(!error){adjWeight=undefined;adjPieces=undefined;adjOut=false}}
+  await run('stock',{delta:adjDelta,pieces:adjPcs,touchBps:adjTouchBps,reason,rackId:adjOut?adjRack:''});if(!error){adjWeight=undefined;adjPieces=undefined;adjFrom=undefined;adjOut=false}}
  // A picked product goes on to its touch, selected so typing replaces it; Enter there goes on to the weight.
  const focusInput=(id:string)=>{const el=document.getElementById(id);if(el instanceof HTMLInputElement){el.focus();el.select()}};
  function pickProduct(){scanDone='';scanTouch=picked?.stocks[0]?picked.stocks[0].touchBps/100:undefined;scanWeight=undefined;scanPieces=undefined;if(picked)setTimeout(()=>focusInput(!imit?'rack-touch':holds.weight?'rack-weight':'rack-pieces'))}
@@ -489,8 +524,8 @@
    </Tabs.List>
    <Tabs.Content value="overview" class="grid gap-4">
     {#if onlyTouch}<div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm"><span>Scanned code: showing the {percent(onlyTouch)} stock only{shownStocks.length?'':' (none left at that purity)'}</span><Button variant="link" size="sm" class="h-auto p-0" onclick={()=>go(route.path,true)}>Show all purities</Button></div>{/if}
-    {#if imit}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Stock</th><th class="num">Weight</th><th class="num">Pieces</th><th class="no-print w-0"><span class="sr-only">Print</span></th></tr></thead><tbody>
-     {#each shownStocks as s}<tr><td>{s.unfinished?'Unfinished goods':'In stock'}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{(s.pieces??0).toLocaleString('en-IN')}</td><td class="no-print whitespace-nowrap text-right">
+    {#if imit}<TableMenu rows={menuStocks} menu={stockMenu} class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Stock</th><th class="num">Weight</th><th class="num">Pieces</th><th class="no-print w-0"><span class="sr-only">Print</span></th></tr></thead><tbody>
+     {#each shownStocks as s,i}<tr data-menu={i}><td>{s.unfinished?'Unfinished goods':'In stock'}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{(s.pieces??0).toLocaleString('en-IN')}</td><td class="no-print whitespace-nowrap text-right">
       <DropdownMenu.Root>
        <DropdownMenu.Trigger>{#snippet child({props})}<Button {...props} type="button" size="sm" variant="ghost" class="h-7 gap-1"><Printer class="size-3.5"/>Print / Code</Button>{/snippet}</DropdownMenu.Trigger>
        <DropdownMenu.Content align="end" class="min-w-48">
@@ -502,13 +537,14 @@
         <DropdownMenu.Item onSelect={()=>go(`/products/${r.id}/generate-code`)}><Tag/>Generate Barcode</DropdownMenu.Item>
         {#if writable}<DropdownMenu.Separator/>
         <DropdownMenu.Item onSelect={()=>markFinished(s,!!s.unfinished)}><Hammer/>{s.unfinished?'Mark finished (goes on bills)':'Mark unfinished (off bills)'}</DropdownMenu.Item>
-        <DropdownMenu.Item class="text-destructive" onSelect={()=>deleteTouch(s)}><Trash2/>Delete this stock</DropdownMenu.Item>{/if}
+        <DropdownMenu.Item onSelect={()=>openAdjust(s,true)}><PackageMinus/>Remove some…</DropdownMenu.Item>
+        <DropdownMenu.Item class="text-destructive" onSelect={()=>deleteTouch(s)}><Trash2/>Delete all of this stock</DropdownMenu.Item>{/if}
        </DropdownMenu.Content>
       </DropdownMenu.Root>
      </td></tr>{:else}<tr><td colspan="4" class="label">No stock. Use “Adjust stock” to add weight and pieces.</td></tr>{/each}
-    </tbody></Table.Root></div>
-    {:else}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Purity</th><th class="num">Weight</th><th class="num">Fine (weight × purity)</th><th class="no-print w-0"><span class="sr-only">Print</span></th></tr></thead><tbody>
-     {#snippet touchRow(s:Stock)}<tr class={s.unfinished?'text-muted-foreground':''}><td class="tabular-nums">{percent(s.touchBps)}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{grams(Math.round(s.weightMg*s.touchBps/10000))}</td><td class="no-print whitespace-nowrap text-right">
+    </tbody></Table.Root></TableMenu>
+    {:else}<TableMenu rows={menuStocks} menu={stockMenu} class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Purity</th><th class="num">Weight</th><th class="num">Fine (weight × purity)</th><th class="no-print w-0"><span class="sr-only">Print</span></th></tr></thead><tbody>
+     {#snippet touchRow(s:Stock,i:number)}<tr data-menu={i} class={s.unfinished?'text-muted-foreground':''}><td class="tabular-nums">{percent(s.touchBps)}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{grams(Math.round(s.weightMg*s.touchBps/10000))}</td><td class="no-print whitespace-nowrap text-right">
       <DropdownMenu.Root>
        <DropdownMenu.Trigger>{#snippet child({props})}<Button {...props} type="button" size="sm" variant="ghost" class="h-7 gap-1"><Printer class="size-3.5"/>Print · {percent(s.touchBps)}</Button>{/snippet}</DropdownMenu.Trigger>
        <DropdownMenu.Content align="end" class="min-w-52">
@@ -522,14 +558,15 @@
         <DropdownMenu.Item onSelect={()=>go(`/products/${r.id}/generate-code?touch=${s.touchBps}`)}><Tag/>Generate Barcode ({percent(s.touchBps)})</DropdownMenu.Item>
         {#if writable}<DropdownMenu.Separator/>
         <DropdownMenu.Item onSelect={()=>markFinished(s,!!s.unfinished)}><Hammer/>{s.unfinished?'Mark finished (goes on bills)':'Mark unfinished (off bills)'}</DropdownMenu.Item>
-        <DropdownMenu.Item class="text-destructive" onSelect={()=>deleteTouch(s)}><Trash2/>Delete {percent(s.touchBps)} stock</DropdownMenu.Item>{/if}
+        <DropdownMenu.Item onSelect={()=>openAdjust(s,true)}><PackageMinus/>Remove some…</DropdownMenu.Item>
+        <DropdownMenu.Item class="text-destructive" onSelect={()=>deleteTouch(s)}><Trash2/>Delete all {percent(s.touchBps)} stock</DropdownMenu.Item>{/if}
        </DropdownMenu.Content>
       </DropdownMenu.Root>
      </td></tr>{/snippet}
-     {#each finishedStocks as s (s.touchBps)}{@render touchRow(s)}{:else}<tr><td colspan="4" class="label">{unfinishedStocks.length?'No finished stock: all of it is still being made.':'No stock. Use “Adjust stock” to add weight at a purity.'}</td></tr>{/each}
+     {#each finishedStocks as s,i (s.touchBps)}{@render touchRow(s,i)}{:else}<tr><td colspan="4" class="label">{unfinishedStocks.length?'No finished stock: all of it is still being made.':'No stock. Use “Adjust stock” to add weight at a purity.'}</td></tr>{/each}
      {#if unfinishedStocks.length}<tr><td colspan="4" class="pt-4 font-medium">Unfinished goods <span class="label font-normal">· {qtyLabel(unfinishedStocks.reduce((t,x)=>t+x.weightMg,0),0)}, kept off bills and racks until marked finished</span></td></tr>
-     {#each unfinishedStocks as s (s.touchBps)}{@render touchRow(s)}{/each}{/if}
-    </tbody></Table.Root></div>{/if}
+     {#each unfinishedStocks as s,i (s.touchBps)}{@render touchRow(s,finishedStocks.length+i)}{/each}{/if}
+    </tbody></Table.Root></TableMenu>{/if}
     {#if r.notes}<div><div class="label">Product details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
     {#if canRead(store.user?.role??'','dies')}<ProductDies {store} productId={r.id}/>{/if}
    </Tabs.Content>
@@ -907,11 +944,13 @@
  {#if stockOpen}<form class="no-print grid gap-3 rounded-md border p-3 sm:grid-cols-3" onsubmit={adjust}>
   {#if hasFeature('printing')}<div class="sm:col-span-3"><ScaleBar onF9={applyAdjustScale} unit={wUnit} allowPieces={imit}/></div>{/if}
   <div class="flex flex-wrap items-center gap-2 sm:col-span-3"><ToggleGroup.Root type="single" variant="outline" size="sm" value={adjOut?'out':'in'} onValueChange={v=>{if(v)adjOut=v==='out'}} aria-label="Add to or remove from stock">{#each [['in','Add to stock'],['out','Remove from stock']] as [v,text] (v)}<ToggleGroup.Item value={v}>{text}</ToggleGroup.Item>{/each}</ToggleGroup.Root><span class="label">A minus number removes too.</span></div>
-  {#if imit}<label class="grid gap-1.5"><span class="label">Pieces to {adjOut?'remove':'add'}</span><Input type="number" step="1" inputmode="numeric" placeholder={adjOut?'e.g. 3 or -3':'e.g. 12'} bind:value={adjPieces} oninput={minusPicksRemove}/></label>
+  {#if imit}<label class="grid gap-1.5"><span class="label">Pieces to {adjOut?'remove':'add'}</span><Input id="adjust-pieces" type="number" step="1" inputmode="numeric" placeholder={adjOut?'e.g. 3 or -3':'e.g. 12'} bind:value={adjPieces} oninput={minusPicksRemove}/></label>
   {:else}<label class="grid gap-1.5"><span class="label">Purity (%)</span><Input type="number" min="0.01" max="100" step="0.01" required list="stock-touches" bind:value={adjTouch}/></label><datalist id="stock-touches">{#each r.stocks as s}<option value={s.touchBps/100}>{grams(s.weightMg)}</option>{/each}</datalist>{/if}
-  <label class="grid gap-1.5"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>Weight ({wUnit}) to {adjOut?'remove':'add'}</span>{#if adjScaleWeight!==null}<button type="button" class="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyAdjustScale} title="Scale: {adjScaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {adjScaleWeight}g (F9)</button>{/if}</span><Input type="number" step={unitStep(wUnit)} required={!imit} placeholder={wUnit==='kg'?(adjOut?'e.g. 1.25 or -1.25':'e.g. 2.5'):adjOut?'e.g. 12.5 or -12.5':'e.g. 250'} bind:value={adjWeight} oninput={minusPicksRemove}/></label>
+  <label class="grid gap-1.5"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>Weight ({wUnit}) to {adjOut?'remove':'add'}</span>{#if adjScaleWeight!==null}<button type="button" class="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyAdjustScale} title="Scale: {adjScaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {adjScaleWeight}g (F9)</button>{/if}</span><Input id="adjust-weight" type="number" step={unitStep(wUnit)} required={!imit} placeholder={wUnit==='kg'?(adjOut?'e.g. 1.25 or -1.25':'e.g. 2.5'):adjOut?'e.g. 12.5 or -12.5':'e.g. 250'} bind:value={adjWeight} oninput={minusPicksRemove}/></label>
+  {#if adjOut&&mayRack&&adjRacks.length}<label class="grid gap-1.5"><span class="label">Take it off</span><NativeSelect class="w-full" value={adjRack} onchange={e=>adjFrom=(e.currentTarget as HTMLSelectElement).value}>{#each adjRacks as x (x.rack.id)}<option value={x.rack.id} translate="no">{x.rack.name} · {qtyLabel(x.weightMg,x.pieces??0)}</option>{/each}{#if adjLoose.mg||adjLoose.pcs}<option value="">On no rack · {qtyLabel(adjLoose.mg,adjLoose.pcs)}</option>{/if}</NativeSelect></label>{/if}
   <label class="grid gap-1.5"><span class="label">Reason</span><Input name="reason" minlength={3} maxlength={500} required placeholder={adjOut?'e.g. Broken piece sent for melting':'e.g. New stock received'}/></label>
-  {#if adjDelta||adjPcs}<p class={['text-sm tabular-nums sm:col-span-3',adjShort?'text-destructive':adjOut?'text-amber-700':'label']} role={adjShort?'alert':undefined}>{#if adjShort}Only {qtyLabel(adjHeld?.weightMg??0,adjHeld?.pieces??0)} in stock{adjAt}: removing {qtyLabel(-adjDelta,-adjPcs)} would put it below zero.{onRacks>0?` (${qtyLabel(onRacks,onRackPieces)} is currently placed on racks; bills or works may have already taken the rest.)`:''}{:else}{adjOut?'Removes':'Adds'} {qtyLabel(Math.abs(adjDelta),Math.abs(adjPcs))}{adjAt}: {qtyLabel(adjHeld?.weightMg??0,adjHeld?.pieces??0)} → {qtyLabel(adjAfter.mg,adjAfter.pcs)} in stock.{adjOut?' Racks holding more than that give up the difference.':''}{adjRanges.length?` Range group${adjRanges.length===1?'':'s'}: ${adjRanges.join(', ')}.`:''}{/if}</p>{/if}
+  {#if adjDelta||adjPcs}<p class={['text-sm tabular-nums sm:col-span-3',adjShort?'text-destructive':adjOut?'text-amber-700':'label']} role={adjShort?'alert':undefined}>{#if adjShort}Only {qtyLabel(adjHeld?.weightMg??0,adjHeld?.pieces??0)} in stock{adjAt}: removing {qtyLabel(-adjDelta,-adjPcs)} would put it below zero.{onRacks>0?` (${qtyLabel(onRacks,onRackPieces)} is currently placed on racks; bills or works may have already taken the rest.)`:''}{:else}{adjOut?'Removes':'Adds'} {qtyLabel(Math.abs(adjDelta),Math.abs(adjPcs))}{adjAt}: {qtyLabel(adjHeld?.weightMg??0,adjHeld?.pieces??0)} → {qtyLabel(adjAfter.mg,adjAfter.pcs)} in stock.{adjRanges.length?` Range group${adjRanges.length===1?'':'s'}: ${adjRanges.join(', ')}.`:''}{/if}</p>{/if}
+  {#if adjMoves.length}<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-amber-700 sm:col-span-3"><span>Comes off these racks:</span>{#each adjMoves as m (m.id)}<span class="tabular-nums"><strong translate="no">{m.name}</strong> <span translate="no">{m.was} →</span> {#if m.now}<span translate="no">{m.now}</span>{:else}<span>none left</span>{/if}</span>{/each}</div>{/if}
   <div class="sm:col-span-3"><Button type="submit" variant={adjOut?'destructive':'default'} disabled={busy||adjShort}>{adjOut?'Remove from stock':'Add to stock'}</Button></div>
  </form>{/if}
 

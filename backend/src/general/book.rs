@@ -949,3 +949,19 @@ fn push_pay_parts(arr: &bson::raw::RawArray, parts: &mut Vec<PayPart>) -> Result
     }
     Ok(())
 }
+
+/// civil_day is the number of a date, counted from 1 January 1970.
+pub const fn civil_day(y: i32, m: i32, d: i32) -> i32 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// weekday_of_day is the weekday of a day number, Monday 0.
+#[inline]
+pub fn weekday_of_day(day: i32) -> usize {
+    (day + 3).rem_euclid(7) as usize
+}

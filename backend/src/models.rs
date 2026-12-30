@@ -26,7 +26,7 @@ pub fn metal_from_bson(s: &str) -> String {
 #[inline] pub fn is_zero_i64(v: &i64) -> bool { *v == 0 }
 #[inline] pub fn is_zero_usize(v: &usize) -> bool { *v == 0 }
 #[inline] fn is_zero_i32(v: &i32) -> bool { *v == 0 }
-#[inline] fn is_false(v: &bool) -> bool { !*v }
+#[inline] pub fn is_false(v: &bool) -> bool { !*v }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

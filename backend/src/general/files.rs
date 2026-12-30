@@ -11,6 +11,7 @@ use bson::doc;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
+use super::archive::open_upload;
 use super::audit;
 use super::guard::require_write;
 use super::shelf::{self, Who};
@@ -137,10 +138,18 @@ fn byte_range(v: &str, total: u64) -> Option<(u64, u64)> {
     (end >= start).then_some((start, end))
 }
 
+/// serve_upload answers with a stored upload, by its path under UPLOAD_DIR, as serve_content does with any other file.
+pub async fn serve_upload(a: &A, c: &Ctx, rel: &str, kind: &str, modified: Option<Time>, headers: &[(header::HeaderName, String)]) -> Result<Response, std::io::Error> {
+    serve_file(c, open_upload(&a.cfg, rel).await?, kind, modified, headers).await
+}
+
 /// serve_content answers with a file: its type, Last-Modified and an answer of 304 to
 /// If-Modified-Since when modified is known, and one byte range (206) when asked. headers are added as they are.
 pub async fn serve_content(c: &Ctx, path: &Path, kind: &str, modified: Option<Time>, headers: &[(header::HeaderName, String)]) -> Result<Response, std::io::Error> {
-    let mut f = tokio::fs::File::open(path).await?;
+    serve_file(c, tokio::fs::File::open(path).await?, kind, modified, headers).await
+}
+
+async fn serve_file(c: &Ctx, mut f: tokio::fs::File, kind: &str, modified: Option<Time>, headers: &[(header::HeaderName, String)]) -> Result<Response, std::io::Error> {
     let total = f.metadata().await?.len();
     let mut out = Response::new(Body::empty());
     let h = out.headers_mut();
@@ -329,14 +338,16 @@ pub async fn get_image(a: A, c: Ctx) -> Res {
 /// send_image answers with an image: its small copy when ?size=thumb asks for it and it has one, else the image itself.
 /// Whoever calls it has checked that the image may be seen.
 pub async fn send_image(a: &A, c: &Ctx, img: &Image) -> Res {
-    let mut pick = (img.path.clone(), img.mime.clone());
-    if c.query("size") == "thumb" && !img.thumb.is_empty() && valid_upload(&img.tenant_id, &img.thumb) && tokio::fs::metadata(upload_path(a, &img.thumb)).await.is_ok() {
-        pick = (img.thumb.clone(), img.thumb_type.clone());
+    let cache = [(header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string())];
+    if c.query("size") == "thumb" && !img.thumb.is_empty() && valid_upload(&img.tenant_id, &img.thumb) {
+        // A small copy that went missing: the whole image in its place.
+        if let Ok(r) = serve_upload(a, c, &img.thumb, &img.thumb_type, Some(img.created_at), &cache).await {
+            return Ok(r);
+        }
     }
     let missing = || fail(404, "The image is missing from storage; restore it from a backup");
-    if pick.0.is_empty() {
+    if img.path.is_empty() {
         return Err(missing());
     }
-    let cache = [(header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string())];
-    serve_content(c, &upload_path(a, &pick.0), &pick.1, Some(img.created_at), &cache).await.map_err(|_| missing())
+    serve_upload(a, c, &img.path, &img.mime, Some(img.created_at), &cache).await.map_err(|_| missing())
 }

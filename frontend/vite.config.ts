@@ -18,7 +18,7 @@ const {
 // The app's version: the VERSION file at the project's root, which the API reads too.
 const version = readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim()
 
-// The master console (master.<DOMAIN>, master.localhost in development) is a page of its own, master.html: the API serves it there
+// The master console (MASTER_HOST, master.localhost in development) is a page of its own, master.html: the API serves it there
 // (backend statics.rs) and Vite does the same here, so the two addresses are two apps on one port.
 const masterPage = (): Plugin => ({
   name: 'annex-master-page',
@@ -68,9 +68,10 @@ export default defineConfig({
   resolve: { alias: { $lib: fileURLToPath(new URL('./src/lib', import.meta.url)) } },
   // The worker that reads CAD files loads its readers when a file needs them, which takes modules.
   worker: { format: 'es', plugins: () => [noNode()] },
-  // The project's one .env is in the root; only DOMAIN (shops' own web addresses, <slug>.DOMAIN) reaches the browser.
+  // The project's one .env is in the root; only DOMAIN (shops' own web addresses, <slug>.DOMAIN) and MASTER_HOST (the link to the
+  // master console, which the root account alone is shown) reach the browser.
   envDir: fileURLToPath(new URL('..', import.meta.url)),
-  envPrefix: ['VITE_', 'DOMAIN'],
+  envPrefix: ['VITE_', 'DOMAIN', 'MASTER_HOST'],
   // strictPort: another port would be a different browser origin, which the API rejects.
   // changeOrigin false keeps the browser's Host, so the API sees a phone on this PC's Wi-Fi IP as the page's own address.
   // Libraries change less often than the app: their own chunk stays cached across app updates.

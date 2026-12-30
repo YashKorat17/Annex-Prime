@@ -128,7 +128,6 @@ async fn serve() -> anyhow::Result<()> {
         // Melting Process
         .route("/api/melting", get(melting::list_melting).post(melting::create_melting))
         .route("/api/melting/suggestions", get(melting::melting_suggestions))
-        .route("/api/melting/calc", post(melting::calc_melting))
         .route("/api/melting/{id}", get(melting::get_melting).patch(melting::update_melting).delete(melting::delete_melting))
         .route("/api/melting/{id}/add-fine", post(melting::add_melting_fine))
         // Storage (non-streaming routes keep default body limit)
@@ -156,10 +155,10 @@ async fn serve() -> anyhow::Result<()> {
         .route("/api/reminders/{id}/email", post(reminders::email_reminder))
         // Employees & Works
         .route("/api/records/employees", get(workforce::list_employees).post(workforce::create_employee))
-        .route("/api/records/employees/{id}", get(workforce::get_employee).patch(workforce::update_employee).delete(workforce::delete_employee))
+        .route("/api/records/employees/{id}", patch(workforce::update_employee).delete(workforce::delete_employee))
         .route("/api/records/employees/{id}/costs", put(workforce::save_employee_costs))
         .route("/api/records/works", get(workforce::list_works).post(workforce::create_work))
-        .route("/api/records/works/{id}", get(workforce::get_work).patch(workforce::update_work).delete(workforce::delete_work))
+        .route("/api/records/works/{id}", patch(workforce::update_work).delete(workforce::delete_work))
         // Scanner
         .route("/api/scan/{channel}/events", get(scanner::scan_events))
         .route("/api/scan/{channel}", post(scanner::send_scan))
@@ -173,14 +172,14 @@ async fn serve() -> anyhow::Result<()> {
         .route("/api/problems/{id}", post(care::add_problem_message))
         // Expenses
         .route("/api/records/expenses", get(records_ext::list_expenses).post(records_ext::create_expense))
-        .route("/api/records/expenses/{id}", get(records_ext::get_expense).patch(records_ext::update_expense).delete(records_ext::delete_expense))
+        .route("/api/records/expenses/{id}", patch(records_ext::update_expense).delete(records_ext::delete_expense))
         // Metal Stocks (commodities)
         .route("/api/records/commodities", get(records_ext::list_commodities).post(records_ext::create_commodity))
-        .route("/api/records/commodities/{id}", get(records_ext::get_commodity).patch(records_ext::update_commodity).delete(records_ext::delete_commodity))
+        .route("/api/records/commodities/{id}", patch(records_ext::update_commodity).delete(records_ext::delete_commodity))
         .route("/api/company/fine-decimals", post(records_ext::round_open_fine))
         // Racks & Barcode Labels
         .route("/api/records/racks", get(records_ext::list_racks).post(records_ext::create_rack).patch(records_ext::bulk_update_racks))
-        .route("/api/records/racks/{id}", get(records_ext::get_rack).patch(records_ext::update_rack).delete(records_ext::delete_rack))
+        .route("/api/records/racks/{id}", patch(records_ext::update_rack).delete(records_ext::delete_rack))
         .route("/api/records/racks/{id}/stock", post(records_ext::rack_stock))
         .route("/api/records/racks/{id}/shift", post(records_ext::shift_rack))
         .route("/api/records/racks/{id}/history", get(records_ext::rack_history))
@@ -199,7 +198,7 @@ async fn serve() -> anyhow::Result<()> {
         .route("/api/labels/{id}", patch(labels::update_product_label).delete(labels::delete_product_label))
         // Orders
         .route("/api/records/orders", get(records_ext::list_orders).post(records_ext::create_order))
-        .route("/api/records/orders/{id}", get(records_ext::get_order).patch(records_ext::update_order).delete(records_ext::delete_order))
+        .route("/api/records/orders/{id}", patch(records_ext::update_order).delete(records_ext::delete_order))
         .route("/api/records/orders/{id}/convert", post(records_ext::convert_order_to_invoice))
         // Settings, Account, Firms, Devices, Team, Audit
         .route("/api/auth/me", get(settings::me))
@@ -208,7 +207,6 @@ async fn serve() -> anyhow::Result<()> {
         .route("/api/company/metals", get(settings::company_metals))
         .route("/api/categories", get(settings::list_categories).put(settings::save_categories))
         .route("/api/account", patch(settings::update_account))
-        .route("/api/account/safety", get(settings::sign_in_safety))
         .route("/api/account/password", post(settings::account_password))
         .route("/api/account/delete", post(settings::account_delete))
         .route("/api/firms", get(settings::list_firms).post(settings::create_firm))
@@ -271,7 +269,6 @@ async fn serve() -> anyhow::Result<()> {
         .route("/api/printing/devices/{id}/default", post(desktop::set_default_printing_device))
         .route("/api/printing/devices/{id}/port", post(desktop::control_device_port))
         .route("/api/printing/input/stream", get(desktop::device_input_stream))
-        .route("/api/printing/input", post(desktop::send_device_input))
         .route("/api/printing/layouts", get(desktop::list_web_layouts))
         .route("/api/printing/labels", get(desktop::list_api_labels))
         .merge(upload_routes)

@@ -1,10 +1,12 @@
 //! Backups are of every company's data, and only the root account sees them. A backup is a zip holding manifest.json
 //! and one of two parts: the database, one <collection>.jsonl per collection of every database (MongoDB canonical
 //! extended JSON, so dates survive): the main one, the uploads' and the statistics' three; or the files,
-//! uploads/<path> for every file in UPLOAD_DIR. The automatic daily backup is of the database alone and goes to S3
+//! uploads/<path> for every file in UPLOAD_DIR, those packed away among them (archive.rs), in the zips they are in. What
+//! packing makes smaller is packed hard. The automatic daily backup is of the database alone and goes to S3
 //! (s3.rs) when .env holds its keys, the newest five kept; without them it stays on this server. Root downloads either
 //! part on its own.
 //!
+//! Version 6 is version 5 packed with Zstandard, which a server before v2.15 cannot read, so it refuses one by its number.
 //! Version 5 names each collection's database in its manifest, and one made before v1.73 holds both parts; version 4 is
 //! the main database alone, and restores into the databases each collection lives in now, as the statistics of a backup
 //! from before v1.85 (one database then) do into their layers' three; version 3 is one company's, as
@@ -12,7 +14,7 @@
 //! do not restore.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -22,6 +24,7 @@ use bson::{doc, Bson, Document};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::archive;
 use super::audit;
 use super::files::{upload_path, valid_upload};
 use super::s3::S3;
@@ -33,9 +36,12 @@ use super::A;
 use crate::db::{Database, DbError, FindOpts};
 use crate::m::Time;
 use crate::mdl::{Any, Backup, MetalSetting};
+use crate::models::is_zero_i64;
 
 const MAX_BACKUP_UPLOAD: u64 = 1 << 30;
-const BACKUP_VERSION: i64 = 5;
+const BACKUP_VERSION: i64 = 6;
+/// DEFLATED_BACKUP is what backups were before v2.15, but for how they are packed.
+const DEFLATED_BACKUP: i64 = 5;
 const WHOLE_BACKUP: i64 = 4;
 const COMPANY_BACKUP: i64 = 3;
 /// KEEP_BACKUPS is how many database backups stay in S3, and how many automatic ones on this server without it.
@@ -79,18 +85,14 @@ struct Manifest {
     database: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     collections: Vec<String>,
-    /// Each collection's database by its part: main, files or a layer of the statistics (version 5).
+    /// Each collection's database by its part: main, files or a layer of the statistics (from version 5).
     #[serde(skip_serializing_if = "Option::is_none")]
     databases: Option<BTreeMap<String, Vec<String>>>,
     /// The files in uploads/.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_zero_i64")]
     uploads: i64,
     created_at: String,
     counts: BTreeMap<String, i64>,
-}
-
-fn is_zero(n: &i64) -> bool {
-    *n == 0
 }
 
 /// require_root lets in the root account alone, in the company it registered.
@@ -181,9 +183,9 @@ async fn write_backup(a: &A, path: &Path, files: bool) -> anyhow::Result<(BTreeM
     let tmp = dir.join(format!(".backup-{}", new_id()));
     let res = async {
         let mut z: Zip = zip::ZipWriter::new(std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?));
-        // The fastest deflate: a whole database is tens of gigabytes of JSON, and the default level spends several times
-        // the time for a file only a little smaller, the database held busy all the while.
-        let packed = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).compression_level(Some(1)).large_file(true);
+        // Zstandard at a high level: a database's JSON comes out at two thirds of what the fast deflate used before made of it,
+        // at some 20 MB a second. The levels above take many times as long for a few percent, the database held busy meanwhile.
+        let packed = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Zstd).compression_level(Some(9)).large_file(true);
         let mut names = Vec::new();
         for (part, list) in &lists {
             let Some(db) = part_db(a, part) else { continue };
@@ -209,32 +211,8 @@ async fn write_backup(a: &A, path: &Path, files: bool) -> anyhow::Result<(BTreeM
                 }
             }
         }
-        // Every upload, videos too: the records point at them, and without them a restore shows broken pictures.
-        // Uploads are mostly compressed already (PDF, JPEG, DOCX); storing them as they are is quicker.
-        let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(true);
-        let root = PathBuf::from(&a.cfg.upload_dir);
-        let mut stack = if files { vec![root.clone()] } else { Vec::new() };
-        while let Some(d) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&d) else { continue };
-            let mut entries: Vec<_> = entries.flatten().collect();
-            entries.sort_by_key(|e| e.file_name());
-            for e in entries {
-                let p = e.path();
-                if e.file_type().is_ok_and(|t| t.is_dir()) {
-                    stack.push(p);
-                    continue;
-                }
-                if e.file_name().to_string_lossy().starts_with(".upload-") {
-                    continue;
-                }
-                let Ok(rel) = p.strip_prefix(&root) else { continue };
-                let rel = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-                let added = std::fs::File::open(&p).and_then(|mut f| {
-                    z.start_file(format!("uploads/{rel}"), stored).map_err(std::io::Error::other)?;
-                    std::io::copy(&mut f, &mut z).map(|_| ())
-                });
-                *counts.entry(if added.is_ok() { "uploads" } else { "missingFiles" }.into()).or_insert(0) += 1;
-            }
+        if files {
+            pack_uploads(Path::new(&a.cfg.upload_dir), &mut z, packed, &mut counts)?;
         }
         let manifest = Manifest {
             version: BACKUP_VERSION,
@@ -246,7 +224,8 @@ async fn write_backup(a: &A, path: &Path, files: bool) -> anyhow::Result<(BTreeM
             counts: counts.clone(),
             ..Default::default()
         };
-        z.start_file("manifest.json", packed)?;
+        // Packed as it always was, so every version reads which one made the backup.
+        z.start_file("manifest.json", packed.compression_method(zip::CompressionMethod::Deflated))?;
         z.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
         z.finish()?.flush()?;
         let size = std::fs::metadata(&tmp)?.len() as i64;
@@ -261,6 +240,70 @@ async fn write_backup(a: &A, path: &Path, files: bool) -> anyhow::Result<(BTreeM
             Err(e)
         }
     }
+}
+
+/// pack_uploads writes every file in UPLOAD_DIR into a backup, videos too: the records point at them, and without them a restore
+/// shows broken pictures. One that is packed already (a photo, a video) goes in as it is, which is quicker and no larger; a mesh or
+/// a drawing is packed as packed says.
+fn pack_uploads(root: &Path, z: &mut Zip, packed: zip::write::SimpleFileOptions, counts: &mut BTreeMap<String, i64>) -> anyhow::Result<()> {
+    let stored = packed.compression_method(zip::CompressionMethod::Stored).compression_level(None);
+    let place = |p: &Path| p.strip_prefix(root).map(|r| format!("uploads/{}", r.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")));
+    let mut count = |what: &str, n: i64| *counts.entry(what.into()).or_insert(0) += n;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let p = e.path();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                if e.file_name() != archive::FOLDER {
+                    stack.push(p);
+                }
+                continue;
+            }
+            if e.file_name().to_string_lossy().starts_with(".upload-") {
+                continue;
+            }
+            let name = place(&p)?;
+            let added = std::fs::File::open(&p).and_then(|mut f| {
+                let hard = !archive::packed_kind(&p) && archive::shrinks(&mut f)?;
+                z.start_file(name, if hard { packed } else { stored }).map_err(std::io::Error::other)?;
+                std::io::copy(&mut f, z).map(|_| ())
+            });
+            match added {
+                Ok(()) => count("uploads", 1),
+                // Gone since its folder was read: deleted, or packed away just now, and then it is in a zip below.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => count("missingFiles", 1),
+            }
+        }
+    }
+    // The files packed away come last, in their zips as they are: a file leaves its place only once a zip that holds it is in
+    // place, so what was gone above is in one of these. A zip written again while they are read has another name, and its folder
+    // is read again for it.
+    for company in std::fs::read_dir(root).into_iter().flatten().flatten().filter(|e| e.path().is_dir()) {
+        let (mut taken, mut again) = (std::collections::HashSet::new(), true);
+        while std::mem::take(&mut again) {
+            for p in archive::zips(&company.path().join(archive::FOLDER))? {
+                if !taken.insert(p.clone()) {
+                    continue;
+                }
+                match std::fs::File::open(&p) {
+                    Ok(mut f) => {
+                        let holds = archive::holds(&f);
+                        f.rewind()?;
+                        z.start_file(place(&p)?, stored)?;
+                        std::io::copy(&mut f, z)?;
+                        count("uploads", holds);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => again = true,
+                    Err(_) => count("missingFiles", 1),
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// run_backup writes the zip for a backup document that is already saved as running, on a thread of its own: the
@@ -447,7 +490,7 @@ fn read_manifest(path: &Path) -> anyhow::Result<Manifest> {
     let mut raw = Vec::new();
     f.take(1 << 20).read_to_end(&mut raw)?;
     let m: Manifest = serde_json::from_slice(&raw)?;
-    if m.version != BACKUP_VERSION && m.version != WHOLE_BACKUP && m.version != COMPANY_BACKUP {
+    if ![BACKUP_VERSION, DEFLATED_BACKUP, WHOLE_BACKUP, COMPANY_BACKUP].contains(&m.version) {
         anyhow::bail!("unsupported backup version");
     }
     Ok(m)
@@ -455,7 +498,7 @@ fn read_manifest(path: &Path) -> anyhow::Result<Manifest> {
 
 /// holds_files: the backup is of the uploaded files alone.
 fn holds_files(m: &Manifest) -> bool {
-    m.version == BACKUP_VERSION && m.databases.is_none()
+    m.version >= DEFLATED_BACKUP && m.databases.is_none()
 }
 
 /// manifest_time reads the manifest's time as people read it: "2026-12-04 10:30:00".
@@ -629,6 +672,8 @@ pub async fn restore_backup(a: A, c: Ctx) -> Res {
     // The zip is read on a thread of its own: it is plain file work.
     let (a2, p3, whole, files, tid, safety_id, bid, h) = (a.clone(), path.clone(), b.whole, holds_files(&m), b.tenant_id.clone(), safety.id.clone(), b.id.clone(), tokio::runtime::Handle::current());
     let res = tokio::task::spawn_blocking(move || {
+        // A record that comes back may name a file deleted since, which a zip still holds.
+        archive::keep_deleted(Path::new(&a2.cfg.upload_dir));
         h.block_on(async {
             if files {
                 restore_files(&a2, &p3).map(|counts| (counts, Vec::new()))
@@ -775,7 +820,7 @@ fn each_doc(z: &mut Archive, name: &str, mut f: impl FnMut(Document) -> anyhow::
 
 /// unpack writes one upload out of a backup as it reads it, through a file of its own renamed into place, so a large
 /// video never sits in memory whole and a reader never sees half a file. Ok(false): the zip's copy could not be read.
-fn unpack(f: &mut impl Read, dest: &Path) -> std::io::Result<bool> {
+pub fn unpack(f: &mut impl Read, dest: &Path) -> std::io::Result<bool> {
     let dir = dest.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
@@ -833,7 +878,7 @@ async fn restore_database(a: &A, path: &Path, keep_backups: &[&str]) -> anyhow::
     let mut z = zip::ZipArchive::new(std::fs::File::open(path)?)?;
     let mut counts: BTreeMap<String, i64> = BTreeMap::new();
     backup_size(&mut z)?;
-    // A version 5 backup names each collection's database; one from before, the main database alone, goes where each
+    // A backup from version 5 on names each collection's database; one from before, the main database alone, goes where each
     // collection lives now. A collection of a part this server does not know is left out.
     let mut home: HashMap<String, Database> = HashMap::new();
     if let Some(dbs) = &m.databases {
@@ -1021,8 +1066,14 @@ fn put_uploads(a: &A, z: &mut Archive, uploads: Vec<usize>, counts: &mut BTreeMa
     for i in uploads {
         let mut f = z.by_index(i)?;
         let rel = f.name()?.trim_start_matches("uploads/").to_string();
-        let key = if unpack(&mut f, &upload_path(a, &rel))? { "uploads" } else { "missingFiles" };
-        *counts.entry(key.into()).or_insert(0) += 1;
+        let path = upload_path(a, &rel);
+        let packed = path.parent().is_some_and(|d| d.ends_with(archive::FOLDER));
+        let (key, n) = match unpack(&mut f, &path)? {
+            true if packed => ("uploads", std::fs::File::open(&path).map_or(1, |z| archive::holds(&z))),
+            true => ("uploads", 1),
+            false => ("missingFiles", 1),
+        };
+        *counts.entry(key.into()).or_insert(0) += n;
     }
     Ok(())
 }

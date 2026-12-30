@@ -4,13 +4,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use super::arima::{seasonal_naive, skill};
-use super::base::{clamp, mean, round_to, std_dev, sum};
+use super::base::{clamp, mean, round_to, sigmoid, std_dev, sum};
 use crate::algorithms::rng::Rng;
-
-#[inline]
-fn sigmoid(x: f64) -> f64 {
-    1.0 / (1.0 + (-x).exp())
-}
 
 #[inline]
 fn weekday_sin_cos() -> [[f64; 2]; 7] {

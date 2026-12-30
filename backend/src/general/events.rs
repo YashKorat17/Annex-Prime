@@ -12,13 +12,7 @@ use super::util::{new_id, now, spawn};
 use super::A;
 use crate::m::Time;
 use crate::mdl::{Company, Notice};
-
-fn no(b: &bool) -> bool {
-    !*b
-}
-fn zero_i(n: &i64) -> bool {
-    *n == 0
-}
+use crate::models::{is_false, is_zero_i64};
 
 /// Event is one thing that happened. kind says what; the other fields are what its handler needs.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -46,7 +40,7 @@ pub struct Event {
     pub code: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub was: String,
-    #[serde(rename = "del", skip_serializing_if = "no")]
+    #[serde(rename = "del", skip_serializing_if = "is_false")]
     pub deleted: bool,
     /// devices.signed-out: where to tell the person, and what happened.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -57,9 +51,9 @@ pub struct Event {
     pub device: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub ip: String,
-    #[serde(skip_serializing_if = "zero_i")]
+    #[serde(skip_serializing_if = "is_zero_i64")]
     pub count: i64,
-    #[serde(skip_serializing_if = "no")]
+    #[serde(skip_serializing_if = "is_false")]
     pub kept: bool,
 }
 

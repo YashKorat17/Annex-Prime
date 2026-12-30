@@ -99,6 +99,9 @@ pub async fn pay_retail(a: A, c: Ctx) -> Res {
 - Images: `POST /api/images` (`files.rs`), JPEG/PNG/WebP checked by bytes, 5 MB full + optional 512 KB `thumb`.
   Files live under `UPLOAD_DIR` (`upload_path`, `write_file`); `GET /api/images/:id?size=thumb` serves them
   `immutable`. The browser does the resizing (`prepareImage`).
+- Open a stored file with `archive::open_upload` (or answer with `files::serve_upload`) and delete with
+  `archive::forget_uploads`, never by its path: a file nobody opened for three months is in a zip under
+  `<tid>/.archive`, and these bring it back or take it out. A stored file never changes; a new one gets a new path.
 - Bodies are read whole up to their route's limit (`limits()` in guard.rs); post videos go up in parts that the
   handler streams to disk (`r.api_stream`, `c.stream`).
 

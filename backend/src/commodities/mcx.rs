@@ -6,6 +6,7 @@ use serde::Deserialize;
 use crate::general::book::{day_number, day_string, today_number, ymd_of_day};
 use crate::docdb::DocDb;
 use crate::models::{McxDayBar, McxExpiryDoc, McxTickPoint};
+use super::market::paise_kg;
 
 pub const MCX_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -25,11 +26,6 @@ pub fn mcx_symbol_for_metal(metal: &str) -> &'static str {
 #[inline]
 pub fn mcx_kg_factor(sym: &str) -> f64 {
     if sym == "GOLD" { 100.0 } else { 1.0 }
-}
-
-#[inline]
-fn paise_kg(rupees: f64, factor: f64) -> i64 {
-    (rupees * factor * 100.0).round() as i64
 }
 
 pub fn pick_active_expiry(doc: &McxExpiryDoc, today: &str) -> String {

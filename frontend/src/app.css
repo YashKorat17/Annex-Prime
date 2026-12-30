@@ -262,10 +262,15 @@ html.desktop-frame {
 	.tab-bar > [aria-current='page'] svg {
 		@apply stroke-[2.4];
 	}
-	/* While the on-screen keyboard is up (a field has focus) the tab bar and the add button step aside. */
+	/* While the on-screen keyboard is up (a field has focus) the tab bar and the add button step aside. The bar comes back a moment
+	   after the field is left, not at once: a tap on a form's button leaves the field first, and the bar would else take that tap. */
 	@media (max-width: 1023.98px) {
+		.tab-bar {
+			transition: visibility 0s 0.3s;
+		}
 		body:has(:is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file'], [type='button'], [type='submit']), textarea, [contenteditable]):focus) :is(.tab-bar, .fab) {
-			display: none;
+			visibility: hidden;
+			transition: none;
 		}
 	}
 	/* The add button of a list on phones and tablets: round, blue, above the tab bar. */

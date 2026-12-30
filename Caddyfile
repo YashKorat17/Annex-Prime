@@ -111,8 +111,10 @@
 	import app
 }
 
-# The master console: the root account's own service (backend/src/app/root.rs), the same app and port, with its own certificate.
-master.{$DOMAIN} {
+# The master console: the root account's own service (backend/src/app/root.rs), the same app and port, with its own
+# certificate. Its address is MASTER_HOST, which compose.production.yaml sets to master.DOMAIN when .env has none. Cloudflare's
+# free certificate covers one level under the domain (master.anxme.in, not master.one.anxme.in): only such a name can be proxied.
+{$MASTER_HOST} {
 	header X-Robots-Tag "noindex, nofollow"
 	import app
 }

@@ -1,15 +1,15 @@
 # AnnexOne on a real server (a Linux machine with Docker): the app (one Rust server: the API and the built app), MongoDB
 # 9.0, Redis 8.12 (with built-in RediSearch/VectorSets/JSON replacing Qdrant) and Caddy (HTTPS for DOMAIN).
-# 1. Point DOMAIN's DNS at the server, and master.DOMAIN too (the root account's master console), and open ports 80 and 443.
+# 1. Point DOMAIN's DNS at the server, and MASTER_HOST's too (the root account's master console), and open ports 80 and 443.
 # 2. Copy the project and its .env to the server (README, Configuration, names every setting),
-#    and set DOMAIN in .env to the server's domain.
+#    and set DOMAIN in .env to the server's domain, and MASTER_HOST when the console's address is not master.DOMAIN.
 # 3. docker compose -f compose.production.yaml up -d --build
 # Moving data: upload a backup .zip in the app's Backups page and restore it.
 name: annexprime-production
 services:
   app:
-    # The frontend reads DOMAIN when it is built.
-    build: { context: ., args: { DOMAIN: "${DOMAIN:?Set DOMAIN in .env}" } }
+    # The frontend reads both addresses when it is built.
+    build: { context: ., args: { DOMAIN: "${DOMAIN:?Set DOMAIN in .env}", MASTER_HOST: "${MASTER_HOST:-master.${DOMAIN}}" } }
     image: annexone-app:latest
     restart: unless-stopped
     # How many app servers run side by side (README, Several app servers). Caddy shares the visitors out among them.
@@ -17,6 +17,7 @@ services:
     environment:
       APP_ORIGIN: https://${DOMAIN:?Set DOMAIN in .env}
       DOMAIN: ${DOMAIN}
+      MASTER_HOST: "${MASTER_HOST:-master.${DOMAIN}}"
       MONGODB_URI: mongodb://annexprime:${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}@mongo:27017/?replicaSet=rs0&authSource=admin
       MONGODB_DATABASE: annexprime
       # The uploads' records and the statistics have databases of their own (v1.39).
@@ -129,6 +130,7 @@ services:
     security_opt: [no-new-privileges:true]
     environment:
       DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+      MASTER_HOST: "${MASTER_HOST:-master.${DOMAIN}}"
     volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddy_data:/data, caddy_config:/config]
     depends_on: [app]
     networks: [internal]

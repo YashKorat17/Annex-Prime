@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use crate::auth::{
     access_for, authenticate_actor_ex, can_read, client_ip, device_of, enforce_csrf,
     enforce_plan, enforce_rate_limit_named, fail_resp, forget_user_cache, require_read,
-    require_write, user_sessions_key, AuthedActor,
+    require_write, AuthedActor,
 };
 use crate::docdb::{encode_str_key, successor};
 use crate::general::handlers::AppState;
@@ -35,8 +35,9 @@ use crate::ops::{
 };
 use crate::commodities::metals::valid_metal_name;
 use crate::general::industry::{valid_gstin, valid_hsn, valid_pan, valid_phone, valid_pincode};
-use crate::general::util::{bcrypt_hash, bcrypt_ok};
+use crate::general::util::{bcrypt_hash, bcrypt_ok, user_sessions_key};
 use crate::general::records_ext::{bson_dt_rfc, gbool, gdt_ms, gi64, gstr, rework_fine_for_metal, set_i, set_s};
+use crate::general::auth::valid_password;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -74,12 +75,7 @@ pub fn bare_host(host: &str) -> String {
 
 pub fn on_master(state: &AppState, headers: &HeaderMap) -> bool {
     let host = headers.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let want = if state.cfg.domain.is_empty() {
-        "master.localhost".to_string()
-    } else {
-        format!("master.{}", state.cfg.domain)
-    };
-    bare_host(host) == want
+    bare_host(host) == state.cfg.master_host
 }
 
 pub fn valid_username(u: &str) -> bool {
@@ -88,8 +84,6 @@ pub fn valid_username(u: &str) -> bool {
         && u.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.' || b == b'-')
         && !super::auth::phone_like(u)
 }
-
-pub fn valid_password(p: &str) -> bool { (8..=72).contains(&p.len()) }
 
 pub fn device_name(agent: &str) -> String {
     let browser = [
@@ -135,11 +129,6 @@ fn dev_ref(device: &str) -> String {
 
 fn login_hash(login: &str) -> String {
     hex::encode(Sha256::digest(login.to_ascii_lowercase().as_bytes()))
-}
-
-fn hash12(s: &str) -> String {
-    let sum = Sha256::digest(s.to_ascii_lowercase().as_bytes());
-    hex::encode(&sum[..6])
 }
 
 fn fail_key(ip: &str, login: &str) -> String {
@@ -1820,39 +1809,6 @@ pub async fn update_account(State(state): State<Arc<AppState>>, headers: HeaderM
     }
     forget_user_cache(&state.auth, &state.redis, &state.db, &actor.user_id);
     ok_val(StatusCode::OK, "Username saved", user_doc_to_json(&after))
-}
-
-pub async fn sign_in_safety(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let (actor, _, _) = match authenticate_actor_ex(&headers, &state.db, &state.redis, &state.auth, false).await { Ok(v) => v, Err(r) => return r };
-    if let Err(r) = enforce_rate_limit_named(&actor, "api", 600, 60, &state.redis).await { return r; }
-    let Some((user_doc, _)) = state.db.get_doc(&state.db.main_db, "users", &actor.user_id).await.ok().flatten() else {
-        return fail_resp(404, "Account not found");
-    };
-    let mut logins = vec![gstr(&user_doc, "email")];
-    if !gstr(&user_doc, "uname").is_empty() { logins.push(gstr(&user_doc, "uname")); }
-    let mut wrong = 0i64;
-    let mut events = Vec::new();
-    for login in &logins {
-        let rk = format!("annexprime:risk:login:{}", hash12(login));
-        if let Ok(Some(raw)) = state.redis.get_bytes(&rk).await {
-            wrong += String::from_utf8_lossy(&raw).trim().parse::<i64>().unwrap_or(0);
-        }
-        let lh = login_hash(login);
-        let rows = state.db.query_idx_docs(&state.db.main_db, "signins", "lk_1_at_-1", encode_str_key(&lh), None, None, false, false, Some(25)).await.unwrap_or_default();
-        for (d, _) in rows { events.push(d); }
-    }
-    // Somebody else may have had this email or username before: what happened before this account was made is theirs.
-    let made = gdt_ms(&user_doc, "c_at");
-    events.retain(|d| gdt_ms(d, "at") >= made);
-    events.sort_by_key(|d| std::cmp::Reverse(gdt_ms(d, "at")));
-    events.truncate(25);
-    let out: Vec<Value> = events.iter().map(|d| json!({
-        "at": bson_dt_rfc(d, "at").unwrap_or_default(),
-        "action": gstr(d, "action"), "score": gi64(d, "score"),
-        "decision": gstr(d, "decision"), "ip": gstr(d, "ip"),
-        "device": gstr(d, "device"), "reasons": d.get_array("reasons").ok().map(|a| a.iter().filter_map(Bson::as_str).collect::<Vec<_>>()).unwrap_or_default(),
-    })).collect();
-    ok_val(StatusCode::OK, &format!("{} sign-in decisions", out.len()), json!({ "events": out, "wrongNow": wrong, "medium": 35, "high": 70, "lockAt": 5 }))
 }
 
 /// told writes a change of somebody's own sign-in, or of who opens a company, to that company's activity log: what was done,

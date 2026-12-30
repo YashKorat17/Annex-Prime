@@ -21,6 +21,7 @@ use crate::ops::{
     set_opt_bool, set_opt_i64, set_opt_str, spawn_audit, title_words, touch_label, valid_day,
     AppErr, MAX_WEIGHT,
 };
+use crate::general::shelf::int_of;
 
 const MAX_INPUTS: usize = 100;
 const MAX_GROUPS: usize = 50;
@@ -393,10 +394,6 @@ fn batch_to_doc(b: &MeltBatch, tid: &str, is_delete: bool) -> Document {
     d
 }
 
-fn doc_i64(d: &Document, k: &str) -> i64 {
-    d.get_i64(k).or_else(|_| d.get_i32(k).map(i64::from)).unwrap_or(0)
-}
-
 fn doc_dt(d: &Document, k: &str) -> DateTime<Utc> {
     d.get_datetime(k)
         .ok()
@@ -415,9 +412,9 @@ pub fn doc_to_batch(d: &Document) -> MeltBatch {
                     id: x.get_str("id").unwrap_or_default().into(),
                     label: x.get_str("label").unwrap_or_default().into(),
                     kind: x.get_str("kind").unwrap_or("metal").into(),
-                    weight_mg: doc_i64(x, "wt"),
-                    touch_bps: doc_i64(x, "touch"),
-                    fine_mg: doc_i64(x, "fine"),
+                    weight_mg: int_of(x, "wt"),
+                    touch_bps: int_of(x, "touch"),
+                    fine_mg: int_of(x, "fine"),
                     deduct_stock: x.get_bool("ded").unwrap_or(false),
                     commodity_id: x.get_str("com_id").unwrap_or_default().into(),
                 })
@@ -451,8 +448,8 @@ pub fn doc_to_batch(d: &Document) -> MeltBatch {
                     product_id: it.get_str("pro_id").unwrap_or_default().into(),
                     product_name: it.get_str("p_name").unwrap_or_default().into(),
                     die_name: it.get_str("die").unwrap_or_default().into(),
-                    weight_mg: doc_i64(it, "wt"),
-                    pieces: doc_i64(it, "pcs"),
+                    weight_mg: int_of(it, "wt"),
+                    pieces: int_of(it, "pcs"),
                     notes: it.get_str("notes").unwrap_or_default().into(),
                 })
                 .collect()
@@ -465,14 +462,14 @@ pub fn doc_to_batch(d: &Document) -> MeltBatch {
         name: d.get_str("name").unwrap_or_default().into(),
         date: d.get_str("date").unwrap_or_default().into(),
         status: d.get_str("status").unwrap_or("planning").into(),
-        target_touch_bps: doc_i64(d, "t_touch"),
+        target_touch_bps: int_of(d, "t_touch"),
         fine_touch_bps: {
-            let v = doc_i64(d, "f_touch");
+            let v = int_of(d, "f_touch");
             if v > 0 { v } else { 10_000 }
         },
-        target_weight_mg: doc_i64(d, "t_wt"),
-        post_melt_mg: doc_i64(d, "post_wt"),
-        actual_touch_bps: doc_i64(d, "act_t"),
+        target_weight_mg: int_of(d, "t_wt"),
+        post_melt_mg: int_of(d, "post_wt"),
+        actual_touch_bps: int_of(d, "act_t"),
         notes: d.get_str("notes").unwrap_or_default().into(),
         inputs,
         groups,
@@ -1656,37 +1653,4 @@ async fn delete_melting_inner(state: &AppState, actor: &AuthedActor, id: &str, t
     state.redis.publish_changed(tid, if stock_changed { "records" } else { "melting" }, tab, stock_changed);
     spawn_audit(&state.db, actor, "deleted melting batch", "melting", &before.id, &before.code, "DELETE", &format!("/api/melting/{id}"), Some(&before), None::<&MeltBatch>);
     Ok((before.code, restored))
-}
-
-/// POST /api/melting/calc — stateless instant calculation preview without DB writes.
-pub async fn calc_melting(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(body): Json<MeltSaveBody>,
-) -> Response {
-    let actor = match auth_melting(&state, &Method::POST, &headers, false).await {
-        Ok(a) => a,
-        Err(r) => return r,
-    };
-    let co = match load_company(&state.db, &state.auth, &actor.tenant_id).await {
-        Ok(c) => c,
-        Err(e) => return AppErr::Internal(e).into_response("calc_melting"),
-    };
-    let metal = match resolve_precious_metal(&co, body.metal.as_deref()) {
-        Ok(m) => m,
-        Err(e) => return e.into_response("calc_melting"),
-    };
-    let mut b = MeltBatch {
-        metal: metal.clone(),
-        target_touch_bps: body.target_touch_bps.unwrap_or(9160).clamp(0, 10_000),
-        fine_touch_bps: body.fine_touch_bps.unwrap_or(10_000).clamp(0, 10_000),
-        target_weight_mg: body.target_weight_mg.unwrap_or(0).max(0),
-        post_melt_mg: body.post_melt_mg.unwrap_or(0).max(0),
-        inputs: body.inputs.unwrap_or_default(),
-        groups: body.groups.unwrap_or_default(),
-        plan_items: body.plan_items.unwrap_or_default(),
-        ..Default::default()
-    };
-    compute_calc(&mut b, co.stock_mg(&metal));
-    ok_val(StatusCode::OK, "Calculated", serde_json::json!({ "calc": b.calc, "groups": b.groups }))
 }

@@ -24,7 +24,7 @@ use super::web::{db_error, done, err, ok, Ctx, Res};
 use super::A;
 use crate::db::{DbError, FindAndModify, FindOpts};
 use crate::kv::Op;
-use crate::m::Time;
+use crate::m::{is_zero_time, Time};
 use crate::mdl::{Session, User};
 
 pub const MAX_PIN_TRIES: i32 = 5;
@@ -71,16 +71,12 @@ pub struct MPin {
     pub ip: String,
     #[serde(rename = "c_at", default)]
     pub at: Time,
-    #[serde(default, skip_serializing_if = "no_time")]
+    #[serde(default, skip_serializing_if = "is_zero_time")]
     pub used: Time,
 }
 
 fn is_zero(n: &i32) -> bool {
     *n == 0
-}
-
-fn no_time(t: &Time) -> bool {
-    t.is_zero()
 }
 
 impl MPin {

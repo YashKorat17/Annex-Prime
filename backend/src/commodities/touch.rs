@@ -38,7 +38,7 @@ use crate::general::industry::valid_phone;
 use crate::general::ledger::{ch, change_stock, invoice_sign, move_stock, post_balance, price_affiliate, rack_lines, retouch_rack, stock_at, sync_commission, trim_racks, type_of, RackShift};
 use crate::general::record_ops::issue;
 use crate::general::records::{price_retail, raw_fine, retotal, valid_images, validate_record};
-use crate::general::store::{find_records, get_record, index_records, live_scope, merge, rev_of, save_record, with_names};
+use crate::general::store::{find_records, get_record, index_records, live_scope, merge, mine, rev_of, save_record, with_names};
 use crate::general::util::{new_id, now, past, short_text, title_words, today, valid_day};
 use crate::general::web::{biz, done, fail, ok, Ctx, Res, E};
 use crate::general::{audit, live, A};
@@ -872,10 +872,6 @@ async fn places_by_id(a: &A, tid: &str, ids: HashSet<String>) -> Result<BTreeMap
 pub async fn list_places(a: A, c: Ctx) -> Res {
     let places = places_of(&a, c.tenant()).await?;
     ok(200, &format!("{} places", places.len()), &places)
-}
-
-fn mine(c: &Ctx) -> Document {
-    doc! {"_id": c.param("id"), "tid": c.tenant()}
 }
 
 async fn find_place(a: &A, c: &Ctx) -> Result<Place, E> {

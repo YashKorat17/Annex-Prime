@@ -16,7 +16,7 @@ use crate::auth::{
 };
 use crate::docdb::{encode_datetime_key, encode_str_key, successor};
 use crate::general::handlers::AppState;
-use crate::general::labels::{consume_product_labels, valid_label_tag, MAX_BILL_LABELS};
+use crate::general::labels::{consume_product_labels, MAX_BILL_LABELS};
 use crate::models::{metal_from_bson, metal_to_bson, Company};
 use crate::general::industry::valid_hsn;
 use crate::ops::{
@@ -24,10 +24,13 @@ use crate::ops::{
     round_fine, spawn_audit, title_words, touch_label, tx, valid_day, AppErr, MAX_MONEY, MAX_WEIGHT,
 };
 use crate::general::reminders::{sync_reminder, ReminderLink};
+use crate::general::ledger::type_of;
+use crate::general::plans::kind_feature;
+use crate::general::records::label_tag;
 
-const MAX_KEYSET_PAGE: usize = 2000;
+pub const MAX_KEYSET_PAGE: usize = 2000;
 const SYNC_OVERLAP_MS: i64 = 30_000;
-const MAX_DELTA: usize = 1000;
+pub const MAX_DELTA: usize = 1000;
 
 #[inline] pub fn gi64(d: &Document, k: &str) -> i64 {
     d.get_i64(k).or_else(|_| d.get_i32(k).map(i64::from)).or_else(|_| d.get_f64(k).map(|f| f as i64)).unwrap_or(0)
@@ -45,20 +48,6 @@ pub fn bson_dt_rfc(d: &Document, k: &str) -> Option<String> {
         .ok()
         .and_then(|t| DateTime::from_timestamp_millis(t.timestamp_millis()))
         .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-}
-
-fn kind_feature(kind: &str) -> &'static str {
-    match kind {
-        "invoices" => "invoices",
-        "retail" => "retail",
-        "estimates" => "estimates",
-        "payments" => "payments",
-        "orders" => "orders",
-        "racks" => "racks",
-        "expenses" => "expenses",
-        "employees" | "works" | "wages" => "work",
-        _ => "",
-    }
 }
 
 fn kind_label(kind: &str, dir: &str) -> &'static str {
@@ -116,10 +105,6 @@ fn invoice_sign(t: &str) -> i64 {
     }
 }
 
-fn type_of(t: &str) -> &str {
-    if t.is_empty() { "sales" } else { t }
-}
-
 fn order_type(t: &str) -> &str {
     if t == "purchase" { "purchase" } else { "sales" }
 }
@@ -132,7 +117,7 @@ fn fine_field(prefix: &str, metal: &str) -> String {
     }
 }
 
-fn get_metal_i64(d: &Document, prefix: &str, metal: &str) -> i64 {
+pub fn get_metal_i64(d: &Document, prefix: &str, metal: &str) -> i64 {
     match metal {
         "Gold" => gi64(d, &format!("{prefix}fg")),
         "Silver" => gi64(d, &format!("{prefix}fs")),
@@ -140,7 +125,7 @@ fn get_metal_i64(d: &Document, prefix: &str, metal: &str) -> i64 {
     }
 }
 
-fn add_metal_i64(d: &mut Document, prefix: &str, metal: &str, delta: i64) -> i64 {
+pub fn add_metal_i64(d: &mut Document, prefix: &str, metal: &str, delta: i64) -> i64 {
     if delta == 0 || metal.is_empty() {
         return get_metal_i64(d, prefix, metal);
     }
@@ -162,7 +147,7 @@ fn add_metal_i64(d: &mut Document, prefix: &str, metal: &str, delta: i64) -> i64
     }
 }
 
-fn add_closing_amount_metal(d: &mut Document, metal: &str, delta: i64) -> i64 {
+pub fn add_closing_amount_metal(d: &mut Document, metal: &str, delta: i64) -> i64 {
     let mut ax = d.get_document("cl_ax").cloned().unwrap_or_default();
     let nv = gi64(&ax, metal) + delta;
     if nv == 0 { ax.remove(metal); } else { ax.insert(metal, nv); }
@@ -199,9 +184,9 @@ fn valid_touch(imitation: bool, touch_bps: i64) -> bool {
     if imitation { touch_bps == 0 } else { (1..=10_000).contains(&touch_bps) }
 }
 
-fn sync_cursor() -> i64 { Utc::now().timestamp_millis() - SYNC_OVERLAP_MS }
+pub fn sync_cursor() -> i64 { Utc::now().timestamp_millis() - SYNC_OVERLAP_MS }
 
-fn page_cursor(d: &Document) -> String {
+pub fn page_cursor(d: &Document) -> String {
     let ms = gdt_ms(d, "c_at");
     let id = gstr(d, "_id");
     if ms <= 0 { format!("-.{id}") } else { format!("{ms}.{id}") }
@@ -291,7 +276,7 @@ pub async fn load_name_maps<D: std::borrow::Borrow<Document>>(state: &AppState, 
     NameMaps { customers, products, racks, employees }
 }
 
-fn bson_map_i64_json(d: &Document) -> Value {
+pub fn bson_map_i64_json(d: &Document) -> Value {
     let mut m = Map::new();
     for (k, v) in d {
         let n = v.as_i64().or_else(|| v.as_i32().map(i64::from)).unwrap_or(0);
@@ -675,18 +660,6 @@ async fn list_kind_impl(state: &AppState, headers: &HeaderMap, kind: &'static st
     let names = load_name_maps(state, tid, slice).await;
     let data: Vec<Value> = slice.iter().map(|d| record_to_json(kind, d, &names)).collect();
     (StatusCode::OK, Json(json!({ "message": format!("{total} {kind} found"), "data": data, "total": total, "page": page, "limit": limit }))).into_response()
-}
-
-async fn get_kind_impl(state: &AppState, headers: &HeaderMap, kind: &str, id: &str) -> Response {
-    let actor = match auth_kind(state, &Method::GET, headers, kind, false).await { Ok(a) => a, Err(r) => return r };
-    let Some(doc) = (match get_live_doc(state, &actor.tenant_id, kind, id).await {
-        Ok(v) => v,
-        Err(e) => return e.into_response("get_record"),
-    }) else {
-        return fail_resp(404, "Record not found");
-    };
-    let names = load_name_maps(state, &actor.tenant_id, std::slice::from_ref(&doc)).await;
-    ok_val(StatusCode::OK, "Record", record_to_json(kind, &doc, &names))
 }
 
 fn check_metal_value(co: &Company, metal_in: &str) -> Result<String, AppErr> {
@@ -1134,10 +1107,6 @@ pub async fn list_expenses(State(state): State<Arc<AppState>>, headers: HeaderMa
     list_kind_impl(&state, &headers, "expenses", q).await
 }
 
-pub async fn get_expense(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
-    get_kind_impl(&state, &headers, "expenses", &id).await
-}
-
 pub async fn create_expense(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let actor = match auth_kind(&state, &Method::POST, &headers, "expenses", true).await { Ok(a) => a, Err(r) => return r };
     let tid = &actor.tenant_id;
@@ -1272,10 +1241,6 @@ async fn book_metal(state: &AppState, tid: &str, metal_b: &str, date: &str) -> R
 
 pub async fn list_commodities(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<ListQuery>) -> Response {
     list_kind_impl(&state, &headers, "commodities", q).await
-}
-
-pub async fn get_commodity(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
-    get_kind_impl(&state, &headers, "commodities", &id).await
 }
 
 pub async fn create_commodity(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
@@ -1668,10 +1633,6 @@ pub async fn round_open_fine(State(state): State<Arc<AppState>>, headers: Header
 
 pub async fn list_racks(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<ListQuery>) -> Response {
     list_kind_impl(&state, &headers, "racks", q).await
-}
-
-pub async fn get_rack(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
-    get_kind_impl(&state, &headers, "racks", &id).await
 }
 
 pub async fn create_rack(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
@@ -2646,7 +2607,7 @@ async fn price_order_or_invoice_lines(
         let amt = amt as i64;
         if s_touch == touch { s_touch = 0; }
         let mut tag = v.get("tag").and_then(Value::as_str).unwrap_or("").trim().to_ascii_uppercase();
-        if !tag.is_empty() && (!valid_label_tag(&tag) || pid.is_empty()) { tag.clear(); }
+        if !tag.is_empty() && (!label_tag(&tag) || pid.is_empty()) { tag.clear(); }
         if !tag.is_empty() && !seen_tags.insert(tag.clone()) {
             return Err(AppErr::Biz(format!("The label {tag} is on this bill twice; remove one of its lines")));
         }
@@ -2657,7 +2618,7 @@ async fn price_order_or_invoice_lines(
             }
             for rt in ts.iter().filter_map(Value::as_str) {
                 let up = rt.trim().to_ascii_uppercase();
-                if !up.is_empty() && valid_label_tag(&up) && !pid.is_empty() && up != tag && !tags.contains(&up) {
+                if !up.is_empty() && label_tag(&up) && !pid.is_empty() && up != tag && !tags.contains(&up) {
                     if !seen_tags.insert(up.clone()) {
                         return Err(AppErr::Biz(format!("The label {up} is on this bill twice; remove one of its lines")));
                     }
@@ -2794,10 +2755,6 @@ async fn post_balance(
 
 pub async fn list_orders(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<ListQuery>) -> Response {
     list_kind_impl(&state, &headers, "orders", q).await
-}
-
-pub async fn get_order(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
-    get_kind_impl(&state, &headers, "orders", &id).await
 }
 
 pub async fn create_order(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {

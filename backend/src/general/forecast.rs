@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::algorithms::aimath::{mann_kendall, TrendTest};
 use crate::algorithms::quant::base::{clamp, erf_approx, flat_inverse_into, mean, quantile, var};
-use crate::general::book::{day_number, day_string, measure_of, sale_sign, today_number, ymd_of_day, AiBook};
+use crate::general::book::{civil_day, day_number, day_string, measure_of, sale_sign, today_number, weekday_of_day, ymd_of_day, AiBook};
 use crate::docdb::DocDb;
 use crate::general::insights::profit_series_with_summary;
 use crate::commodities::mcx::{load_mcx_prices, mcx_symbol_for_metal, pick_active_expiry};
@@ -26,16 +26,6 @@ fn fin(v: f64) -> f64 {
     if v.is_finite() { v } else { 0.0 }
 }
 
-#[inline]
-const fn civil_day(y: i32, m: i32, d: i32) -> i32 {
-    let y = y - if m <= 2 { 1 } else { 0 };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
-
 fn next_month_bounds(day: i32) -> (i32, i32) {
     let (y, m, _) = ymd_of_day(day);
     let total = y * 12 + m as i32; // next month (0-based)
@@ -44,11 +34,6 @@ fn next_month_bounds(day: i32) -> (i32, i32) {
     let first = civil_day(ny, nm, 1);
     let (ny2, nm2) = if nm == 12 { (ny + 1, 1) } else { (ny, nm + 1) };
     (first, civil_day(ny2, nm2, 1) - 1)
-}
-
-#[inline]
-fn weekday_of_day(n: i32) -> usize {
-    (n + 3).rem_euclid(7) as usize
 }
 
 fn fc_id(parts: &[&str]) -> String {

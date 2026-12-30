@@ -272,7 +272,7 @@ struct PasswordIn {
 pub async fn reset_member_password(a: A, c: Ctx) -> Res {
     require_write(&c, "team")?;
     let input: PasswordIn = c.bind("Send the new password as JSON")?;
-    if !super::settings::valid_password(&input.password) {
+    if !super::auth::valid_password(&input.password) {
         return Err(fail(400, "A password is 8 to 72 characters"));
     }
     let found = a.db.collection("users").find_one_as::<User>(doc! {"_id": c.param("id"), "tid": c.tenant()}, FindOpts::new().projection(doc! {"pwd_h": 0})).await?;

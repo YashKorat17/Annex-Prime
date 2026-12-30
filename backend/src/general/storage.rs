@@ -36,7 +36,9 @@ use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter};
 use tokio_util::io::ReaderStream;
 
+use super::archive::{forget_uploads, open_upload, smaller, HEAD};
 use super::guard::Zip;
+use super::util::hash12;
 use super::shelf::{self, grants_doc, int_of, shelf_of, Can, Grant, Level, Link, Shelf, Specs, Stone, StorageItem, Who};
 use super::A;
 use crate::auth::{
@@ -53,7 +55,8 @@ use crate::ops::{
 
 const DEFAULT_STORAGE_MB: i64 = 200;
 const MAX_STORAGE_ITEMS: usize = 10_000;
-const MAX_SINGLE_UPLOAD: u64 = 250 << 20;
+/// The largest file taken in one request; a larger one comes in parts. Cloudflare, in front of the server, lets 100 MB through.
+pub const MAX_SINGLE_UPLOAD: u64 = 95 << 20;
 const MAX_UPLOAD_SIZE: u64 = 2 << 30;
 /// A part of a file sent in parts.
 const UPLOAD_CHUNK: u64 = 8 << 20;
@@ -415,15 +418,6 @@ fn settle(d: &mut Document, actor: &AuthedActor, who: &Who, parent: &str, privat
     }
     if !who.boss && (private || parent.is_empty()) {
         d.insert("acc", grants_doc(&[Grant { user: actor.user_id.clone(), level: Level::Edit, used: None, until: None }]));
-    }
-}
-
-/// drop_files removes files of a company from the disk.
-async fn drop_files(state: &AppState, tid: &str, paths: impl IntoIterator<Item = &String>) {
-    for rel in paths {
-        if !rel.is_empty() && valid_upload(tid, rel) {
-            let _ = tokio::fs::remove_file(upload_path(&state.cfg, rel)).await;
-        }
     }
 }
 
@@ -804,7 +798,7 @@ async fn keep_file(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, tab: &
             Ok(it.seen(can, who.boss))
         }
         Err(e) => {
-            drop_files(state, tid, [&f.rel, &thumb_rel]).await;
+            forget_uploads(&state.cfg, tid, [&f.rel, &thumb_rel]).await;
             Err(e)
         }
     }
@@ -837,7 +831,7 @@ async fn save_file(state: &AppState, actor: &AuthedActor, who: &Who, tab: &str, 
         })
         .await?;
         let Some((old, new)) = out else { return Err(not_here()) };
-        drop_files(state, tid, [&old.path, &old.thumb_path, &old.med_path, &old.low_path]).await;
+        forget_uploads(&state.cfg, tid, [&old.path, &old.thumb_path, &old.med_path, &old.low_path]).await;
         state.redis.publish_changed(tid, "storage", tab, false);
         spawn_audit(&state.db, actor, "replaced file", "storage", &new.id, &new.name, "POST", path, Some(&old), Some(&new));
         return Ok(new);
@@ -1307,7 +1301,7 @@ async fn finish_upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &W
     }
     let part = d.get_str("path").unwrap_or_default().to_string();
     if let Err(e) = tokio::fs::rename(upload_path(&state.cfg, &part), &dest).await {
-        drop_files(state, tid, [&part]).await;
+        forget_uploads(&state.cfg, tid, [&part]).await;
         return Err(AppErr::Internal(e.into()));
     }
     let f = Arrived {
@@ -1331,7 +1325,7 @@ pub async fn end_uploads(state: &AppState, tid: &str, user_id: &str) {
     for (d, _) in open.iter().filter(|(d, _)| d.get_str("uid").ok() == Some(user_id)) {
         let id = d.get_str("_id").unwrap_or_default();
         OPEN.remove(id);
-        drop_files(state, tid, [&d.get_str("path").unwrap_or_default().to_string()]).await;
+        forget_uploads(&state.cfg, tid, [&d.get_str("path").unwrap_or_default().to_string()]).await;
         let _ = state.db.delete_doc(&state.db.files_db, "storage_uploads", id).await;
     }
 }
@@ -1344,7 +1338,7 @@ pub async fn cancel_upload(State(state): State<Arc<AppState>>, headers: HeaderMa
     };
     if let Ok(p) = parts_of(&state, &actor, &id).await {
         OPEN.remove(&id);
-        drop_files(&state, &actor.tenant_id, [&p.path]).await;
+        forget_uploads(&state.cfg, &actor.tenant_id, [&p.path]).await;
         let _ = state.db.delete_doc(&state.db.files_db, "storage_uploads", &id).await;
     }
     ok_val(StatusCode::OK, "Cancelled", serde_json::Value::Null)
@@ -1708,7 +1702,7 @@ pub async fn erase(state: &AppState, tid: &str, shelf: &Shelf, it: &Arc<StorageI
         }
         shelf::change(state, tid, |s| part.iter().for_each(|x| s.remove(&x.id))).await;
         let paths: Vec<&String> = part.iter().flat_map(|x| [&x.path, &x.thumb_path, &x.med_path, &x.low_path]).collect();
-        drop_files(state, tid, paths).await;
+        forget_uploads(&state.cfg, tid, paths).await;
     }
     let files = gone.iter().filter(|x| x.kind == "file");
     Ok(files.fold((0, 0), |(n, size), x| (n + 1, size + x.size)))
@@ -2200,16 +2194,11 @@ pub fn opens_here(kind: &str) -> bool {
     !runs && (kind.starts_with("image/") || kind.starts_with("video/") || kind.starts_with("audio/") || kind == "application/pdf" || kind == "text/plain")
 }
 
-/// packs is whether gzip makes a file enough smaller to be worth it (a mesh or a drawing does, a zip, a photo or a video
-/// does not), judged by its first 256 KB.
+/// packs is whether gzip makes a file enough smaller to be worth it, judged by how it starts.
 async fn packs(f: &mut tokio::fs::File) -> bool {
-    let mut head = Vec::with_capacity(256 << 10);
-    let read = (&mut *f).take(256 << 10).read_to_end(&mut head).await.is_ok();
-    if f.seek(SeekFrom::Start(0)).await.is_err() || !read {
-        return false;
-    }
-    let mut z = flate2::write::GzEncoder::new(Vec::with_capacity(head.len()), flate2::Compression::fast());
-    z.write_all(&head).is_ok() && z.finish().is_ok_and(|out| out.len() < head.len() * 4 / 5)
+    let mut head = Vec::with_capacity(HEAD);
+    let read = (&mut *f).take(HEAD as u64).read_to_end(&mut head).await.is_ok();
+    f.seek(SeekFrom::Start(0)).await.is_ok() && read && smaller(&head)
 }
 
 async fn serve_storage_file(state: &AppState, headers: &HeaderMap, item: &StorageItem, want: &Want, back: Option<GiveBack>) -> Response {
@@ -2218,11 +2207,11 @@ async fn serve_storage_file(state: &AppState, headers: &HeaderMap, item: &Storag
         if item.kind != "file" || !valid_upload(&item.tenant_id, rel) {
             return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
         }
-        let f = tokio::fs::File::open(upload_path(&state.cfg, rel)).await?;
-        let meta = f.metadata().await?;
-        Ok((f, meta))
+        let f = open_upload(&state.cfg, rel).await?;
+        let total = f.metadata().await?.len();
+        Ok((f, total))
     };
-    let (mut f, meta) = match opened.await {
+    let (mut f, total) = match opened.await {
         Ok(x) => x,
         Err(_) => {
             if let Some(back) = back {
@@ -2231,9 +2220,8 @@ async fn serve_storage_file(state: &AppState, headers: &HeaderMap, item: &Storag
             return AppErr::NotFound("File not found".into()).into_response("serve_file");
         }
     };
-    let total = meta.len();
-    let at = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis()).unwrap_or(0);
-    let tag = format!("\"{total:x}-{at:x}\"");
+    // What a file holds never changes: a new one has a path of its own. Its time on the disk says when it was last opened (archive.rs).
+    let tag = format!("\"{total:x}-{}\"", hash12(rel));
     let asked = |h: axum::http::HeaderName| headers.get(h).and_then(|v| v.to_str().ok()).unwrap_or("");
     let inline = want.inline && opens_here(ctype);
     let plain: String = item.name.chars().map(|ch| if (ch.is_ascii_graphic() && ch != '"' && ch != '\\') || ch == ' ' { ch } else { '_' }).collect();
@@ -2321,6 +2309,10 @@ fn spawn_transcode(state: Arc<AppState>, id: String, tid: String, rel: String, n
     tokio::spawn(async move {
         let _guard = scopeguard_remove(&id);
         let Ok(_turn) = ONE_VIDEO.acquire().await else { return };
+        // ffmpeg reads it from its own place.
+        if open_upload(&state.cfg, &rel).await.is_err() {
+            return;
+        }
         let src = upload_path(&state.cfg, &rel);
         let run_one = |suffix: &str, scale: &str, crf: &str, ab: &str| {
             let state = state.clone();
@@ -2378,7 +2370,7 @@ fn spawn_transcode(state: Arc<AppState>, id: String, tid: String, rel: String, n
         })
         .await;
         if !matches!(done, Ok(Some(_))) {
-            drop_files(&state, &tid, [&med_rel, &low_rel]).await;
+            forget_uploads(&state.cfg, &tid, [&med_rel, &low_rel]).await;
         }
     });
 }

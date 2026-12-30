@@ -2,7 +2,6 @@ import type { Block as SellBlock, Variant as SellVariant } from './sell/types';
 import type { LogoFit } from './logofit';
 import type { PrintAccent } from './accents';
 export type Kind = 'customers' | 'products' | 'racks' | 'invoices' | 'retail' | 'estimates' | 'payments' | 'orders' | 'expenses' | 'commodities' | 'employees' | 'works' | 'wages';
-export type Page = 'overview' | Kind | 'backups' | 'team' | 'activity' | 'settings';
 // Weights are integer milligrams, money integer paise; touch, wastage and tax are hundredths of a percent (9160 = 91.6%).
 // A line's bag rows are a number of bags of one bag weight; bag count and bag weight are their totals.
 // Net weight = weight − bag weight. Rate is labour per kg of net weight, or per piece when rateType is 'piece'.
@@ -492,13 +491,6 @@ export type LinkInput = Pick<Link,'type'|'name'|'expiresAt'|'bannerImage'|'banne
 // price). LinkPay is how a retail order could be paid while AnnexOne took payments online (until v1.75): older links keep it.
 export type LinkKind = 'retail'|'wholesale';
 export type LinkPay = ''|'online'|'both'|'later';
-// What a shopping link can show of a product, as the API's linkFields; the category always shows, as a shop is laid out by category.
-// Purchase rates, racks and minimums are not on the list and cannot be shown. A retail link shows a price a piece, never weight,
-// touch, rate or wastage (retailFields).
-export const linkFields: [key: string, label: string][] = [['photos','Photos'],['code','Product code'],['group','Range group'],['purity','Purity (text)'],['available','In stock or not'],['weight','Stock weight'],['touches','Purities to choose from'],['rate','Sale rate'],['wastage','Wastage'],['hsn','HSN code'],['tax','GST'],['notes','Notes']];
-export const retailFields = ['photos','code','group','purity','available','hsn','notes'];
-export const linkState = (l: Pick<Link,'active'|'expiresAt'>) => !l.active ? 'paused' : l.expiresAt && new Date(l.expiresAt) <= new Date() ? 'expired' : 'active';
-export const linkPath = (l: Pick<Link,'type'|'token'>) => l.type === 'shop' ? `/w/${l.token}/` : `/c/${l.token}`;
 export interface WebBuyer { name: string; business: string; phone: string; email: string; address: string; city: string; state: string; gstin: string }
 // A web order's line: a weight (wholesale) or pieces at a price each (retail), of a product or one of its variants.
 export interface WebLine { productId: string; name: string; code: string; variantId?: string; variant?: string; touchBps: number; weightMg: number; pieces: number; pricePaise?: number; amountPaise?: number; note: string }
@@ -507,8 +499,6 @@ export interface WebPay { amountPaise: number; state: 'pending'|'paid'|'failed'|
 // An order placed on a shopping link. It waits outside the books until the team accepts it, which makes an order; orderStatus is how far that has got.
 // match: customer and annex mean they signed in, so it is certain; gstin, phone and email are what the system found, for the team to check.
 export interface WebOrder { id: string; code: string; track: string; linkName: string; metal: string; status: 'new'|'accepted'|'rejected'|'unpaid'; kind?: string; totalPaise?: number; pay?: WebPay; buyer: WebBuyer; note: string; lines: WebLine[]; match: string; customerId: string; customerName: string; annexName: string; orderId: string; orderCode: string; orderStatus?: string; reason: string; createdAt: string; shopperId?: string }
-export const matchLabels: Record<string,string> = { customer:'Verified: signed in with their customer ID', annex:'Verified: signed in with AnnexOne', account:'Shop account: you accepted its orders before as this customer', gstin:'Same GSTIN: check before accepting', phone:'Same phone number: check before accepting', email:'Same email: check before accepting' };
-export const verifiedMatch = (match: string) => match === 'customer' || match === 'annex';
 export interface TicketMessage { id: string; from: 'customer'|'team'; by: string; text: string; at: string }
 export interface Ticket { id: string; code: string; track: string; topic: string; status: 'open'|'working'|'resolved'; name: string; phone: string; email: string; linkName: string; messages: TicketMessage[]; createdAt: string }
 export const careTopics: Record<string,string> = { bill:'Wrong invoice or balance', order:'A problem with an order', payment:'A problem with a payment', account:'My ID or password', fraud:'A suspicious link, call or message', privacy:'My personal data', other:'Something else' };
@@ -549,21 +539,6 @@ export interface Problem { id: string; code: string; topic: string; status: 'ope
 export const problemTopics: Record<string,string> = { bug:'Something does not work', data:'Wrong numbers or data', slow:'Slow or not loading', print:'Printing', account:'Sign-in, account or devices', plan:'My plan or billing', idea:'An idea', other:'Something else' };
 export interface Block { id: string; kind: 'device'|'client'; ip: string; device: string; user: string; company: string; reasons: string[] | null; points: number; at: string; until?: string; liftedAt?: string; liftedBy?: string }
 export interface SafetyReport { shopLinks: number; customerLinks: number; stopped: number; noEnd: number; endingSoon: number; waiting: number; safety: number; refused: number; recent: { at: string; ip: string; detail: string }[]|null }
-// A product as a visitor gets it: only the fields its link shows are there at all.
-export interface ShopProduct { id: string; name: string; code?: string; category?: string; group?: string; purity?: string; images?: string[]; available?: boolean; weightMg?: number; touches?: { touchBps: number; weightMg?: number }[]; saleRatePaise?: number; wastageBps?: number; hsn?: string; taxBps?: number; notes?: string; blocks?: SellBlock[]; variants?: SellVariant[]; pricePaise?: number; comments?: number; stars?: number; selling?: number; trending?: number }
-export interface LinkSeller { name: string; businessType: string; phone: string; email: string; city: string; state: string; gstin: string; address?: string; pincode?: string }
-// way shop: a shop account of the business (backend mdl.rs), signed in with its phone or email.
-export interface Visitor { way: 'shop'|'customer'|'annex'; name: string; phone?: string; email?: string; match: string; buyer: WebBuyer }
-// kind and pay: a shopping link's (pay, on older links: how a retail order was paid online, until v1.75); comments: buyers may comment on products.
-export interface LinkPage { type: 'shop'|'customer'; name: string; bannerImage: string; bannerTitle: string; bannerText: string; about?: string; seller: LinkSeller; expiresAt?: string; metal?: string; show?: string[]|null; products?: ShopProduct[]; visitor?: Visitor; kind?: LinkKind; pay?: ('online'|'later')[]; comments?: boolean }
-// A buyer's comment on a product (backend mdl.rs): stars 0 is none; the business may reply, or hide it.
-export interface LinkComment { id: string; linkId?: string; linkName?: string; productId: string; productName?: string; name: string; stars: number; text: string; verified: boolean; reply?: string; repliedAt?: string; hidden?: boolean; at: string }
-// A link order's web order, on its order's page (backend mdl.rs).
-export interface LinkOrderInfo { id: string; code: string; track: string; linkName: string; kind?: string; buyer: WebBuyer; note: string; match: string; annexName: string; account: boolean; totalPaise: number; paidPaise: number; createdAt: string; lines: WebLine[]; pay?: { state: string; amountPaise: number; at?: string; mode?: string; ref?: string }; payLinks?: { code: string; amountPaise: number; status: string }[] }
-// An order this company placed on another business's shopping link (Orders → Sent).
-export interface SentWebOrder { code: string; track: string; seller: string; linkName: string; kind?: string; metal: string; status: string; totalPaise: number; paidPaise: number; items: number; pieces: number; weightMg: number; createdAt: string; pay?: string }
-export interface LinkAccount { company: Company; customer: ERPRecord; invoices: ERPRecord[]; payments: ERPRecord[]; orders: ERPRecord[] }
-export interface TrackedOrder { code: string; status: string; kind?: string; totalPaise?: number; name: string; metal: string; lines: WebLine[]; note: string; reason: string; orderCode: string; createdAt: string; seller: LinkSeller; pay?: { state: string; amountPaise: number; at?: string; mode?: string; gateway?: string }; canPay?: boolean; canCancel?: boolean; payLinks?: { token: string; code: string; amountPaise: number; status: string }[] }
 export interface PublicTicket { code: string; topic: string; status: string; name: string; messages: TicketMessage[]; seller: string; createdAt: string }
 // A date and time in the viewer's own zone, for end times and messages.
 export const whenLabel = (at: string) => new Intl.DateTimeFormat('en-IN', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' }).format(new Date(at));
@@ -979,11 +954,6 @@ export function byRangeGroup<T extends { productId: string }>(lines: T[], touchB
  }
  return out;
 }
-// Rows under their group's name, A to Z, with the ungrouped (name '') last.
-export function byGroup<T>(rows: T[], groupOf: (row: T) => string) {
- const names = [...new Set(rows.map(groupOf))].sort((a, b) => Number(!a) - Number(!b) || a.localeCompare(b));
- return names.map(name => ({ name, rows: rows.filter(x => groupOf(x) === name) }));
-}
 // A group inside a group is one path, "Shop / Front Counter": its levels, every path a set of groups holds, and its parent.
 export const groupLevels = (path: string) => path.split('/').map(x => x.trim()).filter(Boolean);
 export const groupJoin = (levels: string[]) => levels.join(' / ');
@@ -1087,8 +1057,6 @@ const priorityRank: Record<Priority, number> = { high: 0, medium: 1, low: 2 };
 // The most urgent first: High before Medium before Low, then the biggest gap in grams.
 const gapOrder = (a: { held: number; min: number }, b: { held: number; min: number }) => priorityRank[priorityOf(a.held, a.min)] - priorityRank[priorityOf(b.held, b.min)] || (b.min - b.held) - (a.min - a.held);
 export const byGap = <T extends { held: number; min: number }>(rows: T[]) => [...(rows ?? [])].sort(gapOrder);
-// Range groups with a product at its minimum or less, the group with the most urgent product first.
-export const lowRanges = (c: Company, records: ERPRecord[], metal: Metal) => (rangeViews(c, records, metal) ?? []).filter(v => v?.low?.length).sort((a, b) => gapOrder(a.low[0], b.low[0]));
 // Everything low in a metal for a list: products low in a range group and products at their own minimum or less, the most urgent first.
 export const lowList = (c: Company, records: ERPRecord[], metal: Metal) => byGap([
  ...(rangeViews(c, records, metal) ?? []).flatMap(v => (v?.low ?? []).map(m => ({ key: `${v.group?.id ?? ''}:${m.product.id}`, name: m.product.name, label: `${v.path} · ${viewRange(v)}`, href: '/products?tab=low', held: m.held, min: m.min }))),

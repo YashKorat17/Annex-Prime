@@ -5,7 +5,6 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bson::{doc, Bson, DateTime as BsonDateTime, Document};
-use chrono::{DateTime, Utc};
 use dashmap::DashSet;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use serde::{Deserialize, Serialize};
@@ -24,10 +23,9 @@ use crate::ops::{
     MAX_WEIGHT,
 };
 use crate::general::reminders::{sync_reminder, ReminderLink};
+use crate::general::records_ext::{MAX_DELTA, MAX_KEYSET_PAGE, add_closing_amount_metal, add_metal_i64, bson_dt_rfc, bson_map_i64_json, gbool, gdt_ms, get_metal_i64, gi64, gstr, is_live, page_cursor, set_i, set_s, sync_cursor};
+use crate::general::ledger::{normalize_rate, rate_milli_of};
 
-const MAX_KEYSET_PAGE: usize = 2000;
-const SYNC_OVERLAP_MS: i64 = 30_000;
-const MAX_DELTA: usize = 1000;
 
 static SELF_EMP_SEEN: std::sync::LazyLock<DashSet<String, FxBuildHasher>> =
     std::sync::LazyLock::new(|| DashSet::with_hasher(FxBuildHasher));
@@ -44,95 +42,9 @@ pub struct ListQuery {
 // ---------- Compact Document helpers ----------
 
 #[inline]
-fn gi64(d: &Document, k: &str) -> i64 {
-    d.get_i64(k).or_else(|_| d.get_i32(k).map(i64::from)).or_else(|_| d.get_f64(k).map(|f| f as i64)).unwrap_or(0)
-}
-#[inline]
-fn gstr(d: &Document, k: &str) -> String { d.get_str(k).unwrap_or_default().to_string() }
-#[inline]
-fn gbool(d: &Document, k: &str) -> bool { d.get_bool(k).unwrap_or(false) }
-#[inline]
-fn gdt_ms(d: &Document, k: &str) -> i64 { d.get_datetime(k).ok().map(|t| t.timestamp_millis()).unwrap_or(0) }
-#[inline]
-fn is_live(d: &Document) -> bool { !gbool(d, "is_delete") && !gbool(d, "is_settle") }
-#[inline]
-fn set_s(d: &mut Document, k: &str, v: &str) { if v.is_empty() { d.remove(k); } else { d.insert(k, v); } }
-#[inline]
-fn set_i(d: &mut Document, k: &str, v: i64) { if v == 0 { d.remove(k); } else { d.insert(k, v); } }
-#[inline]
 fn set_b(d: &mut Document, k: &str, v: bool) { if v { d.insert(k, true); } else { d.remove(k); } }
 
-fn fine_field(prefix: &str, metal: &str) -> String {
-    match metal {
-        "Gold" => format!("{prefix}fg"),
-        "Silver" => format!("{prefix}fs"),
-        other => format!("{prefix}fx.{other}"),
-    }
-}
-
-fn get_metal_i64(d: &Document, prefix: &str, metal: &str) -> i64 {
-    match metal {
-        "Gold" => gi64(d, &format!("{prefix}fg")),
-        "Silver" => gi64(d, &format!("{prefix}fs")),
-        other => d.get_document(format!("{prefix}fx")).ok().map(|m| gi64(m, other)).unwrap_or(0),
-    }
-}
-
-fn add_metal_i64(d: &mut Document, prefix: &str, metal: &str, delta: i64) -> i64 {
-    if delta == 0 || metal.is_empty() {
-        return get_metal_i64(d, prefix, metal);
-    }
-    match metal {
-        "Gold" | "Silver" => {
-            let k = fine_field(prefix, metal);
-            let nv = gi64(d, &k) + delta;
-            set_i(d, &k, nv);
-            nv
-        }
-        other => {
-            let mk = format!("{prefix}fx");
-            let mut fx = d.get_document(&mk).cloned().unwrap_or_default();
-            let nv = gi64(&fx, other) + delta;
-            if nv == 0 { fx.remove(other); } else { fx.insert(other, nv); }
-            if fx.is_empty() { d.remove(&mk); } else { d.insert(&mk, fx); }
-            nv
-        }
-    }
-}
-
-fn add_closing_amount_metal(d: &mut Document, metal: &str, delta: i64) -> i64 {
-    let mut ax = d.get_document("cl_ax").cloned().unwrap_or_default();
-    let nv = gi64(&ax, metal) + delta;
-    if nv == 0 { ax.remove(metal); } else { ax.insert(metal, nv); }
-    if ax.is_empty() { d.remove("cl_ax"); } else { d.insert("cl_ax", ax); }
-    nv
-}
-
-fn page_cursor(d: &Document) -> String {
-    let ms = gdt_ms(d, "c_at");
-    let id = gstr(d, "_id");
-    if ms <= 0 { format!("-.{id}") } else { format!("{ms}.{id}") }
-}
-
-fn sync_cursor() -> i64 { Utc::now().timestamp_millis() - SYNC_OVERLAP_MS }
-
 // ---------- BSON Record -> the JSON /api/records answers ----------
-
-fn bson_map_i64_to_json(d: &Document) -> Value {
-    let mut m = Map::new();
-    for (k, v) in d {
-        let n = v.as_i64().or_else(|| v.as_i32().map(i64::from)).unwrap_or(0);
-        if n != 0 { m.insert(k.clone(), json!(n)); }
-    }
-    Value::Object(m)
-}
-
-fn bson_dt_rfc(d: &Document, k: &str) -> Option<String> {
-    d.get_datetime(k)
-        .ok()
-        .and_then(|t| DateTime::from_timestamp_millis(t.timestamp_millis()))
-        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-}
 
 fn record_to_json(kind: &str, d: &Document, emp_names: &FxHashMap<String, String>) -> Value {
     let mut m = Map::new();
@@ -173,8 +85,8 @@ fn record_to_json(kind: &str, d: &Document, emp_names: &FxHashMap<String, String
     push_i(&mut m, "closingPaise", "cl_amt");
     push_i(&mut m, "closingFineGoldMg", "cl_fg");
     push_i(&mut m, "closingFineSilverMg", "cl_fs");
-    if let Ok(fx) = d.get_document("op_fx") { if !fx.is_empty() { m.insert("openingFine".into(), bson_map_i64_to_json(fx)); } }
-    if let Ok(fx) = d.get_document("cl_fx") { if !fx.is_empty() { m.insert("closingFine".into(), bson_map_i64_to_json(fx)); } }
+    if let Ok(fx) = d.get_document("op_fx") { if !fx.is_empty() { m.insert("openingFine".into(), bson_map_i64_json(fx)); } }
+    if let Ok(fx) = d.get_document("cl_fx") { if !fx.is_empty() { m.insert("closingFine".into(), bson_map_i64_json(fx)); } }
 
     push_s(&mut m, "employeeType", "e_type");
     push_i(&mut m, "affInvoiceBps", "a_inv");
@@ -466,26 +378,6 @@ pub async fn list_employees(State(state): State<Arc<AppState>>, headers: HeaderM
 
 pub async fn list_works(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<ListQuery>) -> Response {
     list_kind(&state, "works", &headers, q).await
-}
-
-pub async fn get_employee(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
-    get_one(&state, "employees", &headers, &id).await
-}
-
-pub async fn get_work(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
-    get_one(&state, "works", &headers, &id).await
-}
-
-async fn get_one(state: &AppState, kind: &str, headers: &HeaderMap, id: &str) -> Response {
-    let actor = match auth_wf(state, &Method::GET, headers, kind, false).await { Ok(a) => a, Err(r) => return r };
-    let Ok(Some((d, _))) = state.db.get_doc(&state.db.main_db, kind, id).await else {
-        return AppErr::NotFound("Not found".into()).into_response("get_one");
-    };
-    if d.get_str("tid").ok() != Some(actor.tenant_id.as_str()) || !is_live(&d) {
-        return AppErr::NotFound("Not found".into()).into_response("get_one");
-    }
-    let names = if kind == "works" { batch_emp_names(state, &actor.tenant_id, std::slice::from_ref(&d)).await } else { FxHashMap::default() };
-    ok_val(StatusCode::OK, "Found", record_to_json(kind, &d, &names))
 }
 
 // ---------- Employees input, validation, CRUD & cost estimator ----------
@@ -929,15 +821,6 @@ pub struct WorkBody {
 /// is_pending is whether a work is kept as Pending: it has moved nothing yet.
 fn is_pending(wdoc: &Document) -> bool { gstr(wdoc, "status") == "draft" }
 
-#[inline]
-fn rate_milli_of(paise: i64, milli: i64) -> i64 { if milli != 0 { milli } else { paise * 10 } }
-#[inline]
-fn norm_rate(paise: &mut i64, milli: &mut i64) {
-    if *milli != 0 {
-        *paise = (*milli + 5) / 10;
-        if *milli % 10 == 0 { *milli = 0; }
-    }
-}
 fn per_gram_milli(mg: i64, rm: i64) -> Result<i64, AppErr> {
     if !(0..=MAX_MONEY * 10).contains(&rm) { return Err(AppErr::Biz("Rates are outside the supported range".into())); }
     let amt = ((mg as i128) * (rm as i128) + 5_000) / 10_000;
@@ -980,8 +863,8 @@ fn price_work(co: &Company, metal: &str, b: &mut WorkBody) -> Result<(i64, i64, 
         if b.piece_rows.len() > 50 { return Err(AppErr::Biz("Up to 50 rows of pieces × rate".into())); }
         for p in &mut b.piece_rows {
             p.name = title_words(&p.name);
-            norm_rate(&mut p.rate_paise, &mut p.rate_milli);
-            norm_rate(&mut p.customer_rate_paise, &mut p.customer_rate_milli);
+            normalize_rate(&mut p.rate_paise, &mut p.rate_milli);
+            normalize_rate(&mut p.customer_rate_paise, &mut p.customer_rate_milli);
             let rm = rate_milli_of(p.rate_paise, p.rate_milli);
             if p.name.len() > 80 || !(0..=1_000_000).contains(&p.pieces) || rm < 0 {
                 return Err(AppErr::Biz("Each row takes 0–1,000,000 pieces and a rate in range".into()));
@@ -993,16 +876,16 @@ fn price_work(co: &Company, metal: &str, b: &mut WorkBody) -> Result<(i64, i64, 
     }
     match b.w_type.as_str() {
         "weight" => {
-            norm_rate(&mut b.rate_paise, &mut b.rate_milli);
+            normalize_rate(&mut b.rate_paise, &mut b.rate_milli);
             amt = per_gram_milli(round_fine(b.net_mg, gstep), rate_milli_of(b.rate_paise, b.rate_milli))?;
         }
         "both" => {
-            norm_rate(&mut b.rate_paise, &mut b.rate_milli);
+            normalize_rate(&mut b.rate_paise, &mut b.rate_milli);
             amt += per_gram_milli(round_fine(b.net_mg, gstep), rate_milli_of(b.rate_paise, b.rate_milli))?;
             if amt > MAX_MONEY { return Err(AppErr::Biz("The amount is outside the supported range".into())); }
         }
         "diff" => {
-            norm_rate(&mut b.rate_paise, &mut b.rate_milli);
+            normalize_rate(&mut b.rate_paise, &mut b.rate_milli);
             b.net_mg = 0;
             if b.return_mg > 0 { fine = round_fine(b.weight_mg - b.return_mg, step); }
             amt = per_gram_milli(round_fine(b.weight_mg, gstep), rate_milli_of(b.rate_paise, b.rate_milli))?;

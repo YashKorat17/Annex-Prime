@@ -18,6 +18,7 @@ use crate::db::{DbError, FindOpts};
 use crate::kv::Op;
 use crate::m::Time;
 use crate::mdl::{Plan, Subscription, User};
+use crate::models::{is_false, is_zero_i64};
 
 /// Feature is one part of AnnexOne a plan can open: key, label, group, about.
 pub type Feature = (&'static str, &'static str, &'static str, &'static str);
@@ -61,13 +62,6 @@ pub fn feature_label(key: &str) -> &str {
 /// DESKTOP_PARTS are the features of AnnexOne Desktop a plan opens one by one; each also needs "printing".
 pub const DESKTOP_PARTS: [&str; 4] = ["instant", "layouts", "scale", "barcode"];
 
-fn is_zero(n: &i64) -> bool {
-    *n == 0
-}
-fn is_false(b: &bool) -> bool {
-    !*b
-}
-
 /// Access is what an account may use now. Every sign-in reply carries it, for the app to hide what it leaves out,
 /// and entitled checks every signed-in call against it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -78,11 +72,11 @@ pub struct Access {
     pub plan_id: String,
     pub full: bool,
     pub features: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_zero_i64")]
     pub max_users: i64,
-    #[serde(rename = "maxCompanies", skip_serializing_if = "is_zero")]
+    #[serde(rename = "maxCompanies", skip_serializing_if = "is_zero_i64")]
     pub max_firms: i64,
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_zero_i64")]
     pub storage_mb: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends_at: Option<Time>,

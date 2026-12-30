@@ -8,7 +8,8 @@ use axum::response::Response;
 use bson::doc;
 
 use super::audit;
-use super::files::{room_for, serve_content, sniff_image, upload_path, write_file};
+use super::archive::forget_uploads;
+use super::files::{room_for, serve_upload, sniff_image, upload_path, write_file};
 use super::guard::require_write;
 use super::ledger::ch;
 use super::storage::opens_here;
@@ -64,11 +65,7 @@ fn only_orders(c: &Ctx) -> Result<(), Response> {
 
 /// forget takes an image's files off the disk.
 async fn forget(a: &A, img: &Image) {
-    for rel in [&img.path, &img.thumb] {
-        if valid_upload(&img.tenant_id, rel) {
-            let _ = tokio::fs::remove_file(upload_path(a, rel)).await;
-        }
-    }
+    forget_uploads(&a.cfg, &img.tenant_id, [&img.path, &img.thumb]).await;
 }
 
 /// add_order_file: POST /api/records/orders/:id/files (multipart: file and, for a photo, a small copy, thumb) keeps a photo
@@ -162,7 +159,7 @@ pub async fn get_order_file(a: A, c: Ctx) -> Res {
         (header::CONTENT_DISPOSITION, format!("{shown}; filename=\"{plain}\"; filename*=UTF-8''{}", urlencoding::encode(&f.name))),
     ];
     let kind = if opens { img.mime.as_str() } else { "application/octet-stream" };
-    serve_content(&c, &upload_path(&a, &img.path), kind, Some(img.created_at), &headers).await.map_err(|_| fail(404, "The file is missing from storage; restore it from a backup"))
+    serve_upload(&a, &c, &img.path, kind, Some(img.created_at), &headers).await.map_err(|_| fail(404, "The file is missing from storage; restore it from a backup"))
 }
 
 /// remove_order_file: DELETE /api/records/orders/:id/files/:fid takes a file off the order and off the server.

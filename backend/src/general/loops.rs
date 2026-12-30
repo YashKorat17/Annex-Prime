@@ -53,6 +53,7 @@ pub fn start_loops(a: &A) {
     every(a, "AES reminders", Duration::from_secs(180), hour, |a| async move { remind_aes(&a).await });
     every(a, "late works", Duration::from_secs(360), hour, |a| async move { notice_late_works(&a).await });
     every(a, "customer dues", Duration::from_secs(480), hour, |a| async move { notice_customer_dues(&a).await });
+    every(a, "file archive", Duration::from_secs(90), hour, |a| async move { super::archive::pack_unused(&a).await });
     let b = a.clone();
     tokio::spawn(async move { fill_phone_keys(&b).await });
 }

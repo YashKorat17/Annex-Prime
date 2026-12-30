@@ -31,6 +31,7 @@ use crate::kv::Op;
 use crate::m::{from_doc, json as api_json, to_bson, to_doc, Time};
 use crate::mdl::{Audit, Company, Notice, Plan, Subscription, Suspension, TicketMessage, User, NOTICE_ACCOUNT, NOTICE_PROBLEM};
 use crate::model;
+use crate::models::{is_false, is_zero_i64};
 
 /// MAX_FIRMS is how many companies an account may run.
 const MAX_FIRMS: i64 = 5;
@@ -107,7 +108,7 @@ struct RootAccount {
     /// Root let the owner see live rates (live_rate_access).
     #[serde(skip_serializing_if = "is_false")]
     live_rate: bool,
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_zero_i64")]
     storage_mb: i64,
     active: bool,
     created_at: Time,
@@ -148,14 +149,6 @@ struct RootMember {
     active: bool,
     company: String,
     created_at: Time,
-}
-
-fn is_false(b: &bool) -> bool {
-    !*b
-}
-
-fn is_zero(n: &i64) -> bool {
-    *n == 0
 }
 
 /// live_subscription is the filter of subscriptions that have not ended.
@@ -499,22 +492,6 @@ async fn toggle_person_flag(a: A, c: Ctx, f: PersonFlag) -> Res {
         live::changed(&a, &tid, "access", "");
     }
     done(200, &format!("{} {}", u.name, if i.on { f.on_words } else { f.off_words }))
-}
-
-/// ai_access: POST /root/people/:id/ai {on} lets one person, an owner or a member of a team, use every model of AI
-/// insights (the forecasts, patterns, reordering and the analytics engine), or takes it back: they see Statistics,
-/// Demand and Customers then. Root has every model always.
-pub async fn ai_access(a: A, c: Ctx) -> Res {
-    let f = PersonFlag {
-        stored: "ai_full",
-        api: "aiFull",
-        root_words: "The root account has every AI model always",
-        on_action: "gave AI insights",
-        off_action: "took back AI insights",
-        on_words: "can use every model of AI insights",
-        off_words: "sees Statistics, Demand and Customers",
-    };
-    toggle_person_flag(a, c, f).await
 }
 
 /// live_rate_access: POST /root/people/:id/live-rate {on} lets one person see live rates (MCX and live bullion feeds),
