@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { tick, untrack } from 'svelte';
  import { api, type Reply } from '$lib/api';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { Button } from '$lib/components/ui/button';
@@ -8,10 +9,12 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import * as Table from '$lib/components/ui/table';
  import * as Tabs from '$lib/components/ui/tabs';
- import { checkMelt, type MeltCheck, type WeighedMelt } from '$lib/meltcheck';
+ import { checkMelt, enough, guessMelt, type MeltCheck, type MeltGuess, type WeighedMelt } from '$lib/meltcheck';
+ import { go, route } from '$lib/router.svelte';
  import { toast } from 'svelte-sonner';
- import PurityEstimate, { blankPiece, type EstimatedInput, type EstimatePiece } from './PurityEstimate.svelte';
- import { Flame, Plus, Sparkles, Trash2, ArrowLeft, Calculator, Layers, Coins, CheckCircle2, AlertTriangle, Search, FolderPlus, Scale, Wand2, RefreshCw } from '@lucide/svelte';
+ import MeltLosses from './MeltLosses.svelte';
+ import PurityEstimate, { blankEstimate, draftOf, type EstimateDraft, type MeltEstimate } from './PurityEstimate.svelte';
+ import { Flame, Plus, Sparkles, Trash2, ArrowLeft, Calculator, Layers, Coins, CheckCircle2, AlertTriangle, Search, FolderPlus, Scale, TrendingDown, Wand2, RefreshCw } from '@lucide/svelte';
  import { grams, signedGrams, percent, dateLabel, today, isImitation, metalStock, uid, metalSetting, settingsOf, metalsOfRecord } from '$lib/types';
 
  interface MeltInput { id: string; label: string; kind: 'metal'|'fine'|'alloy'; weightMg: number; touchBps: number; fineMg: number; deductStock: boolean; commodityId?: string }
@@ -67,8 +70,15 @@
  const strToBps = (s: string) => { const n = Number(s); return Number.isFinite(n) && n >= 0 ? Math.min(10000, Math.round(n * 100)) : 0; };
  const halfAway = (num: number, den: number) => den <= 0 ? 0 : Math.floor((num + den / 2) / den);
 
- // List view state
- let batches = $state<MeltBatch[]>([]);
+ // List view state. The list comes 15 batches at a time, newest first (next: where the following ones start), so the server says how
+ // many each tab has and what all of the metal's batches come to.
+ const pageSize = 15;
+ const tabs = [['all', 'All'], ['planning', 'Planning'], ['melting', 'Melting'], ['completed', 'Completed']] as const;
+ type Counts = Record<(typeof tabs)[number][0], number>;
+ let batches = $state.raw<MeltBatch[]>([]);
+ let next = $state('');
+ let counts = $state.raw<Counts | null>(null);
+ let totals = $state.raw<{ active: number; totalLossMg: number; weighedMg: number; totalFineUsedMg: number } | null>(null);
  let sug = $state<MeltSuggestions | null>(null);
  let loading = $state(false);
  let saving = $state(false);
@@ -88,11 +98,14 @@
  let suggestOpen = $state(false);
  let suggestFilter = $state('');
  let deleteTarget = $state<MeltBatch | null>(null);
- // The purity estimator, open in place of the list, and the pieces typed into it. They are kept while this page is open.
+ // The purity estimator, open in place of the list, and the estimate on it, which is kept while this page is open.
  let estimating = $state(false);
- let estimate = $state<EstimatePiece[]>([]);
- // The products to choose from are the workspace's own list, which loads once behind the open page and stays current.
+ let estimate = $state<EstimateDraft>(blankEstimate());
+ // What the meltings lose, open in place of the list.
+ let analysing = $state(false);
+ // The products to choose from are the workspace's own list, which loads when the Planning tab is first opened and stays current.
  let productsLoading = $derived(!store.has(['products']));
+ $effect(() => { if (draft && activePart === 'plan') untrack(() => void store.need(['products']).catch(e => toast.error((e as Error).message))); });
  let openPickerId = $state('');
  let lastChangedRowId = $state('');
  let lastChangedNote = $state('');
@@ -255,23 +268,19 @@
   if (sug) for (const b of batches) if (b.postMeltMg > 0 && b.calc.totalInputMg > 0) out.set(b.id, checkMelt(b.id, b.calc.totalInputMg, b.calc.weightDiffMg, sug.weighed));
   return out;
  });
+ // Before it is weighed after the melt: what a batch will likely lose, by the same earlier meltings, for the open one and in the list.
+ let guess = $derived(draft && !weighed && liveCalc.totalInputMg > 0 && sug ? guessMelt(draft.id, liveCalc.totalInputMg, sug.weighed) : null);
+ let guesses = $derived.by(() => {
+  const out = new Map<string, MeltGuess>();
+  if (sug) for (const b of batches) if (!(b.postMeltMg > 0) && b.calc.totalInputMg > 0) { const g = guessMelt(b.id, b.calc.totalInputMg, sug.weighed); if (g.ready) out.set(b.id, g); }
+  return out;
+ });
  const checkLabels: Record<MeltCheck['state'], string> = { ok: 'OK', high: 'Too big', gain: 'Check weights', few: '' };
  const checkText: Record<MeltCheck['state'], string> = { ok: 'text-emerald-700', high: 'text-red-700', gain: 'text-amber-800', few: 'text-muted-foreground' };
  const checkBox: Record<MeltCheck['state'], string> = { ok: 'border-emerald-200 bg-emerald-50', high: 'border-red-200 bg-red-50', gain: 'border-amber-200 bg-amber-50', few: 'bg-zinc-50/70' };
  const share = (diffMg: number, inputMg: number) => percent(halfAway(Math.abs(diffMg) * 10000, inputMg));
 
- // Summary tiles for list page
  let ungrouped = $derived(draft ? draft.planItems.filter(it => !it.groupId || !draft!.groups.some(g => g.id === it.groupId)) : []);
-
- let listStats = $derived.by(() => {
-  let active = 0, totalLoss = 0, totalFineDed = 0;
-  for (const b of batches) {
-   if (b.status !== 'completed') active++;
-   if (b.calc?.weightDiffMg < 0) totalLoss += Math.abs(b.calc.weightDiffMg);
-   totalFineDed += b.calc?.totalStockDeductedMg ?? 0;
-  }
-  return { active, totalLoss, totalFineDed };
- });
 
  let touchPresets = $derived.by(() => {
   const seen = new Set<number>();
@@ -301,42 +310,84 @@
   return match?.dies ?? [];
  }
 
- async function loadAll() {
-  if (imitation) { batches = []; sug = null; return; }
+ // Only the newest answer counts: one asked for before the tab or the search changed is dropped.
+ let asked = 0;
+ async function loadList(from = '', limit = pageSize) {
+  if (imitation) { batches = []; next = ''; counts = null; totals = null; return; }
+  const n = ++asked;
   loading = true; loadErr = '';
   try {
-   const qs = new URLSearchParams({ metal: store.metal, limit: '200' });
-   if (statusFilter) qs.set('status', statusFilter);
-   if (search.trim()) qs.set('q', search.trim());
-   const [bRes, sRes] = await Promise.all([
-    api<Reply<MeltBatch[]>>(`/melting?${qs}`),
-    api<Reply<MeltSuggestions>>(`/melting/suggestions?metal=${encodeURIComponent(store.metal)}`),
-   ]);
-   batches = bRes.data ?? [];
-   sug = sRes.data ?? null;
+   const r = await api<Reply<MeltBatch[]> & { next?: string; counts?: Counts; summary?: NonNullable<typeof totals> }>(`/melting?${new URLSearchParams({ metal: store.metal, status: statusFilter, q: search.trim(), limit: String(limit), after: from })}`);
+   if (n !== asked) return;
+   batches = from ? [...batches, ...r.data] : r.data ?? [];
+   next = r.next ?? '';
+   if (r.counts) counts = r.counts;
+   if (r.summary) totals = r.summary;
   } catch (e) {
-   loadErr = (e as Error).message;
+   if (n === asked) loadErr = (e as Error).message;
   } finally {
-   loading = false;
+   if (n === asked) loading = false;
   }
  }
+
+ // What earlier batches teach (dies, groups, weights before and after). The list does not wait for it.
+ async function loadSuggestions() {
+  const metal = store.metal;
+  if (imitation) { sug = null; return; }
+  try {
+   const r = await api<Reply<MeltSuggestions>>(`/melting/suggestions?metal=${encodeURIComponent(metal)}`);
+   if (metal === store.metal) sug = r.data ?? null;
+  } catch (e) {
+   if (metal === store.metal) loadErr = (e as Error).message;
+  }
+ }
+
+ // After a change the list is read again as far as it was open, up to the hundred the server gives at once.
+ async function loadAll() {
+  await loadList('', Math.min(100, Math.max(pageSize, batches.length)));
+  await loadSuggestions();
+ }
+
+ let typing: ReturnType<typeof setTimeout> | undefined;
+ const searched = () => { clearTimeout(typing); typing = setTimeout(() => void loadList(), 250); };
+ $effect(() => () => clearTimeout(typing));
 
  let lastMetal = '';
  $effect(() => {
   const m = store.metal;
-  if (m !== lastMetal) {
+  if (m !== lastMetal) untrack(() => {
    lastMetal = m;
    draft = null;
-   // The pieces go with their metal: one metal is weighed in grams, another may be in kilos.
-   estimating = false; estimate = [];
+   // The estimate goes with its metal: one metal is weighed in grams, another may be in kilos. So does the search, as the totals
+   // above the list come without one.
+   estimating = false; analysing = false; estimate = blankEstimate();
+   search = ''; batches = []; next = ''; counts = null; totals = null; sug = null;
    void loadAll();
-  }
+  });
  });
 
  $effect(() => {
   const c = (store.changes.melting ?? 0) + (store.changes.records ?? 0);
-  if (c > 0 && !draft) void loadAll();
+  if (c > 0) untrack(() => { if (!draft) void loadAll(); });
  });
+
+ // ?estimate=<id> opens a saved estimate (a product's page links to it), in the metal it is of.
+ $effect(() => {
+  const id = route.query.get('estimate') ?? '';
+  if (id) untrack(() => { go('/melting', true); void openSaved(id); });
+ });
+ async function openSaved(id: string) {
+  try {
+   const e = (await api<Reply<MeltEstimate>>(`/melting/estimates/${encodeURIComponent(id)}`)).data;
+   if (e.metal !== store.metal) { store.setMetal(e.metal); await tick(); }
+   if (e.metal !== store.metal) { toast.error(`This estimate is of ${e.metal}, which your company no longer uses`); return; }
+   draft = null; analysing = false;
+   estimate = draftOf(e, metalSetting(store.settings, e.metal).unit);
+   estimating = true;
+  } catch (e) {
+   toast.error((e as Error).message);
+  }
+ }
 
  function startNewBatch() {
   const now = new Date().toISOString();
@@ -350,25 +401,12 @@
   isNew = true; dirty = true; activePart = 'melt'; lastChangedRowId = ''; lastChangedNote = '';
  }
 
- function openEstimate() {
-  if (!estimate.length) estimate = [blankPiece(), blankPiece()];
-  estimating = true;
- }
-
- // A new batch with the estimator's pieces as what goes into it; one of 0% is alloy. It is stored when the batch is saved.
- function batchOf(rows: EstimatedInput[]) {
-  startNewBatch();
-  if (!draft) return;
-  draft.inputs = rows.map(x => ({ id: uid(), label: x.label || (x.touchBps ? 'Scrap / Metal' : 'Alloy'), kind: x.touchBps ? 'metal' : 'alloy', weightMg: x.weightMg, touchBps: x.touchBps, fineMg: 0, deductStock: false }));
-  estimating = false;
-  scrollTo({ top: 0 });
- }
-
- async function openBatch(b: MeltBatch) {
+ async function openBatch(id: string) {
   try {
-   const r = await api<Reply<MeltBatch>>(`/melting/${b.id}`);
+   const r = await api<Reply<MeltBatch>>(`/melting/${id}`);
    draft = structuredClone(r.data);
    isNew = false; dirty = false; activePart = 'melt'; lastChangedRowId = ''; lastChangedNote = '';
+   scrollTo({ top: 0 });
   } catch (e) {
    toast.error((e as Error).message);
   }
@@ -520,7 +558,7 @@
    else {
     toast.success(res.message);
     // The table has it at once; loadAll below brings the rest of the list up to date.
-    batches = [saved, ...batches.filter(b => b.id !== saved.id)];
+    if (!statusFilter || saved.status === statusFilter) batches = [saved, ...batches.filter(b => b.id !== saved.id)];
     draft = null;
     scrollTo({ top: 0 });
    }
@@ -673,8 +711,8 @@
    </div>
    <div class="rounded-xl border bg-white p-3">
     <div class="label text-xs">Melting difference</div>
-    <div class={['mt-0.5 text-lg font-semibold tabular-nums', liveCalc.weightDiffMg < 0 ? 'text-red-700' : liveCalc.weightDiffMg > 0 ? 'text-emerald-700' : '']}>{weighed ? signedGrams(liveCalc.weightDiffMg) : '—'}</div>
-    <div class="label text-xs">{weighed ? `${liveCalc.weightDiffMg > 0 ? 'Gain' : 'Loss'} ${percent(liveCalc.lossPctBps)}` : draft.postMeltMg > 0 ? 'Enter the input weight' : 'Enter post-melt wt'}</div>
+    <div class={['mt-0.5 text-lg font-semibold tabular-nums', liveCalc.weightDiffMg < 0 ? 'text-red-700' : liveCalc.weightDiffMg > 0 ? 'text-emerald-700' : '']}>{weighed ? signedGrams(liveCalc.weightDiffMg) : guess?.ready ? `≈ ${signedGrams(guess.usualMg)}` : '—'}</div>
+    <div class="label text-xs">{weighed ? `${liveCalc.weightDiffMg > 0 ? 'Gain' : 'Loss'} ${percent(liveCalc.lossPctBps)}` : draft.postMeltMg > 0 ? 'Enter the input weight' : guess?.ready ? `Predicted ${share(guess.usualMg, liveCalc.totalInputMg)}` : 'Enter post-melt wt'}</div>
     {#if check && check.state !== 'few'}<div class={['text-xs font-semibold', checkText[check.state]]}>{checkLabels[check.state]}</div>{/if}
    </div>
    <div class="rounded-xl border bg-white p-3">
@@ -838,6 +876,27 @@
       </div>
      </div>
 
+     <!-- Not weighed after the melt yet: what it will likely weigh and lose, by the earlier meltings. -->
+     {#if guess}
+      <div class="flex items-start gap-2 rounded-lg border bg-zinc-50/70 p-3 text-xs">
+       <TrendingDown class="mt-0.5 size-4 shrink-0"/>
+       {#if guess.ready}
+        <div class="grid min-w-0 flex-1 gap-2">
+         <b class="text-sm">Predicted for this melting</b>
+         <div class="grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-3">
+          <div><div class="label">Weight after melting</div><div class="text-base font-semibold tabular-nums">{grams(liveCalc.totalInputMg + guess.usualMg)}</div></div>
+          <div><div class="label">Difference</div><div class="text-base font-semibold tabular-nums">{signedGrams(guess.usualMg)}</div></div>
+          <div><div class="label">Difference in percent</div><div class="text-base font-semibold tabular-nums">{share(guess.usualMg, liveCalc.totalInputMg)}</div></div>
+         </div>
+         <span>Most weigh between {grams(liveCalc.totalInputMg + guess.mostMg)} and {grams(liveCalc.totalInputMg + guess.leastMg)} after such a melt</span>
+         <span class="text-muted-foreground">{guess.similar ? `Predicted from ${guess.count} meltings of about this weight` : `Predicted from ${guess.count} meltings of other weights, so less sure`}</span>
+        </div>
+       {:else}
+        <div class="grid min-w-0 gap-0.5"><b class="text-sm">No prediction yet</b><span>It needs {enough} earlier meltings weighed before and after. There are {guess.count} now.</span></div>
+       {/if}
+      </div>
+     {/if}
+
      <!-- Is the difference OK? The answer, what is usual at this weight, and the earlier meltings nearest in weight beside this one. -->
      {#if check}
       <div class={['grid gap-3 rounded-lg border p-3 text-xs', checkBox[check.state]]}>
@@ -958,7 +1017,9 @@
   </datalist>
  </div>
 {:else if estimating}
- <PurityEstimate bind:pieces={estimate} {unit} back={() => estimating = false} create={writable ? batchOf : undefined}/>
+ <PurityEstimate {store} bind:draft={estimate} {unit} {writable} back={() => estimating = false}/>
+{:else if analysing}
+ <MeltLosses weighed={sug?.weighed ?? []} metal={store.metal} back={() => analysing = false} open={id => void openBatch(id)}/>
 {:else}
  <!-- Batches List View -->
  <div class="grid gap-4">
@@ -969,7 +1030,8 @@
    </div>
    <div class="flex flex-wrap items-center gap-2">
     <Button variant="outline" size="icon-sm" onclick={loadAll} aria-label="Refresh"><RefreshCw class={loading ? 'animate-spin' : ''}/></Button>
-    <Button variant="outline" size="sm" onclick={openEstimate}><Calculator data-icon="inline-start"/>Purity estimator</Button>
+    <Button variant="outline" size="sm" disabled={!sug} onclick={() => { analysing = true; scrollTo({ top: 0 }); }}><TrendingDown data-icon="inline-start"/>Loss analysis</Button>
+    <Button variant="outline" size="sm" onclick={() => { estimating = true; scrollTo({ top: 0 }); }}><Calculator data-icon="inline-start"/>Purity estimator</Button>
     {#if writable}<Button size="sm" onclick={startNewBatch}><Plus data-icon="inline-start"/>New batch</Button>{/if}
    </div>
   </div>
@@ -977,7 +1039,7 @@
   <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
    <div class="rounded-xl border bg-white p-3.5">
     <div class="label text-xs">Active batches</div>
-    <div class="mt-1 text-2xl font-semibold tabular-nums">{listStats.active}</div>
+    <div class="mt-1 text-2xl font-semibold tabular-nums">{totals?.active ?? '—'}</div>
    </div>
    <div class="rounded-xl border bg-white p-3.5">
     <div class="label text-xs">{store.metal} fine in stock</div>
@@ -985,30 +1047,32 @@
    </div>
    <div class="rounded-xl border bg-white p-3.5">
     <div class="label text-xs">Fine used from stock</div>
-    <div class="mt-1 text-2xl font-semibold tabular-nums">{grams(listStats.totalFineDed)}</div>
+    <div class="mt-1 text-2xl font-semibold tabular-nums">{totals ? grams(totals.totalFineUsedMg) : '—'}</div>
    </div>
    <div class="rounded-xl border bg-white p-3.5">
     <div class="label text-xs">Total melting loss</div>
-    <div class="mt-1 text-2xl font-semibold tabular-nums text-red-700">{grams(listStats.totalLoss)}</div>
+    <div class="mt-1 text-2xl font-semibold tabular-nums text-red-700">{totals ? grams(totals.totalLossMg) : '—'}</div>
+    {#if totals?.weighedMg}<div class="label text-xs">{share(totals.totalLossMg, totals.weighedMg)} of {grams(totals.weighedMg)} melted</div>{/if}
    </div>
   </div>
 
-  <Tabs.Root value={statusFilter || 'all'} onValueChange={v => { statusFilter = v === 'all' ? '' : v; void loadAll(); }}>
+  <Tabs.Root value={statusFilter || 'all'} onValueChange={v => { statusFilter = v === 'all' ? '' : v; void loadList(); }}>
    <Tabs.List variant="line" class="no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Batches by status">
-    {#each [['all', 'All'], ['planning', 'Planning'], ['melting', 'Melting'], ['completed', 'Completed']] as [v, name] (v)}<Tabs.Trigger value={v} class="flex-none px-3 py-2">{name}</Tabs.Trigger>{/each}
+    {#each tabs as [v, name] (v)}<Tabs.Trigger value={v} class="flex-none px-3 py-2">{name}{#if counts}<span class="rounded-full bg-muted px-1.5 text-xs tabular-nums">{counts[v]}</span>{/if}</Tabs.Trigger>{/each}
    </Tabs.List>
   </Tabs.Root>
 
   <div class="flex flex-wrap items-center gap-2">
    <div class="relative min-w-48 flex-1 max-w-sm">
     <Search class="text-muted-foreground pointer-events-none absolute top-2.5 left-2.5 size-4"/>
-    <Input class="pl-8" placeholder="Search batch, product or die…" bind:value={search} oninput={() => void loadAll()}/>
+    <Input class="pl-8" placeholder="Search batch, product or die…" bind:value={search} oninput={searched}/>
    </div>
   </div>
 
   {#if loadErr}<p class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{loadErr}</p>{/if}
 
-  <div class="overflow-x-auto rounded-xl border bg-white">
+  <!-- A phone has no room for eight columns: there each batch is a card. -->
+  <div class="hidden overflow-x-auto rounded-xl border bg-white md:block">
    <Table.Root>
     <Table.Header>
      <Table.Row>
@@ -1024,8 +1088,7 @@
     </Table.Header>
     <Table.Body>
      {#each batches as b (b.id)}
-      {const ck = $derived(checks.get(b.id))}
-      <Table.Row class="cursor-pointer hover:bg-muted/50" onclick={() => void openBatch(b)}>
+      <Table.Row class="cursor-pointer hover:bg-muted/50" onclick={() => void openBatch(b.id)}>
        <Table.Cell>
         <div class="font-medium">{b.code}{b.name ? ` · ${b.name}` : ''}</div>
         <div class="label text-xs">{b.groups.length} groups · {b.planItems.length} plan items</div>
@@ -1036,17 +1099,46 @@
        <Table.Cell class="text-right tabular-nums">{grams(b.calc.totalInputMg)}</Table.Cell>
        <Table.Cell class="text-right tabular-nums">{grams(b.calc.planTotalMg)}</Table.Cell>
        <Table.Cell class="text-right tabular-nums">{(b.calc.suggestion.fineNeededMg || b.calc.suggestion.minFineForTouchMg) > 0 ? grams(b.calc.suggestion.fineNeededMg || b.calc.suggestion.minFineForTouchMg) : '—'}</Table.Cell>
-       <Table.Cell class={['text-right tabular-nums font-medium', b.calc.weightDiffMg < 0 ? 'text-red-700' : b.calc.weightDiffMg > 0 ? 'text-emerald-700' : '']}>{b.postMeltMg > 0 && b.calc.totalInputMg > 0 ? signedGrams(b.calc.weightDiffMg) : '—'}{#if ck}<div class={['text-xs', checkText[ck.state]]}><span>{percent(b.calc.lossPctBps)}</span>{#if ck.state !== 'few'}{' · '}<span>{checkLabels[ck.state]}</span>{/if}</div>{/if}</Table.Cell>
+       <Table.Cell class={['text-right tabular-nums font-medium', b.calc.weightDiffMg < 0 ? 'text-red-700' : b.calc.weightDiffMg > 0 ? 'text-emerald-700' : '']}>{@render difference(b)}</Table.Cell>
       </Table.Row>
      {/each}
      {#if !batches.length && !loading}
-      <Table.Row><Table.Cell colspan={8} class="label py-12 text-center">{#if statusFilter || search.trim()}No batch matches.{:else}No melting batches for {store.metal} yet. Click <b>New batch</b> to start.{/if}</Table.Cell></Table.Row>
+      <Table.Row><Table.Cell colspan={8} class="label py-12 text-center">{@render none()}</Table.Cell></Table.Row>
      {/if}
     </Table.Body>
    </Table.Root>
   </div>
+  <div class="divide-y rounded-xl border bg-white md:hidden">
+   {#each batches as b (b.id)}
+    <button type="button" class="grid w-full grid-cols-[minmax(0,1fr)_auto] gap-3 px-3.5 py-3 text-left" onclick={() => void openBatch(b.id)}>
+     <span class="grid min-w-0 content-start gap-1">
+      <span class="truncate font-medium">{b.code}{b.name ? ` · ${b.name}` : ''}</span>
+      <span class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"><span class={['rounded-full px-2 py-0.5 font-medium', statusClass[b.status]]}>{statusLabels[b.status]}</span><span class="label">{dateLabel(b.date)}</span></span>
+     </span>
+     <span class="grid content-start gap-0.5 text-right text-sm tabular-nums"><span>{grams(b.calc.totalInputMg)} · {percent(b.targetTouchBps)}</span><span class={['font-medium', b.calc.weightDiffMg < 0 ? 'text-red-700' : b.calc.weightDiffMg > 0 ? 'text-emerald-700' : '']}>{@render difference(b)}</span></span>
+    </button>
+   {/each}
+   {#if !batches.length && !loading}<p class="label py-12 text-center text-sm">{@render none()}</p>{/if}
+  </div>
+  {#if batches.length}
+   <div class="flex flex-wrap items-center justify-center gap-3">
+    <span class="label text-sm tabular-nums">Showing {batches.length} of {counts?.[statusFilter as keyof Counts || 'all'] ?? batches.length}</span>
+    {#if next}<Button variant="outline" size="sm" disabled={loading} onclick={() => void loadList(next)}>Show more</Button>{/if}
+   </div>
+  {/if}
  </div>
 {/if}
+
+{#snippet none()}{#if statusFilter || search.trim()}No batch matches.{:else}No melting batches for {store.metal} yet. Click <b>New batch</b> to start.{/if}{/snippet}
+
+<!-- What a listed batch lost, in grams and percent, and whether that is like the others; before it is weighed, what is predicted. -->
+{#snippet difference(b: MeltBatch)}
+ {const ck = $derived(checks.get(b.id))}
+ {const g = $derived(guesses.get(b.id))}
+ {#if b.postMeltMg > 0 && b.calc.totalInputMg > 0}{signedGrams(b.calc.weightDiffMg)}{#if ck}<span class={['block text-xs', checkText[ck.state]]}><span>{percent(b.calc.lossPctBps)}</span>{#if ck.state !== 'few'}{' · '}<span>{checkLabels[ck.state]}</span>{/if}</span>{/if}
+ {:else if g}<span class="text-muted-foreground font-normal">≈ {signedGrams(g.usualMg)}<span class="block text-xs">Predicted {share(g.usualMg, b.calc.totalInputMg)}</span></span>
+ {:else}—{/if}
+{/snippet}
 
 <!-- One planned item: product (with its picker), die, weight and pieces. loose: it is in no group, so it can be moved to one. -->
 {#snippet planRow(it: MeltPlanItem, loose: boolean)}

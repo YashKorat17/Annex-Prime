@@ -19,10 +19,11 @@ use crate::db::IndexModel;
 
 /// RETIRED_INDEXES are indexes of earlier versions that a newer one starts with, so it serves their queries too, by
 /// collection. They are dropped once every index of that collection is in place.
-const RETIRED_INDEXES: [(&str, &[&str]); 3] = [
+const RETIRED_INDEXES: [(&str, &[&str]); 4] = [
     ("audit", &["tid_1_rec_id_1_at_-1", "tid_1_entity_1_at_-1"]), // now with _id, the list's whole sort
     ("invoices", &["tid_1_lines.pro_id_1"]),                     // now with date, for a shop's top sellers
     ("product_labels", &["tid_1_bat_id_1"]),                     // now with c_at, so batch views stream in creation order
+    ("melting", &["tid_1_c_1_date_-1", "tid_1_c_1_status_1_date_-1"]), // now with the list's whole order, for its pages
 ];
 
 /// RETIRED_COLLECTIONS belonged to features that are gone; each is dropped at start-up, so one that an old backup brings
@@ -146,6 +147,8 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
     // Purity places, a name once in a company; and the samples on no invoice, those that wait and those that came back, by day.
     put("touch_places", vec![m(key(&[("low", 1)])).unique()]);
     put("touch_pieces", vec![m(key(&[("wait", 1), ("date", -1), ("_id", 1)]))]);
+    // Purity estimates: one metal's, the last made first, and those of a product.
+    put("melt_estimates", vec![m(key(&[("c", 1), ("c_at", -1), ("_id", -1)])), filled(key(&[("pro_id", 1), ("c_at", -1), ("_id", -1)]), "pro_id")]);
     // The PDF Maker's links: a company's, and the one a visitor's address names.
     put("brochures", vec![m(key(&[("c_at", -1)])), once("tok")]);
     // Uploads in parts: a company's open ones, and the clean-up of old ones.
@@ -351,15 +354,15 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
         ],
     );
     put("wages", vec![party(), settled()]);
-    // Melting: a lot's code is unique in its company; the list reads one metal's lots by date, by last change and by
-    // status; the app's delta loads read what changed since a time.
+    // Melting: a lot's code is unique in its company; the list reads one metal's lots, or those of one status, newest day
+    // first and on a day the last made first, a page at a time; the app's delta loads read what changed since a time.
     put(
         "melting",
         vec![
             m(key(&[("code", 1)])).unique(),
-            m(key(&[("c", 1), ("date", -1)])),
+            m(key(&[("c", 1), ("date", -1), ("c_at", -1), ("_id", -1)])),
             m(key(&[("c", 1), ("u_at", -1)])),
-            m(key(&[("c", 1), ("status", 1), ("date", -1)])),
+            m(key(&[("c", 1), ("status", 1), ("date", -1), ("c_at", -1), ("_id", -1)])),
             m(key(&[("c_at", -1), ("_id", 1)])),
             m(key(&[("u_at", 1)])),
         ],

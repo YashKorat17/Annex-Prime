@@ -1,6 +1,7 @@
 import { esc, printPage } from './labels';
 import type { EmployeeStatement, WorkEntry } from './statement';
-import { dateLabel, grams, landscapeOf, legacyType, money, moneyRate, printOf, sheetOf, today, type Company, type ERPRecord, type LabelSize } from './types';
+import { rateUnits } from './rateunit.svelte';
+import { dateLabel, gramRatePaise, grams, landscapeOf, legacyType, money, moneyRate, printOf, sheetOf, today, type Company, type ERPRecord, type LabelSize } from './types';
 
 /** Work pay slips: one an employee, with the works in the period, what was paid, and what is to pay now. They print as plain HTML
  * through a hidden frame, straight to the print dialog, on any of three printers: a normal one (the company's page size, as many
@@ -96,9 +97,11 @@ function worksTable(kind: 'works' | 'sum', lines: Line[], s: EmployeeStatement, 
  const count = (p: Part) => p.by === 'piecesEach' ? number(p.n) : grams(p.n), unit = (p: Part) => p.by === 'piecesEach' ? 'pc' : 'g';
  const parts = (l: Line) => has('rate') ? l.parts : [];
  const units = new Set(lines.flatMap(parts).map(unit));
+ // With kg chosen in the rate boxes a rate by weight is printed a kg. It then always names its unit, as the weight beside it is in grams.
+ const inKg = (p: Part) => p.by !== 'piecesEach' && rateUnits.g === 'kg', worth = (p: Part) => inKg(p) ? `${money(gramRatePaise('kg', p.paise, p.milli))}/kg` : moneyRate(p.paise, p.milli), each = (p: Part) => inKg(p) ? worth(p) : `${worth(p)}/${unit(p)}`;
  // A rate beside a figure it does not count on would read as times that figure, so it says itself what it counts on.
  const counted = has('piecesEach') || has('netEach') || has('weightEach');
- const rate = (p: Part) => { const r = moneyRate(p.paise, p.milli); return has(p.by) ? units.size > 1 ? `${r}/${unit(p)}` : r : counted ? `${count(p)}${p.by === 'piecesEach' ? ' pcs' : ''} × ${r}` : `${r}/${unit(p)}`; };
+ const rate = (p: Part) => has(p.by) ? units.size > 1 ? each(p) : worth(p) : counted ? `${count(p)}${p.by === 'piecesEach' ? ' pcs' : ''} × ${worth(p)}` : each(p);
  // What several rates count on stands line by line beside them.
  const figure = (l: Line, f: Part['by'], whole: string) => parts(l).some(p => p.by === f) ? parts(l).map(p => p.by === f ? `${has('name') && p.name ? `${p.name} ` : ''}${count(p)}` : '') : [whole];
  const columns = ([
@@ -110,7 +113,7 @@ function worksTable(kind: 'works' | 'sum', lines: Line[], s: EmployeeStatement, 
  // lines, and no line begins with the dot.
  const words = (l: Line, total = false) => {
   const said = total ? [] : parts(l), left = (f: SlipField) => has(f) && !said.some(p => p.by === f);
-  return [...said.map(p => has(p.by) ? `${has('name') && p.name ? `${p.name} ` : ''}${whole(`${count(p)}${p.by === 'piecesEach' ? ' pcs' : ''} × ${moneyRate(p.paise, p.milli)}`)}` : whole(rate(p))),
+  return [...said.map(p => has(p.by) ? `${has('name') && p.name ? `${p.name} ` : ''}${whole(`${count(p)}${p.by === 'piecesEach' ? ' pcs' : ''} × ${worth(p)}`)}` : whole(rate(p))),
    ...[left('netEach') && l.netMg ? `Net ${grams(l.netMg)}` : '', left('piecesEach') && l.pieces ? `${number(l.pieces)} pcs` : '', left('weightEach') && l.weightMg ? `Weight ${grams(l.weightMg)}` : '',
     has('returnEach') && l.returnMg ? `Return ${grams(l.returnMg)}` : '', has('diffEach') && l.diffMg ? `Difference ${grams(l.diffMg)}` : ''].map(whole)].filter(Boolean).join('\u00a0· ');
  };

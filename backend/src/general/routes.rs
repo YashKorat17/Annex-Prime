@@ -5,7 +5,7 @@
 use axum::http::Method;
 
 use super::guard::{G, OWN_RECORD, OWN_SETTLE};
-use crate::commodities::{market, touch};
+use crate::commodities::{market, meltestimates, touch};
 use super::web::{by_part, h, part, Routes};
 use super::{aes_pages, ai, apis, auth, backup, block, brochures, contact_list, contact_tags, contacts, deepdive, dies, layers, root, site, files, ledger, live, mail, orderfiles, pins, plain, process, record_more, record_ops, records, reqlog, roles, search, statics, A};
 
@@ -126,6 +126,12 @@ pub fn router(a: &A) -> axum::Router {
     r.api(patch.clone(), "/api/dies/:id", vec![G::Permit("dies")], h(dies::save_die));
     r.api(delete.clone(), "/api/dies/:id", vec![G::Permit("dies")], h(dies::delete_die));
 
+    // Purity estimates (commodities/meltestimates.rs), beside the melting batches, whose routes are in main.rs.
+    r.api(get.clone(), "/api/melting/estimates", vec![G::Permit("commodities")], h(meltestimates::list_estimates));
+    r.api(post.clone(), "/api/melting/estimates", vec![G::Permit("commodities")], h(meltestimates::save_estimate));
+    r.api(get.clone(), "/api/melting/estimates/:id", vec![G::Permit("commodities")], h(meltestimates::open_estimate));
+    r.api(patch.clone(), "/api/melting/estimates/:id", vec![G::Permit("commodities")], h(meltestimates::save_estimate));
+    r.api(delete.clone(), "/api/melting/estimates/:id", vec![G::Permit("commodities")], h(meltestimates::delete_estimate));
     // Purity (commodities/touch.rs): samples of invoices' lines, and pieces on no invoice, out at purity places, and what these
     // answered. It is part of the invoices, so their right opens it.
     r.api(get.clone(), "/api/touch", vec![G::Permit("invoices")], h(touch::list_tests));

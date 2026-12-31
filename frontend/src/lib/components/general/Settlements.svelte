@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { workShown } from '$lib/rateunit.svelte';
  import * as Table from '$lib/components/ui/table';
  import { onMount } from 'svelte';
  import { Eye, FileDown, FolderOpen, Printer, Undo2, Zap } from '@lucide/svelte';
@@ -40,7 +41,7 @@
  const printDoc=(x:ERPRecord,instant=false)=>step(async()=>{const {buildRecordPDF}=await import('$lib/pdf');const build=()=>buildRecordPDF(x,store.company,docBook(),store.metal);if(instant)toast.success(await instantPrint(store.company,x,build,undefined,undefined,()=>import('$lib/layoutvars').then(m=>m.recordVars(x,store.company,docBook(),store.metal))));else await printDocument(build)});
  const docMenu=(x:ERPRecord)=>[{label:'Print',icon:Printer,run:()=>printDoc(x)},{label:'Instant Print',icon:Zap,run:()=>printDoc(x,true)},{label:'Download PDF',icon:FileDown,run:()=>docPDF(x)}];
  const undo=()=>step(async()=>{toast.success((await store.undoSettlement(undoing!)).message);undoing=null;await load()});
- const detail=(x:ERPRecord)=>x.kind==='invoices'?`${invoiceTypes[x.type]||'Sales'} · ${taxLabel(x)}`:x.kind==='payments'?`${x.direction==='paid'?'Paid':'Received'} · ${paymentParts(x).map(p=>p.label).join(' + ')}`:x.kind==='works'?`${x.name} · ${workDetail(x)}`:`Paid · ${x.method}${x.fineMg?` · ${grams(x.fineMg)}`:''}`;
+ const detail=(x:ERPRecord)=>x.kind==='invoices'?`${invoiceTypes[x.type]||'Sales'} · ${taxLabel(x)}`:x.kind==='payments'?`${x.direction==='paid'?'Paid':'Received'} · ${paymentParts(x).map(p=>p.label).join(' + ')}`:x.kind==='works'?`${x.name} · ${workDetail(x,workShown)}`:`Paid · ${x.method}${x.fineMg?` · ${grams(x.fineMg)}`:''}`;
  const value=(x:ERPRecord)=>x.kind==='payments'?paymentParts(x).map(p=>p.short).join(' + '):money(x.amountPaise);
 </script>
 {#if error}<p class="text-destructive mb-2" role="alert">{error}</p>{/if}

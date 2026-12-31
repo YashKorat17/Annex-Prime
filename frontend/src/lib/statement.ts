@@ -1,4 +1,4 @@
-import { amountOf, cutKgPaise, docFine, fineOf, grams, gstRows, invoiceSign, invoiceTypes, isCommission, moneyRate, oldestFirst, partsOf, paymentParts, percent, retailRate, samplesMg, signedGrams, unitRate, workLabel, workPieces, type Company, type ERPRecord, type Line, type WeightUnit } from './types.ts';
+import { amountOf, cutKgPaise, docFine, fineOf, gramRatePaise, grams, gstRows, invoiceSign, invoiceTypes, isCommission, money, moneyRate, oldestFirst, partsOf, paymentParts, percent, retailRate, retailRateMilli, samplesMg, signedGrams, unitRate, workLabel, workPieces, type Company, type ERPRecord, type Line, type WeightUnit } from './types.ts';
 
 /** detail: the customer's statement lists what is in each bill and payment (statementLines), on the page and in its PDF. */
 export interface StatementRange { from?: string; to?: string; detail?: boolean }
@@ -139,26 +139,27 @@ export function statementParts(s: CustomerStatement): { invoices: StatementPart;
 export interface StatementLine { name: string; note: string; weightMg: number; pieces: number; touch: string; fineMg: number; rate: string; paise: number }
 
 // What a bill's line was charged at, as the bill itself reads.
-function lineRate(l: Line, unit: WeightUnit) {
+function lineRate(l: Line, unit: WeightUnit, gram: WeightUnit) {
+  const byGram = (paise: number, milli?: number) => `${gram === 'kg' ? money(gramRatePaise('kg', paise, milli)) : moneyRate(paise, milli)} / ${gram}`;
   if (l.rateType === 'piece') return `${l.pieces} pc × ${moneyRate(l.ratePaise, l.rateMilli)}`;
-  if (l.rateType === 'qty') return `${moneyRate(l.ratePaise, l.rateMilli)} / ${!l.netWeightMg && l.pieces ? 'pc' : 'g'}`;
+  if (l.rateType === 'qty') return !l.netWeightMg && l.pieces ? `${moneyRate(l.ratePaise, l.rateMilli)} / pc` : byGram(l.ratePaise, l.rateMilli);
   if (l.rateType === 'retail') {
-    const labour = `${moneyRate(l.ratePaise, l.rateMilli)} / ${l.retailUnit ? 'pc' : 'g'}`;
-    return l.retailUnit === 'fixed' ? labour : `${moneyRate(retailRate(l))} / g + ${labour} labour`;
+    const labour = l.retailUnit ? `${moneyRate(l.ratePaise, l.rateMilli)} / pc` : byGram(l.ratePaise, l.rateMilli);
+    return l.retailUnit === 'fixed' ? labour : `${gram === 'kg' ? byGram(retailRate(l), retailRateMilli(l)) : byGram(retailRate(l))} + ${labour} labour`;
   }
   return l.ratePaise ? unitRate(l.ratePaise, unit) : '';
 }
 
 /** What is in an entry, row by row: the lines of a bill with its discount and tax, the rows of a payment, or a charged work.
- * unit: how the metal's rates by weight read (Settings → Metals). The page and the PDF both draw these rows. */
-export function statementLines(entry: StatementEntry, unit: WeightUnit): StatementLine[] {
+ * unit: what the metal's rates by weight read per, and gram: what those kept by the gram do (With Tax and retail lines). The page and the PDF both draw these rows. */
+export function statementLines(entry: StatementEntry, unit: WeightUnit, gram: WeightUnit = 'g'): StatementLine[] {
   const r = entry.record, rows: StatementLine[] = [];
   const add = (row: Partial<StatementLine>) => rows.push({ name: '', note: '', weightMg: 0, pieces: 0, touch: '', fineMg: 0, rate: '', paise: 0, ...row });
   if (r.kind === 'works') add({ name: r.name || 'Process work', weightMg: r.netMg || r.weightMg, pieces: workPieces(r), paise: entry.debitPaise });
   else if (r.kind === 'invoices') {
     const sign = invoiceSign[r.type || 'sales'] ?? 1;
     // A rate counted in pieces says how many itself.
-    for (const l of r.lines) add({ name: l.label || l.description, weightMg: l.netWeightMg || l.weightMg, pieces: l.rateType === 'piece' ? 0 : l.pieces, rate: lineRate(l, unit), paise: sign * l.amountPaise,
+    for (const l of r.lines) add({ name: l.label || l.description, weightMg: l.netWeightMg || l.weightMg, pieces: l.rateType === 'piece' ? 0 : l.pieces, rate: lineRate(l, unit, gram), paise: sign * l.amountPaise,
       note: l.bagWeightMg || samplesMg(l, true) ? [`Gross ${grams(l.weightMg)}`, l.bagWeightMg && `bags ${grams(l.bagWeightMg)}`, samplesMg(l, true) && `purity sample ${grams(samplesMg(l, true))}`].filter(Boolean).join(' · ') : '', touch: l.touchBps ? `${percent(l.touchBps)}${l.wastageBps ? ` + ${percent(l.wastageBps)}` : ''}` : '',
       fineMg: l.metal === r.metal ? sign * l.fineMg : 0 });
     if (r.discountPaise) add({ name: 'Discount', paise: -sign * r.discountPaise });

@@ -185,8 +185,8 @@ export const workOpen = (type: string, w: { netMg?: number; returnMg?: number; p
 // A work payment's weight in words: what was given, its worth at a rate a gram (cutPaise, part of amountPaise), and whether it was
 // fine, which came off the employee's weight balance (fineMg). Entries from before weights were kept have the fine alone.
 export const wageWeight = (r: Pick<ERPRecord,'weightMg'|'fineMg'|'ratePaise'|'cutPaise'>) => r.weightMg || r.fineMg || 0;
-export const wageNote = (r: Pick<ERPRecord,'weightMg'|'fineMg'|'ratePaise'|'cutPaise'>, weight: (mg: number) => string = grams, rupees: (paise: number) => string = money) =>
- wageWeight(r) ? `${weight(wageWeight(r))}${r.fineMg ? ' fine' : ''}${r.ratePaise ? ` × ${rupees(r.ratePaise)} = ${rupees(r.cutPaise || 0)}` : ''}` : '';
+export const wageNote = (r: Pick<ERPRecord,'weightMg'|'fineMg'|'ratePaise'|'cutPaise'>, weight: (mg: number) => string = grams, rupees: (paise: number) => string = money, rate = rupees) =>
+ wageWeight(r) ? `${weight(wageWeight(r))}${r.fineMg ? ' fine' : ''}${r.ratePaise ? ` × ${rate(r.ratePaise)} = ${rupees(r.cutPaise || 0)}` : ''}` : '';
 export interface WorkPiece { name: string; pieces: number; ratePaise: number; rateMilli?: number; amountPaise: number; customerRatePaise?: number; customerRateMilli?: number }
 // productId: the product picked; blank on a product typed by name that is not in products, which never moves stock.
 export interface WorkItem { productId?: string; name: string; weightMg: number; returnMg?: number; hasReturn?: boolean; reason?: string; touchBps: number }
@@ -243,7 +243,8 @@ export const workLabel = (r: ERPRecord, c: Company) => isCommission(r) ? 'Affili
 // One figure of a saved work entry; the difference is worked out, as it is not stored.
 export const workValue = (r: ERPRecord, key: WorkKey) => key === 'diffMg' ? diffOf(r.weightMg, r) : r[key];
 // How a work's dates, weights and amounts read: the screen's formats, or a PDF's or slip's.
-export type WorkShow = { date:(v:string)=>string; grams:(mg:number)=>string; rupees:(paise:number)=>string };
+// rate: a rate by weight, where it reads another way than an amount (a kg's names its unit).
+export type WorkShow = { date:(v:string)=>string; grams:(mg:number)=>string; rupees:(paise:number)=>string; rate?:(paise:number,milli?:number)=>string };
 // The pieces a work made, over all its rows.
 export const workPieces = (r: Pick<ERPRecord,'pieceRows'>) => (r.pieceRows ?? []).reduce((s, p) => s + p.pieces, 0);
 // One field of a work entry as text, in the screen's or the PDF's formats.
@@ -251,6 +252,7 @@ export const workCell = (r: ERPRecord, f: WorkField, show: WorkShow) =>
  f.type==='text'||f.type==='comment' ? String(workValue(r,f.key)??'') : f.type==='date' ? show.date(String(workValue(r,f.key)??''))
  : f.type==='pieces' ? (r.pieceRows??[]).map(p=>`${p.name?`${p.name} `:''}${p.pieces} × ${show.rupees(p.ratePaise)}`).join(' + ')
  : f.type==='items' ? (r.workItems??[]).map(p=>`${p.name} ${show.grams(p.weightMg)}${p.hasReturn?` → ret ${show.grams(p.returnMg??0)} (diff ${show.grams(p.weightMg-(p.returnMg??0))}${p.reason?`: ${p.reason}`:''})`:''}${p.touchBps?` @ ${percent(p.touchBps)}`:''}`).join(' · ')
+ : f.key==='ratePaise'&&show.rate ? show.rate(r.ratePaise??0,r.rateMilli)
  : show[f.type](Number(workValue(r,f.key)??0));
 // A work entry's figures in one line, for lists, statements and slips holding several types. Its products are left out (a work can
 // hold many, one line each; they show on the work's own page), and so are figures that are nil (no return weight, no rate yet).
@@ -880,6 +882,9 @@ const unitRateNumber = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2
 // "₹150.00 / kg" or "₹0.15 / g": a gram's rate can be a fraction of a paisa, so up to 4 decimals show.
 export const unitRate = (paisePerKg: number, u: WeightUnit) => `${unitRateFormat.format(rateToUnit(paisePerKg, u))} / ${u}`;
 export const unitRateText = (paisePerKg: number, u: WeightUnit) => unitRateNumber.format(rateToUnit(paisePerKg, u));
+// A rate kept by the gram (a product's, a With Tax or retail line's, a work's) in paise per the unit it is read in. A kg's is made
+// from the thousandths of a rupee the rate may hold: ₹74.125 a gram reads ₹74,125.00 a kg, as it was typed, not ₹74,130.00.
+export const gramRatePaise = (u: WeightUnit, paise = 0, milli = 0) => u === 'kg' ? rateMilliOf(paise, milli) * 100 : paise;
 // A fine cut row's rate a kg, in paise: its own when typed a kg, else its gram's rate × 1000.
 export const cutKgPaise = (p: Pick<PayPart,'ratePaise'|'rateKgPaise'>) => p.rateKgPaise || p.ratePaise * 1000;
 // A stock check's difference (weighed − computer): +2.000 g means more metal than the computer shows.
@@ -1100,7 +1105,8 @@ export const payModes: Record<PayPart['mode'],string> = { cash:'Cash', fine:'Fin
 // rounds as its plus does.
 export const halfAway = (n: number) => Math.sign(n) * Math.round(Math.abs(n));
 export const fineFrom = (weightMg: number, touchBps: number) => halfAway(weightMg * touchBps / 10000);
-export const partLabel = (p: PayPart, metal: string) => p.mode === 'cash' ? `${money(p.amountPaise)} · ${p.method}` : p.mode === 'fine' ? (p.weightMg && p.touchBps ? `${metal} ${grams(p.weightMg)} × ${percent(p.touchBps)} = ${grams(p.fineMg)} fine` : `${metal} ${grams(p.fineMg)}`) : `${p.weightMg && p.touchBps ? `${grams(p.weightMg)} × ${percent(p.touchBps)} = ` : ''}${grams(p.fineMg)} × ${unitRate(cutKgPaise(p), shownUnit())} = ${money(p.amountPaise)}`;
+// unit: what a fine cut's rate reads per.
+export const partLabel = (p: PayPart, metal: string, unit: WeightUnit = shownUnit()) => p.mode === 'cash' ? `${money(p.amountPaise)} · ${p.method}` : p.mode === 'fine' ? (p.weightMg && p.touchBps ? `${metal} ${grams(p.weightMg)} × ${percent(p.touchBps)} = ${grams(p.fineMg)} fine` : `${metal} ${grams(p.fineMg)}`) : `${p.weightMg && p.touchBps ? `${grams(p.weightMg)} × ${percent(p.touchBps)} = ` : ''}${grams(p.fineMg)} × ${unitRate(cutKgPaise(p), unit)} = ${money(p.amountPaise)}`;
 export const partsOf = (r: ERPRecord) => r.parts?.length ? r.parts : legacyParts(r);
 // What was paid against a bill, by method, and the change handed back at the counter.
 export function billPaid(invoice: ERPRecord, records: ERPRecord[]) {
@@ -1115,7 +1121,7 @@ export function retailPaid(bill: ERPRecord) {
  for (const p of (bill?.pays ?? []).flatMap(x => x?.parts ?? [])) if (p) methods.set(p.method, (methods.get(p.method) ?? 0) + (p.amountPaise ?? 0));
  return { methods: [...methods], returned: (bill.pays ?? []).reduce((s, p) => s + (p.returnPaise ?? 0), 0) };
 }
-export const paymentParts = (r: ERPRecord) => partsOf(r).map(p => ({ label: p.mode === 'cash' ? p.method : payModes[p.mode], value: partLabel(p, r.metal), short: p.mode === 'cash' ? money(p.amountPaise) : p.mode === 'fine' ? `${grams(p.fineMg)} fine` : `${money(p.amountPaise)} cut` }));
+export const paymentParts = (r: ERPRecord, unit: WeightUnit = shownUnit()) => partsOf(r).map(p => ({ label: p.mode === 'cash' ? p.method : payModes[p.mode], value: partLabel(p, r.metal, unit), short: p.mode === 'cash' ? money(p.amountPaise) : p.mode === 'fine' ? `${grams(p.fineMg)} fine` : `${money(p.amountPaise)} cut` }));
 // The app works in one metal at a time (the header switch); each metal is a book of its own, so a new metal starts empty.
 // These kinds belong to one metal; a customer belongs to each metal in its metals (made in one, joining another with a bill of it),
 // and its amount and fine are kept per metal.

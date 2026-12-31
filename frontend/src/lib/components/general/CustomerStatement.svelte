@@ -9,6 +9,7 @@
   import * as ToggleGroup from '$lib/components/ui/toggle-group';
   import * as Alert from '$lib/components/ui/alert';
   import { fit } from '$lib/fit';
+  import { rateUnits } from '$lib/rateunit.svelte';
   import { buildCustomerStatement, statementLines, statementParts, statementMoney, type CustomerStatement, type StatementEntry, type StatementLine, type StatementPart } from '$lib/statement';
   import { askPrintOptions } from '$lib/printoptions.svelte';
   import { instantOff } from '$lib/printroute';
@@ -64,7 +65,7 @@
   const quantity = (l: StatementLine) => l.weightMg || l.pieces ? qtyLabel(l.weightMg, l.pieces) : '';
   let unit = $derived(unitOf(settingsOf(company), metal));
   // What is in an entry. A single row of cash says nothing its entry does not, so the entry stands alone.
-  const inside = (e: StatementEntry) => { const rows = statementLines(e, unit), [one] = rows; return rows.length === 1 && !one.weightMg && !one.pieces && !one.rate && !one.note ? [] : rows; };
+  const inside = (e: StatementEntry) => { const rows = statementLines(e, rateUnits[unit], rateUnits.g), [one] = rows; return rows.length === 1 && !one.weightMg && !one.pieces && !one.rate && !one.note ? [] : rows; };
   // From the opening balance to the closing one: what the bills and the payments moved, in the signs of the entries.
   const steps = (s: CustomerStatement) => { const { invoices: i, payments: p } = statementParts(s); return [
     { label: 'Opening balance', fine: owed(s.openingFine, grams), money: owed(s.openingPaise, statementMoney), tone: [owedTone(s.openingFine), owedTone(s.openingPaise)], end: false },

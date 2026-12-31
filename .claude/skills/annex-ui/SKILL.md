@@ -15,6 +15,8 @@ description: Build or change AnnexOne web app UI (frontend/, Svelte 5 runes, sha
 - `src/lib/api.ts` — `api<Reply<T>>(path, method, body)`; replies are `{message, data}` or `{error}`.
 - `src/lib/types.ts` — `ERPRecord`, `Kind`, formatters (`money`, `grams`, `percent`, `dateLabel`, `today`),
   permissions (`canWrite(role, kind)`, `hasFeature`), `imageSrc(id, small)`.
+- A rate by weight reads per the unit chosen in the rate boxes (`rateUnits`, `rateunit.svelte.ts`), on pages and papers alike: write
+  one kept by the gram with `gramRatePaise(rateUnits.g, paise, milli)`, one kept a kg with `unitRate(paise, rateUnits[unit])`.
 - Data in parts: list rows and the rows beside a record hold only the shown fields and say `part`; they never go into
   `store.records` or a save (`store.update` refuses them). A page that needs a whole list says so in its `listKinds`.
 - The bill, order, estimate, retail and payment forms and an order's conversion open before any list is in memory and read customers,

@@ -5,6 +5,20 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.26', date: '2026-12-31',
+  changes: [
+   'Melting Process: before you weigh a batch after melting, it now shows what it will likely weigh and lose, in grams and in percent. This is worked out from your earlier meltings of about the same weight, and needs three of them weighed before and after.',
+   'Melting Process: a new Loss analysis. It shows the usual loss in percent, the loss of each melting on a chart, the loss by weight, and how close the prediction came.',
+   'Purity estimator: give an estimate a name and create it, to open, change or delete it later. You can link it to a product, and the product’s page then shows it. The button that made a melting batch of the pieces is gone.',
+   'Melting Process: each tab (All, Planning, Melting, Completed) shows how many batches it has. The list opens with the 15 newest, and Show more brings the next ones, so it opens faster. The totals above it count every batch.',
+   'On a phone, the melting batches are easy to read cards instead of a wide table.',
+   'Every form (new and edit) has a tidier bar at the top: Back, the title and the Save buttons stand in one row with space at both sides. The long line of keyboard shortcuts is gone from it; press the keyboard button, or ?, to see them all.',
+   'Choose kg in a rate box (the small / g beside the rate) and your bills, payment receipts, statements, delivery slips, pay slips and product sheets print the rate per kg too. The same rates on the screen read per kg as well. Choose g to go back; the saved rate never changes.',
+   'A delivery slip with rates, and your own print layouts, now print the rate in the unit you chose. Before, the rate of a line with purity was printed per kg without saying so.',
+   'The Summary beside a bill or payment stays in full view while you scroll. Before, its top went behind the bar.',
+  ],
+ },
+ {
   version: '2.25', date: '2026-12-31',
   changes: [
    'Forms open at once. A new product, rack, work, customer, employee, expense or work payment no longer waits for long lists to download first; the names to pick from come a moment later. Pressing Edit is quicker too.',

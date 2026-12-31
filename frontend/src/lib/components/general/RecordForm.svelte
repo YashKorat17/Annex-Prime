@@ -1,10 +1,11 @@
 <script lang="ts">
+ import { rateUnits } from '$lib/rateunit.svelte';
  import StatePicker from './StatePicker.svelte';
  import { tick, untrack, onMount, onDestroy } from 'svelte';
  import { toast } from 'svelte-sonner';
  import * as Tabs from '$lib/components/ui/tabs';
  import * as Dialog from '$lib/components/ui/dialog';
- import { Store, Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown, Phone, Mail, CheckCircle2, Sparkles, Check, Keyboard as KeyboardIcon, SlidersHorizontal, Warehouse, FlaskConical } from '@lucide/svelte';
+ import { ArrowLeft, Store, Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown, Phone, Mail, CheckCircle2, Sparkles, Check, Keyboard as KeyboardIcon, SlidersHorizontal, Warehouse, FlaskConical } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
@@ -44,14 +45,14 @@
  import { buildMetalStatement } from '$lib/statement';
  import { findLabel, type Scan } from '$lib/scan';
  import { viewImages } from '$lib/imageview.svelte';
- import { categoryPrice, bagWeight, wageWeight, limitsTitle, limitState, limitUses, blankRecord, normalize, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type ProductLabel, type ProductLabelSummary, type RangeType, type Stock, rangeTypeLabels, rangeTypeOf, matchWeightRange, canWrite, weightRangeText, hasFeature, canLiveRate, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee, samplesMg, samplesOut, type TouchTest } from '$lib/types';
+ import { categoryPrice, bagWeight, wageWeight, limitsTitle, limitState, limitUses, blankRecord, normalize, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, gramRatePaise, retailRate, retailRateMilli, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type ProductLabel, type ProductLabelSummary, type RangeType, type Stock, rangeTypeLabels, rangeTypeOf, matchWeightRange, canWrite, weightRangeText, hasFeature, canLiveRate, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee, samplesMg, samplesOut, type TouchTest } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import { gstOf, industryOf, lineSlab, slabLabel, taxFree } from '$lib/industry';
  import { stockShortages, workShortages, type Shortage } from '$lib/stockcheck';
  import { points, pointsOf } from '$lib/touch.svelte';
  import type { AfterSave } from '$lib/rowmenu';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- let {kind, records, behind=[], company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness, store}: {kind:Kind;records:ERPRecord[];behind?:Kind[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[],after?:AfterSave)=>Promise<ERPRecord|undefined>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>;store?:WorkspaceStore}=$props();
+ let {kind, records, behind=[], company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness, store, goBack}: {kind:Kind;records:ERPRecord[];behind?:Kind[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[],after?:AfterSave)=>Promise<ERPRecord|undefined>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>;store?:WorkspaceStore;goBack?:()=>void}=$props();
  // The form is created fresh each time its page opens (or the metal changes), so it starts from a copy of the record.
  const start=(()=>({...blankRecord(kind),...$state.snapshot(initial)}) as ERPRecord)();
  // A customer's details, filled in when a business on AnnexOne is found by its username or GSTIN.
@@ -916,12 +917,14 @@
  function toggleExtra(x:Extra|'all'){if(x==='all'){const on=!extraList.every(([k])=>extras[k]);for(const [k] of extraList)extras[k]=on}else extras[x]=!extras[x];keepExtras()}
  let extrasHere=$derived(isDocument||kind==='payments');
  let shortcutsOpen=$state(false);
- // This page's shortcuts, for its dialog (? or the Shortcuts button): what each key does on this form.
+ // This page's shortcuts, for its dialog (? or the keyboard button in the bar): what each key does on this form.
  let pageKeys=$derived<[string,string][]>([
   ...(isDocument?[['F2','Product search'],['F4','Customer or supplier'],['Enter','Add the line'],['Alt+L','Add the line'],['Alt+D','Remove the line being edited (else the last)'],['Alt+N','Clear the line entry for a new line'],['Shift+Enter / Alt+U','A product not in your list'],['F8','Scan with phone'],['F9 / Alt+W','Scale weight'],['F10','Scale settings']] as [string,string][]:[]),
   ...(kind==='invoices'&&!imit?[['Alt+F','Customer fine and its past changes']] as [string,string][]:[]),
   ...(entry==='retail'?[['Alt+C','Price at purity + wastage into the fine rate']] as [string,string][]:[]),
-  ...(kind==='payments'?[['F4','Customer or vendor'],['Alt+1','Cash row'],['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+Shift+R','Received or paid']] as [string,string][]:[]),
+  ...(kind==='payments'?[['F4','Customer or vendor'],['Alt+1','Cash row'],...(imit?[]:[['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+F','Customer fine and its past changes']]),['Alt+Shift+R','Received or paid'],...(canLiveRate(store?.user)?[['Alt+R','Live rates']]:[])] as [string,string][]:[]),
+  ...(kind==='works'?[['Alt+A','Add a row'],['Alt+D','Remove the last row']] as [string,string][]:[]),
+  ...(kind==='payments'||kind==='works'||kind==='racks'||kind==='products'||kind==='commodities'?[['F9 / Alt+W','Scale weight'],['F10','Scale settings']] as [string,string][]:[]),
   ...(extrasHere?[...extraList.map(([,code,label])=>[`Alt+Shift+${code.slice(3)}`,`Show or hide: ${label}`] as [string,string]),['Alt+Shift+A','Show or hide every extra field']] as [string,string][]:[]),
   ['Alt+S / Ctrl+Enter','Save'],['?','This list'],
  ]);
@@ -933,7 +936,7 @@
   if(e.key==='F8'&&hit(isDocument,()=>{extras.scan=true;pairing=!pairing}))return;
   if(e.key==='F9'&&hit(hasScaleBar,()=>weightCheckOpen?fetchPortTotalWeight():applyScaleWeight()))return;
   // ? on a form (not while typing) lists this form's shortcuts, before the app's own list.
-  if(e.key==='?'&&extrasHere&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!(e.target as HTMLElement).closest?.('input,textarea,select,[contenteditable]')){e.preventDefault();e.stopImmediatePropagation();shortcutsOpen=true;return}
+  if(e.key==='?'&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!(e.target as HTMLElement).closest?.('input,textarea,select,[contenteditable]')){e.preventDefault();e.stopImmediatePropagation();shortcutsOpen=true;return}
   if(!e.altKey||e.ctrlKey||e.metaKey)return;
   // Alt+Shift+letter shows or hides one extra part of a bill or payment (Alt+Shift+A all of them).
   if(e.shiftKey&&extrasHere){const x=e.code==='KeyA'?'all':extraList.find(([,code])=>code===e.code)?.[0];if(x&&hit(true,()=>toggleExtra(x)))return}
@@ -1241,10 +1244,11 @@
 <datalist id="piece-rates">{#each pieceRates as v (v)}<option value={v}></option>{/each}</datalist>
 <datalist id="work-names">{#each workNames as v (v)}<option value={v}></option>{/each}</datalist>
 <form class="grid gap-4" onsubmit={save} bind:this={formEl}>
- <!-- Save sits at the top, next to the title, and stays in view while the form scrolls. -->
- <div class="save-bar">
-  <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2"><h2 class="text-2xl font-semibold tracking-tight">{editing?`Edit ${start.name&&!isDocument?start.name:start.code}`:`New ${isRetail?'retail invoice':kindLabels[kind].one.toLowerCase()}`}</h2>{#if hasMetal}{@render metalBadge()}{/if}</div>
-  <span class="label hidden xl:inline">{isDocument?`F2 product · Shift+Enter or Alt+U custom product · F4 party · ${kind==='invoices'&&!imit?'Alt F fine · ':''}F9 scale · F10 scale settings · F8 phone · Enter or Alt A adds line · Alt D removes · Alt N new line · `:kind==='racks'||kind==='products'||kind==='commodities'?'F9 scale · F10 scale settings · ':kind==='works'?'F9 scale · F10 scale settings · Alt A adds a row · Alt D removes the last · ':kind==='payments'?`F4 party · ${!imit?'Alt F fine · ':''}F9 scale · F10 scale settings · Alt 1, 2, 3 add cash, fine, fine cut · Alt Shift R direction · ${canLiveRate(store?.user)?'Alt R live rates · ':''}`:''}Alt S saves</span>
+ <!-- Save sits at the top, next to the title and the way back, and stays in view while the form scrolls. The shortcuts are behind their
+      button (or ?), as a list of all of them is longer than the bar. -->
+ <div class="save-bar no-print" data-page-keys>
+  <div class="mr-auto flex max-w-full min-w-0 items-center gap-2">{#if goBack}<Button variant="ghost" size="icon" class="-ml-2 shrink-0" aria-label="Back" title="Back" onclick={goBack}><ArrowLeft/></Button>{/if}<h2 class="min-w-0 truncate text-xl font-semibold tracking-tight">{editing?`Edit ${start.name&&!isDocument?start.name:start.code}`:`New ${isRetail?'retail invoice':kindLabels[kind].one.toLowerCase()}`}</h2>{#if hasMetal}{@render metalBadge()}{/if}</div>
+  <Button variant="ghost" size="icon" class="max-lg:hidden" aria-label="Shortcuts" title="Shortcuts (?)" onclick={()=>shortcutsOpen=true}><KeyboardIcon/></Button>
   {#if kind==='invoices'&&(!editing||start.status==='draft')}<Button type="submit" variant="outline" value="pending" disabled={holding} title="Saves the bill as Pending: no stock moves and the customer's amount and fine stay as they are until you confirm it">Save as pending</Button>
    {#if touchOut}<Button type="submit" variant={touchFirst?'default':'outline'} value="touch" disabled={holding} title="Saves the bill as Pending; when the last purity is entered on the Purity Counter, it is confirmed by itself with that purity"><FlaskConical data-icon="inline-start"/>Save after purity</Button>{/if}
   {:else if kind==='works'&&(!editing||start.status==='draft')}
@@ -1267,11 +1271,10 @@
   {/if}
   {#if shortLines}<p class="flex w-full flex-wrap items-center gap-1.5 rounded-md border border-amber-600/60 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900" role="alert"><TriangleAlert class="size-4 shrink-0"/>Not enough stock for {shortLines} line{shortLines===1?'':'s'}. <a class="underline" href="#stock-short" onclick={e=>{e.preventDefault();document.getElementById('stock-short')?.scrollIntoView({behavior:'smooth',block:'center'})}}>Add it under Lines</a> or change {shortLines===1?'that line':'those lines'}.</p>{/if}
  </div>
- <!-- The extra parts of a bill or payment, shown or hidden by a click or their Alt+Shift shortcut; ? lists every shortcut. -->
- {#if extrasHere}<div class="no-print flex flex-wrap items-center gap-1.5 text-xs" data-page-keys>
+ <!-- The extra parts of a bill or payment, shown or hidden by a click or their Alt+Shift shortcut. -->
+ {#if extrasHere}<div class="no-print flex flex-wrap items-center gap-1.5 text-xs">
   <SlidersHorizontal class="size-3.5 text-muted-foreground"/><span class="label">Show</span>
   {#each extraList as [x,code,label] (x)}{#if !(x==='rack'&&!(kind==='invoices'||kind==='estimates'))&&!(x==='scan'&&!isDocument)&&!(x==='rate'&&!isDocument)}<button type="button" class={['rounded-full border px-2 py-0.5',extras[x]?'border-black bg-black text-white':'text-muted-foreground hover:text-black']} aria-pressed={extras[x]} title={`Alt+Shift+${code.slice(3)}`} onclick={()=>toggleExtra(x)}>{label}</button>{/if}{/each}
-  <button type="button" class="ml-1 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-muted-foreground hover:text-black" onclick={()=>shortcutsOpen=true}><KeyboardIcon class="size-3.5"/>Shortcuts <kbd>?</kbd></button>
  </div>{/if}
  {#if hasScaleBar && hasFeature('printing')}<ScaleBar onF9={applyScaleWeight} unit={wUnit} allowPieces={isDocument || (kind === 'racks' && counts.pieces) || (kind === 'products' && imit) || (kind === 'works' && hasPieces(workType))} />{/if}
  {#if kind==='customers'}
@@ -1588,7 +1591,7 @@
        {/if}
        <label class="field"><span class="label">Purity (%)</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" bind:value={lineTouch} oninput={typedTouch}/></label>
        <label class="field"><span class="label">Wstg (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={lineWastage}/></label>
-       {@render worked('Rate fine (₹ / g)',draft?money(retailRate(draft)):'—')}
+       {@render worked(rateUnits.g==='kg'?'Rate fine (₹ / kg)':'Rate fine (₹ / g)',draft?money(gramRatePaise(rateUnits.g,retailRate(draft),retailRateMilli(draft))):'—')}
        {#if product?.retail?.variants?.length}<label class="field"><span class="label">Variant</span><NativeSelect class="w-full" value={lineVariant} onchange={e=>pickVariant(e.currentTarget.value)}><option value="">Its own price</option>{#each product.retail.variants as v (v.id)}<option value={v.id}>{v.name}</option>{/each}</NativeSelect></label>{/if}
        <label class={['field',!extras.rate&&'hidden']}><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={lineRetailUnit}>{#each retailUnits as [value,label] (value)}<option {value}>{value===''?'Labour ₹ a gram':value==='pc'?'Labour ₹ a piece':label}</option>{/each}</NativeSelect></label>
        {#if lineRetailUnit}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces}/></label>{/if}
@@ -1728,7 +1731,7 @@
     {#if kind==='orders'}<div class="form-card"><OrderFiles order={editing?(records.find(x=>x.id===start.id)??start):undefined} {store} writable bind:waiting={orderFiles}/></div>{/if}
     <section class={['form-card',!extras.notes&&'hidden']}>{@render head(StickyNote,'Notes')}<Textarea name="notes" aria-label="Notes" maxlength={2000} rows={2} value={start.notes}/></section>
    </div>
-   <aside class="form-card xl:sticky xl:top-20">{@render head(Wallet,'Summary')}
+   <aside class="form-card beside-form">{@render head(Wallet,'Summary')}
     <dl class="grid gap-1.5">
      {#if !byPiece}<div class="sum-row"><dt>{entry==='full'?'Net weight':'Total qty'}</dt><dd>{unitWeight(netTotal,entry==='full'?wUnit:'g')}</dd></div>{/if}
      {#if entry==='full'&&!imit}<div class="sum-row"><dt>Fine {recordMetal.toLowerCase()}</dt><dd>{unitWeight(lineFine,wUnit)}</dd></div>{/if}
@@ -1778,7 +1781,7 @@
          {:else}<RateInput label="Rate (₹)" unit={wUnit} places={wUnit==='kg'?2:3} min="0" placeholder="0.00" bind:value={row.rate}/>{/if}
         {/if}
         <div class="col-start-2 flex justify-self-end @xl:col-start-auto"><Button type="button" variant="ghost" size="icon" aria-label={`Row ${i+1}: make it ${minus(p)?'plus':'minus'}`} title="Plus or minus" disabled={!(row.mode==='cash'?row.amount:row.weight)} onclick={()=>flip(row)}><Diff/></Button><Button type="button" variant="ghost" size="icon" aria-label={`Remove row ${i+1}`} disabled={payRows.length===1} onclick={()=>payRows.splice(i,1)}><Trash2/></Button></div>
-        {#if row.mode!=='cash'}<p class="label col-span-full tabular-nums">{#if p.fineMg}Fine = {grams(p.weightMg??p.fineMg)} × {percent(p.touchBps??10000)} = {grams(p.fineMg)}{row.mode==='cut'?` × ${unitRate(cutKgPaise(p),wUnit)} = ${money(p.amountPaise)}.`:'.'} {:else}Enter the weight; purity left blank is 100%.{/if}{#if row.mode==='fine'}{' '}{(direction==='paid')!==(p.fineMg<0)?'Given to them; it leaves':'Taken from them; it enters'} metal stock.{/if}</p>{/if}
+        {#if row.mode!=='cash'}<p class="label col-span-full tabular-nums">{#if p.fineMg}Fine = {grams(p.weightMg??p.fineMg)} × {percent(p.touchBps??10000)} = {grams(p.fineMg)}{row.mode==='cut'?` × ${unitRate(cutKgPaise(p),rateUnits[wUnit])} = ${money(p.amountPaise)}.`:'.'} {:else}Enter the weight; purity left blank is 100%.{/if}{#if row.mode==='fine'}{' '}{(direction==='paid')!==(p.fineMg<0)?'Given to them; it leaves':'Taken from them; it enters'} metal stock.{/if}</p>{/if}
         {#if minus(p)}<p class="col-span-full flex items-start gap-1.5 text-sm text-amber-800" role="alert"><TriangleAlert class="mt-0.5 size-4 shrink-0"/>{back(p)}</p>{/if}
        </div>
       {/each}
@@ -1792,7 +1795,7 @@
     </section>
     <section class={['form-card',!extras.notes&&'hidden']}>{@render head(StickyNote,'Notes')}<Textarea name="notes" aria-label="Notes" maxlength={2000} rows={2} value={start.notes}/></section>
    </div>
-   <aside class="form-card xl:sticky xl:top-20">{@render head(ReceiptText,'Summary')}
+   <aside class="form-card beside-form">{@render head(ReceiptText,'Summary')}
     <dl class="grid gap-1.5">
      <div class="sum-row"><dt>Cash{cashMethods&&cashMethods!=='Cash'?` · ${cashMethods}`:''}</dt><dd>{cashPaise?money(cashPaise):'—'}</dd></div>
      {#if !imit}<div class="sum-row"><dt>Fine {recordMetal.toLowerCase()}</dt><dd>{fineMg?grams(fineMg):'—'}</dd></div>
@@ -1938,6 +1941,6 @@
 {#if canTouch}<TouchGive bind:open={touchOpen} {lines} {picked} out={docSign>0} {store} give={giveTouch} takeBack={(i,n)=>setTests(i,(lines[i]?.tests??[]).filter((_,x)=>x!==n))}/>{/if}
 
 <!-- This form's shortcuts (? or the Shortcuts button). -->
-<Dialog.Root bind:open={shortcutsOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-md"><Dialog.Header><Dialog.Title>Shortcuts on this page</Dialog.Title><Dialog.Description>{editing?'Editing':'New'} {kindLabels[kind].one.toLowerCase()}. Alt+Shift shortcuts show or hide the extra parts; what they hold is saved either way.</Dialog.Description></Dialog.Header>
- <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">{#each pageKeys as [k,v] (k+v)}<dt><kbd class="rounded border bg-muted px-1.5 py-0.5 font-mono text-xs whitespace-nowrap">{k}</kbd></dt><dd>{v}{#if v.startsWith('Show or hide: ')}{const x=$derived(extraList.find(([,,l])=>v.endsWith(l))?.[0])}{#if x}<span class="label"> · {extras[x]?'shown':'hidden'}</span>{/if}{/if}</dd>{/each}</dl>
+<Dialog.Root bind:open={shortcutsOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-md"><Dialog.Header><Dialog.Title>Shortcuts on this page</Dialog.Title><Dialog.Description>{editing?'Editing':'New'} {kindLabels[kind].one.toLowerCase()}.{#if extrasHere}{' '}Alt+Shift shortcuts show or hide the extra parts; what they hold is saved either way.{/if}</Dialog.Description></Dialog.Header>
+ <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">{#each pageKeys as [k,v] (k+v)}<dt><kbd class="rounded border bg-muted px-1.5 py-0.5 font-mono text-xs whitespace-nowrap">{k}</kbd></dt><dd>{v}{#if v.startsWith('Show or hide: ')}{const x=$derived(extraList.find(([,,l])=>v.endsWith(l))?.[0])}{#if x}<span class="label">{' · '}{extras[x]?'shown':'hidden'}</span>{/if}{/if}</dd>{/each}</dl>
 </Dialog.Content></Dialog.Root>

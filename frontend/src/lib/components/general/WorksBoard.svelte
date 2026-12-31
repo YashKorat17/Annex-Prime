@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { workShown } from '$lib/rateunit.svelte';
  import * as Table from '$lib/components/ui/table';
  import { ChevronDown, ChevronRight, Eye, Pencil, Plus, Trash2, Hourglass, Merge, PackageCheck, X } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
@@ -71,7 +72,7 @@
  // A work's products are left out here (a work can hold many, a line each, which made rows too tall); they show on the work's own page.
  let template = $derived(templates.find(t => t.id === tab));
  let fields = $derived(template ? (workTypes[template.type]?.fields ?? []).filter(f => !['date', 'name', 'notes', 'amountPaise', 'workItems'].includes(f.key)) : []);
- const show = { date: dateLabel, grams, rupees: money };
+ const show = workShown;
  const align = (type: string) => type === 'grams' || type === 'rupees' ? 'num' : '';
  // The product step a work is linked to, and its job: the product and the customer it is made for.
  const productOf = (r: ERPRecord) => r.processProductId ? records.find(x => x.id === r.processProductId) : undefined;
@@ -194,7 +195,7 @@
   {#if pageRows.length && look.cards}<div class="grid gap-2 md:hidden print:hidden">{#each pageRows as r (r.id)}{const step=$derived(stepOf(r))}
    <article data-menu={at.get(r.id)} class={['record-card', chosen.includes(r.id) && 'ring-2 ring-red-500/60']}>
     <div class="flex items-start justify-between gap-3">{#if writable}<span class="pt-1">{@render box(r)}</span>{/if}<div class="min-w-0 flex-1"><a class="block truncate font-semibold after:absolute after:inset-0 after:rounded-lg" href={`/works/${r.id}`}>{r.code}</a><div class="label truncate">{r.customerName || '—'} · {dateLabel(r.date)}</div></div><div class="shrink-0 text-right font-semibold tabular-nums">{money(r.amountPaise)}</div></div>
-    <div class="label truncate">{r.name}{workDetail(r) ? ` · ${workDetail(r)}` : ''}</div>
+    <div class="label truncate">{r.name}{workDetail(r, show) ? ` · ${workDetail(r, show)}` : ''}</div>
     {#if step}<div class="flex min-w-0 items-center gap-2">{@render status(r)}<span class="label truncate">{productOf(r)?.name} · {step.name}</span></div>{/if}
    </article>{/each}</div>{/if}
   {#if look.table || !pageRows.length}<div class={['overflow-x-auto rounded-lg border px-2', pageRows.length && 'hidden md:block print:block']}>
@@ -210,7 +211,7 @@
      <td class="whitespace-nowrap">{dateLabel(r.date)}</td>
      <td class="font-medium">{r.customerName || '—'}{#if r.notes}<div class="label max-w-56 truncate font-normal">{r.notes}</div>{/if}</td>
      <td class="min-w-40">{@render job(r)}</td>
-     {#if template}{#each fields as f (f.key)}<td class={align(f.type)}>{workCell(r, f, show)}</td>{/each}{:else}<td class="min-w-48">{workDetail(r)}</td>{/if}
+     {#if template}{#each fields as f (f.key)}<td class={align(f.type)}>{workCell(r, f, show)}</td>{/each}{:else}<td class="min-w-48">{workDetail(r, show)}</td>{/if}
      <td class="num font-semibold">{money(r.amountPaise)}</td><td class="num">{@render profit(earned(r), r.amountPaise)}</td><td>{@render status(r)}</td><td class="no-print">{@render actions(r)}</td>
     </tr>{/each}
    </tbody></Table.Root>
@@ -233,7 +234,7 @@
      {#if open[g.key]}<tr class="bg-muted/40"><td></td>{#if writable}<td></td>{/if}<td colspan="9" class="p-2"><div class="grid gap-1">
       {#each g.works as r (r.id)}<div data-menu={at.get(r.id)} class={['grid items-center gap-3 rounded-md bg-white px-3 py-1.5 text-sm', writable ? 'grid-cols-[1rem_6.5rem_6rem_minmax(0,1fr)_auto_7rem_auto]' : 'grid-cols-[6.5rem_6rem_minmax(0,1fr)_auto_7rem_auto]', chosen.includes(r.id) && 'ring-1 ring-red-500/60']}>
        {#if writable}{@render box(r)}{/if}<span class="label whitespace-nowrap">{dateLabel(r.date)}</span><a class="font-medium hover:underline" href={`/works/${r.id}`}>{r.code}</a>
-       <span class="min-w-0 truncate">{r.name}{workDetail(r) ? ` · ${workDetail(r)}` : ''}{r.notes ? ` · ${r.notes}` : ''}</span>
+       <span class="min-w-0 truncate">{r.name}{workDetail(r, show) ? ` · ${workDetail(r, show)}` : ''}{r.notes ? ` · ${r.notes}` : ''}</span>
        {@render status(r)}<span class="num font-semibold">{money(r.amountPaise)}</span>
        {#if writable && canEdit(r)}<Button variant="ghost" size="icon-sm" href={`/works/${r.id}/edit`} aria-label={`Edit ${r.code}`}><Pencil/></Button>{:else}<span></span>{/if}
       </div>{/each}

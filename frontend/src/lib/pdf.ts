@@ -2,13 +2,14 @@ import { preparing, savePDF } from './waiting.svelte';
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import { drawQr as drawQR, pdfCodeLook } from './codes';
-import { bagIn, type WeightUnit, wageNote, wageWeight, forPage, forPDF, logoOf, pageOfRecord, billPaid, retailPaid, samplesMg, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fineOf, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, sheetOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type CodeLook, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
+import { bagIn, type WeightUnit, wageNote, wageWeight, forPage, forPDF, logoOf, pageOfRecord, billPaid, retailPaid, samplesMg, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fineOf, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, sheetOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, gramRatePaise, retailRateMilli, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type CodeLook, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementLines, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
 import { byNeed, lowNeed, lowTree, needWords, type LowGroup, type LowRow } from './lowstock.ts';
 import { loadReorder, type ReorderItem, type ReorderPlan } from './ai.ts';
 import { fitOf, logoBox, logoRegion, type Fit } from './logofit.ts';
 import { gstOf } from './industry.ts';
+import { rateUnits } from './rateunit.svelte';
 
 /** The PDF fonts: each TrueType file as a binary string (what the app loads) or as base64 (what a QA script may pass). */
 export interface PDFFonts { regular: string; semibold: string }
@@ -60,10 +61,12 @@ function indianWords(n: number): string {
 }
 export const amountInWords = (paise: number) => { const p = Math.abs(Math.round(paise)), r = Math.floor(p / 100), q = p % 100; return `${paise < 0 ? 'Minus ' : ''}Rupees ${indianWords(r)}${q ? ` and ${below100(q)} Paise` : ''} Only`; };
 // A work field in a PDF: figures without signs, as in the other tables, and INR for the rupee.
-const workShow = { date, grams: weight, rupees: amount };
+// Rates by weight read per the unit chosen in the rate boxes (rateunit.svelte.ts), which the head or the rate itself names.
+const gramRate = (paise = 0, milli = 0) => amount(gramRatePaise(rateUnits.g, paise, milli));
+const workShow = { date, grams: weight, rupees: amount, rate: gramRate };
 // A work's figures in one line (a statement's particulars): with their units, as the line has no column heads.
-const workLine = { date, grams: (mg: number) => `${weight(mg)} g`, rupees: (paise: number) => `${amount(paise)} INR` };
-const workHead = (f: WorkField) => safeText(f.unit ? `${f.label} (${f.unit.replace('₹', 'INR')})` : f.type === 'rupees' ? `${f.label} (INR)` : f.label);
+const workLine = { date, grams: (mg: number) => `${weight(mg)} g`, rupees: (paise: number) => `${amount(paise)} INR`, rate: (paise: number, milli?: number) => `${gramRate(paise, milli)} INR${rateUnits.g === 'kg' ? ' / kg' : ''}` };
+const workHead = (f: WorkField) => safeText(f.unit ? `${f.label} (${f.unit.replace('₹ / g', `₹ / ${rateUnits.g}`).replace('₹', 'INR')})` : f.type === 'rupees' ? `${f.label} (INR)` : f.label);
 
 // The fonts are fetched once per page load and kept as the files' bytes: jsPDF reads a TrueType file as it is, where base64 (as
 // before) was decoded again for every document.
@@ -314,6 +317,8 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
     // Weight lines, fine and the labour rate by weight are in the metal's unit (Settings → Metals): g and ₹ a gram, or kg and ₹ a kg.
     const unit = unitOf(settingsOf(company), record.metal);
     const wu = (mg: number) => weightIn(mg, unit);
+    // What rates read per: those of the metal's weight lines and fine cuts, and those kept by the gram (With Tax, retail, products).
+    const per = rateUnits[unit], perGram = rateUnits.g;
     // The party's balance in the document's metal, one under the other: before this document, what it added or removed, and
     // after it with the date and time it was posted. All three are what the server saved on the document as it posted it. Up
     // to v2.01 a "Live fine" row read the party from the lists in memory, which still hold the party as it was before a bill
@@ -355,11 +360,11 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
       // A metal counted in pieces (General): lines with no weight leave the weight columns out.
       const noWeight = imitation && (record.lines || []).length > 0 && (record.lines || []).every(l => !l.weightMg);
       const columns: Column[] = style === 'retail' ? [
-        ['Product', 40, l => safeText(l.description)], ['Qty (g)', 26, l => weight(l.netWeightMg)], ['Rate / g', 30, l => l.retailUnit === 'fixed' ? '-' : amount(retailRate(l))],
+        ['Product', 40, l => safeText(l.description)], ['Qty (g)', 26, l => weight(l.netWeightMg)], [`Rate / ${perGram}`, 30, l => l.retailUnit === 'fixed' ? '-' : gramRate(retailRate(l), retailRateMilli(l))],
         ['Labour', 30, l => l.retailUnit ? `${l.pieces} x ${amount(l.ratePaise)}\n= ${amount(retailLabour(l))}` : amount(retailLabour(l))], ['Amount (INR)', 30, l => amount(l.amountPaise)],
       ] : style === 'tax' ? [
         ['Name', 40, l => safeText(l.description)], ...(show.has('hsn') ? [['HSN', 22, l => safeText(l.hsn || '-')] as Column] : []), noWeight ? ['Pieces', 26, l => String(l.pieces || 0)] as Column : ['Qty (g)', 26, l => weight(l.netWeightMg)],
-        [noWeight ? 'Rate / piece' : 'Rate / g', 26, l => amount(l.ratePaise)], ['GST', 16, l => pct(l.taxBps)], ['Amount (INR)', 30, l => amount(l.amountPaise)],
+        [noWeight ? 'Rate / piece' : `Rate / ${perGram}`, 26, l => noWeight ? amount(l.ratePaise) : perGram === 'kg' && !l.netWeightMg && l.pieces ? `${amount(l.ratePaise)} / pc` : gramRate(l.ratePaise, l.rateMilli)], ['GST', 16, l => pct(l.taxBps)], ['Amount (INR)', 30, l => amount(l.amountPaise)],
       ] : [
         ['Description', 36, l => safeText(`${l.label || l.description}${l.label ? ` (${l.description})` : ''}\n${l.metal}${show.has('hsn') && l.hsn ? ` / HSN ${l.hsn}` : ''}${l.note ? `\n${l.note}` : ''}${sampleRow(l)}`)],
         ...(noWeight ? [] : [[`Weight (${unit})`, 18, l => imitation && !l.weightMg ? '-' : wu(l.weightMg)] as Column]),
@@ -368,7 +373,7 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
         ...(show.has('bags') && !imitation ? [[`Bags (no. x ${unit})`, 20, l => bagRows(l, unit)] as Column] : []),
         ...(imitation ? [] : [[`Net (${unit})`, 18, l => wu(l.netWeightMg || l.weightMg)] as Column]),
         ...(imitation ? [['Pieces', 18, l => l.pieces ? String(l.pieces) : '-'] as Column] : [['Purity + wstg', 24, l => `${l.touchBps ? pct(l.touchBps) : 'Awaited'}${l.touchToBps ? ` - ${pct(l.touchToBps)}` : ''} + ${pct(l.wastageBps)}`], [`Fine (${unit})`, 18, l => wu(l.fineMg)]] as Column[]),
-        [noWeight ? 'Rate (INR)' : `Rate (INR / ${unit})`, 22, l => l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : unitRateText(l.ratePaise, unit)], ['Amount (INR)', 20, l => amount(l.amountPaise)],
+        [noWeight ? 'Rate (INR)' : `Rate (INR / ${per})`, per === 'kg' ? 25 : 22, l => l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : unitRateText(l.ratePaise, per)], ['Amount (INR)', 20, l => amount(l.amountPaise)],
       ];
       columns[0][1] += 176 - columns.reduce((t, c) => t + c[1], 0);
       y = table({ startY: y + gap(9), head: [columns.map(c => c[0])], body: (record.lines || []).map(line => columns.map(c => c[2](line))),
@@ -412,7 +417,7 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
       // A payment's rows (cash, fine, fine cut), then the total of each kind that has several rows, which stands out.
       const several = (mode: string) => partsOf(record).filter(p => p.mode === mode).length > 1;
       const verb = record.direction === 'paid' ? 'paid' : 'received';
-      const rows = partsOf(record).map(p => p.mode === 'cash' ? [`Cash ${verb} · ${safeText(p.method)} (INR)`, amount(p.amountPaise)] : p.mode === 'fine' ? [`Fine ${record.metal.toLowerCase()} ${verb}${p.weightMg && p.touchBps ? `: ${wu(p.weightMg)} ${unit} x ${(p.touchBps / 100).toFixed(2)}% purity` : ''} (${unit})`, wu(p.fineMg)] : [`Fine cut: ${p.weightMg && p.touchBps ? `${wu(p.weightMg)} ${unit} x ${(p.touchBps / 100).toFixed(2)}% = ` : ''}${wu(p.fineMg)} ${unit} x ${unitRateText(cutKgPaise(p), unit)} / ${unit} (INR)`, amount(p.amountPaise)]);
+      const rows = partsOf(record).map(p => p.mode === 'cash' ? [`Cash ${verb} · ${safeText(p.method)} (INR)`, amount(p.amountPaise)] : p.mode === 'fine' ? [`Fine ${record.metal.toLowerCase()} ${verb}${p.weightMg && p.touchBps ? `: ${wu(p.weightMg)} ${unit} x ${(p.touchBps / 100).toFixed(2)}% purity` : ''} (${unit})`, wu(p.fineMg)] : [`Fine cut: ${p.weightMg && p.touchBps ? `${wu(p.weightMg)} ${unit} x ${(p.touchBps / 100).toFixed(2)}% = ` : ''}${wu(p.fineMg)} ${unit} x ${unitRateText(cutKgPaise(p), per)} / ${per} (INR)`, amount(p.amountPaise)]);
       const totals = [
         ...(several('cash') ? [[`Total cash ${verb} (INR)`, amount(record.amountPaise)]] : []),
         ...(several('fine') ? [[`Total fine ${record.metal.toLowerCase()} ${verb} (${unit})`, wu(record.fineMg)]] : []),
@@ -430,7 +435,7 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
     } else {
       const details = record.kind === 'products' ? [
         ['Product', safeText(record.name)], ['Category / metal', safeText(`${record.category || '-'} / ${record.metal}`)], ['HSN / QR code', safeText(`${record.hsn || '-'} / ${record.qrCode || '-'}`)], ['Tax slab', pct(record.taxBps)],
-        ['Sale rate / g (INR)', amount(record.saleRatePaise)], ['Purchase rate / g (INR)', amount(record.purchaseRatePaise)], ['Sale / purchase wastage', `${pct(record.saleWastageBps)} / ${pct(record.purchaseWastageBps)}`], ['Minimum stock (g)', weight(record.minStockMg)],
+        [`Sale rate / ${perGram} (INR)`, gramRate(record.saleRatePaise)], [`Purchase rate / ${perGram} (INR)`, gramRate(record.purchaseRatePaise)], ['Sale / purchase wastage', `${pct(record.saleWastageBps)} / ${pct(record.purchaseWastageBps)}`], ['Minimum stock (g)', weight(record.minStockMg)],
         ...(record.stocks || []).flatMap(stock => imitation ? [['Stock (g)', weight(stock.weightMg)], ['Stock (pieces)', String(stock.pieces ?? 0)]] : [[`Stock at ${pct(stock.touchBps)} purity (g)`, weight(stock.weightMg)]]), ['Total stock (g)', weight((record.stocks || []).reduce((sum, stock) => sum + stock.weightMg, 0))],
       ] : record.direction === 'check' ? [
         ['Metal', safeText(record.metal)], ['Physical stock (g)', weight(record.weightMg)], ['Computer stock (g)', weight(record.bookMg)], ['Difference (g)', signedWeight(record.weightMg - record.bookMg)], ['Date', date(record.date)],
@@ -440,7 +445,7 @@ async function drawRecordPDFPages(record: ERPRecord, company: Company, records: 
       ] : record.kind === 'works' ? [
         ['Template', safeText(workLabel(record, company))], ['Work type', safeText(workTypeOf(record)?.label || record.type)], ...(workTypeOf(record)?.fields ?? []).map(x => [workHead(x), safeText(workCell(record, x, workShow) || '-')]),
       ] : record.kind === 'wages' ? [
-        ['Paid (INR)', amount(record.amountPaise)], ...(wageWeight(record) ? [[record.fineMg ? 'Fine weight (g)' : 'Weight (g)', weight(wageWeight(record))]] : []), ...(record.cutPaise ? [['Weight rate (INR a gram)', amount(record.ratePaise)], ['Weight value, in the amount (INR)', amount(record.cutPaise)]] : []), ['Payment method', safeText(record.method || '-')], ['Date', date(record.date)], ...(record.balance ? [['Balance after', owedText(record.balance.afterPaise, amount)], ...(!imitation && (record.fineMg || record.balance.beforeFineMg || record.balance.afterFineMg) ? [['Weight after (g)', owedText(record.balance.afterFineMg, weight)]] : [])] : []),
+        ['Paid (INR)', amount(record.amountPaise)], ...(wageWeight(record) ? [[record.fineMg ? 'Fine weight (g)' : 'Weight (g)', weight(wageWeight(record))]] : []), ...(record.cutPaise ? [[`Weight rate (INR a ${perGram === 'kg' ? 'kg' : 'gram'})`, gramRate(record.ratePaise)], ['Weight value, in the amount (INR)', amount(record.cutPaise)]] : []), ['Payment method', safeText(record.method || '-')], ['Date', date(record.date)], ...(record.balance ? [['Balance after', owedText(record.balance.afterPaise, amount)], ...(!imitation && (record.fineMg || record.balance.beforeFineMg || record.balance.afterFineMg) ? [['Weight after (g)', owedText(record.balance.afterFineMg, weight)]] : [])] : []),
       ] : [...(record.kind === 'expenses' ? [['Type', record.direction === 'income' ? 'Income (received)' : 'Expense (paid)']] : []), ['Description', safeText(record.name)], ['Amount (INR)', amount(record.amountPaise)], ['Category', safeText(record.category || '-')], ...(record.kind === 'expenses' ? [[record.direction === 'income' ? 'Received by' : 'Payment method', safeText(record.method || '-')]] : [])];
       y = table({ startY: y + gap(8), head: [['DETAIL', 'VALUE']], body: details, columnStyles: { 0: { cellWidth: w(85) }, 1: { cellWidth: w(91) } } });
     }
@@ -674,14 +679,15 @@ async function drawCustomerStatementPDFPages(customer: ERPRecord, company: Compa
       const balance = (fineMg: number, paise: number) => fineShown ? `Fine ${owedText(fineMg, weight)}\n${owedText(paise, amount)}` : owedText(paise, amount);
       // Without fine, the particulars take the room of the touch and fine columns.
       const cut = <T,>(row: T[]) => fineShown ? row : row.filter((_, i) => i !== 2 && i !== 3);
-      const widths = cut([fineShown ? 45 : 84, 18, 21, 19, 24, 24, 25]);
+      // A rate a kg is longer: it takes 2 mm of the name's column, and its unit stands close, so the two are not broken apart.
+      const wide = rateUnits.g === 'kg' || rateUnits[unit] === 'kg' ? 2 : 0, widths = cut([(fineShown ? 45 : 84) - wide, 18, 21, 19, 24 + wide, 24, 25]);
       const strong = new Set<number>(), body: string[][] = [];
       const entry = (row: string[]) => { strong.add(body.length); body.push(cut(row)); };
       if (place === 'first') entry([range.from ? `Opening balance\n${date(range.from)}` : 'Opening balance', '', '', '', '', '', balance(statement.openingFine, statement.openingPaise)]);
       if (!rows.entries.length) body.push(cut([empty, '', '', '', '', '', '']));
       for (const e of rows.entries) {
         entry([`${safeText(e.reference)}  ·  ${date(e.date)}\n${safeText(e.description)}`, '', '', signedWeight(e.fineMg), '', signed(e.debitPaise - e.creditPaise), balance(e.fineBalanceMg, e.balancePaise)]);
-        for (const l of statementLines(e, unit)) body.push(cut([`${plain(l.name)}${l.note ? `\n${plain(l.note)}` : ''}`, [l.weightMg ? weight(l.weightMg) : '', l.pieces ? `${l.pieces} pc` : ''].filter(Boolean).join('\n'), l.touch, l.fineMg ? signedWeight(l.fineMg) : '', plain(l.rate), l.paise ? signed(l.paise) : '', '']));
+        for (const l of statementLines(e, rateUnits[unit], rateUnits.g)) body.push(cut([`${plain(l.name)}${l.note ? `\n${plain(l.note)}` : ''}`, [l.weightMg ? weight(l.weightMg) : '', l.pieces ? `${l.pieces} pc` : ''].filter(Boolean).join('\n'), l.touch, l.fineMg ? signedWeight(l.fineMg) : '', plain(l.rate).replaceAll(' / kg', '/kg'), l.paise ? signed(l.paise) : '', '']));
       }
       if (rows.entries.length) entry(['Total', '', '', signedWeight(rows.fineMg), '', signed(rows.debitPaise - rows.creditPaise), '']);
       if (place === 'last') entry([`Closing balance${range.to ? `\n${date(range.to)}` : ''}`, '', '', '', '', '', balance(statement.closingFine, statement.closingPaise)]);
@@ -751,7 +757,7 @@ async function drawEmployeeStatementPDFPages(employee: ERPRecord, company: Compa
     // The account: the opening, each work (what it earned) and payment with the balance after it, and the closing.
     const billed = (e: { netMg: number; weightMg: number }) => e.netMg || e.weightMg;
     const lines = s.entries.map(e => [date(e.date),
-      safeText(`${e.reference}  ${e.title}${e.name ? ` · ${e.name}` : ''}${e.open ? '  (unfinished)' : ''}${e.kind === 'work' && workDetail(e.record, workLine) ? `\n${workDetail(e.record, workLine)}` : e.kind === 'wage' && wageNote(e.record) ? `\n${wageNote(e.record, v => `${weight(v)} g`, v => `INR ${amount(v)}`)}` : ''}`),
+      safeText(`${e.reference}  ${e.title}${e.name ? ` · ${e.name}` : ''}${e.open ? '  (unfinished)' : ''}${e.kind === 'work' && workDetail(e.record, workLine) ? `\n${workDetail(e.record, workLine)}` : e.kind === 'wage' && wageNote(e.record) ? `\n${wageNote(e.record, v => `${weight(v)} g`, v => `INR ${amount(v)}`, v => `INR ${gramRate(v)}${rateUnits.g === 'kg' ? ' / kg' : ''}`)}` : ''}`),
       e.kind === 'work' && billed(e) ? weight(billed(e)) : '-', e.pieces ? countFormat.format(e.pieces) : '-',
       e.kind === 'wage' ? '-' : e.open && !e.workPaise ? 'Unfinished' : amount(e.workPaise), e.kind === 'wage' ? amount(e.paidPaise) : '-', owed(e.balancePaise)]);
     const weightTotal = s.entries.reduce((t, e) => t + (e.kind === 'work' ? billed(e) : 0), 0);
@@ -959,6 +965,8 @@ async function drawDeliverySlipPDFPages(record: ERPRecord, company: Company, rec
   const noWeight = imitation && lines.length > 0 && lines.every(l => !l.weightMg);
   const counted = imitation || lines.some(l => (l.pieces || 0) > 0);
   const touch = show.has('slipTouch') && !imitation, rates = show.has('slipRates');
+  // Weight lines keep their rate a kg, With Tax and retail lines a gram; the head names the unit the rates are printed per.
+  const style = lineStyle(record), per = rateUnits[style === 'full' ? unit : 'g'];
   const party = retail ? safeText([record.name, show.has('partyBusiness') ? record.businessName : '', show.has('partyPhone') ? (record.phones ?? []).join(', ') : '', show.has('partyAddress') ? record.city : ''].filter(Boolean).join('\n'))
     : partyLines(customer, record.customerName, show);
   const copies = settings.copies?.length ? settings.copies : ['Original'];
@@ -978,15 +986,17 @@ async function drawDeliverySlipPDFPages(record: ERPRecord, company: Company, rec
       ...(touch ? [['Purity', 18, l => l.touchBps ? pct(l.touchBps) : '-', '']] as Column[] : []),
       // Retail and With Tax lines are in rupees and carry no fine, so the column shows only when a line has some.
       ...(touch && lines.some(l => l.fineMg) ? [[`Fine (${unit})`, 20, l => wu(l.fineMg), wu(sum(l => l.fineMg))]] as Column[] : []),
-      ...(rates ? [['Rate (INR)', 22, l => l.rateType === 'retail' ? (l.retailUnit === 'fixed' ? `${l.pieces} x ${amount(l.ratePaise)}` : amount(retailRate(l))) : l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : amount(l.ratePaise), ''], ['Amount (INR)', 24, l => amount(l.amountPaise), amount(sum(l => l.amountPaise))]] as Column[] : []),
+      ...(rates ? [[noWeight ? 'Rate (INR)' : `Rate (INR / ${per})`, per === 'kg' ? 26 : 22, l => l.rateType === 'retail' ? (l.retailUnit === 'fixed' ? `${l.pieces} x ${amount(l.ratePaise)}` : gramRate(retailRate(l), retailRateMilli(l))) : l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : style === 'full' ? unitRateText(l.ratePaise, per) : !l.netWeightMg && l.pieces ? `${amount(l.ratePaise)}${noWeight ? '' : ' / pc'}` : gramRate(l.ratePaise, l.rateMilli), ''], ['Amount (INR)', 26, l => amount(l.amountPaise), amount(sum(l => l.amountPaise))]] as Column[] : []),
     ];
     // The item takes what the figures leave, at least 34 mm of A4: with many columns chosen, the figures narrow to make room.
     const figures = columns.reduce((t, c, i) => i === 1 ? t : t + c[1], 0), room = 176 - 34;
+    // With money among so many, the print is smaller too: a rate or an amount broken over two lines reads as another figure.
+    const tight = figures > room && rates;
     if (figures > room) for (const [i, c] of columns.entries()) if (i !== 1) c[1] = c[1] * room / figures;
     columns[1][1] = 176 - columns.reduce((t, c, i) => i === 1 ? t : t + c[1], 0);
     const body = lines.map(l => columns.map(c => c[2](l)));
     y = table({ startY: y + gap(9), head: [columns.map(c => c[0])], body: [...body, columns.map(c => c[3] ?? '')],
-      styles: { fontSize: f(8.5), cellPadding: { top: gap(3), right: 1.8, bottom: gap(3), left: 1.8 } },
+      styles: { fontSize: f(tight ? 7.4 : 8.5), cellPadding: { top: gap(3), right: 1.8, bottom: gap(3), left: 1.8 } },
       columnStyles: Object.fromEntries(columns.map((c, i) => [i, { cellWidth: w(c[1]), halign: i > 1 ? 'right' : 'left' }])),
       didParseCell: ({ section, column, row, cell }) => { if (section === 'head' && column.index > 1) cell.styles.halign = 'right'; if (section === 'body' && row.index === body.length) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } } });
     if (rates) {

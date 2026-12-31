@@ -3,13 +3,23 @@
 // and the party's. Weights are grams with 3 decimals and touch a percent with 2, as on product labels; money is rupees.
 import { amountInWords } from './pdf';
 import { buildCustomerStatement, buildEmployeeStatement, type StatementRange, type WorkRange } from './statement';
-import { dateLabel, docFine, forPage, gstRows, invoiceTypes, money, owed, pageOfRecord, paymentParts, piecesOf, printOf, samplesMg, statusLabels, workLabel, type Company, type ERPRecord, type Metal } from './types';
+import { rateUnits } from './rateunit.svelte';
+import { dateLabel, docFine, forPage, gramRatePaise, gstRows, invoiceTypes, money, owed, pageOfRecord, paymentParts, piecesOf, printOf, samplesMg, settingsOf, shownUnit, statusLabels, unitOf, unitRateText, workLabel, type Company, type ERPRecord, type Line, type Metal } from './types';
 
 const weight = (mg: number) => mg ? (mg / 1000).toFixed(3) : '';
 const touch = (bps: number) => bps ? (bps / 100).toFixed(2) : '';
 const rupees = (paise: number) => paise ? money(paise) : '';
 const grams = (mg: number) => `${(Math.abs(mg) / 1000).toFixed(3)} g`;
 const docTitles: Record<string, string> = { sales: 'TAX INVOICE', purchase: 'PURCHASE INVOICE', sales_return: 'SALES RETURN', purchase_return: 'PURCHASE RETURN', retail: 'RETAIL INVOICE' };
+
+// A line's rate in the unit chosen in the rate boxes; a kg's says so, as a layout's weights are grams. A weight line keeps its rate a kg,
+// so up to v2.25 it was printed a kg without a word; a rate of pieces has no weight to turn.
+function rateOf(l: Line, unit: 'g' | 'kg') {
+ if (!l.ratePaise && !l.rateMilli) return '';
+ if (l.rateType === 'piece' || l.retailUnit || (l.rateType === 'qty' && !l.netWeightMg && l.pieces)) return money(l.ratePaise);
+ const weighed = l.rateType !== 'qty' && l.rateType !== 'retail', per = rateUnits[weighed ? unit : 'g'];
+ return `${weighed ? `₹${unitRateText(l.ratePaise, per)}` : money(gramRatePaise(per, l.ratePaise, l.rateMilli))}${per === 'kg' ? ' / kg' : ''}`;
+}
 
 function titleOf(r: ERPRecord) {
  if (r.kind === 'estimates') return 'ESTIMATE';
@@ -28,6 +38,7 @@ export function documentVars(r: ERPRecord, company: Company) {
  const subtotal = r.lines.reduce((t, l) => t + l.amountPaise, 0), tax = r.lines.reduce((t, l) => t + l.taxPaise, 0);
  const gst = gstRows(r.lines, r.igst), part = (prefix: string) => gst.filter(g => g.label.startsWith(prefix)).reduce((t, g) => t + g.paise, 0);
  const total = r.amountPaise || subtotal + tax;
+ const unit = unitOf(settingsOf(company), r.metal);
  const totalWeight = weight(r.lines.reduce((t, l) => t + l.weightMg, 0));
  const totalNet = weight(r.lines.reduce((t, l) => t + l.netWeightMg, 0));
  const paid = money(r.paidPaise), due = money(Math.max(0, total - r.paidPaise));
@@ -39,7 +50,7 @@ export function documentVars(r: ERPRecord, company: Company) {
   ...common(r), dueDate: r.dueDate ? dateLabel(r.dueDate) : '', metal: r.metal,
   buyerName: r.name || r.customerName || '', buyerPhone: r.phones?.join(', ') || '', buyerAddress: [r.address, r.city, r.state].filter(Boolean).join(', '), buyerGstin: r.gstin || '',
   lines: r.lines.map((l, i) => ({ no: String(i + 1), description: l.label || l.description, hsn: l.hsn, touch: touch(l.touchBps), weight: weight(l.weightMg), bagWeight: weight(l.bagWeightMg), less: weight(l.bagWeightMg + samplesMg(l, true)), netWeight: weight(l.netWeightMg), net: weight(l.netWeightMg),
-   wastage: touch(l.wastageBps), fine: weight(l.fineMg), pieces: l.pieces ? String(l.pieces) : '', rate: rupees(l.ratePaise), amount: rupees(l.amountPaise), tax: rupees(l.taxPaise), rack: l.rackName })),
+   wastage: touch(l.wastageBps), fine: weight(l.fineMg), pieces: l.pieces ? String(l.pieces) : '', rate: rateOf(l, unit), amount: rupees(l.amountPaise), tax: rupees(l.taxPaise), rack: l.rackName })),
   totalWeight, totalNet, totalFine: weight(docFine(r)), totalPieces: piecesOf(r.lines) ? String(piecesOf(r.lines)) : '',
   subtotal: money(subtotal), discount: rupees(r.discountPaise), taxTotal: rupees(tax), tax: rupees(tax), cgst: rupees(part('CGST')), sgst: rupees(part('SGST')), igst: rupees(part('IGST')),
   total: money(total), totalWords: amountInWords(total), paid, due,
@@ -61,7 +72,7 @@ export function paymentVars(r: ERPRecord) {
  return {
   ...common(r), direction: r.direction === 'paid' ? 'Paid' : 'Received', amount: money(r.amountPaise), amountWords: amountInWords(r.amountPaise), method: r.method,
   received, paid, fine: weight(r.fineMg), cutFine: weight(r.cutFineMg), cutAmount: rupees(r.cutPaise),
-  parts: paymentParts(r).map(p => ({ kind: p.label, detail: p.short, value: p.value })),
+  parts: paymentParts(r, rateUnits[shownUnit()]).map(p => ({ kind: p.label, detail: p.short, value: p.value })),
   balanceBefore, balanceAfter, fineBefore, fineAfter,
  };
 }

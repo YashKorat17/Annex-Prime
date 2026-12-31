@@ -13,8 +13,10 @@ use crate::auth::{
     authenticate_actor, can_read, enforce_csrf, enforce_plan, enforce_rate_limit_named, load_company,
     load_company_fresh, require_read, require_write, tab_header, AuthedActor,
 };
+use crate::db::FindOpts;
 use crate::docdb::{encode_str_key, successor};
 use crate::general::handlers::AppState;
+use crate::general::store::search_words;
 use crate::models::{metal_from_bson, metal_to_bson, Company};
 use crate::ops::{
     bson_now_ms, code_of, grams_label, half_away, ist_today, new_uuid, ok_json_bytes, ok_val,
@@ -27,6 +29,9 @@ const MAX_INPUTS: usize = 100;
 const MAX_GROUPS: usize = 50;
 const MAX_PLAN_ITEMS: usize = 200;
 const SUG_TTL_SECS: u64 = 600;
+/// The batches one page of the list brings, and the most a page asks for again after a change, as many as it shows.
+const LIST_PAGE: i64 = 15;
+const LIST_MOST: i64 = 100;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,7 +151,8 @@ pub struct MeltListQuery {
     pub metal: Option<String>,
     pub status: Option<String>,
     pub q: Option<String>,
-    pub limit: Option<i32>,
+    pub limit: Option<i64>,
+    pub after: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -925,7 +931,7 @@ async fn load_suggestions_cached(state: &AppState, tid: &str, metal: &str) -> Re
         state.db.query_idx_docs(
             &state.db.main_db,
             "melting",
-            "tid_1_c_1_date_-1",
+            "tid_1_c_1_date_-1_c_at_-1__id_-1",
             encode_str_key(tid),
             Some(c_lo),
             c_hi,
@@ -1194,7 +1200,101 @@ async fn auth_melting(
 
 // ---------- HTTP Handlers ----------
 
-/// GET /api/melting?metal=&status=&q=&limit=
+/// lots is the collection of melting batches, for what docdb does not do: a list in order of three fields, a search, and
+/// sums.
+fn lots(state: &AppState) -> crate::db::Collection {
+    crate::db::Client::new(state.db.mongo.clone(), &state.cfg.database).database(&state.cfg.database).collection("melting")
+}
+
+/// after_lot matches the batches that come after the one a cursor names, in the list's order: newest day first, on a day
+/// the one made last first. The day stands outside the choice too, so the index is entered at it.
+fn after_lot(cursor: &str) -> Result<Document, AppErr> {
+    let wrong = || AppErr::Biz("The list moved on; reload it".into());
+    let mut parts = cursor.splitn(3, '.');
+    let (Some(day), Some(at), Some(id)) = (parts.next(), parts.next(), parts.next()) else { return Err(wrong()) };
+    let at: i64 = at.parse().map_err(|_| wrong())?;
+    if !valid_day(day) || id.is_empty() || id.len() > 64 {
+        return Err(wrong());
+    }
+    let at = BsonDateTime::from_millis(at);
+    Ok(doc! {"date": {"$lte": day}, "$or": [
+        {"date": {"$lt": day}},
+        {"date": day, "c_at": {"$lt": at}},
+        {"date": day, "c_at": at, "_id": {"$lt": id}},
+    ]})
+}
+
+/// holding matches the batches that hold every word of a search, each in any of their texts: the code, the name, the
+/// notes, a group, a product or a die.
+fn holding(q: &str) -> Option<Bson> {
+    const FIELDS: [&str; 6] = ["code", "name", "notes", "grps.name", "items.p_name", "items.die"];
+    let mut words = search_words(q);
+    if words.is_empty() && !q.is_empty() {
+        words.push(q.to_string());
+    }
+    let each: Vec<Bson> = words
+        .iter()
+        .map(|w| {
+            let has = doc! {"$regex": regex::escape(w), "$options": "i"};
+            Bson::Document(doc! {"$or": FIELDS.iter().map(|f| Bson::Document(doc! {*f: has.clone()})).collect::<Vec<_>>()})
+        })
+        .collect();
+    (!each.is_empty()).then_some(Bson::Array(each))
+}
+
+/// MeltSums is what the list says about all of a metal's batches: how many there are of each status, the fine they took
+/// from stock, and of those weighed before and after, what went in and what was lost.
+#[derive(Default)]
+struct MeltSums {
+    planning: i64,
+    melting: i64,
+    completed: i64,
+    fine_mg: i64,
+    weighed_mg: i64,
+    loss_mg: i64,
+}
+
+/// sums adds up the batches a filter matches, in the database: the page is sent a few of them, and never the rest to count.
+/// The fine and the loss are counted as compute_calc does for one batch.
+async fn sums(state: &AppState, filter: Document) -> Result<MeltSums, AppErr> {
+    let both = doc! {"$and": [{"$gt": ["$in", 0]}, {"$gt": ["$post", 0]}]};
+    let rows = lots(state)
+        .aggregate(vec![
+            doc! {"$match": filter},
+            doc! {"$project": {
+                "status": 1,
+                "in": {"$sum": "$inputs.wt"},
+                "post": {"$ifNull": ["$post_wt", 0]},
+                "fine": {"$sum": {"$map": {"input": {"$ifNull": ["$inputs", []]}, "as": "x", "in": {"$cond": [{"$and": [{"$eq": ["$$x.ded", true]}, {"$ne": ["$$x.kind", "alloy"]}]}, "$$x.fine", 0]}}}},
+            }},
+            doc! {"$group": {
+                "_id": "$status",
+                "n": {"$sum": 1},
+                "fine": {"$sum": "$fine"},
+                "in": {"$sum": {"$cond": [both.clone(), "$in", 0]}},
+                "loss": {"$sum": {"$cond": [both, {"$max": [0, {"$subtract": ["$in", "$post"]}]}, 0]}},
+            }},
+        ])
+        .await
+        .map_err(|e| AppErr::Internal(e.into()))?;
+    let mut out = MeltSums::default();
+    for d in rows {
+        let n = int_of(&d, "n");
+        match d.get_str("_id").unwrap_or("planning") {
+            "completed" => out.completed += n,
+            "melting" => out.melting += n,
+            _ => out.planning += n,
+        }
+        out.fine_mg += int_of(&d, "fine");
+        out.weighed_mg += int_of(&d, "in");
+        out.loss_mg += int_of(&d, "loss");
+    }
+    Ok(out)
+}
+
+/// GET /api/melting?metal=&status=&q=&limit=&after= lists a metal's batches, newest first, 15 at a time: next is where the
+/// following ones start, empty at the end. The first page says how many there are of each status (of the ones the search
+/// finds, when there is one) and, without a search, what all of them come to.
 pub async fn list_melting(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1214,74 +1314,66 @@ async fn list_melting_inner(state: &AppState, tid: &str, q: MeltListQuery) -> Re
     let co = load_company_fresh(&state.db, &state.auth, tid).await?;
     let metal = resolve_precious_metal(&co, q.metal.as_deref())?;
     let stock_mg = co.stock_mg(&metal);
-    let limit = q.limit.unwrap_or(100).clamp(1, 500);
-    let status_f = q.status.as_deref().unwrap_or("").trim();
-    let needle = q.q.as_deref().unwrap_or("").trim().to_lowercase();
+    let limit = q.limit.unwrap_or(LIST_PAGE).clamp(1, LIST_MOST);
+    let status = q.status.as_deref().unwrap_or("").trim();
+    let after = q.after.as_deref().unwrap_or("").trim();
+    let text: String = q.q.as_deref().unwrap_or("").trim().chars().take(100).collect();
 
-    let mut c_lo = encode_str_key(metal_to_bson(&metal));
-    let (idx_name, c_hi) = if !status_f.is_empty() && status_f != "all" {
-        c_lo.extend_from_slice(&encode_str_key(status_f));
-        let hi = successor(&c_lo);
-        ("tid_1_c_1_status_1_date_-1", hi)
-    } else {
-        let hi = successor(&c_lo);
-        ("tid_1_c_1_date_-1", hi)
-    };
-
-    let docs = state
-        .db
-        .query_idx_docs(
-            &state.db.main_db,
-            "melting",
-            idx_name,
-            encode_str_key(tid),
-            Some(c_lo),
-            c_hi,
-            false,
-            false,
-            Some(limit),
-        )
-        .await?;
-
-    let mut batches = Vec::with_capacity(docs.len());
-    let mut total_loss_mg = 0i64;
-    let mut total_fine_added_mg = 0i64;
-    let mut active_count = 0usize;
-    for (d, _) in docs {
-        if d.get_bool("is_delete").unwrap_or(false) {
-            continue;
-        }
-        let mut b = doc_to_batch(&d);
-        if !needle.is_empty() {
-            let hit = b.code.to_lowercase().contains(&needle)
-                || b.name.to_lowercase().contains(&needle)
-                || b.notes.to_lowercase().contains(&needle)
-                || b.groups.iter().any(|g| g.name.to_lowercase().contains(&needle))
-                || b.plan_items.iter().any(|it| it.product_name.to_lowercase().contains(&needle) || it.die_name.to_lowercase().contains(&needle));
-            if !hit {
-                continue;
-            }
-        }
-        compute_calc(&mut b, stock_mg);
-        if b.status != "completed" { active_count += 1; }
-        if b.calc.weight_diff_mg < 0 { total_loss_mg += -b.calc.weight_diff_mg; }
-        total_fine_added_mg += b.calc.total_stock_deducted_mg;
-        batches.push(b);
+    let whole = doc! {"tid": tid, "c": metal_to_bson(&metal), "is_delete": {"$ne": true}};
+    let mut found = whole.clone();
+    let holds = holding(&text);
+    if let Some(words) = &holds {
+        found.insert("$and", words.clone());
     }
-    batches.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| b.created_at.cmp(&a.created_at)));
+    let mut page = found.clone();
+    if !status.is_empty() && status != "all" {
+        page.insert("status", status);
+    }
+    if !after.is_empty() {
+        page.extend(after_lot(after)?);
+    }
+    // One more than is shown says whether there are others after them.
+    let opts = FindOpts::new().sort(doc! {"date": -1, "c_at": -1, "_id": -1}).limit(limit + 1);
+    let read = async { lots(state).find(page, opts).await.map_err(|e| AppErr::Internal(e.into())) };
+    let count = async {
+        if after.is_empty() { sums(state, found).await.map(Some) } else { Ok(None) }
+    };
+    let (mut docs, counted) = tokio::try_join!(read, count)?;
+    let more = docs.len() as i64 > limit;
+    docs.truncate(limit as usize);
+    let batches: Vec<MeltBatch> = docs
+        .iter()
+        .map(|d| {
+            let mut b = doc_to_batch(d);
+            compute_calc(&mut b, stock_mg);
+            b
+        })
+        .collect();
+    let next = batches.last().filter(|_| more).map(|b| format!("{}.{}.{}", b.date, b.created_at.timestamp_millis(), b.id)).unwrap_or_default();
 
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "message": format!("{} melting batches", batches.len()),
         "data": batches,
+        "next": next,
         "availableStockMg": stock_mg,
         "metal": metal,
-        "summary": {
-            "total": batches.len(),
-            "active": active_count,
-            "totalLossMg": total_loss_mg,
-            "totalFineUsedMg": total_fine_added_mg,
-        }
     });
+    if let Some(n) = counted {
+        payload["counts"] = serde_json::json!({
+            "all": n.planning + n.melting + n.completed,
+            "planning": n.planning,
+            "melting": n.melting,
+            "completed": n.completed,
+        });
+        if holds.is_none() {
+            payload["summary"] = serde_json::json!({
+                "active": n.planning + n.melting,
+                "totalLossMg": n.loss_mg,
+                "weighedMg": n.weighed_mg,
+                "totalFineUsedMg": n.fine_mg,
+            });
+        }
+    }
     serde_json::to_vec(&payload).map_err(|e| AppErr::Internal(e.into()))
 }
 

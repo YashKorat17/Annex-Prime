@@ -281,9 +281,9 @@ const fn sup(name: &'static str, fields: &'static [(&'static str, bool)], partia
 
 pub static MELTING_IDX: &[IdxSpec] = &[
     su("tid_1_code_1", &[("tid", false), ("code", false)]),
-    s("tid_1_c_1_date_-1", &[("tid", false), ("c", false), ("date", true)]),
+    s("tid_1_c_1_date_-1_c_at_-1__id_-1", &[("tid", false), ("c", false), ("date", true), ("c_at", true), ("_id", true)]),
     s("tid_1_c_1_u_at_-1", &[("tid", false), ("c", false), ("u_at", true)]),
-    s("tid_1_c_1_status_1_date_-1", &[("tid", false), ("c", false), ("status", false), ("date", true)]),
+    s("tid_1_c_1_status_1_date_-1_c_at_-1__id_-1", &[("tid", false), ("c", false), ("status", false), ("date", true), ("c_at", true), ("_id", true)]),
     s("tid_1_c_at_-1__id_1", &[("tid", false), ("c_at", true), ("_id", false)]),
     s("tid_1_u_at_1", &[("tid", false), ("u_at", false)]),
 ];

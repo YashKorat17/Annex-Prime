@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { rateSaid, workShown } from '$lib/rateunit.svelte';
  import { onMount } from 'svelte';
  import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
@@ -82,7 +83,7 @@
     {#each s.entries as e (e.id)}<tr>
      <td class="whitespace-nowrap">{dateLabel(e.date)}</td>
      <td class="min-w-56"><a class="font-medium hover:underline" href={`/${e.kind === 'work' ? 'works' : 'wages'}/${e.id}`}>{e.reference}</a> · {e.title}{e.name ? ` · ${e.name}` : ''}{#if e.open}<span class="ml-1.5 rounded-full border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-800">Unfinished</span>{/if}
-      {#if e.kind === 'work' && workDetail(e.record)}<div class="label">{workDetail(e.record)}</div>{:else if e.kind === 'wage' && wageNote(e.record)}<div class="label">{wageNote(e.record)}</div>{/if}</td>
+      {#if e.kind === 'work' && workDetail(e.record)}<div class="label">{workDetail(e.record, workShown)}</div>{:else if e.kind === 'wage' && wageNote(e.record)}<div class="label">{wageNote(e.record, grams, money, rateSaid)}</div>{/if}</td>
      <td class="num">{e.kind === 'work' ? (billed(e) ? grams(billed(e)) : '—') : e.fineMg ? signedGrams(e.fineMg) : '—'}</td><td class="num">{e.pieces ? count(e.pieces) : '—'}</td>
      <td class="num">{e.kind === 'wage' ? '—' : e.open && !e.workPaise ? 'Unfinished' : money(e.workPaise)}</td><td class="num">{e.kind === 'wage' ? money(e.paidPaise) : '—'}</td><td class="num whitespace-nowrap">{owed(e.balancePaise, money)}{#if hasWeight}<div class="label">{owed(e.balanceFineMg, grams)}</div>{/if}</td>
     </tr>{:else}<tr><td colspan="7"><div class="grid justify-items-center gap-2 py-6 text-muted-foreground"><ReceiptText class="size-5"/><p>No works or work payments in this period.</p></div></td></tr>{/each}

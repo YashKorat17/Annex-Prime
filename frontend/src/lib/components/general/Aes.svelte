@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { rateUnits } from '$lib/rateunit.svelte';
  import * as Table from '$lib/components/ui/table';
  import { instantOff, instantPrint } from '$lib/printroute';
  import { onMount } from 'svelte';
@@ -16,7 +17,7 @@
  import { recordMenu } from '$lib/rowmenu';
  import { route, go, pageMemory } from '$lib/router.svelte';
  import { payState, settledOf } from '$lib/algorithms';
- import { dateLabel, docFine, fineLabel, gstRows, grams, invoiceTypes, kindPath, lineStyle, money, paymentParts, processStatuses, taxLabel, type AesInvoice, type AesJob, type AesMatch, type ERPRecord } from '$lib/types';
+ import { dateLabel, docFine, fineLabel, gstRows, grams, invoiceTypes, kindPath, lineStyle, money, paymentParts, processStatuses, shownUnit, taxLabel, type AesInvoice, type AesJob, type AesMatch, type ERPRecord } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { withPDF } from '$lib/waiting.svelte';
  // The Annex Ecosystem: invoices other businesses on AnnexOne billed to this one, one of them when id is set, those this one sent,
@@ -101,7 +102,7 @@
     <div class="text-right"><Status value={converted.get(bill.id)&&bill.kind==='invoices'?payState(converted.get(bill.id)!,store.records):bill.status}/>{#if converted.get(bill.id)}<a class="label block hover:underline" href={`/invoices/${converted.get(bill.id)!.id}`}>Converted to {converted.get(bill.id)!.code}</a>{/if}</div>
    </div>
    <dl class="facts"><div><dt>From</dt><dd>{bill.from.name}</dd></div><div><dt>GSTIN</dt><dd>{bill.from.gstin||'—'}</dd></div><div><dt>Phone</dt><dd>{bill.from.phone||'—'}</dd></div><div><dt>Address</dt><dd>{[bill.from.address,place(bill)].filter(Boolean).join(', ')||'—'}</dd></div></dl>
-   {#if bill.kind==='payments'}<dl class="facts">{#each paymentParts(bill) as x}<div><dt>{x.label}</dt><dd>{x.value}</dd></div>{/each}<div><dt>Total</dt><dd>{money(bill.amountPaise)}</dd></div></dl>
+   {#if bill.kind==='payments'}<dl class="facts">{#each paymentParts(bill,rateUnits[shownUnit()]) as x}<div><dt>{x.label}</dt><dd>{x.value}</dd></div>{/each}<div><dt>Total</dt><dd>{money(bill.amountPaise)}</dd></div></dl>
    {:else}<div class="overflow-x-auto rounded-md border px-2"><LineTable lines={bill.lines} style={lineStyle(bill)}/></div>
    <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
     {#if fine}<div class="flex justify-between"><dt>Fine</dt><dd>{fine}</dd></div>{/if}

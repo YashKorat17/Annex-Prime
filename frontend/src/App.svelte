@@ -126,9 +126,9 @@
  // until they are in. v2.09: each page names the lists it reads; any other asks the server for what it shows and needs none.
  const making:Kind[]=['products','works','customers','employees'];
  const pageLists:Partial<Record<View['page'],Kind[]>>={aes:['customers','products','invoices','payments','orders'],reminders:['customers','employees'],scanner:['products','racks'],'generate-code':['products','racks'],
-  marginer:['products','employees','works'],processes:making,process:making,'pdf-maker':['products'],dies:['products'],melting:['products']};
+  marginer:['products','employees','works'],processes:making,process:making,'pdf-maker':['products'],dies:['products']};
  // These open at once and load their lists behind the open page: what a list gives (a name, what a picker offers) comes a moment later.
- const opensFirst=new Set<View['page']>(['form','reminders','dies','melting']);
+ const opensFirst=new Set<View['page']>(['form','reminders','dies']);
  // What a form picks from. The bills before a new one are no part of it: their rates, buyers and unpaid bills are asked
  // for by themselves (store.hints, retailBuyers, unpaidOf).
  // No form waits for these: its pickers say that they are loading, and what is saved by them waits for them (RecordForm, listsIn). The
@@ -263,7 +263,7 @@
    const typing=(e.target as HTMLElement).closest?.('input,textarea,select,[contenteditable]');
    if(!typing&&!e.altKey&&!e.ctrlKey&&!e.metaKey){
     if(e.key==='Escape'&&!e.defaultPrevented&&!searchOpen&&!keysOpen&&!ratesOpen&&!statementOpen&&!menu&&!document.querySelector('[role="dialog"],[role="alertdialog"],[data-bits-floating-content-wrapper]')&&canGoBack()){e.preventDefault();goBack('/')}
-    // A bill or payment form lists its own shortcuts (RecordForm's data-page-keys); elsewhere the app's list opens.
+    // A form lists its own shortcuts (RecordForm's data-page-keys); elsewhere the app's list opens.
     else if(e.key==='?'){if(document.querySelector('[data-page-keys]'))return;e.preventDefault();keysOpen=true}
     else if(e.key==='/'){const box=document.querySelector<HTMLInputElement>('main input[aria-label^="Search"]');if(box){e.preventDefault();box.focus()}}
     return;
@@ -397,12 +397,14 @@
   {:else if view.page==='list'}{#if RecordsView.current}{const C=$derived(RecordsView.current)}{#key view.kind}<C kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}{/if}
   {:else if view.page==='form'}
    {const v=$derived(view)}
+   {const leaveForm=()=>goBack(v.id?`/${kindPath(v.kind)}/${v.id}`:listHome.href)}
    <div class={['mx-auto grid gap-3',['invoices','retail','estimates','orders','payments'].includes(v.kind)?'max-w-6xl':'max-w-4xl']}>
-    <Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(v.id?`/${kindPath(v.kind)}/${v.id}`:listHome.href)}><ArrowLeft data-icon="inline-start"/>Back</Button>
+    <!-- The form's own bar holds the way back; without a form it stands here. -->
+    {#if !canWrite(user.role,v.kind)||v.id&&!record||!RecordFormView.current}<Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={leaveForm}><ArrowLeft data-icon="inline-start"/>Back</Button>{/if}
     {#if !canWrite(user.role,v.kind)}<p>Your role does not allow this action.</p>
     {:else if v.id&&!record&&!store.recordsLoaded}<PageSkeleton shape="form"/>
     {:else if v.id&&!record}<p>This record was not found. It may have been deleted.</p>
-    {:else if RecordFormView.current}{const C=$derived(RecordFormView.current)}{#key `${v.kind}/${v.id}/${v.invoice}/${store.metal}/${route.query.has('retail')}`}<C kind={v.kind} records={store.near} behind={pageKinds} company={store.company} metal={store.metal} {busy} submit={save} editing={!!record} addImage={(f:File)=>store.addImage(f)} addCustomer={async c=>(await store.create('customers',c)).data} findBusiness={q=>store.findAes(q)} initial={record||(v.invoice?{invoiceId:v.invoice} as ERPRecord:undefined)} {store}/>{/key}{/if}
+    {:else if RecordFormView.current}{const C=$derived(RecordFormView.current)}{#key `${v.kind}/${v.id}/${v.invoice}/${store.metal}/${route.query.has('retail')}`}<C kind={v.kind} records={store.near} behind={pageKinds} company={store.company} metal={store.metal} {busy} submit={save} editing={!!record} addImage={(f:File)=>store.addImage(f)} addCustomer={async c=>(await store.create('customers',c)).data} findBusiness={q=>store.findAes(q)} initial={record||(v.invoice?{invoiceId:v.invoice} as ERPRecord:undefined)} {store} goBack={leaveForm}/>{/key}{/if}
    </div>
   {:else if view.page==='detail'}
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(listHome.href)}><ArrowLeft data-icon="inline-start"/>Back</Button>

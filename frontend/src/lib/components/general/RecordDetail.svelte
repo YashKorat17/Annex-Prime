@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { rateSaid, rateUnits, workShown } from '$lib/rateunit.svelte';
  import { onMount, untrack } from 'svelte';
  import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
@@ -24,6 +25,7 @@
  import ScanPanel from './ScanPanel.svelte';
  import BalanceChange from './BalanceChange.svelte';
  import FineActivity from '../commodities/FineActivity.svelte';
+ import ProductEstimates from '../commodities/ProductEstimates.svelte';
  import LineTable from './LineTable.svelte';
  import TouchCard from '../commodities/TouchCard.svelte';
  import GoToRack from './GoToRack.svelte';
@@ -61,7 +63,7 @@
  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
  import { go, pageMemory, route } from '$lib/router.svelte';
  import { downloadBarcode, downloadQr, printBarcodeLabels, printLabels, productLabel, printRackSheets, getLabelSize, touchCode } from '$lib/labels';
- import { unitWeight, canRead, categoryPrice, countsPieces, stockCost, bagWeight, blankRecord, normalize, invoiceSign, wageNote, wageWeight, unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, plays, limitsTitle, limitState, limitUses, oldestFirst, ownText, ownPaise, money, grams, signedGrams, today, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, rangeTypeLabels, rangeTypeOf, weightRangeText, type Audit, type ERPRecord, type Company, type Kind, type LabelBatch, type Metal, type ProductLabel, type ProductLabelSummary, type Stock, type WeightRange } from '$lib/types';
+ import { unitWeight, canRead, categoryPrice, countsPieces, stockCost, bagWeight, blankRecord, normalize, invoiceSign, wageNote, wageWeight, unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, gramRatePaise, partyTypeLabels, partyTypeOf, plays, limitsTitle, limitState, limitUses, oldestFirst, ownText, ownPaise, money, grams, signedGrams, today, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, rangeTypeLabels, rangeTypeOf, weightRangeText, type Audit, type ERPRecord, type Company, type Kind, type LabelBatch, type Metal, type ProductLabel, type ProductLabelSummary, type Stock, type WeightRange } from '$lib/types';
  import { withPDF } from '$lib/waiting.svelte';
  type Action='issue'|'convert'|'stock'|'finish'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
@@ -463,7 +465,7 @@
    <Tabs.Content value="open"><WorkTable rows={works}/></Tabs.Content>
    <Tabs.Content value="processes"><ProcessJobs {store} rows={employeeSteps} writable={canWrite(store.user?.role??'','products')}/></Tabs.Content>
    <Tabs.Content value="paid"><div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Method</th>{#if showWeight}<th class="num">Weight</th>{/if}<th class="num">Amount</th></tr></thead><tbody>
-    {#each wages as x (x.id)}<tr><td><a class="font-medium hover:underline" href={`/wages/${x.id}`}>{x.code}</a></td><td class="whitespace-nowrap">{dateLabel(x.date)}</td><td>{x.method}{#if x.cutPaise}<div class="label">{wageNote(x)}</div>{/if}</td>{#if showWeight}<td class="num">{x.fineMg?grams(x.fineMg):'—'}</td>{/if}<td class="num">{money(x.amountPaise)}</td></tr>{:else}<tr><td colspan={showWeight?5:4} class="label">No payments since the last settlement.</td></tr>{/each}
+    {#each wages as x (x.id)}<tr><td><a class="font-medium hover:underline" href={`/wages/${x.id}`}>{x.code}</a></td><td class="whitespace-nowrap">{dateLabel(x.date)}</td><td>{x.method}{#if x.cutPaise}<div class="label">{wageNote(x,grams,money,rateSaid)}</div>{/if}</td>{#if showWeight}<td class="num">{x.fineMg?grams(x.fineMg):'—'}</td>{/if}<td class="num">{money(x.amountPaise)}</td></tr>{:else}<tr><td colspan={showWeight?5:4} class="label">No payments since the last settlement.</td></tr>{/each}
    </tbody></Table.Root></div></Tabs.Content>
    {@render settledTab()}
   </Tabs.Root>
@@ -476,7 +478,7 @@
   <p class="label">The commission follows its bill or work: change or delete that, and this entry follows. It is paid and settled with the partner's works.</p>
   {:else}
   <dl class="facts"><div><dt>Employee</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Template</dt><dd>{workLabel(r,company)}</dd></div><div><dt>Work type</dt><dd>{workTypeOf(r)?.label||r.type}</dd></div>
-   {#each workTypeOf(r)?.fields??[] as f (f.key)}<div class={f.type==='pieces'||f.type==='items'||f.type==='comment'?'sm:col-span-2':''}><dt>{f.label}</dt><dd>{workCell(r,f,{date:dateLabel,grams,rupees:money})||'—'}</dd></div>{/each}
+   {#each workTypeOf(r)?.fields??[] as f (f.key)}<div class={f.type==='pieces'||f.type==='items'||f.type==='comment'?'sm:col-span-2':''}><dt>{f.label}</dt><dd>{workCell(r,f,workShown)||'—'}</dd></div>{/each}
    <div><dt>State</dt><dd>{#if r.status==='draft'}<span class="font-medium text-blue-700">Pending</span>: nothing is posted for it yet; finish it to count its amount, stock and process{:else if r.open}<span class="font-medium text-amber-800">Unfinished</span>: given out on {dateLabel(r.date)}, not back yet{:else}Finished{r.doneDate?` · came back on ${dateLabel(r.doneDate)}`:''}{/if}</dd></div>
    {#if r.merged?.length}<div class="sm:col-span-2"><dt>Merged from {r.merged.length} works</dt><dd><ul class="grid gap-0.5 tabular-nums">{#each r.merged as m (m.id)}<li><span translate="no">{m.code}</span> <span class="label">· {[dateLabel(m.date),m.netMg?`${grams(m.netMg)} net`:m.weightMg?`${grams(m.weightMg)} given`:'',m.pieces?`${m.pieces.toLocaleString('en-IN')} pcs`:'',money(m.amountPaise)].filter(Boolean).join(' · ')}</span></li>{/each}</ul></dd></div>{/if}
    {#if r.workItems?.some(p=>!p.productId)}<div class="sm:col-span-2"><dt>Products typed by name</dt><dd>{r.workItems.filter(p=>!p.productId).map(p=>p.name).join(', ')}: not in your products, so stock never moves for them.</dd></div>{/if}
@@ -489,7 +491,7 @@
    {#if r.affiliateId}{const p=$derived(records.find(x=>x.id===r.affiliateId))}<div><dt>Affiliate partner</dt><dd>{#if p}<a class="hover:underline" href={`/employees/${p.id}`}>{p.name}</a>{:else}A removed partner{/if} · {money(r.affiliatePaise??0)}{r.affiliateBps?` (${percent(r.affiliateBps)})`:''}</dd></div>{/if}
    {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}{#if r.type==='diff'&&!imit} · {owed(r.balance.afterFineMg,grams)}{/if}</dd></div>{/if}</dl>{/if}
  {:else if r.kind==='wages'}
-  <dl class="facts"><div><dt>Paid to</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Amount</dt><dd>{money(r.amountPaise)}{#if r.cutPaise&&r.amountPaise!==r.cutPaise}<div class="label">{money(r.amountPaise-r.cutPaise)} money and {money(r.cutPaise)} in weight</div>{/if}</dd></div>{#if wageWeight(r)}<div><dt>Weight</dt><dd>{wageNote(r)}{#if r.fineMg}<div class="label">Off the weight balance</div>{/if}</dd></div>{/if}<div><dt>Method</dt><dd>{r.method}</dd></div>
+  <dl class="facts"><div><dt>Paid to</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Amount</dt><dd>{money(r.amountPaise)}{#if r.cutPaise&&r.amountPaise!==r.cutPaise}<div class="label">{money(r.amountPaise-r.cutPaise)} money and {money(r.cutPaise)} in weight</div>{/if}</dd></div>{#if wageWeight(r)}<div><dt>Weight</dt><dd>{wageNote(r,grams,money,rateSaid)}{#if r.fineMg}<div class="label">Off the weight balance</div>{/if}</dd></div>{/if}<div><dt>Method</dt><dd>{r.method}</dd></div>
    {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}{#if r.fineMg&&!imit} · {owed(r.balance.afterFineMg,grams)}{/if}</dd></div>{/if}</dl>
  {:else if r.kind==='products'}
  {#if r.images.length||writable}<div class="no-print flex flex-wrap items-center gap-2 overflow-x-auto pb-1">
@@ -514,7 +516,7 @@
    <dl class="facts">
     <div><dt>Category</dt><dd class="flex items-center gap-1.5">{#if r.category&&categoryColor(company,r.category)}<span class="size-2.5 shrink-0 rounded-full" style:background={categoryColor(company,r.category)}></span>{/if}{r.category||'—'}</dd></div><div><dt>Metal</dt><dd>{r.metal}</dd></div>
     <div><dt>HSN code</dt><dd>{r.hsn||'—'}</dd></div><div><dt>Tax slab</dt><dd>{percent(r.taxBps)}</dd></div>
-    <div><dt>Sale rate</dt><dd>{money(r.saleRatePaise)} / g</dd></div><div><dt>Purchase rate</dt><dd>{money(costRate)} / {costPer}{#if !r.purchaseRatePaise&&costRate}<span class="label"> (default of {r.category})</span>{/if}</dd></div>
+    <div><dt>Sale rate</dt><dd>{money(gramRatePaise(rateUnits.g,r.saleRatePaise))} / {rateUnits.g}</dd></div><div><dt>Purchase rate</dt><dd>{costPer==='g'?`${money(gramRatePaise(rateUnits.g,costRate))} / ${rateUnits.g}`:`${money(costRate)} / ${costPer}`}{#if !r.purchaseRatePaise&&costRate}<span class="label"> (default of {r.category})</span>{/if}</dd></div>
     <!-- What the stock costs: at the product's purchase rate, or at its category's default price without one. -->
     <div><dt>Total cost</dt><dd>{costRate?money(stockCost(stockTotal(r),piecesOf(r.stocks),costRate)):'No purchase rate or category price'}</dd></div>
     {#if !imit}<div><dt>Sale wastage</dt><dd>{percent(r.saleWastageBps)}</dd></div><div><dt>Purchase wastage</dt><dd>{percent(r.purchaseWastageBps)}</dd></div>{/if}
@@ -581,6 +583,7 @@
     </tbody></Table.Root></TableMenu>{/if}
     {#if r.notes}<div><div class="label">Product details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
     {#if canRead(store.user?.role??'','dies')}<ProductDies {store} productId={r.id}/>{/if}
+    {#if !imit&&canRead(store.user?.role??'','commodities')}<ProductEstimates {store} productId={r.id}/>{/if}
    </Tabs.Content>
    <Tabs.Content value="racks" class="grid gap-2">
     <h3 class="font-medium">Kept on racks{#if racks.length}<span class="label font-normal"> · {qtyLabel(onRacks,onRackPieces)} of {qtyLabel(stockTotal(r),piecesOf(r.stocks))} in stock</span>{/if}</h3>
@@ -843,7 +846,7 @@
    {@render stat('Fine cut',r.cutFineMg?money(r.cutPaise):'—',r.cutFineMg?`${grams(r.cutFineMg)} of fine`:undefined)}{/if}
   </div>
   <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Row</th><th>Type</th><th>Detail</th><th class="num">Fine</th><th class="num">Amount</th></tr></thead><tbody>
-   {#each partsOf(r) as p,i}<tr><td class="tabular-nums">{i+1}</td><td>{payModes[p.mode]}</td><td>{p.mode==='cash'?p.method:p.mode==='cut'?`${p.weightMg&&p.touchBps?`${grams(p.weightMg)} × ${percent(p.touchBps)} = `:''}${grams(p.fineMg)} × ${unitRate(cutKgPaise(p),shownUnit())}`:`${p.weightMg&&p.touchBps?`${grams(p.weightMg)} × ${percent(p.touchBps)} purity · `:''}${r.direction==='paid'?'Removed from':'Added to'} metal stock`}</td><td class="num">{p.fineMg?grams(p.fineMg):'—'}</td><td class="num">{p.amountPaise?money(p.amountPaise):'—'}</td></tr>{/each}
+   {#each partsOf(r) as p,i}<tr><td class="tabular-nums">{i+1}</td><td>{payModes[p.mode]}</td><td>{p.mode==='cash'?p.method:p.mode==='cut'?`${p.weightMg&&p.touchBps?`${grams(p.weightMg)} × ${percent(p.touchBps)} = `:''}${grams(p.fineMg)} × ${unitRate(cutKgPaise(p),rateUnits[shownUnit()])}`:`${p.weightMg&&p.touchBps?`${grams(p.weightMg)} × ${percent(p.touchBps)} purity · `:''}${r.direction==='paid'?'Removed from':'Added to'} metal stock`}</td><td class="num">{p.fineMg?grams(p.fineMg):'—'}</td><td class="num">{p.amountPaise?money(p.amountPaise):'—'}</td></tr>{/each}
   </tbody></Table.Root></div>
   {#if r.cash?.length}<p class="rounded-md bg-muted px-3 py-2">Cash counter: {notesLabel(r.cash)}{r.returnPaise?` · ${money(r.returnPaise)} returned`:''}</p>{/if}
   <dl class="facts"><div><dt>{r.direction==='paid'?'Paid to':'Received from'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Parts</dt><dd>{paymentParts(r).map(p=>p.label).join(' + ')||'—'}</dd></div>

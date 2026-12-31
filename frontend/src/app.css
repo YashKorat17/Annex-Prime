@@ -242,9 +242,15 @@ html.desktop-frame {
 	.sum-row {
 		@apply flex items-baseline justify-between gap-3 tabular-nums;
 	}
-	/* A form's title and Save button: sticky under the header. On a phone the title and button share one row when they fit. */
+	/* A form's title and Save button: a bar of its own that stays under the header while the form scrolls. It has the cards' width,
+	   border and inner margin, so its title stands over what the cards hold and nothing touches its sides. On a phone it reaches
+	   from edge to edge instead, and the title and button share one row when they fit. */
 	.save-bar {
-		@apply sticky top-(--header-h) z-10 flex flex-wrap items-center justify-end gap-x-3 gap-y-2 border-b bg-white/80 py-3 backdrop-blur-xl backdrop-saturate-150 max-sm:-mx-3 max-sm:px-3;
+		@apply sticky top-[calc(var(--header-h)+0.5rem)] z-10 flex flex-wrap items-center justify-end gap-2 rounded-lg border bg-white/95 px-4 py-2.5 shadow-xs backdrop-blur-xl backdrop-saturate-150 md:px-5 max-sm:top-(--header-h) max-sm:-mx-3 max-sm:rounded-none max-sm:border-x-0 max-sm:border-t-0 max-sm:px-3;
+	}
+	/* What stays in view beside a long form, such as its summary: below the bar above, not behind it. */
+	.beside-form {
+		@apply xl:sticky xl:top-[calc(var(--header-h)+5.25rem)];
 	}
 	/* Bottom tab bar on phones and tablets (below lg): the everyday pages and the menu, above the home bar. */
 	.tab-bar {
