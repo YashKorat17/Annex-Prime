@@ -10,7 +10,8 @@
  import * as Tabs from '$lib/components/ui/tabs';
  import { checkMelt, type MeltCheck, type WeighedMelt } from '$lib/meltcheck';
  import { toast } from 'svelte-sonner';
- import { Flame, Plus, Sparkles, Trash2, ArrowLeft, Layers, Coins, CheckCircle2, AlertTriangle, Search, FolderPlus, Scale, Wand2, RefreshCw } from '@lucide/svelte';
+ import PurityEstimate, { blankPiece, type EstimatedInput, type EstimatePiece } from './PurityEstimate.svelte';
+ import { Flame, Plus, Sparkles, Trash2, ArrowLeft, Calculator, Layers, Coins, CheckCircle2, AlertTriangle, Search, FolderPlus, Scale, Wand2, RefreshCw } from '@lucide/svelte';
  import { grams, signedGrams, percent, dateLabel, today, isImitation, metalStock, uid, metalSetting, settingsOf, metalsOfRecord, type ERPRecord } from '$lib/types';
 
  interface MeltInput { id: string; label: string; kind: 'metal'|'fine'|'alloy'; weightMg: number; touchBps: number; fineMg: number; deductStock: boolean; commodityId?: string }
@@ -87,6 +88,9 @@
  let suggestOpen = $state(false);
  let suggestFilter = $state('');
  let deleteTarget = $state<MeltBatch | null>(null);
+ // The purity estimator, open in place of the list, and the pieces typed into it. They are kept while this page is open.
+ let estimating = $state(false);
+ let estimate = $state<EstimatePiece[]>([]);
  let apiProducts = $state<ERPRecord[]>([]);
  let productsLoading = $state(false);
  let productsErr = $state('');
@@ -356,6 +360,8 @@
   if (m !== lastMetal) {
    lastMetal = m;
    draft = null;
+   // The pieces go with their metal: one metal is weighed in grams, another may be in kilos.
+   estimating = false; estimate = [];
    void loadAll();
   }
  });
@@ -375,6 +381,20 @@
    groups: [], planItems: [], createdAt: now, updatedAt: now, calc: liveCalc,
   };
   isNew = true; dirty = true; activePart = 'melt'; lastChangedRowId = ''; lastChangedNote = '';
+ }
+
+ function openEstimate() {
+  if (!estimate.length) estimate = [blankPiece(), blankPiece()];
+  estimating = true;
+ }
+
+ // A new batch with the estimator's pieces as what goes into it; one of 0% is alloy. It is stored when the batch is saved.
+ function batchOf(rows: EstimatedInput[]) {
+  startNewBatch();
+  if (!draft) return;
+  draft.inputs = rows.map(x => ({ id: uid(), label: x.label || (x.touchBps ? 'Scrap / Metal' : 'Alloy'), kind: x.touchBps ? 'metal' : 'alloy', weightMg: x.weightMg, touchBps: x.touchBps, fineMg: 0, deductStock: false }));
+  estimating = false;
+  scrollTo({ top: 0 });
  }
 
  async function openBatch(b: MeltBatch) {
@@ -971,6 +991,8 @@
    {#each sug?.dies ?? [] as d (d)}<option value={d}></option>{/each}
   </datalist>
  </div>
+{:else if estimating}
+ <PurityEstimate bind:pieces={estimate} {unit} back={() => estimating = false} create={writable ? batchOf : undefined}/>
 {:else}
  <!-- Batches List View -->
  <div class="grid gap-4">
@@ -979,8 +1001,9 @@
     <h2 class="text-2xl font-semibold tracking-tight">Melting Process</h2>
     <p class="label text-sm">Track {store.metal.toLowerCase()} melting weight &amp; loss, plan dies and groups, and auto-deduct suggested fine from stock.</p>
    </div>
-   <div class="flex items-center gap-2">
+   <div class="flex flex-wrap items-center gap-2">
     <Button variant="outline" size="icon-sm" onclick={loadAll} aria-label="Refresh"><RefreshCw class={loading ? 'animate-spin' : ''}/></Button>
+    <Button variant="outline" size="sm" onclick={openEstimate}><Calculator data-icon="inline-start"/>Purity estimator</Button>
     {#if writable}<Button size="sm" onclick={startNewBatch}><Plus data-icon="inline-start"/>New batch</Button>{/if}
    </div>
   </div>

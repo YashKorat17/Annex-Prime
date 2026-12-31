@@ -5,6 +5,13 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.24', date: '2026-12-31',
+  changes: [
+   'Melting Process: a new Purity estimator. Add each piece with its name, weight and purity, and it shows at once the final purity they will melt to, with the total weight and the fine. Press Enter to add the next piece.',
+   'The pieces you typed there can become a melting batch in one press. Nothing is saved until you create the batch.',
+  ],
+ },
+ {
   version: '2.22', date: '2026-12-31',
   changes: [
    'Safer for everyone: sign-ins, wrong-password counts and blocked devices are now kept apart from what companies store for search. One company with a huge number of records can no longer sign other companies out or slow them down.',
