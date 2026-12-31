@@ -802,7 +802,7 @@ fn sug_cache_key(db: &str, tid: &str, metal: &str) -> String {
 }
 
 async fn invalidate_sug(state: &AppState, tid: &str, metal: &str) {
-    state.redis.del(&sug_cache_key(&state.db.main_db, tid, metal)).await;
+    state.bulk.del(&sug_cache_key(&state.db.main_db, tid, metal)).await;
 }
 
 // ---------- Suggestion Mode Engine ----------
@@ -912,7 +912,7 @@ struct MeltSuggestions {
 async fn load_suggestions_cached(state: &AppState, tid: &str, metal: &str) -> Result<MeltSuggestions, AppErr> {
     let key = sug_cache_key(&state.db.main_db, tid, metal);
     if state.redis.enabled {
-        if let Ok(Some(raw)) = state.redis.get_bytes(&key).await {
+        if let Ok(Some(raw)) = state.bulk.get_bytes(&key).await {
             if let Ok(sug) = serde_json::from_slice::<MeltSuggestions>(&raw) {
                 return Ok(sug);
             }
@@ -1166,7 +1166,7 @@ async fn load_suggestions_cached(state: &AppState, tid: &str, metal: &str) -> Re
     };
     if state.redis.enabled {
         if let Ok(raw) = serde_json::to_vec(&out) {
-            let _ = state.redis.set_bytes_ex(&key, &raw, SUG_TTL_SECS).await;
+            let _ = state.bulk.set_bytes_ex(&key, &raw, SUG_TTL_SECS).await;
         }
     }
     Ok(out)

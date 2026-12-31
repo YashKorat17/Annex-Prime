@@ -461,7 +461,8 @@ html.desktop-frame {
 /* Night mode (lib/theme.svelte.ts; public/theme.js sets it before the first paint). The same plain look, dark: near-black
    background, light text. White and black surfaces swap, so a card stays a card and a black button turns light; each
    colour's scale turns round (a pale amber note becomes a deep one with pale text) so tints keep their contrast. Only on
-   screen: printing and PDFs stay black on white paper. */
+   screen: printing and PDFs stay black on white paper. So no dark: colour beside such a one, which would turn it twice (a pale note
+   with dark brown words); and words on solid amber are text-[#1d1d1f], as text-black turns pale. */
 @custom-variant dark (&:where(.dark, .dark *));
 @media screen {
 	html.dark {

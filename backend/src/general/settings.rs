@@ -1692,11 +1692,13 @@ pub async fn list_categories(State(state): State<Arc<AppState>>, headers: Header
             saved
         } else {
             let mut out = Vec::new();
+            // A set of the names had, as a company may have as many categories as products.
+            let mut had = std::collections::HashSet::new();
             if let Ok(rows) = state.db.find_docs_by_tid(&state.db.main_db, "products", tid).await {
                 for (p, _) in rows {
                     if !gbool(&p, "is_delete") {
                         let c = gstr(&p, "cat").split_whitespace().collect::<Vec<_>>().join(" ");
-                        if !c.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&c)) {
+                        if !c.is_empty() && had.insert(c.to_ascii_lowercase()) {
                             out.push(c);
                         }
                     }

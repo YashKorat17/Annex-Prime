@@ -101,11 +101,13 @@ fn clean(i: &ContactIn) -> Result<Contact, E> {
             return Err(biz(format!("{} is not a phone number", short_text(&p, 30))));
         }
         if !phones.iter().any(|x| phone_key(x) == phone_key(&p)) {
+            // Past the limit it stops at once, as each number is compared with all those kept: the hundred thousand that fit in
+            // a request would hold up the whole server for minutes.
+            if phones.len() == MAX_PHONES {
+                return Err(biz(format!("A contact has up to {MAX_PHONES} phone numbers")));
+            }
             phones.push(bare(&p));
         }
-    }
-    if phones.len() > MAX_PHONES {
-        return Err(biz(format!("A contact has up to {MAX_PHONES} phone numbers")));
     }
     let email = i.email.trim().to_lowercase();
     if !email.is_empty() && !valid_email(&email) {

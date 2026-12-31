@@ -188,7 +188,7 @@ struct Plan {
 /// forecast_of is the company's forecast, the one kept for this half day or worked out now.
 async fn forecast_of(a: &A, tid: &str, metal: &str, live: &Live) -> anyhow::Result<Forecast> {
     let kind = active_fc_cache_kind(&a.old.db, metal, live.book.imitation).await;
-    let (raw, _) = a.old.redis.live_cached_raw(&kind, tid, metal, false, |_, _| async { Ok(compute_forecast(&a.old.db, &a.old.http, tid, &live.book).await) }).await?;
+    let (raw, _) = a.old.bulk.live_cached_raw(&kind, tid, metal, false, |_, _| async { Ok(compute_forecast(&a.old.db, &a.old.http, tid, &live.book).await) }).await?;
     Ok(serde_json::from_slice(&raw)?)
 }
 
@@ -197,7 +197,7 @@ async fn forecast_of(a: &A, tid: &str, metal: &str, live: &Live) -> anyhow::Resu
 async fn plan_of(a: &A, tid: &str, metal: &str, live: &Live) -> anyhow::Result<Plan> {
     let unit = live.book.company.unit_for(metal);
     let opts = ReorderOpts { service: 95, z: 1.6449, cover: 30, def_lead: 7, every: false };
-    let (raw, _) = a.old.redis.live_cached_raw("reo:95:30:7:false", tid, metal, false, |_, _| async { Ok(compute_reorder(&a.old.db, tid, &live.book, &unit, opts).await) }).await?;
+    let (raw, _) = a.old.bulk.live_cached_raw("reo:95:30:7:false", tid, metal, false, |_, _| async { Ok(compute_reorder(&a.old.db, tid, &live.book, &unit, opts).await) }).await?;
     Ok(serde_json::from_slice(&raw)?)
 }
 
@@ -212,7 +212,7 @@ fn learn(a: &A, tid: &str, metal: &str, live: Arc<Live>) {
     spawn("statistics learning", async move {
         let Ok(_seat) = take_seat(&a).await else { return };
         let unit = live.book.company.unit_for(&metal);
-        let done = a.old.redis.live_cached_raw("ins", &tid, &metal, false, |_, _| async { Ok(compute_insights(&a.old.db, &tid, &live.book, &unit).await) }).await;
+        let done = a.old.bulk.live_cached_raw("ins", &tid, &metal, false, |_, _| async { Ok(compute_insights(&a.old.db, &tid, &live.book, &unit).await) }).await;
         if let Err(e) = done {
             tracing::warn!("statistics learning {tid} {metal}: {e:#}");
         }

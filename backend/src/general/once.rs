@@ -2,7 +2,7 @@
 //! (Idempotency-Key). When the line drops before the answer is back, it sends the same change again under the same key,
 //! and gets the answer of the first one: one bill is saved, not two.
 //!
-//! The answer is kept in Redis for KEEP, so any server finds it. Only changes that worked are kept: one that was refused
+//! The answer is kept in Redis (App.bulk) for KEEP, so any server finds it. Only changes that worked are kept: one that was refused
 //! changed nothing, and is worked out again. A change with a key runs to its end even when the browser that sent it is
 //! gone (hyper drops an ordinary request then), so there is an answer to give when it asks again.
 //!
@@ -33,6 +33,9 @@ const RUNNING: Duration = Duration::from_secs(30);
 const WAIT: Duration = Duration::from_secs(10);
 /// MOST is the largest answer kept whole; a longer one is only known to have been given.
 const MOST: usize = 256 << 10;
+/// ROOM is how many bytes of answers a company has kept in KEEP. Past it only that a change was made is kept, so it is still
+/// made once: a thousand of the largest answers would otherwise push everybody else's out of Redis.
+const ROOM: i64 = 16 << 20;
 
 /// AREAS are the changes a key counts for: those to the business's own books and lists. Sign-in, passwords, devices,
 /// companies, API keys and the master console are left out, as their answers hold what must not be kept.
@@ -101,18 +104,19 @@ async fn again(a: &A, key: &str, print: &str, mut kept: Vec<u8>) -> Option<Respo
             }
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
-        match a.kv.one(Op::Get(key.to_string())).await {
+        match a.bulk.one(Op::Get(key.to_string())).await {
             Ok(Val::Bytes(b)) => kept = b,
             _ => return None,
         }
     }
 }
 
-/// keep stores a change's answer under its key and gives the answer on, or frees the key when there is none to keep.
-async fn keep(a: &A, key: &str, print: &str, r: Response) -> Response {
+/// keep stores a change's answer under its key and gives the answer on, or frees the key when there is none to keep. tid is the
+/// company the change was made in.
+async fn keep(a: &A, tid: &str, key: &str, print: &str, r: Response) -> Response {
     let good = r.status().is_success() && !r.headers().contains_key(SET_COOKIE);
     if !good {
-        let _ = a.kv.one(Op::Del(vec![key.to_string()])).await;
+        let _ = a.bulk.one(Op::Del(vec![key.to_string()])).await;
         return r;
     }
     let (parts, body) = r.into_parts();
@@ -123,6 +127,10 @@ async fn keep(a: &A, key: &str, print: &str, r: Response) -> Response {
                 let kind = parts.headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/json");
                 let mut out = format!("{} {print} {kind}\n", parts.status.as_u16()).into_bytes();
                 out.extend_from_slice(&b);
+                let had = Op::IncrWindow(format!("annexprime:{}:once-size:{tid}", a.cfg.database), out.len() as i64, KEEP);
+                if !a.bulk.one(had).await.is_ok_and(|v| v.int() <= ROOM) {
+                    out = format!("big {print}").into_bytes();
+                }
                 (out, Body::from(b))
             }
             Err(_) => (format!("big {print}").into_bytes(), Body::empty()),
@@ -130,7 +138,7 @@ async fn keep(a: &A, key: &str, print: &str, r: Response) -> Response {
     } else {
         (format!("big {print}").into_bytes(), body)
     };
-    if let Err(e) = a.kv.one(Op::Set(key.to_string(), kept, Some(KEEP))).await {
+    if let Err(e) = a.bulk.one(Op::Set(key.to_string(), kept, Some(KEEP))).await {
         tracing::warn!("a change's answer was not kept: {e}");
     }
     Response::from_parts(parts, body)
@@ -149,19 +157,19 @@ pub async fn run(a: &A, who: &str, key: &str, method: &Method, target: &str, bod
     // Twice: a first one that ended without an answer meanwhile has freed the key.
     for _ in 0..2 {
         let mark = format!("run {print}").into_bytes();
-        // Redis not answering: the change is made as one without a key is. Its sign-in check needs Redis too, and says so.
-        let Ok(vals) = a.kv.run(vec![Op::SetNx(key.clone(), mark, Some(RUNNING)), Op::Get(key.clone())]).await else { return go.await };
+        // Redis not answering: the change is made as one without a key is.
+        let Ok(vals) = a.bulk.run(vec![Op::SetNx(key.clone(), mark, Some(RUNNING)), Op::Get(key.clone())]).await else { return go.await };
         if vals.first().is_some_and(|v| v.int() == 1) {
-            let (b, k) = (a.clone(), key.clone());
+            let (b, k, tid) = (a.clone(), key.clone(), who.rsplit('\0').next().unwrap_or("").to_string());
             let made = tokio::spawn(async move {
                 let r = go.await;
-                keep(&b, &k, &print, r).await
+                keep(&b, &tid, &k, &print, r).await
             });
             return match made.await {
                 Ok(r) => r,
                 Err(e) => {
                     tracing::error!("a change stopped: {e}");
-                    let _ = a.kv.one(Op::Del(vec![key])).await;
+                    let _ = a.bulk.one(Op::Del(vec![key])).await;
                     fail(500, "Something went wrong on the server; try again")
                 }
             };

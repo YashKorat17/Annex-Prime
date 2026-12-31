@@ -39,7 +39,7 @@
    {:else}<div class="flex flex-wrap items-center gap-2 rounded-md border border-amber-600/60 bg-amber-50 px-3 py-2 text-sm text-amber-900"><span>{accept.undoByName||other} asks to take the acceptance back.</span><Button size="sm" disabled={busy} onclick={()=>run(()=>store.unacceptAes(id))}><Check data-icon="inline-start"/>Approve</Button><Button size="sm" variant="outline" disabled={busy} onclick={()=>run(()=>store.keepAccepted(id))}><X data-icon="inline-start"/>Keep it accepted</Button></div>{/if}
   {/if}
  {:else if changed}
-  <div class="flex flex-wrap items-center gap-3"><p class="min-w-0 flex-1 text-sm text-amber-800 dark:text-amber-300" role="alert">{other} changed {code} while you had it open. Look at its figures again before you accept it.</p><Button size="sm" variant="outline" onclick={()=>{seen=rev;signing=false}}>I have seen the change</Button></div>
+  <div class="flex flex-wrap items-center gap-3"><p class="min-w-0 flex-1 text-sm text-amber-800" role="alert">{other} changed {code} while you had it open. Look at its figures again before you accept it.</p><Button size="sm" variant="outline" onclick={()=>{seen=rev;signing=false}}>I have seen the change</Button></div>
  {:else if buyer}
   <div class="flex flex-wrap items-center gap-3"><p class="min-w-0 flex-1 text-sm">Not accepted yet. Accepting tells {other} you agree with {code}; it stays until both of you agree to take it back.</p>
    {#if writable}<Button size="sm" disabled={busy} onclick={click}>{#if withSign}<PenLine data-icon="inline-start"/>Accept with signature{:else}<MousePointerClick data-icon="inline-start"/>Accept{/if}</Button>{/if}</div>

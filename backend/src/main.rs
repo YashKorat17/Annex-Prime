@@ -66,6 +66,7 @@ async fn serve() -> anyhow::Result<()> {
 
     let db = Arc::new(DocDb::connect(&cfg).await?);
     let redis = RedisCache::connect(&cfg).await?;
+    let bulk = RedisCache::apart(&cfg, &redis)?;
     let auth = AuthState::new();
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
@@ -82,6 +83,7 @@ async fn serve() -> anyhow::Result<()> {
         cfg: cfg.clone(),
         db,
         redis,
+        bulk,
         auth,
         http,
         version_hdr,

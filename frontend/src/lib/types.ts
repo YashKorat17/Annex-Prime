@@ -1198,7 +1198,7 @@ export const limitNames: Record<LimitUse['of'], string> = { credit: 'Credit limi
 export const limitRoom = (u: LimitUse) => { const f = u.of.endsWith('fine') ? grams : money; return u.left < 0 ? `Over by ${f(-u.left)}` : `${f(u.left)} left`; };
 export const owed = (v: number, format: (n: number) => string) => v > 0 ? `${format(v)} receivable` : v < 0 ? `${format(-v)} payable` : 'Nil';
 // The colour of a balance owed (owed): receivable (they owe you) bright green, payable (you owe them) bright red, nil plain.
-export const owedTone = (v: number) => v > 0 ? 'text-green-600 dark:text-green-400' : v < 0 ? 'text-red-600 dark:text-red-400' : '';
+export const owedTone = (v: number) => v > 0 ? 'text-green-600' : v < 0 ? 'text-red-600' : '';
 // The word under a balance owed when it shows as two lines (Owed.svelte): the amount on top, then Receivable or Payable.
 export const owedWord = (v: number) => v > 0 ? 'Receivable' : v < 0 ? 'Payable' : '';
 // Fine totals per metal, for invoice totals and balances.

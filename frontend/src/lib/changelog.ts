@@ -5,6 +5,15 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.22', date: '2026-12-31',
+  changes: [
+   'Safer for everyone: sign-ins, wrong-password counts and blocked devices are now kept apart from what companies store for search. One company with a huge number of records can no longer sign other companies out or slow them down.',
+   'A contact, an order line or an AnnexOne Desktop API sent with thousands of entries is now refused at once, instead of holding up the server for others.',
+   'When the server is busy for a moment and your save is sent a second time by itself, it is still saved once.',
+   'Dark mode: the yellow warnings are easy to read again. The note about short stock on a bill had a pale grey background with dark words, and some yellow marks and balances were too dim.',
+  ],
+ },
+ {
   version: '2.21', date: '2026-12-31',
   changes: [
    'Payments: you can choose the customer or vendor on a new payment again. In 2.19 and 2.20 that box stayed empty, so a payment could not be saved from its form.',

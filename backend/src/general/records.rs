@@ -200,11 +200,12 @@ pub fn low_places(places: &[String]) -> Result<Vec<String>, E> {
     for p in places {
         let p = p.trim();
         if !p.is_empty() && !out.iter().any(|x| x == p) {
+            // Past the limit it stops at once, as each place is compared with all those kept.
+            if out.len() == 50 || p.len() > 64 {
+                return Err(biz("A line was ordered for too many low stock rows"));
+            }
             out.push(p.to_string());
         }
-    }
-    if out.len() > 50 || out.iter().any(|p| p.len() > 64) {
-        return Err(biz("A line was ordered for too many low stock rows"));
     }
     Ok(out)
 }

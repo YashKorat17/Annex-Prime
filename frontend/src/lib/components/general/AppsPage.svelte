@@ -7,9 +7,9 @@
  let { user }: { user: User } = $props();
  let sections = $derived(apps(user));
  const tones: Record<string, string> = {
-  Sales: 'text-blue-600 dark:text-blue-300', Stock: 'text-amber-600 dark:text-amber-300', 'Design and making': 'text-rose-600 dark:text-rose-300',
-  Work: 'text-orange-600 dark:text-orange-300', Planning: 'text-indigo-600 dark:text-indigo-300', Insights: 'text-violet-600 dark:text-violet-300',
-  'Files and printing': 'text-sky-600 dark:text-sky-300', Business: 'text-emerald-600 dark:text-emerald-300',
+  Sales: 'text-blue-600', Stock: 'text-amber-600', 'Design and making': 'text-rose-600',
+  Work: 'text-orange-600', Planning: 'text-indigo-600', Insights: 'text-violet-600',
+  'Files and printing': 'text-sky-600', Business: 'text-emerald-600',
  };
 </script>
 <div class="grid gap-4">

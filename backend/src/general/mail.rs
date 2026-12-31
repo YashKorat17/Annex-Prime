@@ -217,9 +217,10 @@ pub async fn new_code(a: &A, purpose: &str, email: &str) -> Result<String, CodeE
 }
 
 /// room counts one email of a kind a business sends (who: the business, or the business and an address) and says
-/// whether it still may: n a day. These emails go to any address someone typed, in AnnexOne's name.
+/// whether it still may: n a day. These emails go to any address someone typed, in AnnexOne's name. who is hashed, as it may
+/// be what a stranger typed: kept as it came, a day of long ones would fill the Redis everybody's sign-ins are in.
 pub async fn room(a: &A, what: &str, who: &str, n: i64) -> bool {
-    a.kv.one(Op::IncrWindow(format!("annexprime:limit:{what}:{who}"), 1, Duration::from_secs(24 * 3600))).await.is_ok_and(|v| v.int() <= n)
+    a.kv.one(Op::IncrWindow(format!("annexprime:limit:{what}:{}", sha256_hex(who)), 1, Duration::from_secs(24 * 3600))).await.is_ok_and(|v| v.int() <= n)
 }
 
 /// mail_code emails a code for purpose and says so.

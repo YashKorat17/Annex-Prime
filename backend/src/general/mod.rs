@@ -132,7 +132,12 @@ pub struct App {
     pub pop: Database,
     pub rel: Database,
     pub pred: Database,
+    /// kv is the Redis (or this process's memory) of sessions, limits, codes, blocks and live messages. What a company can
+    /// make as large or as many as it likes never goes here: a full Redis forgets everybody's sign-ins and blocks.
     pub kv: RedisCache,
+    /// bulk is the Redis for that: the search copy, the answers kept for changes sent twice and worked-out statistics. Each
+    /// can be lost and made again. It is kv itself where the server has one Redis (config redis_bulk_addr).
+    pub bulk: RedisCache,
     pub http: reqwest::Client,
     /// old is the state of the modules written before this server (settings, records_ext, desktop…): they share
     /// the databases, Redis and these caches' invalidation.
@@ -207,6 +212,7 @@ impl App {
             pred: dbc.database(&cfg.stats_db("predictions")),
             dbc,
             kv: old.redis.clone(),
+            bulk: old.bulk.clone(),
             http: old.http.clone(),
             live: live::Hub::new(old.redis.client.clone().filter(|_| old.redis.enabled)),
             hot: Hots {
@@ -331,7 +337,10 @@ pub async fn start(a: &A) -> anyhow::Result<()> {
     jobs::start(a);
     tokio::spawn(search::worker(a.clone()));
     let b = a.clone();
-    tokio::spawn(async move { search::sync_search_index(&b).await });
+    tokio::spawn(async move {
+        search::leave_main(&b).await;
+        search::sync_search_index(&b).await;
+    });
     tokio::spawn(search::heal_loop(a.clone()));
     loops::start_loops(a);
     // Gold, silver and the world's prices every minute, once the statistics' databases hold what the old one did.

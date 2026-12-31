@@ -17,6 +17,9 @@ pub struct Config {
     pub mongodb_uri: String,
     pub redis_addr: String,
     pub redis_password: String,
+    /// redis_bulk_addr is the Redis that keeps what a company can make as large as it likes (App.bulk): the search copy, the
+    /// answers kept for changes sent twice, worked-out statistics. Blank: all of it is in the one at redis_addr.
+    pub redis_bulk_addr: String,
     /// use_redis: production with USE_REDIS=yes keeps sessions, codes and limits in Redis; otherwise they live in
     /// this process (kv.rs) and end with each start.
     pub use_redis: bool,
@@ -112,6 +115,7 @@ impl Config {
             mongodb_uri: env_str("MONGODB_URI", "mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true"),
             redis_addr: env_str("REDIS_ADDR", "127.0.0.1:6379"),
             redis_password: env_str("REDIS_PASSWORD", ""),
+            redis_bulk_addr: env_str("REDIS_BULK_ADDR", ""),
             use_redis: prod && env_yes("USE_REDIS"),
             smtp_host,
             smtp_port: env_str("SMTP_PORT", "587").parse().unwrap_or(587),

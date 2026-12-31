@@ -26,9 +26,11 @@ services:
       # (what goes with what) and statistics_predictions (what comes next, and how wrong it was).
       FILES_DATABASE: annexfiles
       STATS_DATABASE: statistics
-      # This deployment runs Redis 8.12 (sessions, limits, pub/sub, and RediSearch replacing Qdrant).
+      # This deployment runs two of Redis 8.12: one for sessions, limits and pub/sub, and one for what companies can fill
+      # (RediSearch, replacing Qdrant, and kept answers). See the services below.
       USE_REDIS: "yes"
       REDIS_ADDR: redis:6379
+      REDIS_BULK_ADDR: redis-bulk:6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
       SMTP_HOST: ${SMTP_HOST:?Production emails verification codes; set SMTP_* in .env}
       SMTP_PORT: ${SMTP_PORT:-587}
@@ -65,6 +67,8 @@ services:
     depends_on:
       mongo: { condition: service_healthy }
       redis: { condition: service_healthy }
+      # Only started: without it people still sign in and work, and searches read MongoDB.
+      redis-bulk: { condition: service_started }
     networks: [internal]
   # MongoDB 9.0 as a one-node replica set (rs0): the app's transactions need a replica set. Its data is the volume
   # mongodb_data (v1.75). The older volume mongo_data holds the database as it was before November's move away from
@@ -95,8 +99,9 @@ services:
       start_interval: 2s
     volumes: [mongodb_data:/data/db]
     networks: [internal]
-  # Redis 8.12 holds expiring sessions/limits/locks AND durable RediSearch hashes (rs:rec:*), replacing Qdrant.
-  # volatile-lru drops only expiring keys when memory reaches 512 MB so search hashes remain intact.
+  # Redis 8.12 holds the expiring sessions, limits, codes, blocks and locks, and carries the live messages. What a company can
+  # make as large as it likes is in redis-bulk: were it here, one company could fill the 512 MB, and volatile-lru would then
+  # drop everybody's sign-ins and blocks.
   redis:
     image: redis:8.12-alpine
     restart: unless-stopped
@@ -113,6 +118,28 @@ services:
       timeout: 3s
       retries: 10
     volumes: [redis_data:/data]
+    networks: [internal]
+  # The Redis companies can fill (v2.22): the durable RediSearch hashes (rs:rec:*), replacing Qdrant, the answers kept for
+  # changes sent twice, and worked-out statistics. All of it can be made again. volatile-lru drops only the expiring answers and
+  # statistics at 512 MB; the app keeps the search copy under that (backend/src/general/search.rs, ease). search-on-oom ignore: the
+  # index still answers when the memory is full. By default it then says that it found nothing, to people's searches and to the
+  # app when it looks for the records to take out.
+  redis-bulk:
+    image: redis:8.12-alpine
+    restart: unless-stopped
+    command: [redis-server, --appendonly, "yes", --maxmemory, 512mb, --maxmemory-policy, volatile-lru, --search-on-oom, ignore, --requirepass, "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
+    mem_limit: 1g
+    ulimits:
+      nofile: { soft: 524288, hard: 524288 }
+    security_opt: [no-new-privileges:true]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes: [redis_bulk_data:/data]
     networks: [internal]
   caddy:
     image: caddy:2.11-alpine
@@ -143,5 +170,6 @@ volumes:
   app_data:
   mongodb_data:
   redis_data:
+  redis_bulk_data:
   caddy_data:
   caddy_config:

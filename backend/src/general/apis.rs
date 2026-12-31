@@ -241,9 +241,13 @@ fn clean_fields(fields: Vec<ApiField>) -> Result<Vec<ApiField>, E> {
         if out.iter().any(|x| x.key == f.key) {
             return Err(biz(format!("Two fields are called {}", f.key)));
         }
+        // Past the limit it stops at once, as each field is compared with all those kept.
+        if out.len() == MAX_FIELDS {
+            return Err(biz(format!("An API answers 1 to {MAX_FIELDS} fields")));
+        }
         out.push(f);
     }
-    if out.is_empty() || out.len() > MAX_FIELDS {
+    if out.is_empty() {
         return Err(biz(format!("An API answers 1 to {MAX_FIELDS} fields")));
     }
     Ok(out)

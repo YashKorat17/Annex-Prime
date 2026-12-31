@@ -1254,7 +1254,7 @@
      </div>
      <Button type="button" variant="outline" disabled={aesBusy||!aesQuery.trim()} onclick={findAes}><Search data-icon="inline-start"/>{aesBusy?'Finding…':'Find business'}</Button>
     </div>
-    {#if aesNote}<div class="flex items-start gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-800 dark:text-emerald-200"><CheckCircle2 class="size-4 shrink-0 mt-0.5 text-emerald-600"/><span>{aesNote}</span></div>{/if}
+    {#if aesNote}<div class="flex items-start gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-800"><CheckCircle2 class="size-4 shrink-0 mt-0.5 text-emerald-600"/><span>{aesNote}</span></div>{/if}
     {#if aesError}<div class="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive"><TriangleAlert class="size-4 shrink-0 mt-0.5"/><span>{aesError}</span></div>{/if}
     <label class="field max-w-sm pt-1"><span class="label flex items-center justify-between"><span>AnnexOne username</span><span class="text-[11px] text-muted-foreground">Optional ID</span></span><div class="relative"><span class="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm font-semibold">@</span><Input class="pl-7" name="username" maxlength={30} pattern={patterns.username} title="3–30 letters, numbers, dots, hyphens or underscores" autocapitalize="none" autocomplete="off" placeholder="username" value={party.username}/></div></label>
    </section>
@@ -1331,12 +1331,12 @@
     <!-- A customer has credit limits, a vendor debit limits, both the two. A side not shown is not sent, so what is saved there stays. -->
     <div class={['grid gap-3 pt-1',partyType==='both'&&'sm:grid-cols-2']}>
      {#if partyType!=='vendor'}<div class="grid gap-3 rounded-md border border-emerald-600/25 bg-emerald-500/5 p-3">
-      <span class="text-xs font-semibold tracking-wide text-emerald-800 uppercase dark:text-emerald-200">Credit · they may owe you</span>
+      <span class="text-xs font-semibold tracking-wide text-emerald-800 uppercase">Credit · they may owe you</span>
       <label class="field"><span class="label">Credit limit (₹)</span><Input name="creditLimitPaise" type="number" min="0" step="0.01" value={start.creditLimitPaise?start.creditLimitPaise/100:undefined} placeholder="No limit"/></label>
       {#if !imit}<label class="field"><span class="label">Credit fine {recordMetal.toLowerCase()} ({wUnit})</span><Input name="creditFineMg" type="number" min="0" step={unitStep(wUnit)} value={start.creditFineMg?.[recordMetal]?toUnit(start.creditFineMg[recordMetal],wUnit):undefined} placeholder="No limit"/></label>{/if}
      </div>{/if}
      {#if partyType!=='customer'}<div class="grid gap-3 rounded-md border border-amber-600/25 bg-amber-500/5 p-3">
-      <span class="text-xs font-semibold tracking-wide text-amber-800 uppercase dark:text-amber-200">Debit · you may owe them</span>
+      <span class="text-xs font-semibold tracking-wide text-amber-800 uppercase">Debit · you may owe them</span>
       <label class="field"><span class="label">Debit limit (₹)</span><Input name="debitLimitPaise" type="number" min="0" step="0.01" value={start.debitLimitPaise?start.debitLimitPaise/100:undefined} placeholder="No limit"/></label>
       {#if !imit}<label class="field"><span class="label">Debit fine {recordMetal.toLowerCase()} ({wUnit})</span><Input name="debitFineMg" type="number" min="0" step={unitStep(wUnit)} value={start.debitFineMg?.[recordMetal]?toUnit(start.debitFineMg[recordMetal],wUnit):undefined} placeholder="No limit"/></label>{/if}
      </div>{/if}

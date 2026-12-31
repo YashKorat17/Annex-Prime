@@ -28,6 +28,8 @@ pub struct AppState {
     pub cfg: Config,
     pub db: Arc<DocDb>,
     pub redis: RedisCache,
+    /// bulk is the Redis for what a company can fill (App.bulk).
+    pub bulk: RedisCache,
     pub auth: AuthState,
     pub http: reqwest::Client,
     pub version_hdr: Option<HeaderValue>,
@@ -166,7 +168,7 @@ pub async fn get_ai_insights(
     let tid = &actor.tenant_id;
 
     match state
-        .redis
+        .bulk
         .live_cached_raw("ins", tid, &metal, fresh, |_ver, _today| async {
             let live = live_book(&state, tid, &metal, imitation).await?;
             let book = &live.book;
@@ -205,7 +207,7 @@ pub async fn get_ai_reorder(
     let cache_kind = format!("reo:{service}:{cover}:{def_lead}:{every}");
 
     match state
-        .redis
+        .bulk
         .live_cached_raw(&cache_kind, tid, &metal, fresh, |_ver, _today| async {
             let live = live_book(&state, tid, &metal, imitation).await?;
             let book = &live.book;
@@ -256,7 +258,7 @@ pub async fn get_ai_statistics(
     let tid = &actor.tenant_id;
 
     match state
-        .redis
+        .bulk
         .live_cached_raw("stat", tid, &metal, fresh, |_ver, _today| async {
             let live = live_book(&state, tid, &metal, imitation).await?;
             let book = &live.book;
@@ -331,7 +333,7 @@ pub async fn get_ai_statistics_summary(
             Err(err) => err_500("get_ai_statistics_summary", tid, &err),
         };
     }
-    match state.redis.live_cached_raw(&cache_kind, tid, &metal, fresh, |_ver, _today| work_out()).await {
+    match state.bulk.live_cached_raw(&cache_kind, tid, &metal, fresh, |_ver, _today| work_out()).await {
         Ok((raw, _)) => json_ok_envelope("Statistics summary", &raw),
         Err(err) => err_500("get_ai_statistics_summary", tid, &err),
     }
@@ -352,7 +354,7 @@ pub async fn get_ai_forecast(
     let cache_kind = active_fc_cache_kind(&state.db, &metal, imitation).await;
 
     match state
-        .redis
+        .bulk
         .live_cached_raw(&cache_kind, tid, &metal, fresh, |_ver, _today| async {
             let live = live_book(&state, tid, &metal, imitation).await?;
             let book = &live.book;
@@ -379,7 +381,7 @@ pub async fn get_ai_models(
     let tid = &actor.tenant_id;
 
     match state
-        .redis
+        .bulk
         .live_cached_raw("rep", tid, &metal, fresh, |_ver, _today| async {
             let live = live_book(&state, tid, &metal, imitation).await?;
             let (slot, _) = ai_slot();

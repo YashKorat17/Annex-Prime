@@ -191,6 +191,7 @@ Every variable is in `.env`, with a comment on each. In particular:
 | `AWS_REGION`, `S3_BUCKET`, `S3_ENDPOINT` | Where that bucket is (default `ap-south-1`), its name (blank: the app makes one with a name of its own), and another S3-compatible store's address |
 | `S3_BUCKET_OWNER` | The AWS account number the bucket must belong to; every backup sent to another account's bucket is then refused (blank: not checked) |
 | `REDIS_ADDR`, `REDIS_PASSWORD` | Authenticated session/rate-limit store, with `USE_REDIS=yes` |
+| `REDIS_BULK_ADDR` | A second Redis, with the same password, for what one company could fill: the search copy, the answers kept for changes sent twice and worked-out statistics (blank: all of it is in the first). `compose.production.yaml` runs it as `redis-bulk`, with `--search-on-oom ignore`, so that a full one still answers searches; while it is down, searches read MongoDB |
 | `COOKIE_SECURE` | Set to `true` behind production HTTPS |
 | `APP_ENV` | Set to `production` to enable deployment configuration checks |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Email for verification codes (587 STARTTLS or 465 TLS; Gmail needs an app password). Required in production, which refuses to start with `SMTP_USER` but no password |

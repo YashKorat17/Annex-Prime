@@ -1,7 +1,11 @@
-//! Search: a searchable copy of every live record in Redis 8.12 RediSearch hashes (rs:rec:<db>:<id>), so caching,
-//! pub/sub, sessions and BM25/fuzzy search all run inside one Redis. Saves reach it through a queue after the
-//! request; a company whose update failed is resynced later (heal_dirty), and the whole index when it went stale.
-//! Without Redis (USE_REDIS=no) every search reads MongoDB.
+//! Search: a searchable copy of every live record in Redis 8.12 RediSearch hashes (rs:rec:<db>:<id>), for BM25/fuzzy
+//! search. It lies in the Redis for what companies can fill (App.bulk), apart from the sessions. Saves reach it through a
+//! queue after the request; a company whose update failed is resynced later (heal_dirty), and the whole index when it went
+//! stale. Without Redis (USE_REDIS=no) every search reads MongoDB.
+//!
+//! The index has room for so much. What each company's records take is counted (rs:size:<db>), and when Redis fills up those
+//! that take the most go out of it (ease) and are noted in rs:out:<db>: their searches read MongoDB, and a day later their
+//! records are tried again (let_in). So a company with endless records slows down its own search alone.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -22,13 +26,18 @@ use crate::db::FindOpts;
 use crate::kv::Op;
 use crate::mdl::Record;
 
-const SEARCH_SYNC_META: &str = "search-sync-redis-v1";
+const SEARCH_SYNC_META: &str = "search-sync-redis-v2";
 
 /// SearchIndex is the RediSearch index's state: down is the Unix time until which it rests after a failure, stale
 /// asks for a full resync, gate orders a sync's stamp before the writes that carry it.
 pub struct SearchIndex {
     idx_name: String,
     prefix: String,
+    /// sizes counts each company's records in bytes, out holds the companies out of the index and since when; wrote is how
+    /// much was written since the room left was last looked at.
+    sizes: String,
+    out: String,
+    wrote: AtomicI64,
     off: bool,
     down: AtomicI64,
     stamp: AtomicI64,
@@ -55,6 +64,9 @@ pub fn index(a: &A) -> &'static SearchIndex {
         SearchIndex {
             idx_name: format!("idx:annexprime:{}:records", a.cfg.database),
             prefix: format!("rs:rec:{}:", a.cfg.database),
+            sizes: format!("rs:size:{}", a.cfg.database),
+            out: format!("rs:out:{}", a.cfg.database),
+            wrote: AtomicI64::new(0),
             off: !a.kv.enabled,
             down: AtomicI64::new(0),
             stamp: AtomicI64::new(0),
@@ -67,13 +79,13 @@ pub fn index(a: &A) -> &'static SearchIndex {
     })
 }
 
-/// SearchDown is a search refused while RediSearch rests after a failure.
+/// SearchDown is a search refused while RediSearch rests after a failure, or for a company out of the index.
 #[derive(Debug)]
 struct SearchDown;
 
 impl std::fmt::Display for SearchDown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("redis search is resting after a failure")
+        f.write_str("redis search is resting after a failure or holds nothing of this company")
     }
 }
 
@@ -100,7 +112,7 @@ impl SearchIndex {
 
 /// conn is a Redis connection for the index's commands.
 fn conn(a: &A) -> anyhow::Result<redis::aio::ConnectionManager> {
-    a.kv.pick().ok_or_else(|| anyhow::anyhow!("redis unavailable"))
+    a.bulk.pick().ok_or_else(|| anyhow::anyhow!("redis unavailable"))
 }
 
 /// run_cmd sends one command with a time limit.
@@ -109,11 +121,16 @@ async fn run_cmd(a: &A, cmd: &redis::Cmd, secs: u64) -> anyhow::Result<RV> {
     Ok(tokio::time::timeout(Duration::from_secs(secs), cmd.query_async::<RV>(&mut c)).await.map_err(|_| anyhow::anyhow!("redis timed out"))??)
 }
 
-/// run_pipe sends a pipeline with a time limit.
-async fn run_pipe(a: &A, p: &redis::Pipeline, secs: u64) -> anyhow::Result<()> {
+/// run_pipe sends a pipeline with a time limit and reads every answer.
+async fn run_pipe(a: &A, p: &redis::Pipeline, secs: u64) -> anyhow::Result<Vec<RV>> {
     let mut c = conn(a)?;
-    tokio::time::timeout(Duration::from_secs(secs), p.query_async::<RV>(&mut c)).await.map_err(|_| anyhow::anyhow!("redis timed out"))??;
-    Ok(())
+    Ok(tokio::time::timeout(Duration::from_secs(secs), p.query_async::<Vec<RV>>(&mut c)).await.map_err(|_| anyhow::anyhow!("redis timed out"))??)
+}
+
+/// counts reads a hash of companies and numbers.
+async fn counts(a: &A, key: &str) -> anyhow::Result<Vec<(String, i64)>> {
+    let v = run_cmd(a, redis::cmd("HGETALL").arg(key), 5).await?;
+    Ok(redis::from_redis_value::<HashMap<String, i64>>(v)?.into_iter().collect())
 }
 
 /// ensure makes the index when Redis has none; made says it was just made (so everything must be synced).
@@ -122,8 +139,13 @@ async fn ensure(a: &A) -> anyhow::Result<bool> {
     if ix.off {
         return Ok(false);
     }
-    if run_cmd(a, redis::cmd("FT.INFO").arg(&ix.idx_name), 5).await.is_ok() {
-        return Ok(false);
+    if let Ok(info) = run_cmd(a, redis::cmd("FT.INFO").arg(&ix.idx_name), 5).await {
+        if !gave_up(&info) {
+            return Ok(false);
+        }
+        tracing::warn!("search: RediSearch gave its index up when the memory was full; it is made anew");
+        // The records' hashes stay; the new index reads them, and the sync that follows writes them again.
+        run_cmd(a, redis::cmd("FT.DROPINDEX").arg(&ix.idx_name), 10).await?;
     }
     let mut create = redis::cmd("FT.CREATE");
     create.arg(&ix.idx_name).arg("ON").arg("HASH").arg("PREFIX").arg("1").arg(&ix.prefix).arg("NOOFFSETS").arg("NOHL").arg("SCHEMA");
@@ -153,8 +175,57 @@ fn escape_tag(s: &str) -> String {
     b
 }
 
-/// MAX_TEXT is the most of a record's text that is searched, in bytes: every record of every company lies in Redis's RAM.
+/// MAX_TEXT is the most of a record's text that is searched, in bytes, and MAX_WORDS how many different words: every record of
+/// every company lies in Redis's RAM, where a word that nobody else uses takes far more than its letters (WORD_COST).
 const MAX_TEXT: usize = 20_000;
+const MAX_WORDS: usize = 600;
+/// What a record takes in Redis beside its text, and what each word new to the index takes, in bytes, as measured.
+const RECORD_COST: i64 = 1000;
+const WORD_COST: i64 = 270;
+/// Past FULL hundredths of Redis's memory companies go out of the index, until those left take at most EASED of it. The rest is
+/// for the kept answers and statistics, and for what is written meanwhile. The room is looked at each EVERY bytes written.
+const FULL: i64 = 70;
+const EASED: i64 = 50;
+const EVERY: i64 = 16 << 20;
+/// OUT_FOR is how long a company stays out of the index, in seconds.
+const OUT_FOR: i64 = 24 * 3600;
+
+/// PUT_LUA writes a record's hash and counts its size for its company; 0 when the company is out of the index.
+/// KEYS: the record, the sizes, those out. ARGV: the company, the size, the hash's fields and values.
+const PUT_LUA: &str = r"
+if redis.call('HEXISTS', KEYS[3], ARGV[1]) == 1 then return 0 end
+local was = tonumber(redis.call('HGET', KEYS[1], 'size') or '0')
+redis.call('HSET', KEYS[1], 'tid', ARGV[1], 'size', ARGV[2], unpack(ARGV, 3))
+redis.call('HINCRBY', KEYS[2], ARGV[1], tonumber(ARGV[2]) - was)
+return 1
+";
+/// TAKE_LUA deletes a record's hash and takes its size off its company's. KEYS: the record, the sizes.
+const TAKE_LUA: &str = r"
+local was = redis.call('HMGET', KEYS[1], 'tid', 'size')
+redis.call('DEL', KEYS[1])
+if was[1] and was[2] and redis.call('HINCRBY', KEYS[2], was[1], -tonumber(was[2])) <= 0 then redis.call('HDEL', KEYS[2], was[1]) end
+return 1
+";
+/// OUT_LUA notes since when a company is out of the index. A full Redis refuses a script's first write when it could take memory, so
+/// a delete goes first. KEYS: those out. ARGV: the company, the time.
+const OUT_LUA: &str = "redis.call('HDEL', KEYS[1], ARGV[1]) return redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])";
+
+/// few_words cuts a text before the word that would be one more than most different ones, and says how many it has.
+fn few_words(text: &str, most: usize) -> (&str, usize) {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut at = 0;
+    for part in text.split_inclusive(|c: char| !c.is_alphanumeric()) {
+        let word = part.trim_end_matches(|c: char| !c.is_alphanumeric());
+        if !word.is_empty() && !seen.contains(word) {
+            if seen.len() == most {
+                return (&text[..at], most);
+            }
+            seen.insert(word);
+        }
+        at += part.len();
+    }
+    (text, seen.len())
+}
 
 /// record_text is what a record is found by: its names, codes and details, its phones (also as bare digits), its
 /// lines' descriptions and racks, a rack's products and a product's stock groups.
@@ -187,8 +258,27 @@ fn record_text(r: &Record) -> String {
     text
 }
 
-/// upsert writes records as compact Redis hashes in one pipeline round trip.
-async fn upsert(a: &A, rows: &[Record]) -> anyhow::Result<()> {
+/// send runs a pipeline of PUT_LUA and TAKE_LUA; false when a record's company is out of the index.
+async fn send(a: &A, p: &redis::Pipeline) -> anyhow::Result<bool> {
+    match run_pipe(a, p, 5).await {
+        Ok(v) => Ok(!v.contains(&RV::Int(0))),
+        Err(e) => {
+            if e.to_string().contains("OOM") {
+                // Full to the last byte, it takes no more records but still finds them: room is made now, and the company of these is
+                // resynced later.
+                index(a).wrote.store(EVERY, Ordering::Relaxed);
+                ease(a, 0).await;
+            } else {
+                index(a).failed();
+            }
+            Err(e)
+        }
+    }
+}
+
+/// upsert writes records as compact Redis hashes, in one pipeline round trip for all but the longest. False when the company of
+/// one of them is out of the index, which then holds nothing of it.
+async fn upsert(a: &A, rows: &[Record]) -> anyhow::Result<bool> {
     let ix = index(a);
     if ix.resting() {
         return Err(SearchDown.into());
@@ -196,24 +286,30 @@ async fn upsert(a: &A, rows: &[Record]) -> anyhow::Result<()> {
     let _g = ix.gate.read().await;
     let stamp = ix.stamp.load(Ordering::Relaxed);
     let mut p = redis::pipe();
-    let mut ops = 0;
+    let (mut ops, mut wrote, mut held) = (0, 0, true);
     for r in rows {
         if r.id.len() != 36 || uuid::Uuid::parse_str(&r.id).is_err() {
             continue;
         }
         let key = format!("{}{}", ix.prefix, r.id);
         let txt = record_text(r);
-        let txt = txt.trim();
+        let txt = txt.trim().to_lowercase();
+        let (txt, words) = few_words(&txt, MAX_WORDS);
         if r.is_delete || r.is_settle || txt.is_empty() {
-            p.del(&key).ignore();
+            p.cmd("EVAL").arg(TAKE_LUA).arg(2).arg(&key).arg(&ix.sizes);
             ops += 1;
             continue;
         }
+        let size = RECORD_COST + txt.len() as i64 + WORD_COST * words as i64;
         let name = [&r.name, &r.customer_name, &r.business_name].into_iter().find(|s| !s.is_empty()).map(|s| s.trim()).unwrap_or("");
-        p.cmd("HSET")
+        p.cmd("EVAL")
+            .arg(PUT_LUA)
+            .arg(3)
             .arg(&key)
-            .arg("tid")
+            .arg(&ix.sizes)
+            .arg(&ix.out)
             .arg(&r.tenant_id)
+            .arg(size)
             .arg("kind")
             .arg(&r.kind)
             .arg("code")
@@ -223,20 +319,117 @@ async fn upsert(a: &A, rows: &[Record]) -> anyhow::Result<()> {
             .arg("name")
             .arg(name)
             .arg("txt")
-            .arg(txt.to_lowercase())
+            .arg(txt)
             .arg("sync")
-            .arg(stamp)
-            .ignore();
-        ops += 1;
+            .arg(stamp);
+        (ops, wrote) = (ops + 1, wrote + size);
+        if wrote >= EVERY {
+            held &= send(a, &p).await?;
+            ease(a, wrote).await;
+            (p, ops, wrote) = (redis::pipe(), 0, 0);
+        }
     }
-    if ops == 0 {
-        return Ok(());
+    if ops > 0 {
+        held &= send(a, &p).await?;
+        ease(a, wrote).await;
     }
-    if let Err(e) = run_pipe(a, &p, 5).await {
-        ix.failed();
-        return Err(e);
+    Ok(held)
+}
+
+/// ease keeps room in Redis: when it is nearly full and the records take most of it, the companies whose records take the most go
+/// out of the index, until the others' take at most half of the memory. wrote is how much was just written.
+async fn ease(a: &A, wrote: i64) {
+    let ix = index(a);
+    if ix.wrote.fetch_add(wrote, Ordering::Relaxed) + wrote < EVERY {
+        return;
     }
-    Ok(())
+    ix.wrote.store(0, Ordering::Relaxed);
+    let eased = async {
+        let info = value_str(&run_cmd(a, redis::cmd("INFO").arg("memory"), 5).await?).unwrap_or_default();
+        let read = |name: &str| info.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':')?.trim().parse::<i64>().ok()).unwrap_or(0);
+        let (used, most) = (read("used_memory"), read("maxmemory"));
+        if most == 0 || used < most / 100 * FULL {
+            return Ok(());
+        }
+        // The counted sizes are looked at too: memory filled with kept answers makes room by itself (volatile-lru), and that of
+        // records just taken out comes back only within a minute.
+        let mut sizes = counts(a, &ix.sizes).await?;
+        let mut all: i64 = sizes.iter().map(|x| x.1).sum();
+        if all < most / 100 * FULL {
+            return Ok(());
+        }
+        sizes.sort_unstable_by_key(|x| std::cmp::Reverse(x.1));
+        for (tid, size) in sizes {
+            if all <= most / 100 * EASED {
+                break;
+            }
+            tracing::warn!("search: Redis is {} of {} MB full; company {tid} with {} MB of records is searched in MongoDB for a day", used >> 20, most >> 20, size >> 20);
+            // Noted first, so that nothing more of it is written while it is deleted.
+            run_cmd(a, redis::cmd("EVAL").arg(OUT_LUA).arg(1).arg(&ix.out).arg(&tid).arg(unix()), 5).await?;
+            delete_by_query(a, &format!("@tid:{{{}}}", escape_tag(&tid))).await?;
+            all -= size;
+        }
+        anyhow::Ok(())
+    };
+    if let Err(e) = eased.await {
+        tracing::warn!("search: making room in Redis failed: {e}");
+    }
+}
+
+/// let_in tries the companies again that have been out of the index for a day: their records are written anew, and those that
+/// still take too much go out once more.
+async fn let_in(a: &A) {
+    let ix = index(a);
+    let Ok(out) = counts(a, &ix.out).await else { return };
+    for (tid, since) in out {
+        if unix() - since >= OUT_FOR && run_cmd(a, redis::cmd("HDEL").arg(&ix.out).arg(&tid), 5).await.is_ok() {
+            search_dirty(a, &[tid]).await;
+        }
+    }
+}
+
+/// leave_main takes the search copy out of the Redis of the sessions, where it was until v2.22, once it has one of its own. Most
+/// starts find nothing left to take out.
+pub async fn leave_main(a: &A) {
+    if index(a).off || a.cfg.redis_bulk_addr.is_empty() {
+        return;
+    }
+    let ix = index(a);
+    let Some(mut c) = a.kv.pick() else { return };
+    // An index that is not there is what is wanted.
+    let _ = tokio::time::timeout(Duration::from_secs(10), redis::cmd("FT.DROPINDEX").arg(&ix.idx_name).query_async::<RV>(&mut c)).await;
+    let Ok(mut keys) = a.kv.scan_keys(&format!("{}*", ix.prefix)).await else { return };
+    let n = keys.len();
+    keys.extend([ix.sizes.clone(), ix.out.clone()]);
+    for part in keys.chunks(1000) {
+        if let Err(e) = a.kv.one(Op::Del(part.to_vec())).await {
+            tracing::warn!("search: the old copy in the main Redis is left for the next start: {e}");
+            return;
+        }
+    }
+    if n > 0 {
+        tracing::info!("search: the old copy of {n} records left the main Redis");
+    }
+}
+
+/// gave_up says from an FT.INFO whether RediSearch gave the index up. It does when the memory runs full while it reads the records
+/// again, as after a restart: from then on it takes no new record, and searches would miss them without a word.
+fn gave_up(info: &RV) -> bool {
+    match info {
+        RV::Array(v) => v.iter().any(gave_up),
+        RV::Map(m) => m.iter().any(|(_, v)| gave_up(v)),
+        v => value_str(v).as_deref() == Some("OOM failure"),
+    }
+}
+
+/// still_reads says from an FT.INFO whether the index is still reading the records that were there before it.
+fn still_reads(info: &RV) -> bool {
+    let is = |k: &RV, v: &RV| value_str(k).as_deref() == Some("indexing") && value_score(v) == Some(1.0);
+    match info {
+        RV::Array(v) => v.as_chunks::<2>().0.iter().any(|[k, x]| is(k, x)),
+        RV::Map(m) => m.iter().any(|(k, v)| is(k, v)),
+        _ => false,
+    }
 }
 
 /// value_str reads a reply's text.
@@ -315,7 +508,7 @@ async fn delete_by_query(a: &A, query: &str) -> anyhow::Result<()> {
         }
         let mut p = redis::pipe();
         for k in &ids {
-            p.del(k).ignore();
+            p.cmd("EVAL").arg(TAKE_LUA).arg(2).arg(k).arg(&ix.sizes);
         }
         if let Err(e) = run_pipe(a, &p, 10).await {
             ix.failed();
@@ -350,6 +543,7 @@ pub async fn drop_company(a: &A, tid: &str) -> anyhow::Result<()> {
     if r.is_err() {
         ix.stale.store(true, Ordering::Relaxed);
     }
+    let _ = run_cmd(a, redis::cmd("HDEL").arg(&ix.out).arg(tid), 5).await;
     r
 }
 
@@ -387,6 +581,15 @@ async fn search(a: &A, tid: &str, kind: &str, text: &str, limit: i64) -> anyhow:
     let clean = text.trim().to_lowercase();
     if terms.is_empty() && clean.is_empty() {
         return Ok(Vec::new());
+    }
+    // A company out of the index has nothing in it: MongoDB answers for it.
+    match run_cmd(a, redis::cmd("HEXISTS").arg(&ix.out).arg(tid), 1).await {
+        Ok(RV::Int(1)) => return Err(SearchDown.into()),
+        Ok(_) => {}
+        Err(e) => {
+            ix.failed();
+            return Err(e);
+        }
     }
     let mut filter = format!("@tid:{{{}}}", escape_tag(tid));
     if !kind.is_empty() {
@@ -455,20 +658,23 @@ fn tids_of(rows: &[Record]) -> Vec<String> {
     rows.iter().map(|r| r.tenant_id.clone()).collect()
 }
 
-/// sync_kind writes a company's live records of one kind to the index, a page at a time.
-async fn sync_kind(a: &A, kind: &str, tid: &str, total: &mut usize) -> anyhow::Result<()> {
+/// sync_kind writes a company's live records of one kind to the index, a page at a time. False: the company is out of the index,
+/// and the rest need not be read.
+async fn sync_kind(a: &A, kind: &str, tid: &str, total: &mut usize) -> anyhow::Result<bool> {
     let filter = live_scope(tid);
     let mut after = String::new();
     loop {
         let (mut rows, next) = page_after(a, kind, &filter, &after, 500).await.map_err(|_| anyhow::anyhow!("reading {kind} failed"))?;
         if rows.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         with_names(a, &mut rows).await;
-        upsert(a, &rows).await?;
+        if !upsert(a, &rows).await? {
+            return Ok(false);
+        }
         *total += rows.len();
         if next.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         after = next;
     }
@@ -484,7 +690,9 @@ fn sorted_kinds() -> Vec<&'static str> {
 /// sync_company writes every live record of a company; the caller holds the sync lock.
 async fn sync_company(a: &A, tid: &str, total: &mut usize) -> anyhow::Result<()> {
     for kind in sorted_kinds() {
-        sync_kind(a, kind, tid, total).await.map_err(|e| anyhow::anyhow!("syncing {kind} of {tid}: {e}"))?;
+        if !sync_kind(a, kind, tid, total).await.map_err(|e| anyhow::anyhow!("syncing {kind} of {tid}: {e}"))? {
+            break;
+        }
     }
     Ok(())
 }
@@ -532,6 +740,13 @@ pub async fn sync_search_index(a: &A) {
             ix.stale.store(true, Ordering::Relaxed);
             tracing::warn!("search: syncing to Redis failed: {e}");
             return;
+        }
+    }
+    // A new index is still reading the records that were there before it, and finds those gone since only when it is done.
+    for _ in 0..if made { 120 } else { 0 } {
+        match run_cmd(a, redis::cmd("FT.INFO").arg(&ix.idx_name), 5).await {
+            Ok(info) if still_reads(&info) => tokio::time::sleep(Duration::from_millis(500)).await,
+            _ => break,
         }
     }
     if let Err(e) = prune(a, stamp, "").await {
@@ -599,9 +814,12 @@ pub async fn heal_loop(a: A) {
         if ix.resting() {
             continue;
         }
-        if ix.stale.load(Ordering::Relaxed) {
+        // An index that is gone or given up is made anew too (ensure).
+        let whole = matches!(run_cmd(&a, redis::cmd("FT.INFO").arg(&ix.idx_name), 5).await, Ok(info) if !gave_up(&info));
+        if !whole || ix.stale.load(Ordering::Relaxed) {
             sync_search_index(&a).await;
         } else {
+            let_in(&a).await;
             heal_dirty(&a).await;
         }
     }
@@ -645,15 +863,19 @@ pub async fn worker(a: A) {
             search_dirty(&a, &tids_of(&rows)).await;
             continue;
         }
-        let done = tokio::time::timeout(Duration::from_secs(5), async {
+        // Each command to Redis has a limit of its own. This one leaves time to take a large company out of the index (ease).
+        let done = tokio::time::timeout(Duration::from_secs(30), async {
             with_names(&a, &mut rows).await;
             upsert(&a, &rows).await
         })
         .await;
-        if !matches!(done, Ok(Ok(()))) {
-            search_dirty(&a, &tids_of(&rows)).await;
-            tracing::warn!("search: Redis index update failed; company queued for resync");
-        }
+        let failed = match done {
+            Ok(Ok(_)) => continue,
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => "it took too long".to_string(),
+        };
+        search_dirty(&a, &tids_of(&rows)).await;
+        tracing::warn!("search: Redis index update failed ({failed}); company queued for resync");
     }
 }
 
@@ -802,7 +1024,11 @@ pub async fn search_records(a: A, c: Ctx) -> Res {
         tokio::spawn(async move {
             match tokio::time::timeout(Duration::from_millis(1500), search(&a2, &tid2, &kind2, &q2, limit.max(30))).await {
                 Ok(r) => r,
-                Err(_) => Err(anyhow::anyhow!("search timed out")),
+                Err(_) => {
+                    // Too slow for everybody: the next ones do not wait for it.
+                    index(&a2).failed();
+                    Err(anyhow::anyhow!("search timed out"))
+                }
             }
         })
     };

@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use bytes::Bytes;
 use chrono::{FixedOffset, Timelike, Utc};
-use redis::aio::ConnectionManager;
+use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
@@ -41,6 +41,27 @@ struct CacheEnvelopeRef<'a> {
     data: &'a RawValue,
 }
 
+/// client_of reaches the Redis at addr, host:port, with the password both have.
+fn client_of(cfg: &Config, addr: &str) -> Result<redis::Client> {
+    let (host, port) = match addr.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().unwrap_or(6379)),
+        None => (addr, 6379),
+    };
+    let url = if cfg.redis_password.is_empty() {
+        format!("redis://{host}:{port}/0")
+    } else {
+        format!("redis://:{}@{host}:{port}/0", urlencoding::encode(&cfg.redis_password))
+    };
+    redis::Client::open(url).context("open redis client")
+}
+
+/// patient is how a connection waits for an answer: longer than any limit that run and search.rs set, so that those count. The
+/// library's own limit is half a second. A Redis busy for that long made a save run without its key, which sent again was then
+/// made twice, and left the search index resting.
+fn patient() -> ConnectionManagerConfig {
+    ConnectionManagerConfig::new().set_response_timeout(Some(Duration::from_secs(15)))
+}
+
 impl RedisCache {
     pub async fn connect(cfg: &Config) -> Result<Self> {
         if !cfg.use_redis {
@@ -53,19 +74,10 @@ impl RedisCache {
                 database: cfg.database.clone(),
             });
         }
-        let (host, port) = match cfg.redis_addr.rsplit_once(':') {
-            Some((h, p)) => (h, p.parse::<u16>().unwrap_or(6379)),
-            None => (cfg.redis_addr.as_str(), 6379),
-        };
-        let url = if cfg.redis_password.is_empty() {
-            format!("redis://{host}:{port}/0")
-        } else {
-            format!("redis://:{}@{host}:{port}/0", urlencoding::encode(&cfg.redis_password))
-        };
-        let client = redis::Client::open(url).context("open redis client")?;
+        let client = client_of(cfg, &cfg.redis_addr)?;
         let mut conns = Vec::with_capacity(REDIS_POOL_SIZE);
         for _ in 0..REDIS_POOL_SIZE {
-            conns.push(ConnectionManager::new(client.clone()).await.context("connect redis manager")?);
+            conns.push(ConnectionManager::new_with_config(client.clone(), patient()).await.context("connect redis manager")?);
         }
         Ok(Self {
             enabled: true,
@@ -75,6 +87,23 @@ impl RedisCache {
             rr: Arc::new(AtomicUsize::new(0)),
             database: cfg.database.clone(),
         })
+    }
+
+    /// apart is the Redis for what companies can fill (config redis_bulk_addr), or main itself when it has none of its own. It
+    /// connects when it is first needed: with it down the app still starts and signs people in, searches MongoDB and keeps
+    /// no worked-out answers.
+    pub fn apart(cfg: &Config, main: &Self) -> Result<Self> {
+        if !main.enabled || cfg.redis_bulk_addr.is_empty() {
+            return Ok(main.clone());
+        }
+        let client = client_of(cfg, &cfg.redis_bulk_addr)?;
+        // It gives up sooner than the main one, as whatever asks here can go on without the answer.
+        let opts = patient().set_number_of_retries(1).set_connection_timeout(Some(Duration::from_secs(1)));
+        let mut conns = Vec::with_capacity(REDIS_POOL_SIZE);
+        for _ in 0..REDIS_POOL_SIZE {
+            conns.push(ConnectionManager::new_lazy_with_config(client.clone(), opts.clone()).context("open redis manager")?);
+        }
+        Ok(Self { client: Some(client), pool: Arc::new(conns), rr: Arc::new(AtomicUsize::new(0)), ..main.clone() })
     }
 
     #[inline]

@@ -471,7 +471,7 @@
     <p class="truncate text-sm font-semibold">{req.deviceName}</p>
     <p class="label text-xs">This device requests to login to {req.companyName}.</p>
     <p class="label text-xs">Asked {new Date(req.at).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'medium'})} · device <span translate="no">{req.deviceRef.slice(0,6).toUpperCase()}</span></p>
-    <p class="mt-1 text-xs text-amber-800 dark:text-amber-300">Accept only if you, or someone you know, are signing in on it now.</p>
+    <p class="mt-1 text-xs text-amber-800">Accept only if you, or someone you know, are signing in on it now.</p>
    </div>
   </div>
   <div class="flex justify-end gap-2">

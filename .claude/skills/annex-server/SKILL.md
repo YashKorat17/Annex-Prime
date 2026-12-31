@@ -21,6 +21,8 @@ description: Add or change AnnexOne API endpoints (backend/, Rust, Axum) — rou
   `main.rs` with `{id}` paths and check sign-in themselves (`auth.rs`). A static path there wins over a newer route
   with a `:param` in the same place.
 - The database layer is `backend/src/db` (MongoDB, see `annex-database`); Redis is `backend/src/kv.rs`.
+  `a.kv` holds sessions, limits, codes and blocks alone; what a company can make as large or as many as it likes (search
+  copies, kept answers, worked-out figures) goes to `a.bulk`, and text somebody typed is hashed before it is part of a key.
 
 ## Guards
 
