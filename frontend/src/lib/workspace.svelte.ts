@@ -237,8 +237,9 @@ export class WorkspaceStore {
   const role = this.user?.role ?? '', turn = this.turn;
   const missing = which.filter(k => canRead(role, k) && !this.loadedKinds.includes(k));
   missing.forEach(k => this.wanted.add(k));
-  // A whole load in flight brings what was wanted when it began; what it leaves out loads after it.
-  if (this.loading) await this.loading.catch(() => {});
+  // A whole load in flight brings what was wanted when it began; what it leaves out loads after it. A catch-up is not waited for: it goes
+  // round again as long as colleagues save something, and through somebody's import every page that needed a list stood empty.
+  if (this.bringing) await this.bringing;
   const todo = missing.filter(k => !this.loadedKinds.includes(k) && !this.pendingKinds.has(k));
   if (todo.length && this.user && turn === this.turn) {
    const had = untrack(() => new Set(this.data.records));
@@ -381,6 +382,8 @@ export class WorkspaceStore {
  // One reload at a time: every save reloads the workspace, so saves in a row share the next reload.
  private loading: Promise<void> | null = null;
  private again = false;
+ // The whole load under way, if there is one. It ends once its lists are in memory (or did not come), not with the catch-ups after it.
+ private bringing: Promise<void> | null = null;
  private loadedAt = 0;
  // The lists load whole once; after that a reload asks each only for what changed since (loadChanges), so a save, a live
  // update or a click fetches a few records instead of every record of every kind. They load whole again after a restore or a
@@ -409,6 +412,7 @@ export class WorkspaceStore {
    const role = this.user.role, cursors = this.cursors;
    const whole = !cursors || this.whole || Date.now() - this.wholeAt > wholeEvery;
    this.whole = false;
+   let landed = () => { /* a catch-up: nobody waits for it */ };
    try {
     const delta = whole ? null : await loadChanges(role, cursors);
     if (turn !== this.turn) return;
@@ -419,6 +423,8 @@ export class WorkspaceStore {
      // lists would never be asked what changed again, and a customer added elsewhere stayed out of the form until a reload.
      this.cursors = { ...(this.cursors ?? {}), ...delta.cursors }; this.firms = delta.firms; this.setCompany(delta.company);
     } else {
+     const all: Promise<void> = new Promise(done => { landed = () => { if (this.bringing === all) this.bringing = null; done(); }; });
+     this.bringing = all;
      const known = this.knownAuth;
      this.knownAuth = null;
      const want = [...this.wanted];
@@ -436,6 +442,7 @@ export class WorkspaceStore {
     this.loadError = '';
     if (hasFeature('printing') && this.printingFor !== this.company.id) { this.printingFor = this.company.id; quiet(this.loadPrintingDevices()); quiet(this.loadLabels()); }
    } catch (e) { if (turn === this.turn) this.loadError = (e as Error).message; throw e; }
+   finally { landed(); }
   } while (this.again);
  }
  // The printing computers load once for the company; after that only when one of them changes (the live update 'printing').
@@ -456,7 +463,7 @@ export class WorkspaceStore {
   if (any && !this.onlineCheck) this.onlineCheck = setInterval(() => { if (this.user && document.visibilityState === 'visible') void this.loadPrintingDevices(); }, 120000);
   else if (!any && this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; }
  }
- signedOut() { stopIdle(); this.turn++; this.loading = null; this.again = false; this.privacyRequests = []; this.categories = []; this.categoryPrices = {}; printing.labels = []; forgetPlaces(); this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.page = null; this.pageKey = ''; this.pages.clear(); this.early.clear(); this.holds = {}; this.holdTags.clear(); this.statements.clear(); this.hinted.clear(); this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.contactTags = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { stopIdle(); this.turn++; this.loading = null; this.bringing = null; this.again = false; this.privacyRequests = []; this.categories = []; this.categoryPrices = {}; printing.labels = []; forgetPlaces(); this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.page = null; this.pageKey = ''; this.pages.clear(); this.early.clear(); this.holds = {}; this.holdTags.clear(); this.statements.clear(); this.hinted.clear(); this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.contactTags = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
  // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
  // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls

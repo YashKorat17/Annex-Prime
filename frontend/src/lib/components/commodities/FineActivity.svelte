@@ -54,7 +54,8 @@
  let fetchedKey = $state('');
 
  const when = (at?: string) => {
-  if (!at) return '';
+  // A party whose fine never moved has no such time: the server's empty one is in year 1.
+  if (!at || at.startsWith('0001')) return '';
   const d = new Date(at);
   if (Number.isNaN(d.getTime())) return '';
   return new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(d);

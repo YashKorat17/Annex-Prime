@@ -127,13 +127,14 @@
  const making:Kind[]=['products','works','customers','employees'];
  const pageLists:Partial<Record<View['page'],Kind[]>>={aes:['customers','products','invoices','payments','orders'],reminders:['customers','employees'],scanner:['products','racks'],'generate-code':['products','racks'],
   marginer:['products','employees','works'],processes:making,process:making,'pdf-maker':['products'],dies:['products'],melting:['products']};
- // What each form picks from. The bills before a new one are no part of it: their rates, buyers and unpaid bills are asked
+ // These open at once and load their lists behind the open page: what a list gives (a name, what a picker offers) comes a moment later.
+ const opensFirst=new Set<View['page']>(['form','reminders','dies','melting']);
+ // What a form picks from. The bills before a new one are no part of it: their rates, buyers and unpaid bills are asked
  // for by themselves (store.hints, retailBuyers, unpaidOf).
- // v2.21: a bill, an order, an estimate and a payment open without waiting for customers, products or racks. The form reads those
- // itself behind the open page (BillLists): a short list whole, from a long one only what it uses. Employees are few and load first.
- const bill:Kind[]=['employees'];
- const formKinds:Partial<Record<Kind,Kind[]>>={invoices:bill,estimates:bill,orders:bill,retail:['employees'],payments:[],
-  products:['products','racks','customers','employees'],racks:['products','racks'],customers:['customers'],employees:['employees','works','wages'],works:['employees','works','products','customers'],wages:['employees','works','wages'],expenses:['expenses','employees','customers'],commodities:['commodities']};
+ // No form waits for these: its pickers say that they are loading, and what is saved by them waits for them (RecordForm, listsIn). The
+ // customers, products and racks of a bill, an order, an estimate, a payment and a rack the form reads by itself (BillLists): a short
+ // list whole, from a long one only what it uses. A form not named here picks from no list.
+ const formKinds:Partial<Record<Kind,Kind[]>>={invoices:['employees'],estimates:['employees'],retail:['employees'],works:['employees','works','products','customers'],wages:['employees']};
  const kindOf=(v:View)=>('kind' in v?v.kind:undefined) as Kind|undefined;
  let pageKinds=$derived.by<Kind[]>(()=>{const k=kindOf(view);
   if(view.page==='form'&&k)return formKinds[k]??[];
@@ -142,18 +143,25 @@
   return pageLists[view.page]??[]});
  // v1.69: a record's page reads the record and what it shows besides it from the server (/related, store.openPage), asked again
  // after every catch-up. A form asks for the record it changes, or the invoice it takes a payment for, the same way, unless the
- // record's whole list is in memory.
- let bundleKey=$derived.by(()=>{const v=view,k=kindOf(v);if(!store.user||!k||!('kind' in v)||v.page==='list')return '';
+ // record's whole list is in memory. It waits for that answer also with a copy in memory from a page opened earlier: somebody may have
+ // changed the record since, and saving the old copy would undo that. Opened from the record's own page it has the answer already.
+ const bundleOf=(v:View)=>{const k=kindOf(v);if(!store.user||!k||!('kind' in v)||v.page==='list')return '';
   if(v.page==='form'&&v.invoice)return `invoices/${v.invoice}`;
   // A payment's form names the bill it is on, which comes with the payment alone.
   if(!('id' in v)||!v.id||v.page!=='detail'&&k!=='payments'&&store.loadedKinds.includes(k))return '';
-  return `${k}/${v.id}`});
+  return `${k}/${v.id}`};
+ let bundleKey=$derived(bundleOf(view));
  let bundleDone=$state('');
  // The first load brings nothing the page's own request does not, so only the catch-ups after it ask again.
  let caughtUp=$derived(Math.max(1,store.refreshed));
  $effect(()=>{const key=bundleKey;void caughtUp;untrack(()=>void store.openPage(key).then(()=>{bundleDone=key}).catch(e=>{bundleDone=key;if((e as {status?:number}).status!==404)toast.error((e as Error).message)}))});
  // Not from the sign-in page: signing in lands on the overview, which needs no list.
- $effect(()=>{const k=pageKinds;if(store.user&&!route.path.startsWith('/login'))untrack(()=>void store.need(k).catch(e=>toast.error((e as Error).message)))});
+ // A page that opens first stands there with its pickers saying that they load, so a list that did not come is asked for twice more by
+ // itself before the page says so. A refusal (no longer signed in, not allowed) is said at once.
+ $effect(()=>{const k=pageKinds;if(!store.user||route.path.startsWith('/login'))return;
+  let tries=3,gone=false,later:ReturnType<typeof setTimeout>|undefined;
+  const ask=()=>void store.need(k).catch((e:Error&{status?:number})=>{if(gone)return;if(--tries&&!(e.status&&e.status<500))later=setTimeout(ask,3000);else toast.error(e.message)});
+  untrack(ask);return()=>{gone=true;clearTimeout(later)}});
  // The code of the page on screen, and whether it came. A page whose code is on its way shows its outline, never nothing.
  let code=$derived(codeOf(view));let codeReady=$derived(!code||!!code.current);
  // A browser that failed to get a page's code once does not ask for it again until AnnexOne is loaded anew (tried in Chromium), so a line
@@ -166,7 +174,7 @@
    if(!navigator.onLine||Date.now()-last<60_000){shut=true;return}
    sessionStorage.setItem('annex_anew',String(Date.now()));location.reload()};
   void c.preload().then(got=>{if(!got&&code===c)anew()});addEventListener('online',anew);return()=>removeEventListener('online',anew)});
- let pageReady=$derived(codeReady&&store.has(pageKinds)&&!(view.page==='form'&&bundleKey&&bundleDone!==bundleKey&&!store.records.some(r=>r.id===bundleKey.split('/')[1])));
+ let pageReady=$derived(codeReady&&(opensFirst.has(view.page)||store.has(pageKinds))&&(view.page!=='form'||!bundleKey||bundleDone===bundleKey));
  // Another page comes up from a little below, its parts one after another, so it does not snap into place: the parts that are there when
  // it opens, and no others, so what its own requests bring later stands at once. A form, and a page that was waited for behind its grey
  // outline, only fade in (soft): they are wanted now. Nothing moves for whoever asked for less motion.
@@ -190,7 +198,8 @@
  $effect(()=>{if(!store.user||!store.recordsLoaded||sparing())return;return whenFree([RecordsView,RecordDetailView,RecordFormView,CustomerStatementView].map(x=>()=>x.preload()),900)});
  $effect(()=>{if(!store.user)return;return watchLinks(url=>{const v=viewOf(url.pathname),role=store.user?.role??'';void codeOf(v)?.preload();
   if(!('kind' in v)||!canRead(role,v.kind)||!hasFeature(kindFeatures[v.kind]??''))return;
-  if(v.page==='detail')store.readyPage(`${v.kind}/${v.id}`);
+  // A record's page, and a form that changes one, both open with that record.
+  const key=bundleOf(v);if(key)store.readyPage(key);
   // A list with something in its address (a tab, a date) opens as that says, which only the page itself knows.
   else if(v.page==='list'&&v.kind!=='retail'&&!url.search)void import('$lib/components/general/Records.svelte').then(m=>m.listAhead(v.kind,store.metal,`${store.company.id}/${store.user?.id??''}`,store.view)).catch(()=>{/* the page says so when it opens */})})});
  // The list a record's page goes back to: Retail invoices (/retail) are a table of their own.
@@ -393,7 +402,7 @@
     {#if !canWrite(user.role,v.kind)}<p>Your role does not allow this action.</p>
     {:else if v.id&&!record&&!store.recordsLoaded}<PageSkeleton shape="form"/>
     {:else if v.id&&!record}<p>This record was not found. It may have been deleted.</p>
-    {:else if RecordFormView.current}{const C=$derived(RecordFormView.current)}{#key `${v.kind}/${v.id}/${v.invoice}/${store.metal}/${route.query.has('retail')}`}<C kind={v.kind} records={store.near} company={store.company} metal={store.metal} {busy} submit={save} editing={!!record} addImage={(f:File)=>store.addImage(f)} addCustomer={async c=>(await store.create('customers',c)).data} findBusiness={q=>store.findAes(q)} initial={record||(v.invoice?{invoiceId:v.invoice} as ERPRecord:undefined)} {store}/>{/key}{/if}
+    {:else if RecordFormView.current}{const C=$derived(RecordFormView.current)}{#key `${v.kind}/${v.id}/${v.invoice}/${store.metal}/${route.query.has('retail')}`}<C kind={v.kind} records={store.near} behind={pageKinds} company={store.company} metal={store.metal} {busy} submit={save} editing={!!record} addImage={(f:File)=>store.addImage(f)} addCustomer={async c=>(await store.create('customers',c)).data} findBusiness={q=>store.findAes(q)} initial={record||(v.invoice?{invoiceId:v.invoice} as ERPRecord:undefined)} {store}/>{/key}{/if}
    </div>
   {:else if view.page==='detail'}
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(listHome.href)}><ArrowLeft data-icon="inline-start"/>Back</Button>

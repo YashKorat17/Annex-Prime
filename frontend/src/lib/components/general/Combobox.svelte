@@ -49,6 +49,9 @@
   return options.map(o=>({o,s:step(o)})).filter(x=>x.s>=0).sort((a,b)=>a.s-b.s||(a.s===5?found.get(a.o.value)!-found.get(b.o.value)!:want(b.o)-want(a.o)||a.o.label.length-b.o.label.length)).slice(0,most).map(x=>x.o)});
  let shown=$derived.by(()=>{if(!grouped)return nearest;const by=new Map<string,Option[]>();for(const o of nearest){const g=by.get(o.group??'');if(g)g.push(o);else by.set(o.group??'',[o])}return [...by.values()].flat()});
  let selected=$derived(options.find(o=>o.value===value));
+ // A form opens before its lists, so what was picked may get its name only now. When somebody already types over it, the box keeps what it
+ // said before (held) until the list closes, or the name would take the place of what they are typing.
+ let held=$state<string>();$effect(()=>{if(!open)held=undefined});
  // The icon in the box goes while another name is being typed over the picked product.
  let inDb=$derived(!!selected?.db&&!query);
  // Offered while the text is not exactly an option's name.
@@ -108,9 +111,9 @@
  }
 </script>
 {#snippet dbIcon(cls: string)}<span class={cls} role="img" aria-label="Saved in your products" title="Saved in your products"><BadgeCheck class="size-4 fill-emerald-600 stroke-white"/></span>{/snippet}
-<Combobox.Root type="single" bind:value bind:open={() => open, setOpen} items={options} inputValue={selected?.label??typed??''} onValueChange={v=>{const q=query.trim()||pendingFree.trim();query='';pendingFree='';dirty=false;if(v===freeValue){value='';free?.(q);return}onchange?.(v)}} onOpenChangeComplete={o=>{if(!o&&!entered){commitPending();query=''}}}>
+<Combobox.Root type="single" bind:value bind:open={() => open, setOpen} items={options} inputValue={held??selected?.label??typed??''} onValueChange={v=>{const q=query.trim()||pendingFree.trim();query='';pendingFree='';dirty=false;if(v===freeValue){value='';free?.(q);return}onchange?.(v)}} onOpenChangeComplete={o=>{if(!o&&!entered){commitPending();query=''}}}>
  <div class="relative" bind:this={wrap}>
-  <Combobox.Input bind:ref={box} aria-label={label} {placeholder} class={['border-input h-9 w-full rounded-md border bg-white pr-8 text-sm shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/30', inDb ? 'pl-8' : 'pl-2.5', freeText && 'pr-28']} oninput={e=>{if(e.currentTarget.value!==query){entered='';ahead='';moved=false}query=e.currentTarget.value;pendingFree=query;dirty=true;open=true}} onkeydown={onInputKeyDown} onblur={left}/>
+  <Combobox.Input bind:ref={box} aria-label={label} {placeholder} class={['border-input h-9 w-full rounded-md border bg-white pr-8 text-sm shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/30', inDb ? 'pl-8' : 'pl-2.5', freeText && 'pr-28']} oninput={e=>{if(value&&!selected)held??=typed??'';if(e.currentTarget.value!==query){entered='';ahead='';moved=false}query=e.currentTarget.value;pendingFree=query;dirty=true;open=true}} onkeydown={onInputKeyDown} onblur={left}/>
   {#if inDb}{@render dbIcon('absolute top-0 left-2.5 grid h-9 place-items-center')}{/if}
   {#if freeText}
    <button type="button" class="absolute top-1.5 right-8 flex h-6 items-center gap-1 rounded bg-muted px-1.5 text-xs font-medium text-foreground hover:bg-muted/80" title="Use typed custom name (Shift+Enter or Alt+U)" onclick={e=>{e.preventDefault();e.stopPropagation();applyFree()}}>

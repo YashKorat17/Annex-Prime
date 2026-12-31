@@ -5,6 +5,17 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.25', date: '2026-12-31',
+  changes: [
+   'Forms open at once. A new product, rack, work, customer, employee, expense or work payment no longer waits for long lists to download first; the names to pick from come a moment later. Pressing Edit is quicker too.',
+   'Settings opens faster, and so do Reminders, Dies and Melting.',
+   'While a colleague imports or saves many records, your pages and forms no longer wait until they are done.',
+   'A customer’s first bill or payment shows what it changed again. When their balance before it was nil, its page and its PDF said “No change”. The balances themselves were always right.',
+   'Editing a bill that somebody else has changed since you last looked at it now starts from their change. Before, the form could open with the old lines, and saving it undid what they had done.',
+   'The mark behind a chosen tab or choice no longer lands in the wrong place on some pages.',
+  ],
+ },
+ {
   version: '2.24', date: '2026-12-31',
   changes: [
    'Melting Process: a new Purity estimator. Add each piece with its name, weight and purity, and it shows at once the final purity they will melt to, with the total weight and the fine. Press Enter to add the next piece.',

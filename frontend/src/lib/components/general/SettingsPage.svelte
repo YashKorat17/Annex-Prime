@@ -24,6 +24,7 @@
  import { printing } from '$lib/printready.svelte';
  import { desktop } from '$lib/desktop';
  import { untrack } from 'svelte';
+ import { SvelteSet } from 'svelte/reactivity';
  import { roleLabel, shownUnit, toUnit, fromUnit, unitStep, hasFeature, accessLabel, dateLabel as dayOf, featureLabels, blankRecord, businessTypes, maxFirms, grams, imageSrc, printOf, statementPrintOf, textSizes, pageSizes, copyNames, printAccents, imitationMetals, metalName, metalStock, slipDefaults, type LabelSize, type Metal, type MetalSetting, type PrintAccent } from '$lib/types';
  import { patterns, upper, validPhone, validGSTIN, validEmail, title, titleWords } from '$lib/validate';
  import { autosave } from '$lib/autosave';
@@ -56,6 +57,10 @@
  // From the list a section opens as a new page (Back returns to the list); between sections it replaces the address.
  function open(v:string){go(`/settings?tab=${v}`,chosen);if(!chosen)scrollTo({top:0})}
  let tabLabel=$derived(tabs.find(([v])=>v===tab)?.[1]??'Settings');
+ // A section is put up the first time it is opened, and stays from then on with what was typed in it: all eleven at once, ten of them
+ // unseen, kept the page from opening for a second.
+ const drawn=new SvelteSet<string>();
+ $effect.pre(()=>{drawn.add(tab)});
  // Printing has a menu of its own (its pages), so this one narrows to icons there.
  let narrow=$derived(chosen&&tab==='printing');
  let labelSizes=$state({rack:getLabelSize('rack'),product:getLabelSize('product'),slip:getLabelSize('slip')});let busy=$state(false);let error=$state('');let bizSaved=$state(false);
@@ -145,7 +150,7 @@
   ['quiet','Clear edge around codes',[['0','None'],['1','Small'],['2','Normal'],['4','Wide']]],
  ];
  let barSample=$state('');
- $effect(()=>{const l=$state.snapshot(pset.codes);void barsOf('PRD-0007',undefined,l).then(b=>barSample=b?barSvg(b,l):'')});
+ $effect(()=>{if(!drawn.has('printing'))return;const l=$state.snapshot(pset.codes);void barsOf('PRD-0007',undefined,l).then(b=>barSample=b?barSvg(b,l):'')});
  // The shortcut being set (Print shortcuts): the next key press with Ctrl or Alt, or a function key, becomes it.
  let keyFor=$state<''|'print'|'direct'>('');
  function takeKey(e:KeyboardEvent){if(!keyFor)return;e.preventDefault();e.stopPropagation();if(e.key==='Escape'){keyFor='';return}const name=keyName(e);if(!name)return;
@@ -415,7 +420,7 @@
  <div class={cn('grid min-w-0 gap-3',!chosen&&'max-md:hidden')}>
  <a href="/settings" class="no-print label flex items-center gap-1.5 justify-self-start py-1 text-sm hover:text-black md:hidden" aria-label={`All settings (now ${tabLabel})`}><ArrowLeft class="size-4"/>All settings</a>
 
- <Tabs.Content value="business" class="grid min-w-0 gap-4">
+ <Tabs.Content value="business" class="grid min-w-0 gap-4">{#if drawn.has('business')}
   {@render top('Business','Who the business is and the bank account it is paid into: printed on statements, bills and record printouts.')}
   <SettingsCard>
    {@render head('Business details',`Company ID: ${c.slug}`)}
@@ -464,9 +469,9 @@
    {@render head('Fine in metal stock','The company’s own metal, moved by metal stock entries and fine payments.')}
    <dl class="facts">{#each store.settings.metals as m (m.name)}<div><dt>{m.name}</dt><dd class="tabular-nums">{m.type==='imitation'?'No fine (imitation)':grams(metalStock(c,m.name))}</dd></div>{/each}</dl>
   </SettingsCard>
- </Tabs.Content>
+ {/if}</Tabs.Content>
 
- <Tabs.Content value="companies" class="grid min-w-0 gap-4">
+ <Tabs.Content value="companies" class="grid min-w-0 gap-4">{#if drawn.has('companies')}
   {@render top('Companies',`Your account runs up to ${maxFirms} companies, each with its own GSTIN, business details, logo, settings, team and books. The company you registered opens with your account's password; any other opens with a password of its own, if you give it one below, and every company that is not private opens with the M-Pin it has on a device, set under Devices and safety.`)}
   <SettingsCard>
    {@render head('Your companies','Switch company from the top of the sidebar. Every switch asks for the M-Pin the company has on this device (the one you registered also takes your password); a company not on this device yet opens with your account’s password. Add a company to a device, and set or change its M-Pin, under Devices and safety while working in it: each device has only the companies you add to it.')}
@@ -518,9 +523,9 @@
     </form>
    {:else}{@render head('Register another company',`Your account runs ${maxFirms} companies, the most it can.`)}{/if}
   </SettingsCard>
- </Tabs.Content>
+ {/if}</Tabs.Content>
 
- <Tabs.Content value="working" class="grid min-w-0 gap-4">
+ <Tabs.Content value="working" class="grid min-w-0 gap-4">{#if drawn.has('working')}
   {@render top('Metal and weights','How the business works, for everyone in it.')}
   <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queueSettings}>
    <SettingsCard>
@@ -590,9 +595,9 @@
    </SettingsCard>
   </fieldset>
   {@render settingsSave('these settings','working')}
- </Tabs.Content>
+ {/if}</Tabs.Content>
 
- <Tabs.Content value="notifications" class="grid min-w-0 gap-4">
+ <Tabs.Content value="notifications" class="grid min-w-0 gap-4">{#if drawn.has('notifications')}
   {@render top('Notifications','Emails the business gets by itself.')}
   <SettingsCard>
    {@render head('Low stock and low racks','Emails go out as soon as a sale, stock adjustment or rack change leaves a product at or under its minimum stock, a range group at or under its own, or a rack at or under its low weight. Each one is emailed once each time it goes low.')}
@@ -615,9 +620,9 @@
    </fieldset>
   </SettingsCard>
   {@render settingsSave('notifications','notifications')}
- </Tabs.Content>
+ {/if}</Tabs.Content>
 
- <Tabs.Content value="aes" class="grid min-w-0 gap-4">
+ <Tabs.Content value="aes" class="grid min-w-0 gap-4">{#if drawn.has('aes')}
   {@render top('Annex Ecosystem','Invoices between businesses on AnnexOne.')}
   <SettingsCard>
    {@render head('Sending and receiving invoices','An invoice you save for a customer who is on AnnexOne reaches them under AES invoices with a notification and an email to the addresses under Notifications. A customer with a username, or added with Find, gets theirs at once. A customer who only has a GSTIN gets theirs after you confirm the business under AES invoices, because a GSTIN is not proved. Invoices others made for you show there too, also those made before you joined, the same way.')}
@@ -640,9 +645,9 @@
    <p class="rounded-md bg-muted px-3 py-2">Others find you by {activeUsername?`the username ${activeUsername}`:'a username'}{c.gstin?` or the GSTIN ${c.gstin}`:''}.{activeUsername?'':' Set yours under Your account.'}</p>
   </SettingsCard>
   {@render settingsSave('these settings','aes')}
- </Tabs.Content>
+ {/if}</Tabs.Content>
 
- <Tabs.Content value="racks" class="grid min-w-0 gap-4">
+ <Tabs.Content value="racks" class="grid min-w-0 gap-4">{#if drawn.has('racks')}
   {@render top('Racks','How racks warn and tidy themselves.')}
   <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queueSettings}>
    <SettingsCard>
@@ -678,9 +683,9 @@
    </SettingsCard>
   </fieldset>
   {@render settingsSave('rack settings','racks')}
- </Tabs.Content>
+ {/if}</Tabs.Content>
 
- <Tabs.Content value="printing" class="grid min-w-0 gap-4">
+ <Tabs.Content value="printing" class="grid min-w-0 gap-4">{#if drawn.has('printing')}
   {@render top('Printing','Each kind of printout has its page here. General is what every page follows until it is given its own settings: paper, copies, colour, what shows, signature, terms and footer; each page lists only the details it prints. The logo is under Business. On any page, Instant Print can print with a layout AnnexOne Desktop made for it, on its own computer and printer. Changes save by themselves, for everyone in the business.')}
   <!-- What prints and what is saved or sent as a PDF, each with every setting below. -->
   <SettingsCard>
@@ -763,24 +768,24 @@
   </div>
   {/if}
   {@render saveState(printBusy,printError,printSaved,'print settings')}
- </Tabs.Content>
+ {/if}</Tabs.Content>
 
  {#if hasFeature('printing')}
- <Tabs.Content value="io" class="grid min-w-0 gap-4">
+ <Tabs.Content value="io" class="grid min-w-0 gap-4">{#if drawn.has('io')}
   {@render top('Printing & I/O Devices','The computers running AnnexOne Desktop beside your printers, where Instant Print sends each kind of document, and the weighing scales and scanners on those computers’ COM ports.')}
   <PrintRoutesCard {store} {canEdit} />
   <PrintingDevices {store} {canEdit} />
- </Tabs.Content>
+ {/if}</Tabs.Content>
  {/if}
 
- <Tabs.Content value="labels" class="grid min-w-0 gap-4">
+ <Tabs.Content value="labels" class="grid min-w-0 gap-4">{#if drawn.has('labels')}
   {@render top('Label printing','Labels print one per page at these sizes, saved for this computer and its label printer.')}
   {@render labelFields('rack','Rack labels','From 90 × 130 mm up, the label also lists what is on the rack. Smaller labels hold the QR code and the rack name side by side, or one above the other on a tall label, with the name as large as it fits.')}
   {@render labelFields('product','Product labels','The QR code, product name, code, metal and stock.')}
   {@render labelFields('slip','Pay slip labels','Work pay slips printed on the label printer (Works → Pay slips), one employee a label. A slip with many works prints smaller, and if it still does not fit, its works added up by template.')}
- </Tabs.Content>
+ {/if}</Tabs.Content>
 
- <Tabs.Content value="account" class="grid min-w-0 gap-4">
+ <Tabs.Content value="account" class="grid min-w-0 gap-4">{#if drawn.has('account')}
   {#if store.user}
    {@render top('Your account','Your own sign-in, for every company of the account.')}
    <SettingsCard>
@@ -845,11 +850,11 @@
     </form>{/if}
    </SettingsCard>
   {/if}
- </Tabs.Content>
+ {/if}</Tabs.Content>
 
- <Tabs.Content value="devices" class="grid min-w-0 gap-4">
+ <Tabs.Content value="devices" class="grid min-w-0 gap-4">{#if drawn.has('devices')}
   {@render top('Devices and safety','Where your account is signed in and the M-Pins kept on each device.')}
   <SettingsCard><Devices {store} {logout}/></SettingsCard>
- </Tabs.Content>
+ {/if}</Tabs.Content>
  </div>
 </Tabs.Root>

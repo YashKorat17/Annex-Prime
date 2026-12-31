@@ -38,7 +38,7 @@
  import PrintMenuButton from './PrintMenuButton.svelte';
  import ScaleBar from './ScaleBar.svelte';
  import { scale } from '$lib/scale.svelte';
- import { api, searchRecords } from '$lib/api';
+ import { api, racksLean, searchRecords } from '$lib/api';
  import { instantOff } from '$lib/printroute';
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
@@ -51,7 +51,7 @@
  import { points, pointsOf } from '$lib/touch.svelte';
  import type { AfterSave } from '$lib/rowmenu';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness, store}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[],after?:AfterSave)=>Promise<ERPRecord|undefined>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>;store?:WorkspaceStore}=$props();
+ let {kind, records, behind=[], company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness, store}: {kind:Kind;records:ERPRecord[];behind?:Kind[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[],after?:AfterSave)=>Promise<ERPRecord|undefined>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>;store?:WorkspaceStore}=$props();
  // The form is created fresh each time its page opens (or the metal changes), so it starts from a copy of the record.
  const start=(()=>({...blankRecord(kind),...$state.snapshot(initial)}) as ERPRecord)();
  // A customer's details, filled in when a business on AnnexOne is found by its username or GSTIN.
@@ -109,7 +109,11 @@
  let metalWeight=$state<number|undefined>(start.id?toUnit(startPurity?Math.round(start.weightMg*10000/Math.round(startPurity*100)):start.weightMg,wUnit):undefined);
  let isCheck=$derived(kind==='commodities'&&metalDir==='check');
  let metalFineMg=$derived(fineFrom(fromUnit(metalWeight,wUnit),isCheck?10000:Math.round((metalPurity||100)*100)));
- let bookMg=$derived(!isCheck?0:start.id&&metalDate===start.date?start.bookMg:buildMetalStatement(records,recordMetal,{to:metalDate}).closingMg);
+ // A stock check sets what was weighed against every entry up to its date, so the entries load once one is chosen; the server works the
+ // figure it keeps out by itself.
+ let bookKept=$derived(!isCheck||!!start.id&&metalDate===start.date);let bookIn=$derived(bookKept||!store||store.has(['commodities']));
+ $effect(()=>{if(!bookIn)untrack(()=>void store?.need(['commodities']).catch(e=>toast.error((e as Error).message)))});
+ let bookMg=$derived(!isCheck?0:bookKept?start.bookMg:buildMetalStatement(records,recordMetal,{to:metalDate}).closingMg);
  // "Record payment" on an invoice opens this form with that invoice: its party, direction and the amount due.
  const startInvoice=(()=>records.find(x=>x.kind==='invoices'&&x.id===start.invoiceId))();
  // Add work and Pay money on an employee's page name the employee in the address.
@@ -186,20 +190,24 @@
  // Parties are of the document's metal: each metal has its own customers and employees.
  // v2.21: a bill, an order, an estimate and a payment open before any list is in memory, and lists (BillLists) brings what they need of
  // customers, products and racks: a short list whole behind the open form, and from a long one what is searched for, picked, scanned or
- // on the record already. Every other form waits for its whole lists (App.svelte, formKinds) and takes them from records.
- const billForm=untrack(()=>['invoices','estimates','orders','retail'].includes(kind));
- const lists=untrack(()=>store&&(billForm||kind==='payments')?new BillLists(store,recordMetal,kind==='payments'?['customers']:kind==='retail'?['products','racks']:undefined):undefined);
- let customers=$derived((lists?.customers??records.filter(x=>x.kind===(forEmployee?'employees':'customers'))).filter(x=>inMetal(x,recordMetal)||x.id===start.customerId));
- let products=$derived(lists?.products??records.filter(x=>x.kind==='products'));
+ // on the record already. So do the products a rack's form picks from.
+ // Any other list a form picks from loads whole behind the open page (behind: App.svelte, formKinds), and listsIn says it is here. Until
+ // then only whole records count: beside a record opened from its page lie rows cut to what that page shows, without stock or balance.
+ const billForm=untrack(()=>['invoices','estimates','orders','retail'].includes(kind)),rackForm=untrack(()=>kind==='racks');
+ const lists=untrack(()=>store&&(billForm||rackForm||kind==='payments')?new BillLists(store,recordMetal,kind==='payments'?['customers']:rackForm?['products']:kind==='retail'?['products','racks']:undefined):undefined);
+ let listsIn=$derived(!store||store.has(behind));
+ let customers=$derived((lists?.customers??records.filter(x=>x.kind===(forEmployee?'employees':'customers')&&!x.part)).filter(x=>inMetal(x,recordMetal)||x.id===start.customerId));
+ let products=$derived(lists?.products??records.filter(x=>x.kind==='products'&&!x.part));
  // What the record names comes first, so one being edited has its party's balance, and its lines their tax and stock. A request that
  // fails is left alone here: what it was for is asked for again when it is used, and that says what is wrong.
  const quietly=(p:Promise<unknown>)=>void p.catch(()=>{/* asked for again when it is used */});
  if(lists&&billForm)untrack(()=>quietly(lists.stock(start.lines.map(l=>l.productId))));
+ if(lists&&rackForm)untrack(()=>quietly(lists.fetch('products',start.rackItems.map(x=>x.productId))));
  // The party the bill opens with, and each one chosen on it: a balance or a limit in memory from an earlier page may be old by now.
  $effect(()=>{const id=customerId;if(lists&&id)untrack(()=>quietly(lists.fetch('customers',[id])))});
  // What the pickers show before anything is typed: the parties this side of the form takes, and the products billed most.
- $effect(()=>{const side=isVendor?'vendor':'customer';if(lists&&kind!=='retail')untrack(()=>quietly(lists.begin('customers',c=>plays(c,side))))});
- if(lists&&billForm)untrack(()=>quietly(lists.begin('products')));
+ $effect(()=>{const side=isVendor?'vendor':'customer';if(lists&&kind!=='retail'&&!rackForm)untrack(()=>quietly(lists.begin('customers',c=>plays(c,side))))});
+ if(lists&&(billForm||rackForm))untrack(()=>quietly(lists.begin('products')));
  $effect(()=>{const billed=hints.billed;if(lists&&billForm)untrack(()=>quietly(lists.fetch('products',mostWanted(company.id,billed,50))))});
  // The store keeps whole lists current by itself. What was read of a long one follows after each of its catch-ups: a save on this page
  // (stock added to a line that was short), or a change made elsewhere.
@@ -226,7 +234,11 @@
  // The product's category, picked in a searchable list (Combobox) and sent with the form.
  let productCategory=$state(untrack(()=>start.category??''));
  let categories=$derived([...(store?.categories??[]),...[start.category,...newCats].filter((c,i,all)=>c&&all.indexOf(c)===i&&!(store?.categories??[]).some(x=>x.toLowerCase()===c.toLowerCase()))]);
- let groupNames=$derived(groupPaths(records.filter(x=>x.kind===kind&&inMetal(x,recordMetal)).map(x=>x.group)));
+ // A rack's form offers the groups the other racks are in, which the racks say without what lies on them. A line shows the name it was saved
+ // with until its product is here.
+ let otherRacks=$state.raw<ERPRecord[]>([]);let groupNames=$derived(groupPaths(otherRacks.filter(x=>inMetal(x,recordMetal)).map(x=>x.group)));
+ if(rackForm)untrack(()=>quietly((store?.has(['racks'])?Promise.resolve(records.filter(x=>x.kind==='racks')):racksLean()).then(rows=>{otherRacks=rows})));
+ const nameOnRack=(id:string)=>start.rackItems.find(x=>x.productId===id)?.productName;
  let customer=$derived(customers.find(x=>x.id===customerId));
  // The party of a record being edited can come after the form has opened (lists): what startCustomer set above is then set here.
  let lateParty=!!lists&&!!start.customerId&&!startCustomer;
@@ -638,17 +650,25 @@
  // whether this work finished it, so a new work leaves it unticked.
  // Return on a grouped works row opens a new work with the group's process (?process, ?product) and template (?template).
  let processId=$state(start.processId||(!start.id&&route.query.get('process'))||'');let processProduct=$state(start.processProductId||(!start.id&&route.query.get('product'))||'');
- const startStep=(()=>records.find(x=>x.id===start.processProductId)?.processes?.find(p=>p.id===start.processId))();
- let markDone=$state(!!startStep&&startStep.workId===start.id);
+ const finishedIt=()=>!!start.id&&records.find(x=>x.id===start.processProductId)?.processes?.find(p=>p.id===start.processId)?.workId===start.id;
+ let markDone=$state(untrack(finishedIt));
+ // openLate: the form is open before its lists are in. Whether the work finished its step, and what a new work opens with (openWork), are then
+ // set as they come, before the step's own rates below; nothing is saved before that (save).
+ const newWork=untrack(()=>kind==='works'&&!start.id);let openLate=untrack(()=>kind==='works'&&!listsIn);const firstType=untrack(()=>workType);
  // Picking a step on a new work takes the step's work template (when it has one) and fills the work's rates from the employee's rates set on
  // the process, in the template's unit: the rate a gram, and each row's rate a piece. Once a step; an edit keeps what was saved.
  let filledFor='';
- $effect(()=>{const id=processId,step=records.find(x=>x.id===processProduct)?.processes?.find(p=>p.id===id);if(kind!=='works'||start.id||!step||filledFor===id)return;filledFor=id;untrack(()=>fillStep(step))});
- function fillStep(step:Process){
-  const t=(company.workTemplates??[]).find(x=>x.id===step.templateId);if(t&&t.id!==templateId)pickTemplate(t);
+ $effect(()=>{const id=processId,step=records.find(x=>x.id===processProduct)?.processes?.find(p=>p.id===id);if(kind!=='works'||!listsIn)return;
+  untrack(()=>{
+   // What was chosen or typed while the lists were on their way stays.
+   const kept=openLate?{template:chosenByHand(),rate:workIn.ratePaise!==undefined,rows:pieceRows.some(r=>r.rate!==undefined)}:undefined;
+   if(openLate){openLate=false;if(start.id)markDone=finishedIt();else openWork()}
+   if(start.id||!step||filledFor===id)return;filledFor=id;fillStep(step,kept)})});
+ function fillStep(step:Process,kept?:{template:boolean;rate:boolean;rows:boolean}){
+  const t=(company.workTemplates??[]).find(x=>x.id===step.templateId);if(t&&t.id!==templateId&&!kept?.template)pickTemplate(t);
   const b=rateBasis(company,step);
-  if(b.grams&&step.employeeRatePaise)workIn.ratePaise=step.employeeRatePaise/100;
-  if(b.pieces&&step.employeePieceRatePaise){if(!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined});for(const r of pieceRows)r.rate=step.employeePieceRatePaise/100}
+  if(b.grams&&step.employeeRatePaise&&!kept?.rate)workIn.ratePaise=step.employeeRatePaise/100;
+  if(b.pieces&&step.employeePieceRatePaise&&!kept?.rows){if(!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined});for(const r of pieceRows)r.rate=step.employeePieceRatePaise/100}
  }
  // What this work did, that a step's rates are per, for the customer's side of its profit (see ProcessLink).
  let workDid=$derived({mg:workType==='diff'?workOut?.weightMg??0:workOut?.netMg??0,pcs:hasPieces(workType)?pieceOut().reduce((s,p)=>s+p.pieces,0):0});
@@ -673,8 +693,17 @@
    if(hasPieces(workType))liveRows().forEach((p,i)=>{p.cRate=c.own?c.rowRatesPaise[i]||undefined:undefined});
    keep();r.pieceRows=rows.map((p,i)=>({...p,customerRatePaise:c.own?c.rowRatesPaise[i]??0:0}));resolve(true)}}});
  }
- // "Add work" on an employee's page opens with the employee named, so their template is picked at once.
- (()=>{if(kind!=='works'||start.id)return;if(customerId)pickEmployee(customerId);const t=(company.workTemplates??[]).find(x=>x.id===route.query.get('template'));if(t)pickTemplate(t)})();
+ // "Add work" on an employee's page opens with the employee named, so their template is picked at once. Of a template or type chosen before
+ // the lists were in, only the last figures are still to be filled in.
+ const chosenByHand=()=>!!templateId||workType!==firstType;
+ function openWork(){
+  if(chosenByHand()){if(templateId)fillFrom(lastOf(templateId,customerId));return}
+  if(customerId)pickEmployee(customerId);
+  const t=(company.workTemplates??[]).find(x=>x.id===route.query.get('template'));if(t)pickTemplate(t);
+ }
+ if(newWork&&!openLate)untrack(openWork);
+ // The figures a new work is filled in with, to see whether they changed while saving waited for the lists.
+ const filled=()=>JSON.stringify([templateId,workType,workName,workIn,pieceRows]);
  // Suggestions from earlier entries, newest first and this party's own first: rates of the same template (or type) and piece rates
  // on work, product names for its rows, and a bill line's rate for the same product and kind of rate.
  const recent=(rows:ERPRecord[])=>rows.sort((a,b)=>Number(b.customerId===customerId)-Number(a.customerId===customerId));
@@ -1041,7 +1070,8 @@
  async function upload(e:Event){const input=e.currentTarget as HTMLInputElement;const files=[...input.files||[]].slice(0,8-images.length);if(!files.length)return;uploading=true;formError='';upDone=0;upAll=files.length;const got:(string|undefined)[]=new Array(files.length);let next=0,failed='';
   const worker=async()=>{while(next<files.length){const i=next++;try{got[i]=await addImage(files[i])}catch(err){failed||=(err as Error).message}finally{upDone++}}};
   try{await Promise.all(Array.from({length:Math.min(3,files.length)},worker));for(const id of got)if(id&&images.length<8)images.push(id);if(failed)formError=failed}finally{uploading=false;input.value=''}}
- let reading=false;
+ // What is saved is being read first (save): the buttons say so.
+ let reading=$state(false);let holding=$derived(busy||uploading||reading);
  async function save(e:SubmitEvent){
   e.preventDefault();formError='';
   // Save & Print, Save & Instant Print or Save & PDF; Save, Enter, Alt S and Ctrl Enter only save.
@@ -1056,6 +1086,11 @@
   // still checks the stock.
   const late=lists&&isDocument?lines.map(l=>l.productId).filter(id=>!lists.knows([id])):[];
   if(lists&&late.length){if(reading)return;reading=true;await lists.stock(late).catch(()=>{/* the API checks it */});reading=false}
+  // A work's partner, step, prices and stock, and the partner of a bill being changed, are found in the lists behind the form. Without them
+  // the partner would go, and a finished step open again, so a save this early waits for them.
+  if(store&&!listsIn&&(kind==='works'||isDocument&&!!affiliateId)){if(reading)return;reading=true;const was=filled();
+   try{await store.need(behind);await tick()}catch(err){formError=(err as Error).message;return}finally{reading=false}
+   if(newWork&&filled()!==was){formError='The template and rates of the last work were filled in just now. Check them, then save again.';return}}
   // Inputs show rupees, percent and the metal's unit; records keep paise, hundredths of a percent and milligrams.
   const scaled=(k:string,by:number)=>Math.round(Number(f.get(k)||0)*by);
   const r:ERPRecord={...start};
@@ -1188,7 +1223,7 @@
 {#snippet partyFacts(c:ERPRecord)}<dl class="grid gap-x-4 gap-y-2 rounded-md bg-muted px-3 py-2.5 text-sm sm:grid-cols-[2fr_1fr]"><div><dt class="label">Phone and address</dt><dd class="font-medium break-words">{[c.phones.join(', '),c.address,c.city,c.state].filter(Boolean).join(' · ')||'—'}</dd></div><div><dt class="label">GSTIN</dt><dd class="font-medium">{c.gstin||'—'}</dd></div></dl>{/snippet}
 <!-- A worked-out value in a row of inputs: never typed, so Tab passes over it. -->
 <!-- A work's product rows (WorkProducts), in the work's fields on every template. -->
-{#snippet workProducts()}<WorkProducts bind:rows={itemRows} bind:removeStock products={metalProducts} {records} metal={recordMetal} {imit} given={workGiven} hold={holdOf} label={`work${editing?' '+start.code:''} · ${recordMetal}`} onfocusrow={i => (scaleTarget = { kind: 'work-item', index: i })} onfocusreturn={i => (scaleTarget = { kind: 'work-item-return', index: i })}/>{#if workShort.length}<StockShortages work shortages={workShort} unit="g" imitation={imit} code={start.code} {store} editLabel="Edit weight" onedit={editWorkRow}/>{/if}{@render heldNote(workHeld,heldRows,'work')}{/snippet}
+{#snippet workProducts()}<WorkProducts bind:rows={itemRows} bind:removeStock products={metalProducts} {records} loading={!listsIn} metal={recordMetal} {imit} given={workGiven} hold={holdOf} label={`work${editing?' '+start.code:''} · ${recordMetal}`} onfocusrow={i => (scaleTarget = { kind: 'work-item', index: i })} onfocusreturn={i => (scaleTarget = { kind: 'work-item-return', index: i })}/>{#if workShort.length}<StockShortages work shortages={workShort} unit="g" imitation={imit} code={start.code} {store} editLabel="Edit weight" onedit={editWorkRow}/>{/if}{@render heldNote(workHeld,heldRows,'work')}{/snippet}
 <!-- What this bill or work and the other pending ones take together, where the stock does not hold it all. -->
 {#snippet heldNote(rows:Shortage[],held:ReturnType<typeof heldOut>,word:string)}{#if rows.length}<div class="mt-3 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-800" role="status"><p class="font-medium">Stock kept for pending invoices or works</p><ul class="mt-1 grid gap-1 tabular-nums">{#each rows as s (s.key)}{const h=$derived(held[s.key])}<li><span class="font-medium" translate="no">{s.product.name}</span>{s.touchBps?` at ${percent(s.touchBps)}`:''}: {qtyLabel(s.haveMg+h.mg,s.havePcs+h.pcs)} in stock, {qtyLabel(h.mg,h.pcs)} held{h.codes.length?` by ${h.codes.slice(0,3).join(', ')}${h.codes.length>3?` and ${h.codes.length-3} more`:''}`:''}. This {word} takes {qtyLabel(s.needMg,s.needPcs)}, so {qtyLabel(s.shortMg,s.shortPcs)} will be missing for them.</li>{/each}</ul></div>{/if}{/snippet}
 {#snippet worked(label:string,value:string)}<div class="field"><span class="label">{label}</span><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 font-medium tabular-nums">{value}</div></div>{/snippet}
@@ -1196,9 +1231,9 @@
 {#snippet touchChips()}{#if product&&holdOf(product)}<OnHold hold={holdOf(product)} stock={{mg:stockTotal(product),pcs:piecesOf(product.stocks)}}/>{/if}{#if product&&stockPanel&&lists&&!lists.knows([product.id])}<p class="label">Reading…</p>{:else if product&&stockPanel}<LineStock {product} {racks} {imit} touch={lineStock} rack={lineRack} {canStock} {canRack} {store} onpick={pickStock}/>{:else if touchPicks.length}<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Suggested purities"><span class="label">{onRack.length?`On ${racks.find(r=>r.id===lineRack)?.name}`:'In stock'}:</span>{#each touchPicks as s}{const tag=$derived(touchTag(touches,s))}{const rack=$derived(takesRack&&!onRack.length?heaviestRack(s.touchBps):undefined)}<Button type="button" size="sm" variant={lineStock===s.touchBps?'default':'outline'} class="h-auto py-1 tabular-nums" onclick={()=>pickTouch(s)}>{s.touchBps?`${percent(s.touchBps)} · ${grams(s.weightMg)}`:qtyLabel(s.weightMg,s.pieces)}{rack?` · ${rack.name}`:''}{tag?` · ${tag}`:''}</Button>{/each}{#if touches.sorted.length>touches.top}<span class="label">+{touches.sorted.length-touches.top} more in the Purity list</span>{/if}</div>{:else if !product&&!productOptions.length&&(!lists||lists.whole('products'))}<p class="label">No {recordMetal.toLowerCase()} products yet. Add one under Products, or switch metal in the header.</p>{/if}{#if lineRanges.length}<p class="label tabular-nums">{stockIn?'Goes to':'Comes from'} range group{lineRanges.length===1?'':'s'} {lineRanges.join(', ')} at {percent(lineStock)}</p>{/if}{/snippet}
 {#snippet rackField(wide=false)}<!-- wide: two columns of a row of narrow fields, as its search and its buttons need the room. -->{#if (kind==='invoices'||kind==='estimates')&&!isRetail&&extras.rack}<RackPicker class={wide?'col-span-2':''} label={stockIn?'Store on rack':'Take from rack'} choices={rackChoices} bind:value={lineRack} onchange={()=>{rackAuto=false;rackPicks++;if(takesRack&&lineRack&&touchPicks[0])pickTouch(touchPicks[0])}}/>{/if}{/snippet}
 {#snippet stockPurity()}<label class="field"><span class="label">{stockIn?'Stored in stock at (%)':'Taken from stock at (%)'}</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" placeholder={lineTouch?String(Number((lineTouch+linePlus/100).toFixed(2))):linePlus?`Purity ${points(linePlus)}`:'Same as purity'} bind:value={lineStockTouch}/></label>{/snippet}
-{#snippet employeeField()}<div class="field"><span class="label">Employee: search by name, phone or code</span><Combobox label="Employee" placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId} onchange={pickEmployee}/></div>
+{#snippet employeeField()}<div class="field"><span class="label">Employee: search by name, phone or code</span><Combobox label="Employee" placeholder="Start typing a name or phone" options={listsIn?customerOptions:customerOptions.filter(o=>o.value===customerId)} loading={!listsIn} bind:value={customerId} onchange={pickEmployee}/></div>
  {#if customer}<dl class="grid gap-1.5 rounded-md bg-muted px-3 py-2.5"><div class="sum-row"><dt>Balance now</dt><dd>{owed(basePaise,money)}</dd></div><div class="sum-row font-semibold"><dt>After this {kind==='wages'?'payment':'work'}</dt><dd>{owed(afterWork,money)}</dd></div>{#if showEmpWeight}<div class="sum-row border-t pt-1.5"><dt>Weight now ({recordMetal.toLowerCase()})</dt><dd>{owed(baseFine,grams)}</dd></div><div class="sum-row font-semibold"><dt>Weight after this {kind==='wages'?'payment':'work'}</dt><dd>{owed(afterEmpFine,grams)}</dd></div>{/if}</dl>
- {:else if !customers.length}<p class="label">No employees yet. Add one under Employees.</p>{/if}{/snippet}
+ {:else if listsIn&&!customers.length}<p class="label">No employees yet. Add one under Employees.</p>{/if}{/snippet}
 
 <svelte:window onkeydown={keys}/>
 <datalist id="line-rates">{#each lineRates as v (v)}<option value={v}></option>{/each}</datalist>
@@ -1210,13 +1245,13 @@
  <div class="save-bar">
   <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2"><h2 class="text-2xl font-semibold tracking-tight">{editing?`Edit ${start.name&&!isDocument?start.name:start.code}`:`New ${isRetail?'retail invoice':kindLabels[kind].one.toLowerCase()}`}</h2>{#if hasMetal}{@render metalBadge()}{/if}</div>
   <span class="label hidden xl:inline">{isDocument?`F2 product · Shift+Enter or Alt+U custom product · F4 party · ${kind==='invoices'&&!imit?'Alt F fine · ':''}F9 scale · F10 scale settings · F8 phone · Enter or Alt A adds line · Alt D removes · Alt N new line · `:kind==='racks'||kind==='products'||kind==='commodities'?'F9 scale · F10 scale settings · ':kind==='works'?'F9 scale · F10 scale settings · Alt A adds a row · Alt D removes the last · ':kind==='payments'?`F4 party · ${!imit?'Alt F fine · ':''}F9 scale · F10 scale settings · Alt 1, 2, 3 add cash, fine, fine cut · Alt Shift R direction · ${canLiveRate(store?.user)?'Alt R live rates · ':''}`:''}Alt S saves</span>
-  {#if kind==='invoices'&&(!editing||start.status==='draft')}<Button type="submit" variant="outline" value="pending" disabled={busy||uploading} title="Saves the bill as Pending: no stock moves and the customer's amount and fine stay as they are until you confirm it">Save as pending</Button>
-   {#if touchOut}<Button type="submit" variant={touchFirst?'default':'outline'} value="touch" disabled={busy||uploading} title="Saves the bill as Pending; when the last purity is entered on the Purity Counter, it is confirmed by itself with that purity"><FlaskConical data-icon="inline-start"/>Save after purity</Button>{/if}
+  {#if kind==='invoices'&&(!editing||start.status==='draft')}<Button type="submit" variant="outline" value="pending" disabled={holding} title="Saves the bill as Pending: no stock moves and the customer's amount and fine stay as they are until you confirm it">Save as pending</Button>
+   {#if touchOut}<Button type="submit" variant={touchFirst?'default':'outline'} value="touch" disabled={holding} title="Saves the bill as Pending; when the last purity is entered on the Purity Counter, it is confirmed by itself with that purity"><FlaskConical data-icon="inline-start"/>Save after purity</Button>{/if}
   {:else if kind==='works'&&(!editing||start.status==='draft')}
    <!-- Enter in a field presses the form's first submit button, so a plain Save stands before Save as pending, for the keyboard alone. -->
-   <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true" disabled={busy||uploading}>Save</button>
-   <Button type="submit" variant="outline" value="pending" formnovalidate disabled={busy||uploading} title="Saves the work as Pending, filled in as far as it is: the employee's amount, product stock and the process's customer stay as they are until you finish it">Save as pending</Button>{/if}
-  <Button type="submit" variant={touchFirst?'outline':'default'} disabled={busy||uploading}><Check data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':kind==='invoices'&&(!editing||start.status==='draft')?'Save & confirm':kind==='works'&&start.status==='draft'?'Save & finish':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
+   <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true" disabled={holding}>Save</button>
+   <Button type="submit" variant="outline" value="pending" formnovalidate disabled={holding} title="Saves the work as Pending, filled in as far as it is: the employee's amount, product stock and the process's customer stay as they are until you finish it">Save as pending</Button>{/if}
+  <Button type="submit" variant={touchFirst?'outline':'default'} disabled={holding}><Check data-icon="inline-start"/>{busy||reading?'Saving…':isRetail?'Save and take payment':kind==='invoices'&&(!editing||start.status==='draft')?'Save & confirm':kind==='works'&&start.status==='draft'?'Save & finish':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
   {#if printable}
    <PrintMenuButton
     onPrint={()=>triggerSaveWith('print')}
@@ -1226,7 +1261,7 @@
     slipLabel="Save & delivery slip"
     instantEnabled={instantReady}
     instantDisabledReason={instantReason}
-    busy={busy||uploading}
+    busy={holding}
     label="Save & Print"
    />
   {/if}
@@ -1442,8 +1477,8 @@
      </Tabs.List>{/if}
      <Tabs.Content value="single" class="grid gap-2">{#if rackView==='single'}
      {#each rackRows as row,i}{const p=$derived(products.find(x=>x.id===row.productId))}<div class={['grid gap-2',[Number(!imit),Number(counts.weight),Number(counts.pieces)].reduce((a,b)=>a+b,0)===3?'sm:grid-cols-[1fr_7rem_7rem_7rem_auto]':'sm:grid-cols-[1fr_8rem_8rem_auto]']}>
-      {#if imit}<Combobox label={`Rack product ${i+1}`} placeholder="Product name, code or barcode" options={rackOptions} search={productSearch} rank={wanted} bind:value={row.productId}/>
-      {:else}<Combobox label={`Rack product ${i+1}`} placeholder="Product name, code or barcode" options={rackOptions} search={productSearch} rank={wanted} bind:value={row.productId} onchange={id=>{const s=products.find(x=>x.id===id)?.stocks[0];if(!row.touch&&s)row.touch=s.touchBps/100}}/>
+      {#if imit}<Combobox label={`Rack product ${i+1}`} placeholder="Product name, code or barcode" options={rackOptions} search={productSearch} loading={lists?.waiting('products')} partial={!!lists&&!lists.whole('products')} rank={wanted} typed={nameOnRack(row.productId)} bind:value={row.productId}/>
+      {:else}<Combobox label={`Rack product ${i+1}`} placeholder="Product name, code or barcode" options={rackOptions} search={productSearch} loading={lists?.waiting('products')} partial={!!lists&&!lists.whole('products')} rank={wanted} typed={nameOnRack(row.productId)} bind:value={row.productId} onchange={id=>{const s=products.find(x=>x.id===id)?.stocks[0];if(!row.touch&&s)row.touch=s.touchBps/100}}/>
       <Input aria-label="Purity (%)" type="number" min="0.01" max="100" step="0.01" placeholder="Purity %" list={`rack-touch-${i}`} bind:value={row.touch}/>
       <datalist id={`rack-touch-${i}`}>{#each p?.stocks??[] as s}<option value={s.touchBps/100}>{grams(s.weightMg)} in stock</option>{/each}</datalist>{/if}
       {#if counts.weight}<Input aria-label={`Weight (${wUnit})`} type="number" min={counts.pieces?0:unitStep(wUnit)} step={unitStep(wUnit)} placeholder={imit&&p?.stocks[0]?`Weight ${wUnit} · ${grams(p.stocks[0].weightMg)} in stock`:`Weight ${wUnit}`} bind:value={row.weight} onfocus={() => (scaleTarget = { kind: 'rack', index: i })}/>{/if}
@@ -1476,8 +1511,8 @@
    </div>
    {#if isCheck}<dl class="grid gap-1.5 rounded-md bg-muted px-3 py-2.5">
     <div class="sum-row"><dt>Physical stock</dt><dd>{metalWeight===undefined?'—':grams(fromUnit(metalWeight,wUnit))}</dd></div>
-    <div class="sum-row"><dt>Computer stock on {dateLabel(metalDate)}</dt><dd>{grams(bookMg)}</dd></div>
-    <div class="sum-row font-semibold"><dt>Difference</dt><dd>{metalWeight===undefined?'—':signedGrams(fromUnit(metalWeight,wUnit)-bookMg)}</dd></div>
+    <div class="sum-row"><dt>Computer stock on {dateLabel(metalDate)}</dt><dd>{bookIn?grams(bookMg):'Reading…'}</dd></div>
+    <div class="sum-row font-semibold"><dt>Difference</dt><dd>{metalWeight===undefined||!bookIn?'—':signedGrams(fromUnit(metalWeight,wUnit)-bookMg)}</dd></div>
    </dl>{/if}
    <label class="field"><span class="label">Notes</span><Textarea name="notes" maxlength={2000} rows={2} value={start.notes}/></label>
    <p class="label">{isCheck?'A stock check records the weight, the computer stock and the difference, and they show in the metal stock statement. It does not change metal stock: to correct it, add or remove an entry.':start.paymentId?'This entry follows its fine payment: edit the payment to change the weight.':editing?'A new weight or direction moves metal stock by the difference. Metal stock cannot go below zero.':'Metal stock cannot go below zero. Fine payments add and remove their own entries.'}</p>
@@ -1826,7 +1861,8 @@
      {:else if f.type==='pieces'}<div class="field col-span-full"><span class="label">{f.label}</span>
       {#each pieceRows as p,i (i)}<div class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_6rem_7rem_7rem_auto]"><Input aria-label="Piece name" maxlength={80} list="work-names" bind:value={p.name} onchange={()=>{if(p.rate===undefined)p.rate=pieceRateFor(p.name)}} placeholder="e.g. Ring"/><Input aria-label="Pieces" type="number" min="0" step="1" bind:value={p.pieces} onfocus={() => (scaleTarget = { kind: 'work-piece', index: i })} placeholder="Pieces"/><Input aria-label="Rate per piece (₹)" type="number" min="0" step="0.001" list="piece-rates" bind:value={p.rate} placeholder="₹ each"/><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 tabular-nums">{money(Math.round(Math.round(p.pieces||0)*rateToMilli(p.rate)/10))}</div><Button type="button" size="icon" variant="ghost" aria-label="Remove row" onclick={()=>pieceRows.splice(i,1)}><Trash2/></Button></div>{/each}
       <Button type="button" size="sm" variant="outline" class="justify-self-start" onclick={addWorkRow}><Plus data-icon="inline-start"/>Add pieces</Button></div>
-     {:else if f.type==='items'}<div class="field col-span-full"><span class="label">{f.label} (optional): the products the employee took. Pick them by name, code, QR code or purity, or scan them; one not in your products can be typed by name. Their total fills the weight.</span>{@render workProducts()}</div>
+     {:else if f.type==='items'}<!-- Until the products are in memory nothing can be picked here: a name typed that early would stay a typed one. -->
+     <div class={['field col-span-full',!listsIn&&'opacity-50']} inert={!listsIn}><span class="label">{f.label} (optional): the products the employee took. Pick them by name, code, QR code or purity, or scan them; one not in your products can be typed by name. Their total fills the weight.</span>{@render workProducts()}</div>
      {:else if f.key==='ratePaise'}<RateInput label={`${f.label} (₹)`} min={f.need?0.001:0} required={!!f.need} list="work-rates" bind:value={workIn.ratePaise}/>
      {:else}{const must=$derived(!!f.need)}{const step=$derived(0.001)}<label class="field"><span class="label">{f.label}{f.unit?` (${f.unit})`:''}</span><Input type="number" min={must?step:0} {step} required={must} bind:value={workIn[f.key]} onfocus={() => { if (f.type === 'grams') scaleTarget = { kind: 'work-field', key: f.key }; }}/></label>{/if}
     {/each}
@@ -1837,7 +1873,7 @@
     <p class="label">{start.open?'The day it came back: it teaches how many days this template’s works take.':'The day it came back, when it was given out earlier: it teaches how many days this template’s works take. Blank: entered finished, teaches nothing.'}</p></div>{/if}
   </section>
   <section class="form-card">{@render head(Workflow,'Product process','Optional. Pick a step on a product’s processes: saving the work starts it (in process). Tick Finished when this work completes it.')}
-   <ProcessLink {records} {company} metal={recordMetal} {templateId} linked={start.processId??''} workId={start.id} bind:processId bind:productId={processProduct} bind:markDone did={workDid} own={ownNow} amountPaise={workOut?.amountPaise??0}/>
+   <div class={listsIn?'contents':'opacity-50'} inert={!listsIn}><ProcessLink {records} loading={!listsIn} {company} metal={recordMetal} {templateId} linked={start.processId??''} workId={start.id} bind:processId bind:productId={processProduct} bind:markDone did={workDid} own={ownNow} amountPaise={workOut?.amountPaise??0}/></div>
    {#if openNow&&markDone&&processId}<p class="text-sm text-amber-900">This work is unfinished, so its step stays in process for now; it finishes when the work is saved finished.</p>{/if}
   </section>
  {:else if kind==='wages'}

@@ -8,8 +8,9 @@
  // work's template first; the step the work is already linked to always shows.
  // did: what this work did (net weight, pieces) and amountPaise what it comes to, so the step shows what the customer pays for this work
  // and the profit on it. own: what the work's own prices for the customer come to (see ProcessPrices); undefined, the step's rate charges it.
- let { records, company, metal, templateId, linked = '', workId = '', processId = $bindable(''), productId = $bindable(''), markDone = $bindable(false), did = { mg: 0, pcs: 0 }, own = undefined, amountPaise = 0 }:
-  { records: ERPRecord[]; company: Company; metal: Metal; templateId: string; linked?: string; workId?: string; processId?: string; productId?: string; markDone?: boolean; did?: { mg: number; pcs: number }; own?: number; amountPaise?: number } = $props();
+ // loading: the products are still on their way, so none having an open process is not said yet.
+ let { records, loading = false, company, metal, templateId, linked = '', workId = '', processId = $bindable(''), productId = $bindable(''), markDone = $bindable(false), did = { mg: 0, pcs: 0 }, own = undefined, amountPaise = 0 }:
+  { records: ERPRecord[]; loading?: boolean; company: Company; metal: Metal; templateId: string; linked?: string; workId?: string; processId?: string; productId?: string; markDone?: boolean; did?: { mg: number; pcs: number }; own?: number; amountPaise?: number } = $props();
  let products = $derived(records.filter(r => r.kind === 'products' && r.metal === metal && (r.id === productId || (r.processes ?? []).some(p => p.status !== 'done'))));
  let product = $derived(products.find(p => p.id === productId));
  let steps = $derived.by(() => {
@@ -43,7 +44,7 @@
    {#each steps as p (p.id)}<option value={p.id}>{p.code ? `${p.code} · ` : ''}{p.name}{templateName(p.templateId) ? ` · ${templateName(p.templateId)}` : ''}{customerName(p.customerId) ? ` · for ${customerName(p.customerId)}` : ''} · {processStatuses[p.status]}</option>{/each}
   </NativeSelect>{#if !steps.length}<span class="label">No open processes on this product.</span>{/if}</label>{/if}
  </div>
- {#if !products.length}<p class="label">No {metal.toLowerCase()} product has an open process. Add processes on the Processes page or a product’s page.</p>{/if}
+ {#if !products.length && !loading}<p class="label">No {metal.toLowerCase()} product has an open process. Add processes on the Processes page or a product’s page.</p>{/if}
  {#if product && step}
   <div class="grid gap-2 rounded-lg border bg-muted/30 p-3 text-sm">
    <div class="flex flex-wrap items-center gap-x-2 gap-y-1">

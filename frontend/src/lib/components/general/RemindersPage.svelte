@@ -37,7 +37,9 @@
  $effect(() => memory.keep({ tab, type, q, opened: [...opened] }));
  // Something to do, not money: a type of its own, or one an order, a work or a milestone keeps.
  const isTodo = (r: Reminder) => isTaskReminder(r.type) || !!r.sourceKind;
- const nameOf = (id?: string) => id ? store.data.records.find(r => r.id === id)?.name ?? 'A removed record' : '';
+ // Customers and employees load behind the open page: a name shows once they are in, and only then is one missing.
+ let listsIn = $derived(store.has(['customers', 'employees']));
+ const nameOf = (id?: string) => id ? store.data.records.find(r => r.id === id)?.name ?? (listsIn ? 'A removed record' : '…') : '';
  const text = (r: Reminder) => `${r.title} ${reminderTypes[r.type]} ${nameOf(r.partyId)} ${r.notes ?? ''}`.toLowerCase();
  let found = $derived(store.reminders.filter(r => (type === 'all' || r.type === type || (type === 'todo' && isTodo(r)) || (type === 'payments' && !isTodo(r))) && q.trim().toLowerCase().split(/\s+/).filter(Boolean).every(w => text(r).includes(w))));
  const inTab = (r: Reminder, t: Tab) => t === 'all' || (t === 'due' ? reminderDue(r) : t === 'upcoming' ? reminderState(r) === 'later' : r.done);
@@ -96,6 +98,7 @@
   const mailTo = form.mailTo.split(/[\s,;]+/).map(x => x.trim()).filter(Boolean);
   if (mailTo.length > 5) { error = 'A reminder emails up to 5 addresses.'; return; }
   // A blank name is the type and the person: "Salary Ramesh Patel", "Vendor Bill Shreeji Traders".
+  if (!form.title.trim() && form.partyId && !listsIn) { busy = true; try { await store.need(['customers', 'employees']); } catch (err) { error = (err as Error).message; return; } finally { busy = false; } }
   const title = form.title.trim() || [reminderTypes[form.type], form.partyId ? nameOf(form.partyId) : ''].filter(Boolean).join(' ');
   const input: ReminderInput = { title, type: form.type, flow: form.flow, amountPaise, dueDate: form.dueDate, repeat: form.repeat, every: custom ? every : 0, unit: custom ? form.unit : undefined, until: repeating && form.ends === 'date' ? form.until : '', times: repeating && form.ends === 'times' ? times : 0, partyKind: form.partyId ? form.partyKind : '', partyId: form.partyId, notes: form.notes, remindDays: Number(form.remindDays) || 0, mail: form.mail, mailTo, ...(reopen ? { done: false } : {}) };
   busy = true; error = '';
@@ -185,7 +188,7 @@
    <label class="field sm:col-span-2"><span class="label">Name (blank: the type and the person)</span><Input maxlength={100} oninput={titleCase} bind:value={form.title} placeholder={form.type === 'rent' ? 'Shop Rent' : form.type === 'loan' ? 'Car Loan EMI' : form.type === 'tax' ? 'GSTR-3B' : form.type === 'utility' ? 'Electricity Bill' : form.type === 'task' ? 'Clean The Showcase' : form.type === 'renewal' ? 'Hallmark Licence' : form.type === 'event' ? 'Wedding Anniversary' : reminderTypes[form.type]}/></label>
    <div class="field sm:col-span-2"><span class="label">Person</span>
     <ToggleGroup.Root type="single" variant="outline" size="sm" value={form.partyKind} onValueChange={v => setFor((v ?? '') as Form['partyKind'])} aria-label="Person">{#each [['', 'No one'], ['employees', 'Employee'], ['customers', 'Customer or supplier']] as [value, label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
-    {#if form.partyKind}{#key form.partyKind}<Combobox label={form.partyKind === 'employees' ? 'Employee' : 'Customer or supplier'} placeholder={form.partyKind === 'employees' ? 'Search an employee' : 'Search a customer or supplier'} options={partyOptions} bind:value={form.partyId}/>{/key}{/if}
+    {#if form.partyKind}{#key form.partyKind}<Combobox label={form.partyKind === 'employees' ? 'Employee' : 'Customer or supplier'} placeholder={form.partyKind === 'employees' ? 'Search an employee' : 'Search a customer or supplier'} options={partyOptions} loading={!listsIn} bind:value={form.partyId}/>{/key}{/if}
    </div>
    {#if !formTask}<div class="field sm:col-span-2"><span class="label">Money</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={form.flow} onValueChange={v => form.flow = (v ?? '') as Form['flow']} aria-label="Pay or receive">{#each [['', 'I pay it'], ['receive', 'I receive it']] as [value, label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
    <label class="field"><span class="label">Amount (₹)</span><Input type="number" min="0" step="0.01" inputmode="decimal" bind:value={form.amount} placeholder="0"/></label>{/if}

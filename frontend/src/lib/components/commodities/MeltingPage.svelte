@@ -12,7 +12,7 @@
  import { toast } from 'svelte-sonner';
  import PurityEstimate, { blankPiece, type EstimatedInput, type EstimatePiece } from './PurityEstimate.svelte';
  import { Flame, Plus, Sparkles, Trash2, ArrowLeft, Calculator, Layers, Coins, CheckCircle2, AlertTriangle, Search, FolderPlus, Scale, Wand2, RefreshCw } from '@lucide/svelte';
- import { grams, signedGrams, percent, dateLabel, today, isImitation, metalStock, uid, metalSetting, settingsOf, metalsOfRecord, type ERPRecord } from '$lib/types';
+ import { grams, signedGrams, percent, dateLabel, today, isImitation, metalStock, uid, metalSetting, settingsOf, metalsOfRecord } from '$lib/types';
 
  interface MeltInput { id: string; label: string; kind: 'metal'|'fine'|'alloy'; weightMg: number; touchBps: number; fineMg: number; deductStock: boolean; commodityId?: string }
  interface MeltGroup { id: string; name: string; notes?: string; totalWeightMg: number; totalPieces: number; itemCount: number }
@@ -91,14 +91,13 @@
  // The purity estimator, open in place of the list, and the pieces typed into it. They are kept while this page is open.
  let estimating = $state(false);
  let estimate = $state<EstimatePiece[]>([]);
- let apiProducts = $state<ERPRecord[]>([]);
- let productsLoading = $state(false);
- let productsErr = $state('');
+ // The products to choose from are the workspace's own list, which loads once behind the open page and stays current.
+ let productsLoading = $derived(!store.has(['products']));
  let openPickerId = $state('');
  let lastChangedRowId = $state('');
  let lastChangedNote = $state('');
 
- // Merge products fetched directly from /api/records/products with the live store and suggestion history.
+ // The products in memory, then the names earlier batches were made of.
  let productChoices = $derived.by(() => {
   const m = store.metal.toLowerCase();
   const seen = new Set<string>();
@@ -110,13 +109,6 @@
    seen.add(key);
    out.push(p);
   };
-  for (const r of apiProducts) {
-   if (r.kind !== 'products') continue;
-   const ms = metalsOfRecord(r).map(x => x.toLowerCase());
-   if (ms.length && !ms.includes(m)) continue;
-   const stk = (r.stocks ?? []).reduce((s, x) => s + (x.weightMg || 0), 0) || r.weightMg || 0;
-   add({ id: r.id, name: r.name, code: r.code || '', purity: r.purity || '', stockMg: stk });
-  }
   for (const r of store.records) {
    if (r.kind !== 'products') continue;
    const ms = metalsOfRecord(r).map(x => x.toLowerCase());
@@ -135,30 +127,6 @@
   const q = query.trim().toLowerCase();
   if (!q) return productChoices.slice(0, 40);
   return productChoices.filter(p => p.name.toLowerCase().includes(q) || p.code.toLowerCase().includes(q) || p.purity.toLowerCase().includes(q)).slice(0, 40);
- }
-
- // Load products straight from the /api/records/products API (following cursor pages up to 2000 products).
- async function loadProductsFromApi() {
-  if (imitation) { apiProducts = []; productsErr = ''; return; }
-  productsLoading = true; productsErr = '';
-  try {
-   const all: ERPRecord[] = [];
-   let after = '';
-   for (let page = 0; page < 4; page++) {
-    // after is sent blank for the first page too: it asks for the paging that takes 500 a page (by number takes 200).
-    const qs = new URLSearchParams({ limit: '500', after });
-    const res = await api<Reply<ERPRecord[]> & { next?: string }>(`/records/products?${qs}`);
-    const rows = res.data ?? [];
-    all.push(...rows);
-    after = res.next || '';
-    if (!after || rows.length < 500) break;
-   }
-   apiProducts = all;
-  } catch (e) {
-   productsErr = (e as Error).message;
-  } finally {
-   productsLoading = false;
-  }
  }
 
  // Stock from live store company (auto updates after save/add-fine)
@@ -334,7 +302,7 @@
  }
 
  async function loadAll() {
-  if (imitation) { batches = []; sug = null; apiProducts = []; return; }
+  if (imitation) { batches = []; sug = null; return; }
   loading = true; loadErr = '';
   try {
    const qs = new URLSearchParams({ metal: store.metal, limit: '200' });
@@ -343,7 +311,6 @@
    const [bRes, sRes] = await Promise.all([
     api<Reply<MeltBatch[]>>(`/melting?${qs}`),
     api<Reply<MeltSuggestions>>(`/melting/suggestions?metal=${encodeURIComponent(store.metal)}`),
-    loadProductsFromApi(),
    ]);
    batches = bRes.data ?? [];
    sug = sRes.data ?? null;
@@ -921,7 +888,6 @@
        {#if writable}<Button size="sm" variant="outline" onclick={() => addPlanItem(draft?.groups[0]?.id ?? '')}><Plus data-icon="inline-start"/>Item</Button>{/if}
       </div>
      </div>
-     {#if productsErr}<p class="rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800">Could not refresh products API: {productsErr}</p>{/if}
 
      <!-- Create Group Bar -->
      {#if writable}

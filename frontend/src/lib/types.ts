@@ -925,7 +925,13 @@ export const bagsOf = (l: { bags?: Bag[] | null; bagCount?: number; bagWeightMg?
  const total = l.bagWeightMg || 0, each = Math.floor(total / l.bagCount), odd = total % l.bagCount;
  return [{ count: odd, bagWeightMg: each + 1 }, { count: l.bagCount - odd, bagWeightMg: each }].filter(b => b.count > 0);
 };
-export const normalize = (r: ERPRecord): ERPRecord => ({ ...zeroRecord(r.kind), ...r, phones: r.phones ?? [], images: r.images ?? [], stocks: r.stocks ?? [], rackItems: r.rackItems ?? [], lines: (r.lines ?? []).map(l => ({ ...l, bags: bagsOf(l), netWeightMg: l.netWeightMg || l.weightMg, rateType: l.rateType || 'weight', rackId: l.rackId ?? '', rackName: l.rackName ?? '' })), comments: r.comments ?? [], type: r.type || blankRecord(r.kind).type, parts: r.parts?.length ? r.parts : legacyParts(r), ...(r.kind === 'retail' ? { customerName: r.name, type: 'retail', pays: r.pays ?? [] } : {}),
+// The type of a record that names none, worked out once a kind: every record of every list that is read passes here, and most name none.
+const usual: Partial<Record<Kind, string>> = {}, usualType = (kind: Kind) => usual[kind] ??= blankRecord(kind).type;
+// A record read by itself (/related) leaves out the figures that are zero, in its lines, its payment rows and its balance too: without them a
+// sum over the lines, or what a first bill moved (after less before), came out as no number.
+const zeroLine = { productId: '', description: '', hsn: '', metal: '', touchBps: 0, weightMg: 0, bagCount: 0, bagWeightMg: 0, wastageBps: 0, fineMg: 0, pieces: 0, ratePaise: 0, taxBps: 0, amountPaise: 0, taxPaise: 0 };
+const zeroPart = { amountPaise: 0, method: '', fineMg: 0, ratePaise: 0 }, zeroBalance = { beforePaise: 0, beforeFineMg: 0, afterPaise: 0, afterFineMg: 0 };
+export const normalize = (r: ERPRecord): ERPRecord => ({ ...zeroRecord(r.kind), ...r, phones: r.phones ?? [], images: r.images ?? [], stocks: r.stocks ?? [], rackItems: r.rackItems ?? [], lines: (r.lines ?? []).map(l => ({ ...zeroLine, ...l, bags: bagsOf(l), netWeightMg: l.netWeightMg || l.weightMg, rateType: l.rateType || 'weight', rackId: l.rackId ?? '', rackName: l.rackName ?? '' })), comments: r.comments ?? [], type: r.type || usualType(r.kind), parts: r.parts?.length ? r.parts.map(p => ({ ...zeroPart, ...p })) : legacyParts(r), ...(r.balance ? { balance: { ...zeroBalance, ...r.balance } } : {}), ...(r.kind === 'retail' ? { customerName: r.name, type: 'retail', pays: r.pays ?? [] } : {}),
  // The API leaves an empty list out of what it stores, so it comes back as null: a marginer's group without lines, an estimate without works.
  ...(r.marginers ? { marginers: r.marginers.map(m => ({ ...m, notes: m.notes ?? '', groups: (m.groups ?? []).map(g => ({ ...g, lines: g.lines ?? [] })) })) } : {}),
  ...(r.employeeCosts ? { employeeCosts: r.employeeCosts.map(e => ({ ...e, notes: e.notes ?? '', costs: e.costs ?? [], outputs: e.outputs ?? [] })) } : {}) });

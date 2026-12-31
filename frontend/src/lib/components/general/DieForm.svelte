@@ -89,7 +89,7 @@
 
   {#if mayProducts}<div class="grid gap-2"><span class="label">Products made with it</span>
    <div class="grid gap-2 sm:grid-cols-[14rem_1fr]"><CadCategoryPicker label="Product category" categories={productCategories} bind:value={productCategory} placeholder="All categories" of={['product','products']}/>
-    <Combobox label="Product" placeholder="Search a product by name or code" options={productOptions} bind:value={productPick} onchange={pickProduct}/></div>
+    <Combobox label="Product" placeholder="Search a product by name or code" options={productOptions} loading={!store.has(['products'])} bind:value={productPick} onchange={pickProduct}/></div>
    {#if form.productIds.length}<ul class="flex flex-wrap gap-1.5">{#each form.productIds as id,i (id)}{const p=$derived(products.get(id))}{#if p}<li class="flex max-w-full items-center gap-1.5 rounded-md border py-0.5 pr-0.5 pl-2 text-sm"><Package class="text-muted-foreground size-3.5 shrink-0"/><span class="truncate" translate="no">{p.name}</span>{#if p.category}<span class="label shrink-0 text-xs" translate="no">{p.category}</span>{/if}<Button type="button" size="icon-sm" variant="ghost" class="size-7" aria-label={`Unlink ${p.name}`} title="Unlink" onclick={()=>form.productIds.splice(i,1)}><X/></Button></li>{/if}{/each}</ul>{/if}
   </div>{/if}
   {#if error}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}
