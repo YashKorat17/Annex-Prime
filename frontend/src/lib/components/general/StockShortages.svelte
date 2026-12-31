@@ -13,7 +13,8 @@
  // the warning follows. Edit line opens the line to change it instead (less weight, another touch or rack); editLabel names it
  // where it opens the whole bill (a draft's page). work: the form is a work's (v1.83), whose product rows take their weight off stock
  // when it is saved: the words say so, and no rack is named.
- let {shortages,unit,imitation,code,store,onedit,editLabel='Edit line',work=false}:{shortages:Shortage[];unit:WeightUnit;imitation:boolean;code:string;store?:WorkspaceStore;onedit:(line:number)=>void;editLabel?:string;work?:boolean}=$props();
+ // current: answers once the page's own records show what was saved; until then a second press would add the same stock again.
+ let {shortages,unit,imitation,code,store,onedit,editLabel='Edit line',work=false,current}:{shortages:Shortage[];unit:WeightUnit;imitation:boolean;code:string;store?:WorkspaceStore;onedit:(line:number)=>void;editLabel?:string;work?:boolean;current?:()=>Promise<void>}=$props();
  let role=$derived(store?.user?.role??'');
  let busy=$state('');
  // What to add, per shortfall, as typed; blank is what is short.
@@ -33,6 +34,7 @@
    const reply=s.rack?await store.action(s.rack,'stock',{productId:s.product.id,touchBps:s.touchBps,weightMg:a.mg,pieces:a.pcs,keepStock:fromStock(s)})
     :await store.action(s.product,'stock',{delta:a.mg,pieces:a.pcs,touchBps:s.touchBps,reason:work?`Stock short for ${code||'a new work'}; added from the work`:`Stock short for ${code||'a new invoice'}; added from the invoice`});
    delete typed[s.key];toast.success(reply.message||'Stock saved');
+   await current?.();
   }catch(e){toast.error((e as Error).message)}finally{busy=''}
  }
 </script>

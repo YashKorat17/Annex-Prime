@@ -13,7 +13,8 @@
  import { Textarea } from '$lib/components/ui/textarea';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import Combobox from './Combobox.svelte';
- import { countPick, productRank, type BillHints } from '$lib/picks';
+ import { countPick, mostWanted, productRank, type BillHints } from '$lib/picks';
+ import { BillLists } from '$lib/billlists.svelte';
  import BuyerField from './BuyerField.svelte';
  import { buyerByPhone, type RetailBuyer } from '$lib/retailbuyers';
  import ScanPanel from './ScanPanel.svelte';
@@ -37,7 +38,7 @@
  import PrintMenuButton from './PrintMenuButton.svelte';
  import ScaleBar from './ScaleBar.svelte';
  import { scale } from '$lib/scale.svelte';
- import { api, searchRecords, recordsByIds, racksLean, productRacks } from '$lib/api';
+ import { api, searchRecords } from '$lib/api';
  import { instantOff } from '$lib/printroute';
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
@@ -183,48 +184,34 @@
  // Work and work payments take an employee where other documents take a customer.
  let forEmployee=$derived(kind==='works'||kind==='wages');
  // Parties are of the document's metal: each metal has its own customers and employees.
- // v2.19: the bill forms no longer download every customer either (see App.svelte formKinds). The party picker searches the
- // server, and what it finds, the party already on the record, and any held in memory make up the pool it works from. Employees
- // (works and wages) are few and still load whole, so the pool holds customers only.
- let custPool=$state<ERPRecord[]>([]);
- const mergeCust=(rows:ERPRecord[])=>{const have=new Set(custPool.map(p=>p.id));const add=rows.filter(r=>r.kind==='customers'&&!have.has(r.id));if(add.length)custPool=[...custPool,...add]};
- let customers=$derived.by(()=>{const want=forEmployee?'employees':'customers';const m=new Map<string,ERPRecord>();for(const r of records)if(r.kind===want&&(inMetal(r,recordMetal)||r.id===start.customerId))m.set(r.id,r);if(!forEmployee)for(const p of custPool)if(inMetal(p,recordMetal)||p.id===start.customerId)m.set(p.id,p);return [...m.values()]});
- // Fetch the customer this record names whole, so an edited bill shows their balance, limits and fine without the whole list.
- $effect(()=>{const id=start.customerId;if(!id||forEmployee)return;const have=new Set(customers.map(c=>c.id));if(have.has(id))return;let gone=false;untrack(()=>recordsByIds('customers',[id])).then(rows=>{if(!gone)mergeCust(rows)}).catch(()=>{/* the bill keeps the party it was saved with */});return()=>{gone=true}});
- // v2.17: the bill forms no longer download every product (see App.svelte formKinds). The product pickers search the server,
- // and what they find, the products already on the record being edited, and any held in memory make up the pool the form works
- // from. Everything that needs a product whole (its stock for the panel, its tax-by-price for a line's tax) reads the pool.
- let pool=$state<ERPRecord[]>([]);
- const mergePool=(rows:ERPRecord[])=>{const have=new Set(pool.map(p=>p.id));const add=rows.filter(r=>r.kind==='products'&&!have.has(r.id));if(add.length)pool=[...pool,...add]};
- // Products found or fetched, laid over any already in memory (a record's page brings its line products cut short), so the whole row wins.
- let products=$derived.by(()=>{const m=new Map<string,ERPRecord>();for(const r of records)if(r.kind==='products')m.set(r.id,r);for(const p of pool)m.set(p.id,p);return [...m.values()]});
- // Fetch whole the products this record's lines name but the pool does not hold yet, so an edited bill has their stock and tax.
- $effect(()=>{const ids=[...new Set((start.lines??[]).map(l=>l.productId).filter(Boolean))] as string[];const have=new Set(products.map(p=>p.id));const miss=ids.filter(id=>!have.has(id));if(!miss.length)return;let gone=false;untrack(()=>recordsByIds('products',miss)).then(rows=>{if(!gone)mergePool(rows)}).catch(()=>{/* the line keeps what it was saved with */});return()=>{gone=true}});
+ // v2.21: a bill, an order, an estimate and a payment open before any list is in memory, and lists (BillLists) brings what they need of
+ // customers, products and racks: a short list whole behind the open form, and from a long one what is searched for, picked, scanned or
+ // on the record already. Every other form waits for its whole lists (App.svelte, formKinds) and takes them from records.
+ const billForm=untrack(()=>['invoices','estimates','orders','retail'].includes(kind));
+ const lists=untrack(()=>store&&(billForm||kind==='payments')?new BillLists(store,recordMetal,kind==='payments'?['customers']:kind==='retail'?['products','racks']:undefined):undefined);
+ let customers=$derived((lists?.customers??records.filter(x=>x.kind===(forEmployee?'employees':'customers'))).filter(x=>inMetal(x,recordMetal)||x.id===start.customerId));
+ let products=$derived(lists?.products??records.filter(x=>x.kind==='products'));
+ // What the record names comes first, so one being edited has its party's balance, and its lines their tax and stock. A request that
+ // fails is left alone here: what it was for is asked for again when it is used, and that says what is wrong.
+ const quietly=(p:Promise<unknown>)=>void p.catch(()=>{/* asked for again when it is used */});
+ if(lists&&billForm)untrack(()=>quietly(lists.stock(start.lines.map(l=>l.productId))));
+ // The party the bill opens with, and each one chosen on it: a balance or a limit in memory from an earlier page may be old by now.
+ $effect(()=>{const id=customerId;if(lists&&id)untrack(()=>quietly(lists.fetch('customers',[id])))});
+ // What the pickers show before anything is typed: the parties this side of the form takes, and the products billed most.
+ $effect(()=>{const side=isVendor?'vendor':'customer';if(lists&&kind!=='retail')untrack(()=>quietly(lists.begin('customers',c=>plays(c,side))))});
+ if(lists&&billForm)untrack(()=>quietly(lists.begin('products')));
+ $effect(()=>{const billed=hints.billed;if(lists&&billForm)untrack(()=>quietly(lists.fetch('products',mostWanted(company.id,billed,50))))});
+ // The store keeps whole lists current by itself. What was read of a long one follows after each of its catch-ups: a save on this page
+ // (stock added to a line that was short), or a change made elsewhere.
+ let caughtUp=untrack(()=>store?.refreshed??0);
+ $effect(()=>{const n=store?.refreshed??0;if(!lists||n===caughtUp)return;caughtUp=n;untrack(()=>quietly(lists.again()))});
  // A new product starts with the GST setup's slab and HSN (and taxed by price, where the setup has a slab by price); a copy keeps its own.
  const freshProduct=untrack(()=>kind==='products'&&!start.id&&!start.name),gstStart=untrack(()=>gstSet);
  let prodHsn=$state(freshProduct?start.hsn||gstStart.hsn:start.hsn);let prodTax=$state<number|undefined>((freshProduct?gstStart.taxBps:start.taxBps)/100);
  let prodByPrice=$state(freshProduct?!!gstStart.priceSlab:!!start.taxByPrice);
- // A bill's lines go on or come off racks of its own metal. v2.19: a bill form no longer downloads every rack with all its stock
- // lines (a rack carries a line per product and touch stored on it, so the whole list is heavy). It reads the lean racks — names,
- // box flag and totals — for the rack picker, the "store on a rack" choice and the box options, and fills in a picked product's
- // placements on demand from the product's related bundle (rackPool). A shop that keeps boxes also pulls the full racks, since a
- // box sells its whole contents. On a rack's own form (not a bill) the whole racks stay in the records list.
- let billForm=$derived(['invoices','estimates','orders','retail'].includes(kind));
- let leanRacks=$state<ERPRecord[]>([]);let rackPool=$state<ERPRecord[]>([]);let fullRacks=$state(false);
- const askedRacks=new Set<string>();let leanAsked=false,fullAsked=false;
- // Lay a product's placements into the pool: refresh that product's lines on each rack, keep other products' lines, so several picks add up.
- const mergeRacks=(rows:ERPRecord[])=>{let next=[...rackPool];for(const r of rows){if(r.kind!=='racks')continue;const items=r.rackItems??[],prods=new Set(items.map(i=>i.productId)),at=next.findIndex(x=>x.id===r.id);if(at<0)next=[...next,{...r,rackItems:items}];else next[at]={...next[at],...r,rackItems:[...(next[at].rackItems??[]).filter(i=>!prods.has(i.productId)),...items]}}rackPool=next};
- // The racks of this metal: the full records when they are loaded (a rack form, or a box shop), else the lean list with each picked product's placements laid in.
- let racks=$derived.by(()=>{if(!billForm||fullRacks)return records.filter(x=>x.kind==='racks'&&x.metal===recordMetal);const m=new Map<string,ERPRecord>();for(const r of leanRacks)if(r.metal===recordMetal)m.set(r.id,{...r,rackItems:[]});for(const r of rackPool)if(r.metal===recordMetal){const ex=m.get(r.id);if(ex)ex.rackItems=r.rackItems;else m.set(r.id,{...r})}return [...m.values()]});
- // A box sells its whole contents, so a box shop needs the racks with their lines: load them once, after which they win over the lean list.
- function pullFullRacks(){if(fullAsked||!store)return;fullAsked=true;untrack(()=>store!.need(['racks'])).then(()=>fullRacks=true).catch(()=>{fullAsked=false})}
- // Load the lean rack list once for a bill form; if any rack is a box, pull the full racks too.
- $effect(()=>{if(!billForm||!store||leanAsked)return;leanAsked=true;let gone=false;untrack(()=>racksLean()).then(rows=>{if(gone)return;leanRacks=rows;if(rows.some(r=>r.box))pullFullRacks()}).catch(()=>{leanAsked=false});return()=>{gone=true}});
- // Pull a product's rack placements the first time it is on a line or picked (a product with none is remembered, so it is not asked again).
- $effect(()=>{if(!billForm||fullRacks)return;const ids=[...new Set([lineProduct,...(start.lines??[]).map(l=>l.productId)].filter(Boolean))] as string[];const miss=ids.filter(id=>!askedRacks.has(id));if(!miss.length)return;for(const id of miss)askedRacks.add(id);let gone=false;Promise.all(miss.map(id=>untrack(()=>productRacks(id)).catch(()=>[] as ERPRecord[]))).then(lists=>{if(!gone)mergeRacks(lists.flat())});return()=>{gone=true}});
+ // A bill's lines go on or come off racks of its own metal.
+ let racks=$derived((lists?.racks??records.filter(x=>x.kind==='racks')).filter(x=>x.metal===recordMetal));
  let metalProducts=$derived(products.filter(p=>p.metal===recordMetal));
- // The bill forms do not hold the whole product list, so an empty picker means "type to search", not "no products exist".
- let lazyProducts=$derived(['invoices','estimates','orders','retail'].includes(kind));
  // Product categories are the company's own list (Settings → Metal and weights → Product categories); typing a new one makes it,
  // and it joins the list when the product is saved. A product keeps a category taken off the list until it is changed.
  let newCats=$state<string[]>([]);
@@ -241,6 +228,10 @@
  let categories=$derived([...(store?.categories??[]),...[start.category,...newCats].filter((c,i,all)=>c&&all.indexOf(c)===i&&!(store?.categories??[]).some(x=>x.toLowerCase()===c.toLowerCase()))]);
  let groupNames=$derived(groupPaths(records.filter(x=>x.kind===kind&&inMetal(x,recordMetal)).map(x=>x.group)));
  let customer=$derived(customers.find(x=>x.id===customerId));
+ // The party of a record being edited can come after the form has opened (lists): what startCustomer set above is then set here.
+ let lateParty=!!lists&&!!start.customerId&&!startCustomer;
+ $effect(()=>{const c=customer;if(!lateParty||!c)return;lateParty=false;if(c.id!==start.customerId)return;
+  untrack(()=>{if(kind==='invoices'&&!shopper.name)shopper=fromCustomer(c);if(kind==='payments'&&start.id&&start.direction==='paid'&&!startInvoice&&!plays(c,'vendor'))payParty='customer'})});
  // A customer's balance here is the document's metal's; an employee's has no metal.
  let basePaise=$derived(customer?amountOf(customer,recordMetal)-(own?.customerId===customer.id?own.paise:0):0);
  let baseFine=$derived(customer?fineOf(customer,recordMetal)-(own?.customerId===customer.id?own.fineMg:0):0);
@@ -250,10 +241,10 @@
  $effect(()=>{if(!store||!['invoices','estimates','orders','retail','works'].includes(kind))return;void store.refreshed;const m=recordMetal;untrack(()=>store!.loadHolds(m).catch(()=>{/* the form works without the tags */}))});
  const holdOf=(p:ERPRecord)=>holdBeside(store?.holdOf(p),start.id);
  const option=(p:ERPRecord)=>({value:p.id,label:`${p.name} · ${p.metal}`,hint:`${p.code}${p.category?` · ${p.category}`:''} · ${qtyLabel(stockTotal(p),piecesOf(p.stocks))} in stock${holdHint(holdOf(p))}`,text:`${p.name} ${p.code} ${p.qrCode} ${p.category} ${p.hsn} ${p.metal}`,exact:[p.qrCode,p.code]});
- // Product pickers also ask the API's vector search, so misspelt names ("paayal") still find products.
- const productSearch=(q:string)=>searchRecords(q,'products').then(rows=>{mergePool(rows);return rows.map(x=>x.id)});
- // The customer picker also asks the API's search, so a shop with thousands of customers need not download them all; misspellings still match.
- const customerSearch=(q:string)=>searchRecords(q,'customers').then(rows=>{mergeCust(rows);return rows.map(x=>x.id)});
+ // Product pickers also ask the API's vector search, so misspelt names ("paayal") still find products, and so do the party pickers of
+ // a bill and a payment. Where the list is long, that search is what brings the records too.
+ const productSearch=(q:string)=>lists?lists.find('products',q):searchRecords(q,'products').then(rows=>rows.map(x=>x.id));
+ const customerSearch=lists?(q:string)=>lists.find('customers',q,c=>plays(c,isVendor?'vendor':'customer')):undefined;
  // The closest match comes first in them, then the products searched for and picked most, then the most billed.
  let wanted=$derived(productRank(company.id,hints.billed));
  // Bills and racks take products of their own metal only.
@@ -491,7 +482,9 @@
  // weight take the rack holding most of that touch, as a touch chip does. Deleting stock there needs the right to edit it.
  let stockPanel=$derived((kind==='invoices'||kind==='estimates')&&!isRetail&&finishedHere.length>0);
  let canStock=$derived(!!store?.user&&canWrite(store.user.role,'products'));let canRack=$derived(!!store?.user&&canWrite(store.user.role,'racks'));
- function pickStock(s:Stock,rackId?:string){if(rackId===undefined&&takesRack)rackAuto=true;pickTouch(s);if(takesRack&&rackId!==undefined){lineRack=rackId;rackAuto=false}}
+ function pickStock(s:Stock,rackId?:string){if(rackId===undefined&&takesRack)rackAuto=true;pickTouch(s);if(takesRack&&rackId!==undefined){lineRack=rackId;rackAuto=false;rackPicks++}}
+ // Counts the racks chosen by hand, so one is not changed when the product's own racks arrive after it (placeLater).
+ let rackPicks=0;
  // Typing a touch the product holds takes the stock from that line; any other touch only changes the bill.
  function typedTouch(e:Event){const t=(e.currentTarget as HTMLInputElement).valueAsNumber;if(!stockIn&&product?.stocks.some(s=>s.touchBps===Math.round(t*100)))lineStockTouch=t}
  // Each bag row is a number of bags and the weight of one bag; their total is deducted from the weight.
@@ -516,10 +509,14 @@
  // and can be filled from the form, once saving issues the bill (issuing), not while it is drawn up. An issued invoice or a retail
  // bill being edited gives its own stock back first, as the API does.
  const posted=untrack(()=>start.id&&(kind==='retail'||(kind==='invoices'&&start.status!=='draft'))?{type:start.type,lines:start.lines}:undefined);
- let shortages=$derived(kind==='invoices'||kind==='retail'?stockShortages(lines,records,kind==='retail'?'retail':invType,imit,posted):[]);
+ // What the lines are counted against. A line whose product or racks are still on their way (BillLists) is not counted yet: nothing is
+ // known to be short of it.
+ let countedLines=$derived(lists?lines.map(l=>lists.knows([l.productId])?l:{...l,productId:''}):lines);
+ let countedIn=$derived(lists?[...lists.products,...lists.racks]:records);
+ let shortages=$derived(kind==='invoices'||kind==='retail'?stockShortages(countedLines,countedIn,kind==='retail'?'retail':invType,imit,posted):[]);
  // Enough is there for this bill, yet not once other pending invoices and works take theirs: said under the lines, and saving goes on.
  let heldLines=$derived(store&&(kind==='invoices'||kind==='retail')?heldOut(store.holds[recordMetal]??{},lines.map(l=>l.productId).filter(Boolean),start.id):{});
- let heldShort=$derived(Object.keys(heldLines).length?stockShortages(lines,records,kind==='retail'?'retail':invType,imit,posted,heldLines).filter(s=>!s.rack&&!shortages.some(x=>x.key===s.key)):[]);
+ let heldShort=$derived(Object.keys(heldLines).length?stockShortages(countedLines,countedIn,kind==='retail'?'retail':invType,imit,posted,heldLines).filter(s=>!s.rack&&!shortages.some(x=>x.key===s.key)):[]);
  let issuing=$state(false);
  const shortError='Not enough stock to issue this bill. Add it under Lines, or change those lines.';
  // Once everything is filled, the save's warning goes with the panel.
@@ -745,8 +742,22 @@
  async function loadRangeLabels(rid:string){if(!product)return;rangeLabelsBusy=true;selectedRangeLabelIds=[];try{const res=await api<{data:ProductLabel[]}>(`/labels?productId=${encodeURIComponent(product.id)}&rangeId=${encodeURIComponent(rid||'_all')}&limit=200`);rangeLabels=res.data??[]}catch{rangeLabels=[]}finally{rangeLabelsBusy=false}}
  async function removeLabelsNow(ids?:string[]){if(!product)return;try{const body=ids?.length?{productId:product.id,ids}:{productId:product.id,rangeId:lineRemoveRangeId||'_all',count:lineRemoveCount};const res=await api<{message:string}>('/labels/remove','POST',body);toast.success(res.message);if(!ids?.length){lineRemoveCount=0;lineRemoveRangeId=''}else{selectedRangeLabelIds=selectedRangeLabelIds.filter(id=>!ids.includes(id))}refreshProductLabels(product.id,true);if(rangeListOpen)await loadRangeLabels(lineRemoveRangeId)}catch(e){toast.error((e as Error).message)}}
  function useSavedLabelOnLine(lbl:ProductLabel){if(!product)return;const u=entry==='full'?wUnit:'g';const g=lbl.grossMg||(lbl.netMg+(lbl.bagMg??0)),b=lbl.bagMg??0;if(!lineTag&&!lineTags.length&&!lineWeight){lineWeight=entry==='full'?toUnit(g,wUnit):g/1000;if(b>0){bagRows=[bagRow(1,entry==='full'?toUnit(b,u):b/1000)];bagsOpen=true}if(lbl.touchBps&&!imit){lineTouch=lbl.touchBps/100;if(!stockIn&&entry!=='tax')lineStockTouch=lineTouch}}if(!lineTag&&!lineTags.length)lineTag=lbl.tag;else if(lineTag!==lbl.tag&&!lineTags.includes(lbl.tag))lineTags=[...lineTags,lbl.tag];lineRemoveRangeId='';lineRemoveCount=0;toast.success(`Selected label ${lbl.tag}`)}
+ // The rack a picked product comes off: one chosen before the product stays if it holds the product, else the product's first purity
+ // takes the rack holding most of it.
+ function pickPlace(){if(!stockIn&&lineProduct&&lineRack&&!racks.find(r=>r.id===lineRack)?.rackItems.some(i=>i.productId===lineProduct&&(i.weightMg>0||(i.pieces??0)>0))){lineRack='';rackAuto=false}pickTouch(touchPicks[0])}
+ // A product found in a long list comes before the racks that hold it (BillLists). They follow in a moment, and the line then takes
+ // its rack as it would have at once; what was typed or chosen meanwhile stays. addLine waits for this.
+ let placing:Promise<void>|undefined;
+ function placeLater(){
+  const id=lineProduct,now=()=>[lineTouch,lineStockTouch,lineRack,rackPicks].join(),was=now(),picks=rackPicks;
+  const run:Promise<void>=placing=lists!.stock([id]).then(()=>{
+   if(lineProduct!==id)return;
+   if(now()===was)pickPlace();
+   else if(takesRack&&!lineRack&&rackPicks===picks){lineRack=heaviestRack(lineStock)?.id||'';rackAuto=!!lineRack}
+  }).catch(()=>{/* the line names no rack, and the API takes it off the racks that hold the product */}).finally(()=>{if(placing===run)placing=undefined});
+ }
  // Purchases use the product's purchase wastage and rate; sales and sales returns its sale ones. Its HSN and GST fill a With Tax line.
- function pickProduct(){lineDescription='';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=false;selectedRangeLabelIds=[];if(!stockIn&&lineProduct&&lineRack&&!racks.find(r=>r.id===lineRack)?.rackItems.some(i=>i.productId===lineProduct&&(i.weightMg>0||(i.pieces??0)>0))){lineRack='';rackAuto=false}pickTouch(touchPicks[0]);const buying=invType.startsWith('purchase');lineWastage=product?(buying?product.purchaseWastageBps:product.saleWastageBps)/100:undefined;
+ function pickProduct(){lineDescription='';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=false;selectedRangeLabelIds=[];if(lists&&!lists.knows([lineProduct])){pickTouch(touchPicks[0]);placeLater()}else pickPlace();const buying=invType.startsWith('purchase');lineWastage=product?(buying?product.purchaseWastageBps:product.saleWastageBps)/100:undefined;
   if(product&&entry==='tax'){lineHsn=product.hsn;lineGst=product.taxBps/100;lineRate=(buying?product.purchaseRatePaise:product.saleRatePaise)/100||undefined}
   else if(product)fillRate();
   if(product&&isRetail)lineFineRate??=product.saleRatePaise/100||undefined;
@@ -777,8 +788,19 @@
    }).catch(()=>{});
   }
   if(s.pieces){linePieces=s.pieces;if(!imit&&entry==='full'&&!s.weightMg&&!s.grossMg){lineRateType='piece';fillRate()}}}
- // A label code typed by a barcode scanner into the product box (its code with *T, *G, *B, *W or *Q parts) fills the line as a scan does.
- function labelTyped(text:string){const hit=findLabel(text,metalProducts);if(!hit||(!hit.touchBps&&!hit.grossMg&&!hit.bagMg&&!hit.weightMg&&!hit.pieces&&!hit.rangeId))return false;onscan({productId:hit.record.id,rackId:'',touchBps:hit.touchBps,grossMg:hit.grossMg||undefined,bagMg:hit.bagMg||undefined,weightMg:hit.weightMg||undefined,pieces:hit.pieces||undefined,tag:hit.tag||undefined,rangeId:hit.rangeId||undefined});return true}
+ // A code typed by a barcode scanner into the product box, then Enter: a label's (its code with *T, *G, *B, *W or *Q parts) fills the line
+ // as a scan does, and a product's or a box's own code picks it, before the text could be taken as a product's typed name. Where the
+ // products are a long list, a text that can be a code (no space, a digit in it) is looked for on the server first.
+ function takeCode(hit:ReturnType<typeof findLabel>){
+  const r=hit?.record;if(!hit||!r||(r.kind==='products'?r.metal!==recordMetal:!boxes.some(b=>b.id===r.id)))return false;
+  if(r.kind==='products'&&(hit.touchBps||hit.grossMg||hit.bagMg||hit.weightMg||hit.pieces||hit.rangeId))onscan({productId:r.id,rackId:'',touchBps:hit.touchBps,grossMg:hit.grossMg||undefined,bagMg:hit.bagMg||undefined,weightMg:hit.weightMg||undefined,pieces:hit.pieces||undefined,tag:hit.tag||undefined,rangeId:hit.rangeId||undefined});
+  else{lineProduct=r.kind==='products'?r.id:`box:${r.id}`;pickLine()}
+  return true}
+ function labelTyped(text:string){
+  if(takeCode(findLabel(text,[...metalProducts,...boxes])))return true;
+  if(!lists||lists.whole('products')||/\s/.test(text)||!/\d/.test(text))return false;
+  inTurn(async()=>{if(!takeCode(await lists.label(text)))typeProduct(text)});
+  return true}
  // A box sells whole: scanning or picking it on a bill that takes stock out adds every line it holds, each taken off the box, at the product's
  // sale wastage and the rate last billed for that product (its sale rate on With Tax lines). Lines of a precious metal's box counted in pieces
  // alone wait in the scan queue for their weight. The API removes the box once a bill sells everything in it.
@@ -799,8 +821,20 @@
   boxNote=`Box ${box.name}: ${added} line${added===1?'':'s'} added${waiting?`, ${waiting} waiting for a weight below`:''}. Check the rates, then save; the box goes once sold.`;
   if(waiting&&!lineProduct){const next=scanQueue.shift();if(next)loadScan(next)}
  }
- function pickLine(){countPick(company.id,lineProduct);if(lineProduct.startsWith('box:')){const box=boxes.find(b=>`box:${b.id}`===lineProduct);lineProduct='';if(box)addBox(box);return}pickProduct()}
+ function pickLine(){countPick(company.id,lineProduct);if(lineProduct.startsWith('box:')){const box=boxes.find(b=>`box:${b.id}`===lineProduct);lineProduct='';if(box)onscan({productId:'',rackId:box.id,touchBps:0});return}pickProduct()}
+ // Scans are taken in the order they come. What one names may still have to be read (BillLists): it waits for that, and so do the
+ // scans after it.
+ let turns:Promise<void>|undefined;
+ function inTurn(run:()=>unknown){const next:Promise<void>=turns=(turns??Promise.resolve()).then(run).then(()=>{},e=>{formError=(e as Error).message}).finally(()=>{if(turns===next)turns=undefined})}
  function onscan(s:Scan){
+  if(!lists||(!turns&&lists.knows([s.productId])&&(s.productId||(lists.whole('racks')&&lists.whole('products'))))){takeScan(s);return}
+  inTurn(async()=>{
+   if(s.productId)await lists.stock([s.productId]);
+   // A rack is known by its name; a box needs everything in it too.
+   else{await lists.ready('racks');if(racks.find(r=>r.id===s.rackId)?.box)await lists.contents(s.rackId)}
+   takeScan(s)});
+ }
+ function takeScan(s:Scan){
   if(!s.productId&&sellsBox){const box=boxes.find(b=>b.id===s.rackId);if(box){addBox(box);return}}
   if(!s.productId){nextRack=s.rackId;lineRack=s.rackId;rackAuto=false;formError='';return}
   const p=products.find(x=>x.id===s.productId);
@@ -834,6 +868,9 @@
   if(lineProduct&&lineTag&&editIndex<0)addLine();
   if(lineProduct)scanQueue.push(s);else loadScan(s);
  }
+ // What the camera reads, looked for here: a rack comes with everything on it, as its lines are then picked from.
+ let scannable=$derived(lists?[...lists.products,...lists.racks]:records);
+ const readCode=lists?async(code:string)=>{const hit=await lists.label(code);if(hit?.record.kind!=='racks')return hit;const rack=await lists.contents(hit.record.id);return rack&&{...hit,record:rack}}:undefined;
  const focusField=(selector:string)=>{const el=formEl?.querySelector<HTMLElement>(selector);el?.focus();if(el instanceof HTMLInputElement)el.select()};
  // Shortcuts: Alt+S or Ctrl+Enter saves; F2 product, F4 party, F8 phone scanning; Alt+L or Alt+A adds the line, Alt+D removes the
  // line being edited (else the last), Alt+N clears the line entry for a new line, Alt+C (retail) turns a price at touch + wastage into the fine rate; work: Alt+A adds a row, Alt+D removes the last;
@@ -899,6 +936,11 @@
  // Enter on a bag weight moves to the next bag row, adding one at the end, so typing keeps flowing.
  async function bagEnter(e:KeyboardEvent,i:number){if(e.key!=='Enter')return;e.preventDefault();if(i===bagRows.length-1)bagRows.push(bagRow());await tick();document.querySelectorAll<HTMLInputElement>('[data-bag-count]')[i+1]?.focus()}
  function addLine(){
+  // Its product or that product's racks are still on their way (BillLists): the line goes on once they are here.
+  const id=lineProduct;
+  if(placing||(lists&&id&&!lists.knows([id]))){(placing??lists!.stock([id])).then(()=>{if(lineProduct===id)putLine()},e=>{formError=(e as Error).message});return}
+  putLine()}
+ function putLine(){
   const input=lineInput();
   const hasProd=!!product||!!lineDescription.trim();
   // An invoice's product may have no purity yet: it is given for purity, or gets one before the invoice is confirmed.
@@ -936,15 +978,16 @@
  }
  function clearLine(){lineTests=[];linePlus=0;lineTag='';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=false;selectedRangeLabelIds=[];lineLabel='';lineNote='';lineTouchTo=undefined;lineProduct='';lineDescription='';lineWeight=undefined;bagRows=[bagRow()];bagsOpen=false;lineTouch=undefined;lineStockTouch=undefined;lineWastage=undefined;lineRate=undefined;linePieces=undefined;lineHsn='';lineGst=undefined;lineRack=nextRack;rackAuto=false;editIndex=-1;lineRetailUnit='';lineVariant=''}
  // Edit puts a line's values back into the line entry; "Update line" puts it back in its place.
- function editLine(i:number){const l=lines[i];editIndex=i;lineTests=[...(l.tests??[])];linePlus=l.touchBps||l.stockTouchBps?0:l.stockPlusBps??0;lineTag=l.tag??'';lineTags=[...(l.tags??[])];lineRemoveRangeId=l.rangeId??'';lineRemoveCount=l.rangeRemoveCount??0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=!!(l.rangeId||l.tags?.length);selectedRangeLabelIds=[];lineLabel=l.label??'';lineNote=l.note??'';lineTouchTo=l.touchToBps?l.touchToBps/100:undefined;lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');const u=lineUnit(l.rateType);lineWeight=toUnit(l.weightMg,u);bagRows=l.bags.length?l.bags.map(b=>bagRow(b.count,toUnit(b.bagWeightMg,u))):[bagRow()];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?(l.rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100):undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRetailUnit=l.retailUnit??'';lineVariant='';lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
+ function editLine(i:number){const l=lines[i];editIndex=i;lineTests=[...(l.tests??[])];linePlus=l.touchBps||l.stockTouchBps?0:l.stockPlusBps??0;lineTag=l.tag??'';lineTags=[...(l.tags??[])];lineRemoveRangeId=l.rangeId??'';lineRemoveCount=l.rangeRemoveCount??0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=!!(l.rangeId||l.tags?.length);selectedRangeLabelIds=[];lineLabel=l.label??'';lineNote=l.note??'';lineTouchTo=l.touchToBps?l.touchToBps/100:undefined;lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');const u=lineUnit(l.rateType);lineWeight=toUnit(l.weightMg,u);bagRows=l.bags.length?l.bags.map(b=>bagRow(b.count,toUnit(b.bagWeightMg,u))):[bagRow()];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?(l.rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100):undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRetailUnit=l.retailUnit??'';lineVariant='';lineRack=l.rackId;rackAuto=false;formError='';if(lists)quietly(lists.stock([lineProduct]));setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  function removeLine(i:number){lines.splice(i,1);picked=[];if(i===editIndex)clearLine();else if(i<editIndex)editIndex--}
  // Lines ticked in the table change together: removed, or given one wastage, rate or touch (blank leaves it as it is). Each is
  // priced again as Add line would, keeping its label, note and the stock touch it takes from. A purchase or a sales return brings
  // stock in, so there the stock, and the rack it goes on, follow the new touch, unless the line names a stock touch of its own.
  let picked=$state<number[]>([]);let bulkWst=$state<number>();let bulkRate=$state<number>();let bulkTouch=$state<number>();
  const bulkRateOf=(l:Line,v:number)=>l.rateType==='weight'?rateFromUnit(v,wUnit):Math.round(v*100);
- function applyBulk(){
+ async function applyBulk(){
   if(!picked.length)return;
+  if(lists)try{await lists.fetch('products',picked.map(i=>lines[i]?.productId??''))}catch(e){toast.error((e as Error).message);return}
   const wst=bulkWst===undefined||bulkWst===null||Number.isNaN(bulkWst)?undefined:Math.round(bulkWst*100);
   const touch=imit||bulkTouch===undefined||bulkTouch===null||Number.isNaN(bulkTouch)?undefined:Math.round(bulkTouch*100);
   const rate=bulkRate===undefined||bulkRate===null||Number.isNaN(bulkRate)?undefined:bulkRate;
@@ -998,6 +1041,7 @@
  async function upload(e:Event){const input=e.currentTarget as HTMLInputElement;const files=[...input.files||[]].slice(0,8-images.length);if(!files.length)return;uploading=true;formError='';upDone=0;upAll=files.length;const got:(string|undefined)[]=new Array(files.length);let next=0,failed='';
   const worker=async()=>{while(next<files.length){const i=next++;try{got[i]=await addImage(files[i])}catch(err){failed||=(err as Error).message}finally{upDone++}}};
   try{await Promise.all(Array.from({length:Math.min(3,files.length)},worker));for(const id of got)if(id&&images.length<8)images.push(id);if(failed)formError=failed}finally{uploading=false;input.value=''}}
+ let reading=false;
  async function save(e:SubmitEvent){
   e.preventDefault();formError='';
   // Save & Print, Save & Instant Print or Save & PDF; Save, Enter, Alt S and Ctrl Enter only save.
@@ -1008,6 +1052,10 @@
   const after=(pendingAfterSave||(pendingSave?undefined:(e.submitter as HTMLButtonElement|null)?.value||undefined)) as AfterSave|undefined;
   pendingAfterSave=undefined;
   const f=new FormData(e.currentTarget as HTMLFormElement);const s=(k:string)=>String(f.get(k)??'').trim();
+  // A bill's tax and its stock check read its products, which may still be on their way (BillLists). When they cannot be read, the API
+  // still checks the stock.
+  const late=lists&&isDocument?lines.map(l=>l.productId).filter(id=>!lists.knows([id])):[];
+  if(lists&&late.length){if(reading)return;reading=true;await lists.stock(late).catch(()=>{/* the API checks it */});reading=false}
   // Inputs show rupees, percent and the metal's unit; records keep paise, hundredths of a percent and milligrams.
   const scaled=(k:string,by:number)=>Math.round(Number(f.get(k)||0)*by);
   const r:ERPRecord={...start};
@@ -1115,7 +1163,8 @@
   issuing=true;
   try{
    if(kind==='invoices'&&isRetail&&!customerId){
-    // Someone who has bought before, same name and phone, is not a new customer.
+    // Someone who has bought before, same name and phone, is not a new customer. In a long list the phone finds them.
+    if(lists&&!lists.whole('customers')&&phones[0])await lists.find('customers',phones[0]).catch(()=>[]);
     const name=titleWords(shopper.name),known=customers.find(c=>c.name===name&&c.phones.some(p=>phones.includes(p)));
     customerId=known?.id??(await addCustomer({...blankRecord('customers'),name,businessName:titleWords(shopper.businessName),phones,city:titleWords(shopper.city),state:stateOf(shopper.state)||'',metals:[recordMetal]})).id;
     r.customerId=customerId;
@@ -1143,9 +1192,9 @@
 <!-- What this bill or work and the other pending ones take together, where the stock does not hold it all. -->
 {#snippet heldNote(rows:Shortage[],held:ReturnType<typeof heldOut>,word:string)}{#if rows.length}<div class="mt-3 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-800" role="status"><p class="font-medium">Stock kept for pending invoices or works</p><ul class="mt-1 grid gap-1 tabular-nums">{#each rows as s (s.key)}{const h=$derived(held[s.key])}<li><span class="font-medium" translate="no">{s.product.name}</span>{s.touchBps?` at ${percent(s.touchBps)}`:''}: {qtyLabel(s.haveMg+h.mg,s.havePcs+h.pcs)} in stock, {qtyLabel(h.mg,h.pcs)} held{h.codes.length?` by ${h.codes.slice(0,3).join(', ')}${h.codes.length>3?` and ${h.codes.length-3} more`:''}`:''}. This {word} takes {qtyLabel(s.needMg,s.needPcs)}, so {qtyLabel(s.shortMg,s.shortPcs)} will be missing for them.</li>{/each}</ul></div>{/if}{/snippet}
 {#snippet worked(label:string,value:string)}<div class="field"><span class="label">{label}</span><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 font-medium tabular-nums">{value}</div></div>{/snippet}
-{#snippet productField()}<div class="field col-span-full"><span class="label">{entry==='tax'?'Name':'Product'}</span><Combobox label="Product" placeholder={boxes.length?'Name, code, QR code or a box':'Name, code or QR code'} options={boxOptions.length?[...productOptions,...boxOptions]:productOptions} search={productSearch} rank={wanted} bind:value={lineProduct} typed={lineProduct?undefined:lineDescription} shape={titleWords} free={typeProduct} code={labelTyped} onchange={pickLine}/></div>{/snippet}
-{#snippet touchChips()}{#if product&&holdOf(product)}<OnHold hold={holdOf(product)} stock={{mg:stockTotal(product),pcs:piecesOf(product.stocks)}}/>{/if}{#if product&&stockPanel}<LineStock {product} {racks} {imit} touch={lineStock} rack={lineRack} {canStock} {canRack} {store} onpick={pickStock}/>{:else if touchPicks.length}<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Suggested purities"><span class="label">{onRack.length?`On ${racks.find(r=>r.id===lineRack)?.name}`:'In stock'}:</span>{#each touchPicks as s}{const tag=$derived(touchTag(touches,s))}{const rack=$derived(takesRack&&!onRack.length?heaviestRack(s.touchBps):undefined)}<Button type="button" size="sm" variant={lineStock===s.touchBps?'default':'outline'} class="h-auto py-1 tabular-nums" onclick={()=>pickTouch(s)}>{s.touchBps?`${percent(s.touchBps)} · ${grams(s.weightMg)}`:qtyLabel(s.weightMg,s.pieces)}{rack?` · ${rack.name}`:''}{tag?` · ${tag}`:''}</Button>{/each}{#if touches.sorted.length>touches.top}<span class="label">+{touches.sorted.length-touches.top} more in the Purity list</span>{/if}</div>{:else if !product&&!productOptions.length&&!lazyProducts}<p class="label">No {recordMetal.toLowerCase()} products yet. Add one under Products, or switch metal in the header.</p>{/if}{#if lineRanges.length}<p class="label tabular-nums">{stockIn?'Goes to':'Comes from'} range group{lineRanges.length===1?'':'s'} {lineRanges.join(', ')} at {percent(lineStock)}</p>{/if}{/snippet}
-{#snippet rackField(wide=false)}<!-- wide: two columns of a row of narrow fields, as its search and its buttons need the room. -->{#if (kind==='invoices'||kind==='estimates')&&!isRetail&&extras.rack}<RackPicker class={wide?'col-span-2':''} label={stockIn?'Store on rack':'Take from rack'} choices={rackChoices} bind:value={lineRack} onchange={()=>{rackAuto=false;if(takesRack&&lineRack&&touchPicks[0])pickTouch(touchPicks[0])}}/>{/if}{/snippet}
+{#snippet productField()}<div class="field col-span-full"><span class="label">{entry==='tax'?'Name':'Product'}</span><Combobox label="Product" placeholder={boxes.length?'Name, code, QR code or a box':'Name, code or QR code'} options={boxOptions.length?[...productOptions,...boxOptions]:productOptions} search={productSearch} loading={lists?.waiting('products')} rank={wanted} bind:value={lineProduct} typed={lineProduct?undefined:lineDescription} shape={titleWords} free={typeProduct} code={labelTyped} onchange={pickLine}/></div>{/snippet}
+{#snippet touchChips()}{#if product&&holdOf(product)}<OnHold hold={holdOf(product)} stock={{mg:stockTotal(product),pcs:piecesOf(product.stocks)}}/>{/if}{#if product&&stockPanel&&lists&&!lists.knows([product.id])}<p class="label">Reading…</p>{:else if product&&stockPanel}<LineStock {product} {racks} {imit} touch={lineStock} rack={lineRack} {canStock} {canRack} {store} onpick={pickStock}/>{:else if touchPicks.length}<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Suggested purities"><span class="label">{onRack.length?`On ${racks.find(r=>r.id===lineRack)?.name}`:'In stock'}:</span>{#each touchPicks as s}{const tag=$derived(touchTag(touches,s))}{const rack=$derived(takesRack&&!onRack.length?heaviestRack(s.touchBps):undefined)}<Button type="button" size="sm" variant={lineStock===s.touchBps?'default':'outline'} class="h-auto py-1 tabular-nums" onclick={()=>pickTouch(s)}>{s.touchBps?`${percent(s.touchBps)} · ${grams(s.weightMg)}`:qtyLabel(s.weightMg,s.pieces)}{rack?` · ${rack.name}`:''}{tag?` · ${tag}`:''}</Button>{/each}{#if touches.sorted.length>touches.top}<span class="label">+{touches.sorted.length-touches.top} more in the Purity list</span>{/if}</div>{:else if !product&&!productOptions.length&&(!lists||lists.whole('products'))}<p class="label">No {recordMetal.toLowerCase()} products yet. Add one under Products, or switch metal in the header.</p>{/if}{#if lineRanges.length}<p class="label tabular-nums">{stockIn?'Goes to':'Comes from'} range group{lineRanges.length===1?'':'s'} {lineRanges.join(', ')} at {percent(lineStock)}</p>{/if}{/snippet}
+{#snippet rackField(wide=false)}<!-- wide: two columns of a row of narrow fields, as its search and its buttons need the room. -->{#if (kind==='invoices'||kind==='estimates')&&!isRetail&&extras.rack}<RackPicker class={wide?'col-span-2':''} label={stockIn?'Store on rack':'Take from rack'} choices={rackChoices} bind:value={lineRack} onchange={()=>{rackAuto=false;rackPicks++;if(takesRack&&lineRack&&touchPicks[0])pickTouch(touchPicks[0])}}/>{/if}{/snippet}
 {#snippet stockPurity()}<label class="field"><span class="label">{stockIn?'Stored in stock at (%)':'Taken from stock at (%)'}</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" placeholder={lineTouch?String(Number((lineTouch+linePlus/100).toFixed(2))):linePlus?`Purity ${points(linePlus)}`:'Same as purity'} bind:value={lineStockTouch}/></label>{/snippet}
 {#snippet employeeField()}<div class="field"><span class="label">Employee: search by name, phone or code</span><Combobox label="Employee" placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId} onchange={pickEmployee}/></div>
  {#if customer}<dl class="grid gap-1.5 rounded-md bg-muted px-3 py-2.5"><div class="sum-row"><dt>Balance now</dt><dd>{owed(basePaise,money)}</dd></div><div class="sum-row font-semibold"><dt>After this {kind==='wages'?'payment':'work'}</dt><dd>{owed(afterWork,money)}</dd></div>{#if showEmpWeight}<div class="sum-row border-t pt-1.5"><dt>Weight now ({recordMetal.toLowerCase()})</dt><dd>{owed(baseFine,grams)}</dd></div><div class="sum-row font-semibold"><dt>Weight after this {kind==='wages'?'payment':'work'}</dt><dd>{owed(afterEmpFine,grams)}</dd></div>{/if}</dl>
@@ -1452,7 +1501,7 @@
      {/if}
      {#if kind==='retail'}<div class="field"><span class="label">Tax</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={String(noTax)} onValueChange={v=>{if(v)noTax=v==='true'}} aria-label="Tax">{#each [['false','With tax'],['true','Without tax']] as [value,label] (value)}<ToggleGroup.Item {value} disabled={gstFree&&value==='false'} title={gstFree&&value==='false'?gstNote:undefined}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root><span class="label">{gstFree?gstNote:`New retail bills start ${settingsOf(company).retailNoTax?'without':'with'} tax: Settings → Metal and weights → Retail bills.`}</span></div>{/if}
      {#if kind==='orders'}<label class="field"><span class="label">Order title (optional)</span><Input name="name" minlength={2} maxlength={160} value={start.name} oninput={title} placeholder="e.g. Wedding Set For Priya"/></label>{/if}
-     {#if kind!=='retail'}<div class="field"><span class="label">{isVendor?'Supplier':isRetail?'Saved customer (optional)':'Customer'}: search by name, business, phone or code</span><Combobox label={isVendor?'Supplier':'Customer'} placeholder="Start typing a name or phone" options={customerOptions} search={customerSearch} bind:value={customerId} onchange={()=>shopper=fromCustomer(customer)}/></div>{/if}
+     {#if kind!=='retail'}<div class="field"><span class="label">{isVendor?'Supplier':isRetail?'Saved customer (optional)':'Customer'}: search by name, business, phone or code</span><Combobox label={isVendor?'Supplier':'Customer'} placeholder="Start typing a name or phone" options={customerOptions} search={customerSearch} loading={lists?.waiting('customers')} partial={!!lists&&!lists.whole('customers')} bind:value={customerId} onchange={()=>shopper=fromCustomer(customer)}/></div>{/if}
      {#if isRetail}
       <div class="grid gap-3 @md:grid-cols-2">
        <label class="field"><span class="label">{kind==='retail'?'Buyer name *':'Name *'}</span>{#if kind==='retail'}<BuyerField maxlength={160} {buyers} onpick={pickBuyer} oninput={title} bind:value={shopper.name} placeholder={buyers.length?'Type to find an earlier buyer':'e.g. Ramesh Patel'}/>{:else}<Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.name} placeholder="e.g. Ramesh Patel"/>{/if}</label>
@@ -1470,7 +1519,7 @@
     <!-- Enter inside line entry must not submit the whole document. -->
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <section class={['form-card',editIndex>=0&&'border-black']} role="group" aria-label={editIndex>=0?'Edit a line':'Add a line'} onkeydown={lineKey}>
-     <div class="flex flex-wrap items-start justify-between gap-3"><div class="min-w-52 flex-1">{@render head(editIndex>=0?Pencil:ScanLine,editIndex>=0?`Edit line ${editIndex+1}`:entry==='full'?'Add a line':'Add a product',editIndex>=0?'Change its values, then Update line (or Enter).':`Search or scan a ${recordMetal.toLowerCase()} product. Enter adds the line.`)}</div>{#if extras.scan}<ScanPanel target="doc" label={`${kind==='invoices'?(invoiceTypes[invType]||'Sales').toLowerCase()+' invoice':kindLabels[kind].one.toLowerCase()}${editing?' '+start.code:''} · ${recordMetal}`} {records} metal={recordMetal} {onscan} bind:pairing/>{/if}</div>
+     <div class="flex flex-wrap items-start justify-between gap-3"><div class="min-w-52 flex-1">{@render head(editIndex>=0?Pencil:ScanLine,editIndex>=0?`Edit line ${editIndex+1}`:entry==='full'?'Add a line':'Add a product',editIndex>=0?'Change its values, then Update line (or Enter).':`Search or scan a ${recordMetal.toLowerCase()} product. Enter adds the line.`)}</div>{#if extras.scan}<ScanPanel target="doc" label={`${kind==='invoices'?(invoiceTypes[invType]||'Sales').toLowerCase()+' invoice':kindLabels[kind].one.toLowerCase()}${editing?' '+start.code:''} · ${recordMetal}`} records={scannable} read={readCode} metal={recordMetal} {onscan} bind:pairing/>{/if}</div>
      {#if boxNote}<p class="rounded-md bg-muted px-3 py-2">{boxNote} <Button variant="link" size="sm" class="h-auto p-0 text-current underline" onclick={()=>boxNote=''}>hide</Button></p>{/if}
      {#if scanQueue.length||nextRack}<p class="label flex flex-wrap gap-x-4">{#if nextRack}<span>New lines go on rack <strong>{racks.find(r=>r.id===nextRack)?.name}</strong> · <Button variant="link" size="sm" class="h-auto p-0 text-current underline" onclick={()=>{nextRack='';lineRack=''}}>clear</Button></span>{/if}{#if scanQueue.length}<span>Waiting: {scanQueue.map(q=>products.find(p=>p.id===q.productId)?.name).join(', ')} · <Button variant="link" size="sm" class="h-auto p-0 text-current underline" onclick={()=>scanQueue=[]}>clear</Button></span>{/if}</p>{/if}
      <datalist id="line-touches">{#each finishedHere as s}<option value={s.touchBps/100}>{grams(s.weightMg)} in stock</option>{/each}</datalist>
@@ -1638,7 +1687,7 @@
       {#if (kind==='invoices'||kind==='estimates')&&stockIn}{#key rackAll}<GoToRack {racks} onmove={goToRack} create={canRack?createRack:undefined} startNew={rackAll}/>{/key}{/if}
      </div>{/if}
      {#if lines.length}<div class="-mx-2 overflow-x-auto"><LineTable {lines} style={entry} unit={wUnit} marked={editIndex} warn touched={!imit} saved={savedLine} bind:selected={picked} taxOf={(_,i)=>taxed[i]?.taxPaise??0}>{#snippet actions(i)}<Button type="button" variant="ghost" size="icon-sm" aria-label={`Edit ${lines[i].description}`} title="Edit this line" onclick={()=>editLine(i)}><Pencil/></Button><Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${lines[i].description}`} title="Remove this line" onclick={()=>removeLine(i)}><Trash2/></Button>{/snippet}</LineTable></div>{:else}<p class="label rounded-md border border-dashed px-3 py-6 text-center">No lines yet. Add a product above.</p>{/if}
-     {#if issuing&&shortages.length}<StockShortages {shortages} unit={wUnit} imitation={imit} code={start.code} {store} onedit={editLine}/>{/if}
+     {#if issuing&&shortages.length}<StockShortages {shortages} unit={wUnit} imitation={imit} code={start.code} {store} onedit={editLine} current={async()=>{await lists?.current()}}/>{/if}
      {@render heldNote(heldShort,heldLines,'bill')}
     </section>
     {#if kind==='orders'}<div class="form-card"><OrderFiles order={editing?(records.find(x=>x.id===start.id)??start):undefined} {store} writable bind:waiting={orderFiles}/></div>{/if}
@@ -1674,7 +1723,7 @@
     <section class="form-card">{@render head(Wallet,direction==='received'?'Received from customer':payParty==='customer'?'Paid to customer':'Paid to vendor')}
      <ToggleGroup.Root type="single" variant="outline" size="sm" value={payFlow} onValueChange={v=>{if(!v)return;direction=v==='received'?'received':'paid';payParty=v==='paid-vendor'?'vendor':'customer';invoiceId='';linkChosen=false}} aria-label="Payment direction">{#each [['received','Received from customer'],['paid-vendor','Paid to vendor'],['paid-customer','Paid to customer']] as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
      <div class="grid gap-3 @md:grid-cols-[minmax(0,1fr)_11rem]">
-      <div class="field"><span class="label">{isVendor?'Vendor':'Customer'}: search by name, business, phone or code</span><Combobox label={isVendor?'Vendor':'Customer'} placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId} onchange={()=>{invoiceId='';linkChosen=false}}/></div>
+      <div class="field"><span class="label">{isVendor?'Vendor':'Customer'}: search by name, business, phone or code</span><Combobox label={isVendor?'Vendor':'Customer'} placeholder="Start typing a name or phone" options={customerOptions} search={customerSearch} loading={lists?.waiting('customers')} partial={!!lists&&!lists.whole('customers')} bind:value={customerId} onchange={()=>{invoiceId='';linkChosen=false}}/></div>
       <label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label>
      </div>
      {#if customer}{@render partyFacts(customer)}{/if}

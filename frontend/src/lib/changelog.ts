@@ -5,6 +5,18 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.21', date: '2026-12-31',
+  changes: [
+   'Payments: you can choose the customer or vendor on a new payment again. In 2.19 and 2.20 that box stayed empty, so a payment could not be saved from its form.',
+   'Bills: when a line takes more than you have in stock, or more than its rack holds, the form again shows what is missing and lets you add it there. Since 2.18 the bill was only refused.',
+   'Bills: scanning a label fills the line again, with a barcode scanner, a phone or the camera, and a scanned rack again offers what is on it. This had stopped in 2.18 and 2.19.',
+   'Bills: picking a box puts everything in it on the bill again. Since 2.18 it added nothing.',
+   'The customer, supplier and product boxes show names again before you type.',
+   'A barcode scanner that types a product’s or a box’s own code now picks it. Before, the code stayed in the box as a typed name.',
+   'Big shops: changing an order into its invoice, and putting a saved bill’s lines on a rack, open without downloading every customer, product and rack first.',
+  ],
+ },
+ {
   version: '2.20', date: '2026-12-30',
   changes: [
    'The app feels smoother. Pages used most are made ready in the background, and a page starts to load as you point at or touch its link, so it opens sooner. No page goes blank while it loads, long lists appear much faster, and if the connection drops for a moment the page comes by itself when it is back.',

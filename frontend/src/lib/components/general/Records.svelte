@@ -277,8 +277,8 @@
  // An order still open converts to its invoice from its row too, step by step (OrderConvert: party and bill type, products, then
  // the rest and save), and the invoice opens.
  let converting=$state<ERPRecord|null>(null);let convertOpen=$state(false);
- // Converting needs the order whole (its row holds only what the list shows) and the parties, products and racks in memory.
- const convertOrder=(r:ERPRecord)=>{void Promise.all([store.papers(r,metal),store.need(['customers','products','racks'])]).then(([p])=>{converting=p.record;convertOpen=true}).catch(e=>toast.error((e as Error).message))};
+ // Converting needs the order whole, as its row holds only what the list shows; the dialog brings the rest itself.
+ const convertOrder=(r:ERPRecord)=>{void store.papers(r,metal).then(p=>{converting=p.record;convertOpen=true}).catch(e=>toast.error((e as Error).message))};
  // A completed order not yet invoiced converts too.
  const convertible=(r:ERPRecord)=>r.kind==='orders'&&['open','in_progress','ready','completed'].includes(r.status)&&!r.convertedId;
  // A row holds only what the list shows: printing one asks for the record and what its papers read (store.papers).

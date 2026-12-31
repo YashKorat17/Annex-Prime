@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { untrack } from 'svelte';
  import { Combobox } from 'bits-ui';
  import { BadgeCheck, Check, ChevronsUpDown } from '@lucide/svelte';
  // Searchable picker. `text` is what each option is searched by (name, phone, code, QR…);
@@ -16,12 +17,26 @@
  // `shape`: how a free text is kept (a product typed on a bill: each word's first letter capital), so "Use …" shows it as it is saved.
  // `rank`: how much an option is wanted (a product: how often it was searched for and picked, then how often billed);
  // among equally close matches, and in the list before anything is typed, the most wanted go first.
- let {options, value=$bindable(''), placeholder='Search…', label, onchange, search, free, typed, code, shape, rank}: {options:Option[];value?:string;placeholder?:string;label:string;onchange?:(value:string)=>void;search?:(q:string)=>Promise<string[]>;free?:(text:string,fromBlur?:boolean)=>void;typed?:string;code?:(text:string)=>boolean;shape?:(text:string)=>string;rank?:(value:string)=>number}=$props();
+ // `loading`: the options are still on their way, so an empty list says so and not that there are none.
+ // `partial`: the options are only some of a long list, and search brings the others that match. Enter then waits for its answer, so it
+ // picks what it would from the whole list, and not the closest of the few that are here.
+ let {options, value=$bindable(''), placeholder='Search…', label, onchange, search, free, typed, code, shape, rank, loading=false, partial=false}: {options:Option[];value?:string;placeholder?:string;label:string;onchange?:(value:string)=>void;search?:(q:string)=>Promise<string[]>;free?:(text:string,fromBlur?:boolean)=>void;typed?:string;code?:(text:string)=>boolean;shape?:(text:string)=>string;rank?:(value:string)=>number;loading?:boolean;partial?:boolean}=$props();
  const freeValue='free';
  let query=$state('');let open=$state(false);let ranked=$state<string[]>([]);let pending=$state(false);let pendingFree=$state('');let dirty=$state(false);
- // Only the newest search's answer counts; an older, slower one is ignored.
- let asked=0;
- $effect(()=>{const q=query.trim(),ask=!!q&&!!search;ranked=[];pending=ask;if(!ask)return;const n=++asked;const t=setTimeout(()=>search!(q).then(ids=>{if(n===asked)ranked=ids}).catch(()=>{}).finally(()=>{if(n===asked)pending=false}),150);return()=>clearTimeout(t)});
+ // Only the newest search's answer counts; an older, slower one is ignored. It is asked for once the typing pauses, or at once when
+ // Enter waits for it (hurry).
+ let asked=0,hurry:(()=>void)|undefined;
+ $effect(()=>{const q=query.trim(),ask=!!q&&!!search;ranked=[];pending=ask;hurry=undefined;if(!ask)return;const n=++asked;
+  const run=()=>{clearTimeout(t);hurry=undefined;search!(q).then(ids=>{if(n===asked)ranked=ids}).catch(()=>{if(n===asked)entered=''}).finally(()=>{if(n===asked)pending=false})};
+  const t=setTimeout(run,150);hurry=run;return()=>clearTimeout(t)});
+ // entered: the text Enter was pressed on while its answer was still on its way (partial); ahead: what was typed on meanwhile, which goes
+ // where the pick puts the cursor (a line's weight); moved: another option was chosen with the arrows, which Enter takes at once.
+ let entered='',ahead='',moved=false;
+ // The answer is here: Enter takes what stands first in the list now, as the library would. Without an answer nothing is picked.
+ $effect(()=>{if(pending)return;const text=entered,keys=ahead;entered='';ahead='';untrack(()=>{
+  if(text&&text===query.trim()){const first=shown[0];
+   if(freeText)applyFree();else if(first){value=first.value;query='';pendingFree='';dirty=false;open=false;onchange?.(first.value)}}
+  if(keys)setTimeout(()=>document.execCommand('insertText',false,keys))})});
  let grouped=$derived(options.some(o=>o.group));let most=$derived(grouped?200:50);
  // The closest match goes first: an exact code or QR, then the name itself, names that start with the text, names with
  // a word starting with each typed word, then any holding every typed word; the API's spelling-tolerant finds follow,
@@ -54,7 +69,7 @@
  // The list also closes when focus moves on to another field (a shortcut can move it there), not only on a click outside.
  let wrap=$state<HTMLDivElement|null>(null);let list=$state<HTMLElement|null>(null);
  function commitPending(){if(!dirty||!free)return;const q=pendingFree.trim();dirty=false;pendingFree='';query='';if(q!==(selected?.label??'')){value='';free(q,true)}}
- function left(e:FocusEvent){const to=e.relatedTarget as Node|null;if(to&&!wrap?.contains(to)&&!list?.contains(to)){commitPending();if(open)open=false}}
+ function left(e:FocusEvent){const to=e.relatedTarget as Node|null;if(to&&!wrap?.contains(to)&&!list?.contains(to)){if(!entered)commitPending();if(open)open=false}}
 
  function onInputKeyDown(e: KeyboardEvent) {
   if ((e.altKey || e.ctrlKey || e.metaKey) && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') { shortcut = true; queueMicrotask(() => { shortcut = false; }); }
@@ -62,6 +77,10 @@
    const text = query.trim() || box?.value?.trim() || '';
    if (text && code(text)) { e.preventDefault(); e.stopPropagation(); open = false; query = ''; pendingFree = ''; dirty = false; if (box) box.value = ''; return; }
   }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') moved = true;
+  const plain = !e.altKey && !e.ctrlKey && !e.metaKey;
+  if (entered && plain && (e.key.length === 1 || e.key === 'Enter')) { e.preventDefault(); e.stopPropagation(); if (e.key.length === 1) ahead += e.key; return; }
+  if (e.key === 'Enter' && plain && !e.shiftKey && !e.isComposing && partial && pending && !moved) { e.preventDefault(); e.stopPropagation(); entered = query.trim(); hurry?.(); return; }
   if ((e.key === 'Enter' && (e.shiftKey || e.altKey)) || ((e.code === 'KeyU' || e.key === 'u' || e.key === 'U') && e.altKey && !e.ctrlKey)) {
    const text = query.trim() || box?.value?.trim() || typed || '';
    if (free && text) {
@@ -89,9 +108,9 @@
  }
 </script>
 {#snippet dbIcon(cls: string)}<span class={cls} role="img" aria-label="Saved in your products" title="Saved in your products"><BadgeCheck class="size-4 fill-emerald-600 stroke-white"/></span>{/snippet}
-<Combobox.Root type="single" bind:value bind:open={() => open, setOpen} items={options} inputValue={selected?.label??typed??''} onValueChange={v=>{const q=query.trim()||pendingFree.trim();query='';pendingFree='';dirty=false;if(v===freeValue){value='';free?.(q);return}onchange?.(v)}} onOpenChangeComplete={o=>{if(!o){commitPending();query=''}}}>
+<Combobox.Root type="single" bind:value bind:open={() => open, setOpen} items={options} inputValue={selected?.label??typed??''} onValueChange={v=>{const q=query.trim()||pendingFree.trim();query='';pendingFree='';dirty=false;if(v===freeValue){value='';free?.(q);return}onchange?.(v)}} onOpenChangeComplete={o=>{if(!o&&!entered){commitPending();query=''}}}>
  <div class="relative" bind:this={wrap}>
-  <Combobox.Input bind:ref={box} aria-label={label} {placeholder} class={['border-input h-9 w-full rounded-md border bg-white pr-8 text-sm shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/30', inDb ? 'pl-8' : 'pl-2.5', freeText && 'pr-28']} oninput={e=>{query=e.currentTarget.value;pendingFree=query;dirty=true;open=true}} onkeydown={onInputKeyDown} onblur={left}/>
+  <Combobox.Input bind:ref={box} aria-label={label} {placeholder} class={['border-input h-9 w-full rounded-md border bg-white pr-8 text-sm shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/30', inDb ? 'pl-8' : 'pl-2.5', freeText && 'pr-28']} oninput={e=>{if(e.currentTarget.value!==query){entered='';ahead='';moved=false}query=e.currentTarget.value;pendingFree=query;dirty=true;open=true}} onkeydown={onInputKeyDown} onblur={left}/>
   {#if inDb}{@render dbIcon('absolute top-0 left-2.5 grid h-9 place-items-center')}{/if}
   {#if freeText}
    <button type="button" class="absolute top-1.5 right-8 flex h-6 items-center gap-1 rounded bg-muted px-1.5 text-xs font-medium text-foreground hover:bg-muted/80" title="Use typed custom name (Shift+Enter or Alt+U)" onclick={e=>{e.preventDefault();e.stopPropagation();applyFree()}}>
@@ -117,7 +136,7 @@
     <Combobox.Item value={o.value} label={o.label} class="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 data-highlighted:bg-muted">
      {#snippet children({selected})}<Check class={['size-4 shrink-0',!selected&&'invisible']}/><span class="min-w-0 flex-1"><span class="block truncate">{o.label}</span>{#if o.hint}<span class="label block truncate">{o.hint}</span>{/if}</span>{#if o.db}{@render dbIcon('shrink-0')}{/if}{/snippet}
     </Combobox.Item>
-   {:else}{#if !freeText}<p class="label px-2 py-2">{pending?'Searching…':'No matches.'}</p>{/if}{/each}
+   {:else}{#if !freeText}<p class="label px-2 py-2">{pending?'Searching…':loading?'Loading…':partial&&!query.trim()?placeholder:'No matches.'}</p>{/if}{/each}
   </Combobox.Content>
  </Combobox.Portal>
 </Combobox.Root>

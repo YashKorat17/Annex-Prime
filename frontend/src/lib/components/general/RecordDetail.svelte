@@ -52,7 +52,7 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import type { Scan } from '$lib/scan';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { api, searchRecords, type Reply } from '$lib/api';
+ import { api, racksLean, searchRecords, type Reply } from '$lib/api';
  import ScaleBar from './ScaleBar.svelte';
  import { scale } from '$lib/scale.svelte';
  import { apiLabels, instantApiLabel, instantProduct, instantOff } from '$lib/printroute';
@@ -222,8 +222,10 @@
  // the rack, its touch as it is; a confirmed one moves the stock it brought in there at once (the API's store_on_rack).
  let toRack=$derived(r.kind==='invoices'&&writable&&(invoiceSign[r.type||'sales']??1)<0);
  let rackLines=$state<number[]>([]);let rackBusy=$state(false);
- let billRacks=$derived(toRack?records.filter(x=>x.kind==='racks'&&x.metal===r.metal):[]);
- $effect(()=>{if(rackLines.length)untrack(()=>void store.need(['racks']).catch(e=>toast.error((e as Error).message)))});
+ // The racks to choose from come with the first line ticked, without what they hold: only their names and kinds are read here.
+ let leanRacks=$state.raw<ERPRecord[]>([]);let ticked=$derived(rackLines.length>0);
+ let billRacks=$derived(toRack?(store.has(['racks'])?records:leanRacks).filter(x=>x.kind==='racks'&&x.metal===r.metal):[]);
+ $effect(()=>{void store.refreshed;if(ticked&&!store.has(['racks']))untrack(()=>void racksLean().then(x=>{leanRacks=x}).catch(e=>toast.error((e as Error).message)))});
  // The API takes 100 lines at a time; a longer purchase goes in turns.
  async function goToRack(rack:ERPRecord){rackBusy=true;const all=$state.snapshot(rackLines);
   try{for(let i=0;i<all.length;i+=100){const res=await store.after(api<Reply>(`/records/invoices/${r.id}/rack`,'POST',{lines:all.slice(i,i+100),rackId:rack.id}));toast.success(res.message)}rackLines=[];rackAll=false}catch(e){toast.error((e as Error).message)}finally{rackBusy=false}}
@@ -921,7 +923,7 @@
    {#if r.kind==='estimates'&&r.status==='draft'}<Button disabled={busy} onclick={()=>run('convert')}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='orders'&&r.lines.length}<Button variant="outline" onclick={()=>slipNow(false)}><ReceiptText data-icon="inline-start"/>Order slip</Button>{/if}
    {#if hasDeliverySlip(r)}<Button variant="outline" onclick={deliverySlip} disabled={pdfBusy}><Truck data-icon="inline-start"/>Delivery slip</Button>{/if}
-   {#if r.kind==='orders'&&['open','in_progress','ready','completed'].includes(r.status)&&!r.convertedId&&r.lines.length}<Button disabled={busy} title={r.type==='purchase'?'Makes a purchase invoice step by step: stock in, owed to the supplier; the order is completed':'Makes a sales invoice step by step: stock out, the customer owes it; the order is completed'} onclick={()=>store.need(['customers','products','racks']).then(()=>convertOpen=true).catch(e=>error=(e as Error).message)}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
+   {#if r.kind==='orders'&&['open','in_progress','ready','completed'].includes(r.status)&&!r.convertedId&&r.lines.length}<Button disabled={busy} title={r.type==='purchase'?'Makes a purchase invoice step by step: stock in, owed to the supplier; the order is completed':'Makes a sales invoice step by step: stock out, the customer owes it; the order is completed'} onclick={()=>convertOpen=true}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='orders'&&next[r.status]}<Button variant={r.status==='ready'?'outline':'default'} disabled={busy} onclick={()=>run('status',{status:next[r.status]})}>Mark {next[r.status].replace('_',' ')}</Button><Button variant="outline" disabled={busy} onclick={()=>run('status',{status:'cancelled'})}>Cancel order</Button>{/if}
    {#if canEdit(r)&&r.kind!=='products'}<Button variant="outline" href={`/${kindPath(r.kind)}/${r.id}/edit`}><Pencil data-icon="inline-start"/>Edit</Button>{:else if r.kind!=='products'}<Button variant="outline" disabled title={editLock(r)}><Pencil data-icon="inline-start"/>Edit</Button>{/if}
    {#if canDelete(r)&&r.kind!=='products'}<Button variant="outline" onclick={()=>archiveOpen=!archiveOpen}><Trash2 data-icon="inline-start"/>Delete</Button>{:else if r.kind!=='products'}<Button variant="outline" disabled title={deleteLock(r)}><Trash2 data-icon="inline-start"/>Delete</Button>{/if}

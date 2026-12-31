@@ -11,3 +11,9 @@ export function productRank(tid: string, billed: Record<string, number>): (id: s
  const searched = picks(tid);
  return id => (searched[id] ?? 0) * 100000 + Math.min(billed[id] ?? 0, 99999);
 }
+/** The products most wanted, best first as productRank orders them, at most n: what a picker that does not hold every product shows
+ * before anything is typed. */
+export function mostWanted(tid: string, billed: Record<string, number>, n: number): string[] {
+ const rank = productRank(tid, billed);
+ return [...new Set([...Object.keys(picks(tid)), ...Object.keys(billed)])].filter(id => !id.startsWith('box:')).sort((a, b) => rank(b) - rank(a)).slice(0, n);
+}

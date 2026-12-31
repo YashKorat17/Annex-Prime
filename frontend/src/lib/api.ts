@@ -185,26 +185,41 @@ export async function loadKinds(role: string, which: Kind[]): Promise<{ records:
  for (const l of lists) cursors[l.kind] = l.cursor || Date.now() - 30000;
  return { records: lists.flatMap(l => l.rows).map(normalize), cursors };
 }
+const changedSince = (kind: Kind, cursor: number) => api<ListReply>(`/records/${kind}?since=${cursor}`);
 // loadChanges asks each list only for what changed since its last load (?since=): the records saved since, and the IDs of those
 // deleted or settled since (gone). null when a list must load whole (no cursor yet, or more changed than a delta holds).
 export async function loadChanges(role: string, cursors: ListCursors): Promise<{ company: Company; firms: Firm[]; cursors: ListCursors; changed: ERPRecord[]; gone: string[] } | null> {
  // Only the lists in memory (those with a cursor) catch up; one never loaded stays unloaded.
  const readable = kinds.filter(kind => canRead(role, kind) && cursors[kind]);
- const [lists, me] = await Promise.all([Promise.all(readable.map(async kind => ({ kind, reply: await api<ListReply>(`/records/${kind}?since=${cursors[kind]}`) }))), extras()]);
+ const [lists, me] = await Promise.all([Promise.all(readable.map(async kind => ({ kind, reply: await changedSince(kind, cursors[kind]!) }))), extras()]);
  if (lists.some(l => l.reply.full || !l.reply.cursor)) return null;
  const next: ListCursors = {};
  for (const l of lists) next[l.kind] = l.reply.cursor;
  return { changed:lists.flatMap(l => l.reply.data).map(normalize), gone:lists.flatMap(l => l.reply.gone ?? []), company:me.company, firms:me.firms ?? [], cursors:next };
 }
-// Exact code or QR first, then the closest matches from the vector index (Qdrant), in any module or one.
-export const searchRecords = async (q: string, kind?: string) => (await api<Reply<ERPRecord[]>>(`/search?q=${encodeURIComponent(q)}${kind ? `&kind=${kind}` : ''}`)).data.map(normalize);
+// The same for lists read by parts (billlists.svelte.ts), which have no whole load to give them a cursor: listCursor is where the changes
+// of now start, and listChanges what was saved in one list since, whole, with the IDs of what is gone. full: more than one answer holds.
+export const listCursor = async (kind: Kind) => (await api<ListReply>(`/records/${kind}?limit=1&after=`)).cursor ?? 0;
+export const listChanges = async (kind: Kind, since: number) => { const r = await changedSince(kind, since); return { kind, rows: r.data.map(normalize), gone: r.gone ?? [], full: !!r.full || !r.cursor, cursor: r.cursor ?? since }; };
+// Exact code or QR first, then the closest matches from the vector index (Qdrant), in any module or one. limit: how many at most, up to
+// 60; the server's own 15 unless said.
+export const searchRecords = async (q: string, kind?: string, limit = 0) => (await api<Reply<ERPRecord[]>>(`/search?q=${encodeURIComponent(q)}${kind ? `&kind=${kind}` : ''}${limit ? `&limit=${limit}` : ''}`)).data.map(normalize);
 // The whole rows of a few records by ID, for a form that searches the server rather than holding the kind's whole list and
 // still needs some records whole (the products on a bill it is editing). Live records only, in the order asked, up to 500.
 export const recordsByIds = async (kind: string, ids: string[]) => ids.length ? (await api<Reply<ERPRecord[]>>(`/records/${kind}/by-ids?ids=${ids.map(encodeURIComponent).join(',')}`)).data.map(normalize) : [];
+// How many live records a list has, of every metal: a page loads a short list whole and searches a long one (billlists.svelte.ts).
+export const listSize = async (kind: string) => (await api<Reply<ERPRecord[]>>(`/records/${kind}?page=1&limit=1`)).total ?? 0;
+// The next hundred of a list in the order it loads whole, newest first, each record whole: what a picker shows of a long list before
+// anything is typed.
+export const listNext = async (kind: Kind, after: string) => { const r = await api<ListReply>(`/records/${kind}?limit=100&after=${encodeURIComponent(after)}`); return { rows: r.data.map(normalize), next: r.next ?? '' }; };
+// One page of a list as the list's own page asks for it: every match of a metal, closest first, as cut rows (part), and how many match.
+export const listPage = async (kind: string, ask: Record<string, string>) => { const r = await api<Reply<ERPRecord[]>>(`/page/${kind}?${new URLSearchParams(ask)}`); return { rows: r.data.map(normalize), total: r.total ?? 0 }; };
 // The lean rack list for a bill form: each rack's name, box flag and totals, but not its per-placement stock lines.
 export const racksLean = async (): Promise<ERPRecord[]> => (await api<Reply<ERPRecord[]>>(`/records/racks/lean`)).data.map(normalize);
-// A product's rack placements, read from the product's related bundle (the racks come cut to just this product's lines).
-export const productRacks = async (id: string): Promise<ERPRecord[]> => (await api<{ data: { related: ERPRecord[] } }>(`/related/products/${encodeURIComponent(id)}`)).data.related.filter(r => r.kind === 'racks').map(normalize);
+// A product whole, with the racks that hold it: its page's answer names them beside it, each cut to its lines of that product.
+export const productStock = async (id: string) => { const { record, beside } = (await api<{ data: { record: ERPRecord; beside: ERPRecord[] } }>(`/related/products/${encodeURIComponent(id)}`)).data; return { product: normalize(record), racks: beside.filter(r => r.kind === 'racks').map(normalize) }; };
+// A rack with everything on it.
+export const rackWhole = async (id: string) => normalize((await api<{ data: { record: ERPRecord } }>(`/related/racks/${encodeURIComponent(id)}`)).data.record);
 // Photos are made ready in the browser before they go up, so uploads stay small and quick on a shop's mobile data: the
 // file is decoded once, turned upright by its camera tag, and drawn at most 1600 px on its longest side, on white: a
 // transparent PNG signature would otherwise turn black. A photo goes up as WebP, about a quarter smaller than JPEG at

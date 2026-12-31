@@ -9,7 +9,8 @@
  import { used } from '$lib/idle';
  // Scanning for a bill or a rack: with this device's camera, or a paired phone (its Scanner page) that sends what it scans.
  // A bill also takes racks: pick a line of the scanned rack, or store the next lines on it.
- let { target, label, records, metal, onscan, pairing = $bindable(false) }: { target: PairTarget; label: string; records: ERPRecord[]; metal?: string; onscan: (s: Scan) => void; pairing?: boolean } = $props();
+ // read: finds what a code is where records may not hold it yet (a bill's form asks the server for it); without it records are all there is.
+ let { target, label, records, read, metal, onscan, pairing = $bindable(false) }: { target: PairTarget; label: string; records: ERPRecord[]; read?: (code: string) => Promise<ReturnType<typeof findLabel>>; metal?: string; onscan: (s: Scan) => void; pairing?: boolean } = $props();
  // Each pairing has a link of its own, which ends with it: when the phone is stopped here, or this page goes.
  let channel = $state('');
  let connected = $state(false); let qr = $state(''); let camera = $state(false); let rack = $state<ERPRecord>(); let error = $state('');
@@ -28,8 +29,15 @@
   const sweep = setInterval(() => { for (const [id, p] of Object.entries(phones)) if (Date.now() - p.at > 45000) delete phones[id]; }, 5000);
   return () => { stop(); clearInterval(sweep); endScans(link); };
  });
+ // Codes read one after another are taken in that order, however long finding each takes.
+ let reading = Promise.resolve();
  function scanned(code: string) {
-  used(); error = ''; const hit = findLabel(code, records), r = hit?.record;
+  used(); error = '';
+  if (!read) { take(code, findLabel(code, records)); return; }
+  reading = reading.then(async () => take(code, await read(code))).catch(e => { error = (e as Error).message; beep(false); });
+ }
+ function take(code: string, hit: ReturnType<typeof findLabel>) {
+  const r = hit?.record;
   if (!r) { error = `No product or rack has the code “${code}”.`; beep(false); return; }
   beep(target === 'doc' || r.kind === 'products');
   if (r.kind === 'products') { rack = undefined; onscan({ productId: r.id, rackId: '', touchBps: hit!.touchBps, grossMg: hit!.grossMg || undefined, bagMg: hit!.bagMg || undefined, weightMg: hit!.weightMg || undefined, pieces: hit!.pieces || undefined, tag: hit!.tag || undefined, rangeId: hit!.rangeId || undefined }); }

@@ -17,6 +17,10 @@ description: Build or change AnnexOne web app UI (frontend/, Svelte 5 runes, sha
   permissions (`canWrite(role, kind)`, `hasFeature`), `imageSrc(id, small)`.
 - Data in parts: list rows and the rows beside a record hold only the shown fields and say `part`; they never go into
   `store.records` or a save (`store.update` refuses them). A page that needs a whole list says so in its `listKinds`.
+- The bill, order, estimate, retail and payment forms and an order's conversion open before any list is in memory and read customers,
+  products and racks through `BillLists` (`src/lib/billlists.svelte.ts`): a short list whole, a long one only what is used. There,
+  take them from `lists`, never from `store.records` or `records`, and wait for `lists.stock`, `fetch`, `contents` or `label` before
+  counting on a record.
 - Back: `pageMemory(name)` (`router.svelte.ts`) keeps a page's search, tab and rows for when it is come back to, and
   `heldFor(store)` (`held.ts`) the last answers it read. After a save leave a form with `leave(to)`, not `go(to)`. What
   opens over the page carries `{@attach backCloses}` (the kit's dialogs, sheets and menus do), so Back closes it first.
