@@ -122,6 +122,10 @@ const MAX_IMAGE: usize = 5 << 20;
 const MAX_THUMB: usize = 512 << 10;
 const PRINT_BODY: usize = 16 << 20;
 
+/// MAX_PARTS is how many commas a print job or layout has: every value of a JSON text becomes many times its size in memory,
+/// and sixteen megabytes of nothing but small numbers would be hundreds. A PDF in it is one value.
+const MAX_PARTS: usize = 400_000;
+
 /// ANON_BODY is the largest body taken from somebody not signed in: a form's worth.
 const ANON_BODY: usize = 256 << 10;
 /// BODY_WAIT is how long a small body may take to arrive.
@@ -313,12 +317,17 @@ fn client_ip(a: &A, peer: Option<IpAddr>, headers: &HeaderMap) -> String {
     peer.to_string()
 }
 
+/// cross_site is a browser's own word that another site's page made it send the request.
+fn cross_site(headers: &HeaderMap) -> bool {
+    headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) == Some("cross-site")
+}
+
 /// allowed_origin admits changes from an APP_ORIGIN origin and from the page's own address: outside production any,
 /// in production the app's own address or the master console's. Sessions and CSRF tokens are still required on top.
 fn allowed_origin(a: &A, headers: &HeaderMap, host: &str) -> bool {
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()).unwrap_or("");
     if origin.is_empty() {
-        return headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) != Some("cross-site");
+        return !cross_site(headers);
     }
     if a.cfg.origins.iter().any(|o| o == origin) {
         return true;
@@ -524,6 +533,12 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
             tracing::info!("refused a change sent from another site's page, from {}", util::net_of(&ip));
             break 'answer fail(403, "Request origin is not allowed");
         }
+        // Reads too: a page elsewhere may make its visitor's browser ask for the API a hundred times a minute, and the points for
+        // that would get the visitor's whole network blocked. Nobody is signed in on such a request (the cookies stay with
+        // the app), so only what is open to everyone answers it.
+        if api && cross_site(&parts.headers) && !path.starts_with("/api/public/") && path != "/api/status" && !is_desktop(&path) && desktop_token(&parts.headers).is_empty() {
+            break 'answer fail(403, "Request origin is not allowed");
+        }
         // A blocked browser or client gets no further; the status page stays open.
         if api && path != "/api/status" {
             match blocked(&a, &ip, &method, &path, &query, &parts.headers).await {
@@ -540,10 +555,11 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
         // A body longer than the small ones is only for somebody signed in: the older routes read it before they look
         // at who sent it.
         let known = parts.extensions.get::<Prefetched>().is_some_and(|p| p.raw.is_some());
+        let owner = if limit > SMALL_BODY && !known { super::desktop::desktop_owner(&a.old.db, desktop_token(&parts.headers)).await } else { None };
         let limit = match limit {
             n if n <= SMALL_BODY && known => n,
             n if n <= SMALL_BODY => n.min(ANON_BODY),
-            n if known || super::desktop::desktop_owner(&a.old.db, desktop_token(&parts.headers)).await.is_some() => n,
+            n if known || owner.is_some() => n,
             _ => ANON_BODY,
         };
         // A change sent with a key of its own is made once, however often it arrives (once.rs).
@@ -551,6 +567,10 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
             let p = parts.extensions.get::<Prefetched>()?;
             Some((k.to_string(), super::once::who(&p.key, p.raw.as_deref())?, bytes::Bytes::new()))
         });
+        // Print jobs and layouts go to the older modules, which read a body with no room taken for it: it is taken in here, as
+        // the newer routes take theirs (web.rs), and the room is held until the answer.
+        let printing = limit > SMALL_BODY && method != Method::GET && (path == "/api/printing/jobs" || as_desktop(&path).starts_with("/api/desktop/layouts"));
+        let mut room = None;
         // A small body is taken in before the request takes a lane, so senders of slow bodies hold up only themselves.
         let body = if admitted && method != Method::GET && method != Method::HEAD && limit <= SMALL_BODY {
             let Some(_sending) = Sending::start(&ip, known) else { break 'answer busy() };
@@ -563,6 +583,22 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
                 }
                 Ok(Err(_)) => break 'answer fail(413, "The request is too large"),
                 Err(_) => break 'answer fail(408, "The request took too long to arrive; please try again"),
+            }
+        } else if printing {
+            once = None;
+            let (tid, uid) = owner
+                .or_else(|| {
+                    let s: crate::mdl::Session = serde_json::from_slice(parts.extensions.get::<Prefetched>()?.raw.as_deref()?).ok()?;
+                    Some((s.tenant_id, s.user_id))
+                })
+                .unwrap_or_default();
+            match super::web::take_body(Body::new(http_body_util::Limited::new(body, limit)), &tid, &uid).await {
+                Ok((b, _)) if b.iter().filter(|x| **x == b',').count() > MAX_PARTS => break 'answer fail(413, "This is too long to print in one job; print a shorter period or fewer pages"),
+                Ok((b, held)) => {
+                    room = held;
+                    Body::from(b)
+                }
+                Err(r) => break 'answer r,
             }
         } else {
             // A long body is not read here, so nothing says what a key was given for.
@@ -584,7 +620,7 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
         let req = Request::from_parts(parts, body);
         let (clock, id, m, p) = (here.clone(), req_id.clone(), method.clone(), path.clone());
         let go = async move {
-            let _lane = lane;
+            let (_lane, _room) = (lane, room);
             match tokio::time::timeout(timeout, super::reqlog::within(clock, next.run(req))).await {
                 Ok(r) => r,
                 Err(_) => {
@@ -769,6 +805,14 @@ pub async fn take_seat(a: &A) -> Result<tokio::sync::OwnedSemaphorePermit, Respo
     seat(&a.seats).await
 }
 
+/// old_seat is take_seat for the older modules, which know the app only once it runs.
+pub async fn old_seat() -> Result<Option<tokio::sync::OwnedSemaphorePermit>, Response> {
+    match live::app() {
+        Some(a) => take_seat(&a).await.map(Some),
+        None => Ok(None),
+    }
+}
+
 fn identity(c: &Ctx) -> String {
     match &c.session {
         Some(s) => format!("{}:{}", s.tenant_id, s.user_id),
@@ -782,7 +826,10 @@ fn over_limit(a: &A, c: &Ctx, scope: &str, n: i64, max: i64, secs: u64) -> Resul
     if n <= max {
         return Ok(());
     }
-    if n == max + 1 {
+    if cross_site(&c.headers) {
+        // What another site's page made the visitor's browser send (public addresses alone, see global) gets the answer and no
+        // points: they would be the visitor's.
+    } else if n == max + 1 {
         block::strike(a, c.who(), block::STRIKE_FLOOD, format!("past the {scope} rate limit"));
     } else if n == 3 * max {
         block::strike(a, c.who(), block::STRIKE_FLOOD_BIG, format!("three times past the {scope} rate limit"));

@@ -211,7 +211,10 @@ pub async fn change_stock(a: &A, c: &Ctx, r: Record, touch: i64, delta: i64, pcs
     let after = get_record(a, tid, "products", &r.id).await?;
     let detail = stock_note(&r, touch, delta, pcs, reason);
     trim_racks(a, c, &after, touch, &detail).await?;
-    ch(a, c, "adjusted stock", "products", &r.id, &detail, Some(&r), Some(&after)).await?;
+    // The history keeps the product before and after without its cost estimates, which a stock change leaves as they are: they
+    // may be thousands of lines, and a save of a hundred purities holds all its entries in memory until it is done.
+    let light = |p: &Record| Record { marginers: Vec::new(), ..p.clone() };
+    ch(a, c, "adjusted stock", "products", &r.id, &detail, Some(&light(&r)), Some(&light(&after))).await?;
     Ok(after)
 }
 

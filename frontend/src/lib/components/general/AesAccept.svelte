@@ -15,7 +15,10 @@
  // rev and total are the shown bill's version and amount: what is accepted is what the person saw (seen), so a bill the sender
  // changes while it is open asks for another look first, and the API refuses one changed since.
  let {store,id,code,accept,buyer,other,writable,rev='',total=0}:{store:WorkspaceStore;id:string;code:string;accept?:AesAcceptance;buyer:boolean;other:string;writable:boolean;rev?:string;total?:number}=$props();
- let seen=$derived.by(()=>{void id;void accept?.at;return untrack(()=>rev)});
+ // Every reload brings the bill as a new object, so what seen starts again for is read as plain text first: another bill, or an
+ // acceptance given or taken back. A new version of the same bill is not among them.
+ let shown=$derived(id);let given=$derived(accept?.at??'');
+ let seen=$derived.by(()=>{void shown;void given;return untrack(()=>rev)});
  let changed=$derived(buyer&&!accept&&seen!==rev);
  let busy=$state(false);let signing=$state(false);let drawing=$state(false);let keep=$state(true);
  let withSign=$derived(settingsOf(store.company).aesAccept==='sign');

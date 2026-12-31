@@ -65,6 +65,10 @@ const MAX_OPEN_UPLOADS: usize = 30;
 const MAX_OWN_UPLOADS: usize = 12;
 /// How deep folders go. What a person may do with an item is read up its folders to Home, for every item of a list.
 const MAX_DEPTH: usize = 30;
+/// MAX_SMALL_COMING is how many small files one person sends at the same time. The app sends four.
+const MAX_SMALL_COMING: usize = 16;
+/// DISK_ASKED is after how many bytes of a file being sent the disk is asked again whether it still has room.
+const DISK_ASKED: i64 = 16 << 20;
 /// The longest text field of an upload's form: a folder's ID, or a 1.
 const MAX_FORM_TEXT: usize = 100;
 /// The kinds of video ffmpeg may read, by its own names. It judges a file by what is in it, and some formats it knows are
@@ -389,6 +393,49 @@ async fn one_at_a_time(tid: &str) -> tokio::sync::OwnedMutexGuard<()> {
     static ADDING: LazyLock<DashMap<String, Arc<tokio::sync::Mutex<()>>>> = LazyLock::new(DashMap::new);
     let turn = ADDING.entry(tid.to_string()).or_default().value().clone();
     turn.lock_owned().await
+}
+
+/// COMING is what the small files being sent now take, by company: their bytes on the disk so far, and who sends them. No item
+/// counts them yet, so without this each of many sent together would find all the room for itself.
+static COMING: LazyLock<DashMap<String, (i64, Vec<String>)>> = LazyLock::new(DashMap::new);
+
+/// Coming is one small file under way. It stops counting when it is dropped: saved, refused or broken off.
+struct Coming {
+    tid: String,
+    uid: String,
+    bytes: i64,
+}
+
+impl Coming {
+    fn open(tid: &str, uid: &str) -> Result<Coming, AppErr> {
+        let mut all = COMING.entry(tid.to_string()).or_default();
+        if all.1.iter().filter(|u| *u == uid).count() >= MAX_SMALL_COMING {
+            return Err(AppErr::TooMany("Too many files are on their way at once; wait until some have arrived".into()));
+        }
+        all.1.push(uid.to_string());
+        Ok(Coming { tid: tid.to_string(), uid: uid.to_string(), bytes: 0 })
+    }
+
+    /// more counts bytes that arrived, and answers what the company's other files under way hold.
+    fn more(&mut self, bytes: i64) -> i64 {
+        self.bytes += bytes;
+        COMING.get_mut(&self.tid).map_or(0, |mut all| {
+            all.0 += bytes;
+            all.0 - self.bytes
+        })
+    }
+}
+
+impl Drop for Coming {
+    fn drop(&mut self) {
+        if let Some(mut all) = COMING.get_mut(&self.tid) {
+            all.0 -= self.bytes;
+            if let Some(i) = all.1.iter().position(|u| *u == self.uid) {
+                all.1.swap_remove(i);
+            }
+        }
+        COMING.remove_if(&self.tid, |_, all| all.1.is_empty());
+    }
 }
 
 /// alter changes an item's document, f saying whether it did, and puts it on the shelf. Answers it before and after, or
@@ -1005,6 +1052,7 @@ async fn upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, hea
     if super::files::disk_full(&state.cfg.upload_dir, MAX_SINGLE_UPLOAD as i64) {
         return Err(AppErr::TooLarge(super::files::NO_ROOM.into()));
     }
+    let mut coming = Coming::open(tid, &actor.user_id)?;
     let mut f = Arrived { id: new_uuid(), name: String::new(), mime: String::new(), size: 0, rel: String::new(), parent: String::new(), replace: String::new(), private: false, thumb: None, at: Utc::now() };
     let disk = |e: std::io::Error| AppErr::Internal(e.into());
     let mut gz = false;
@@ -1028,20 +1076,32 @@ async fn upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, hea
                     }
                     let mut out = BufWriter::with_capacity(DISK_BUF, tokio::fs::File::create(&dst).await.map_err(disk)?);
                     unkept.0 = Some(dst);
-                    let mut unpack = Unpack::new(gz, MAX_SINGLE_UPLOAD);
+                    let (mut unpack, mut asked) = (Unpack::new(gz, MAX_SINGLE_UPLOAD), 0);
                     loop {
                         let next = field.chunk().await.map_err(broken)?;
                         let last = next.is_none();
-                        let chunk = match next {
-                            Some(c) => unpack.feed(c)?,
-                            None => unpack.end()?,
+                        // A packed piece grows up to a thousand times, so each small one is counted and written before the next
+                        // is unpacked: the file is never in memory whole.
+                        let pieces: Vec<bytes::Bytes> = match next {
+                            Some(c) if gz => (0..c.len()).step_by(4096).map(|i| c.slice(i..c.len().min(i + 4096))).collect(),
+                            Some(c) => vec![c],
+                            None => vec![bytes::Bytes::new()],
                         };
-                        f.size += chunk.len() as i64;
-                        if f.size as u64 > MAX_SINGLE_UPLOAD {
-                            return Err(too_big());
+                        for piece in pieces {
+                            let chunk = if last { unpack.end()? } else { unpack.feed(piece)? };
+                            f.size += chunk.len() as i64;
+                            if f.size as u64 > MAX_SINGLE_UPLOAD {
+                                return Err(too_big());
+                            }
+                            room(used + coming.more(chunk.len() as i64), f.size, limit)?;
+                            if f.size - asked > DISK_ASKED {
+                                asked = f.size;
+                                if super::files::disk_full(&state.cfg.upload_dir, 0) {
+                                    return Err(AppErr::TooLarge(super::files::NO_ROOM.into()));
+                                }
+                            }
+                            out.write_all(&chunk).await.map_err(disk)?;
                         }
-                        room(used, f.size, limit)?;
-                        out.write_all(&chunk).await.map_err(disk)?;
                         if last {
                             break;
                         }
@@ -1058,9 +1118,21 @@ async fn upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, hea
     }
     .await;
     read?;
-    // From here keep_file deletes it, unless an item has it.
+    // From here keep_file deletes it, unless an item has it. It runs as a task of its own: a sender who goes away now, or a
+    // request that takes too long, would else end it between the file and its item, and leave a file nobody counts.
     unkept.0 = None;
-    keep_file(state, actor, who, &tab_header(headers), "/api/storage/files", f).await
+    let (state, actor, who, tab) = (state.clone(), actor.clone(), who.clone(), tab_header(headers));
+    carried(tokio::spawn(async move {
+        let kept = keep_file(&state, &actor, &who, &tab, "/api/storage/files", f).await;
+        drop(coming);
+        kept
+    }))
+    .await
+}
+
+/// carried waits for a task that finishes whatever becomes of its request.
+async fn carried<T>(task: tokio::task::JoinHandle<Result<T, AppErr>>) -> Result<T, AppErr> {
+    task.await.unwrap_or_else(|e| Err(AppErr::Internal(e.into())))
 }
 
 /// Parts is one file being sent in parts: which of them are on the disk. Its document keeps the same for a server that
@@ -1148,7 +1220,7 @@ async fn start_upload_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
     };
     // The files still on their way take their room already, so several sent together do not pass the limit between them.
     let open = open?;
-    let coming: i64 = open.iter().map(|(d, _)| int_of(d, "size")).sum();
+    let coming: i64 = open.iter().map(|(d, _)| int_of(d, "size")).sum::<i64>() + COMING.get(tid).map_or(0, |all| all.0);
     room(shelf.bytes - freed + coming, body.size, limit?)?;
     if super::files::disk_full(&state.cfg.upload_dir, body.size) {
         return Err(AppErr::TooLarge(super::files::NO_ROOM.into()));
@@ -1282,7 +1354,9 @@ pub async fn finish_upload(State(state): State<Arc<AppState>>, headers: HeaderMa
     }
     *shut = true;
     drop(shut);
-    match finish_upload_inner(&state, &actor, &who, &id, &tab_header(&headers), thumb).await {
+    // A task of its own, as in upload_inner: the file has no document any more until its item is saved.
+    let tab = tab_header(&headers);
+    match carried(tokio::spawn(async move { finish_upload_inner(&state, &actor, &who, &id, &tab, thumb).await })).await {
         Ok(it) => ok_val(StatusCode::CREATED, "File uploaded", it),
         Err(e) => e.into_response("finish_upload"),
     }
@@ -1367,7 +1441,7 @@ fn code_of(shelf: &Shelf, it: &StorageItem) -> String {
 }
 
 /// clean_specs tidies and checks a file's details. Its code is given once and stays.
-async fn clean_specs(state: &AppState, shelf: &Shelf, it: &StorageItem, s: Specs) -> Result<Specs, AppErr> {
+async fn clean_specs(state: &AppState, shelf: &Shelf, who: &Who, it: &StorageItem, s: Specs) -> Result<Specs, AppErr> {
     let code = code_of(shelf, it);
     let mut out = Specs { code, category: title_words(&s.category), notes: s.notes.trim().to_string(), weight_mg: s.weight_mg, x_um: s.x_um, y_um: s.y_um, z_um: s.z_um, stones: Vec::new(), images: s.images };
     if out.category.chars().count() > 60 || out.notes.chars().count() > 4000 {
@@ -1395,7 +1469,10 @@ async fn clean_specs(state: &AppState, shelf: &Shelf, it: &StorageItem, s: Specs
     }
     for id in &out.images {
         let found = state.db.get_doc(&state.db.files_db, "images", id).await?;
-        if !found.is_some_and(|(d, _)| d.get_str("tid").ok() == Some(it.tenant_id.as_str())) {
+        // A picture is seen by whoever sees a file that carries it, so one this file does not have yet is the person's own
+        // upload or on a file they see: the ID of another design's, read somewhere, opens nothing.
+        let held = it.specs.as_ref().is_some_and(|s| s.images.contains(id));
+        if !found.is_some_and(|(d, _)| d.get_str("tid").ok() == Some(it.tenant_id.as_str()) && (held || d.get_str("c_by").ok() == Some(who.id.as_str()) || shelf.carrying(id).any(|x| shelf.can(x, who).see))) {
             return Err(AppErr::Biz("An image is missing; upload it again".into()));
         }
     }
@@ -1416,6 +1493,9 @@ pub async fn update_storage_item(State(state): State<Arc<AppState>>, headers: He
 
 async fn update_storage_inner(state: &AppState, actor: &AuthedActor, who: &Who, id: &str, body: UpdateBody, tab: &str) -> Result<StorageItem, AppErr> {
     let tid = &actor.tenant_id;
+    // Moves wait for each other: two folders moved into one another at the same moment would each pass the check below, and
+    // then hold each other.
+    let _turn = if body.parent_id.is_some() { Some(one_at_a_time(tid).await) } else { None };
     let shelf = shelf_of(state, tid).await?;
     let (it, can) = found(&shelf, who, id)?;
     // Who takes files may put one back among the new ones (a wax that failed); the rest asks for the right to change.
@@ -1454,7 +1534,7 @@ async fn update_storage_inner(state: &AppState, actor: &AuthedActor, who: &Who, 
     }
     let specs = match body.specs {
         Some(_) if it.kind != "file" => return Err(AppErr::Bad("Details are kept on files, not folders".into())),
-        Some(s) => Some(clean_specs(state, &shelf, &it, s).await?.to_doc()),
+        Some(s) => Some(clean_specs(state, &shelf, who, &it, s).await?.to_doc()),
         None => None,
     };
     // A file among the CAD designs always has its code, one moved there and one whose details are taken off too.
@@ -1979,8 +2059,18 @@ pub async fn hidden_from(state: &AppState, tid: &str, user_id: &str, role: &str,
     ids.iter().filter(|id| shelf.get(id).is_some_and(|x| !shelf.can(x, &who).see)).cloned().collect()
 }
 
+/// pictures_hidden_from is which of these pictures belong to designs a person does not see: of a design's, those no file
+/// open to them carries and somebody else sent up. The activity log names no such picture to them (settings.rs).
+pub async fn pictures_hidden_from(state: &AppState, tid: &str, who: &Who, ids: &[String]) -> Vec<String> {
+    if who.boss || ids.is_empty() {
+        return Vec::new();
+    }
+    let Ok(shelf) = shelf_of(state, tid).await else { return ids.to_vec() };
+    ids.iter().filter(|id| !shelf.carrying(id).any(|x| shelf.can(x, who).see)).cloned().collect()
+}
+
 /// maker_of is what a link's maker may do in the company now. Err: they are no longer of it.
-async fn maker_of(state: &AppState, tid: &str, uid: &str) -> Result<Option<Who>, ()> {
+pub async fn maker_of(state: &AppState, tid: &str, uid: &str) -> Result<Option<Who>, ()> {
     if uid.is_empty() {
         return Ok(None);
     }

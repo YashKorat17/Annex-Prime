@@ -232,7 +232,7 @@ pub async fn save_marginers(a: A, c: Ctx) -> Res {
         Ok::<_, E>(after)
     })
     .await?;
-    ok(200, "Cost estimates saved", &after)
+    ok(200, "Cost estimates saved", &super::rowjson::seen(&c.actor().role, "products", &after))
 }
 
 /// settle_kinds are the documents settling closes, by the kind of party: those that moved its balance.

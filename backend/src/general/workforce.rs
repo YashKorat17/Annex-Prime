@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::auth::{
-    authenticate_actor, can_write, enforce_csrf, enforce_plan, enforce_rate_limit_named,
+    authenticate_actor, can_read, can_write, enforce_csrf, enforce_plan, enforce_rate_limit_named,
     load_company, require_read, require_write, tab_header, AuthedActor,
 };
 use crate::docdb::{encode_datetime_key, encode_str_key, successor};
@@ -1082,6 +1082,21 @@ async fn sync_commission(state: &AppState, tid: &str, wdoc: &Document, live: boo
     Ok(())
 }
 
+/// may_link refuses what a work would change beyond works to somebody whose role does not open it: linking it to a product's
+/// step takes the right to see products (an accountant books works on steps without the right to change products), and a
+/// change to what the step's customer owes takes the right to change customers.
+fn may_link(role: &str, before: Option<&Document>, after: &Document) -> Result<(), AppErr> {
+    let of = |k: &str| (before.map(|b| gstr(b, k)).unwrap_or_default(), gstr(after, k));
+    let (step, customer) = (of("prc_id"), of("prc_cus"));
+    if !step.1.is_empty() && step.0 != step.1 && !can_read(role, "products") {
+        return Err(AppErr::Biz("Your role does not open products, so it cannot put a work on a product's process".into()));
+    }
+    if (customer.0 != customer.1 || before.map_or(0, |b| gi64(b, "prc_c_amt")) != gi64(after, "prc_c_amt")) && !can_write(role, "customers") {
+        return Err(AppErr::Biz("This work's process is charged to a customer, so saving it changes what they owe; someone who may change customers can do it".into()));
+    }
+    Ok(())
+}
+
 async fn apply_process_link(state: &AppState, tid: &str, wdoc: &mut Document, before: Option<&Document>, mark_done: Option<bool>) -> Result<(), AppErr> {
     let old_pid = before.map(|b| gstr(b, "prc_id")).unwrap_or_default();
     let old_pro = before.map(|b| gstr(b, "prc_pro")).unwrap_or_default();
@@ -1452,6 +1467,7 @@ pub async fn create_work(State(state): State<Arc<AppState>>, headers: HeaderMap,
         apply_work_stock(state, ar, &d, 1).await?;
         apply_process_link(state, tid, &mut d, None, body.mark_done).await?;
         bill_work(state, tid, cr, &mut d).await?;
+        may_link(&ar.role, None, &d)?;
         let bal = post_work_bal(state, tid, &d, 1).await?;
         d.insert("bal", bal);
         state.db.insert_doc(&state.db.main_db, "works", ir, &d).await?;
@@ -1508,6 +1524,7 @@ pub async fn update_work(State(state): State<Arc<AppState>>, headers: HeaderMap,
         apply_work_stock(state, ar, &next, 1).await?;
         apply_process_link(state, tid, &mut next, Some(&old), body.mark_done).await?;
         bill_work(state, tid, cr, &mut next).await?;
+        may_link(&ar.role, Some(&old), &next)?;
         next.insert("u_at", bson_now_ms());
         let bal = post_work_bal(state, tid, &next, 1).await?;
         next.insert("bal", bal);
@@ -1806,6 +1823,7 @@ pub async fn delete_work(State(state): State<Arc<AppState>>, headers: HeaderMap,
         let mut del = old.clone();
         charge_process_customer(state, tid, &mut del, "", 0).await?;
         del.remove("prc_id");
+        may_link(&ar.role, Some(&old), &del)?;
         apply_process_link(state, tid, &mut del, Some(&old), None).await?;
         let now = bson_now_ms();
         del.insert("is_delete", true); del.insert("d_at", now); del.insert("d_by", &ar.user_id); del.insert("u_at", now);

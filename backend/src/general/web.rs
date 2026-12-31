@@ -3,7 +3,8 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::RawPathParams;
@@ -11,6 +12,7 @@ use axum::http::header::{self, HeaderName, HeaderValue};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::response::Response;
 use axum::routing::{on, MethodFilter};
+use dashmap::DashMap;
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -214,25 +216,13 @@ impl Form {
 }
 
 impl Ctx {
-    /// read_body takes the request's body in, where one was sent and is not read yet. A large one waits for room first:
-    /// all of them together never hold more than BIG_BODIES megabytes; the room is given back when the answer is made.
-    pub async fn read_body(&mut self, body: Body) -> Result<Option<tokio::sync::SemaphorePermit<'static>>, Response> {
-        let most = axum::body::HttpBody::size_hint(&body).upper().unwrap_or(1 << 30);
-        if most == 0 {
-            return Ok(None);
-        }
-        let mb = u32::try_from(most >> 20).unwrap_or(u32::MAX).min(BIG_BODIES);
-        let room = if mb < 2 {
-            None
-        } else {
-            match tokio::time::timeout(std::time::Duration::from_secs(30), BIG.acquire_many(mb)).await {
-                Ok(Ok(p)) => Some(p),
-                _ => return Err(guard::busy()),
-            }
-        };
-        match axum::body::to_bytes(body, usize::MAX).await {
-            Ok(b) => self.body = b,
-            Err(_) => return Err(fail(413, "The request is too large")),
+    /// read_body takes the request's body in, where one was sent and is not read yet (take_body). The room a large one takes
+    /// is given back when the answer is made.
+    pub async fn read_body(&mut self, body: Body) -> Result<Option<Room>, Response> {
+        let (tid, uid) = self.session.as_ref().map(|s| (s.tenant_id.clone(), s.user_id.clone())).unwrap_or_default();
+        let (bytes, room) = take_body(body, &tid, &uid).await?;
+        if !bytes.is_empty() {
+            self.body = bytes;
         }
         Ok(room)
     }
@@ -574,6 +564,70 @@ pub fn by_part(whole: Option<H>, parts: Vec<Part>) -> H {
 /// BIG_BODIES is how many megabytes of large bodies (photos, PDFs) are in memory at once.
 const BIG_BODIES: u32 = 512;
 static BIG: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(BIG_BODIES as usize);
+/// SMALL is the longest body that takes no room: a few of them weigh nothing.
+const SMALL: u64 = 64 << 10;
+/// How many large bodies one person has under way at once, and one company: the next waits until one of its own is done, so
+/// nobody's slow uploads take the room of other companies.
+const BIG_OF_PERSON: usize = 6;
+const BIG_OF_COMPANY: usize = 12;
+static SHARES: LazyLock<DashMap<String, Arc<tokio::sync::Semaphore>>> = LazyLock::new(DashMap::new);
+
+/// Share is one of the places a person or a company has for large bodies, until it is dropped.
+struct Share {
+    key: String,
+    held: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl Share {
+    async fn take(key: String, most: usize) -> Share {
+        let places = SHARES.entry(key.clone()).or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(most))).value().clone();
+        let mut share = Share { key, held: None };
+        share.held = places.acquire_owned().await.ok();
+        share
+    }
+}
+
+impl Drop for Share {
+    fn drop(&mut self) {
+        self.held = None;
+        SHARES.remove_if(&self.key, |_, places| Arc::strong_count(places) == 1);
+    }
+}
+
+/// Room is what a large body holds while it is in memory: its megabytes, and a place of its sender's and their company's.
+pub struct Room {
+    _mb: tokio::sync::SemaphorePermit<'static>,
+    _person: Share,
+    _company: Share,
+}
+
+/// take_body reads a request's body whole. One that may be large waits for room first: all of them together never hold more
+/// than BIG_BODIES megabytes. The room is taken by what a body says it will be, before it arrives, so it has to arrive in
+/// a time that fits its size: two minutes, and a second for every 16 KB.
+pub async fn take_body(body: Body, tid: &str, uid: &str) -> Result<(Bytes, Option<Room>), Response> {
+    let most = axum::body::HttpBody::size_hint(&body).upper().unwrap_or(1 << 30);
+    if most == 0 {
+        return Ok((Bytes::new(), None));
+    }
+    // Somebody not signed in sends small ones alone (guard.rs), and has no place of their own to wait for.
+    let room = if most <= SMALL || uid.is_empty() {
+        None
+    } else {
+        let mb = u32::try_from(most.div_ceil(1 << 20)).unwrap_or(u32::MAX).min(BIG_BODIES);
+        // The person's own place comes first, so that one who sends many holds one line of their company and no more.
+        let person = Share::take(format!("u:{uid}"), BIG_OF_PERSON).await;
+        let company = Share::take(format!("t:{tid}"), BIG_OF_COMPANY).await;
+        match tokio::time::timeout(Duration::from_secs(30), BIG.acquire_many(mb)).await {
+            Ok(Ok(p)) => Some(Room { _mb: p, _person: person, _company: company }),
+            _ => return Err(guard::busy()),
+        }
+    };
+    match tokio::time::timeout(Duration::from_secs(120 + (most >> 14)), axum::body::to_bytes(body, usize::MAX)).await {
+        Ok(Ok(b)) => Ok((b, room)),
+        Ok(Err(_)) => Err(fail(413, "The request is too large")),
+        Err(_) => Err(fail(408, "The request took too long to arrive; please try again")),
+    }
+}
 
 /// Spec is one route: its pattern, its guards in order, its handler and whether it streams its body.
 pub struct Spec {

@@ -1,19 +1,23 @@
 import type { Object3D } from 'three';
-import { Vector3, type BufferGeometry, type InstancedMesh, type Mesh } from 'three';
+import { LoadingManager, Vector3, type BufferGeometry, type InstancedMesh, type Mesh } from 'three';
 import type { Shape } from './cadmesh';
 // The CAD and 3D files three.js reads: PLY, 3MF, AMF, GLB and GLTF, FBX, DAE and 3DS. Some of its readers need the page (they read XML
 // with it), so these are read here and not in the worker. Only the shape is taken: colours and pictures on it are left.
 
+// A file may name others by their address, and reading those would send requests from the page of whoever opened it, signed in as
+// they are. Only what the file holds itself is read; anything else comes back empty.
+const inside = new LoadingManager().setURLModifier(url => /^(data|blob):/i.test(url) ? url : 'data:,');
+
 async function open(kind: string, data: ArrayBuffer): Promise<Object3D | BufferGeometry> {
  const text = () => new TextDecoder().decode(data);
  switch (kind) {
-  case 'ply': return new (await import('three/examples/jsm/loaders/PLYLoader.js')).PLYLoader().parse(data);
-  case '3mf': return new (await import('three/examples/jsm/loaders/3MFLoader.js')).ThreeMFLoader().parse(data);
-  case 'amf': return new (await import('three/examples/jsm/loaders/AMFLoader.js')).AMFLoader().parse(data);
-  case 'fbx': return new (await import('three/examples/jsm/loaders/FBXLoader.js')).FBXLoader().parse(data, '');
-  case '3ds': return new (await import('three/examples/jsm/loaders/TDSLoader.js')).TDSLoader().parse(data, '');
-  case 'dae': { const got = new (await import('three/examples/jsm/loaders/ColladaLoader.js')).ColladaLoader().parse(text(), ''); if (!got) throw new Error('This file could not be read.'); return got.scene; }
-  default: return (await new (await import('three/examples/jsm/loaders/GLTFLoader.js')).GLTFLoader().parseAsync(data, '')).scene;
+  case 'ply': return new (await import('three/examples/jsm/loaders/PLYLoader.js')).PLYLoader(inside).parse(data);
+  case '3mf': return new (await import('three/examples/jsm/loaders/3MFLoader.js')).ThreeMFLoader(inside).parse(data);
+  case 'amf': return new (await import('three/examples/jsm/loaders/AMFLoader.js')).AMFLoader(inside).parse(data);
+  case 'fbx': return new (await import('three/examples/jsm/loaders/FBXLoader.js')).FBXLoader(inside).parse(data, '');
+  case '3ds': return new (await import('three/examples/jsm/loaders/TDSLoader.js')).TDSLoader(inside).parse(data, '');
+  case 'dae': { const got = new (await import('three/examples/jsm/loaders/ColladaLoader.js')).ColladaLoader(inside).parse(text(), ''); if (!got) throw new Error('This file could not be read.'); return got.scene; }
+  default: return (await new (await import('three/examples/jsm/loaders/GLTFLoader.js')).GLTFLoader(inside).parseAsync(data, '')).scene;
  }
 }
 function corners(g: BufferGeometry) { return g.index ? g.index.count : g.attributes.position?.count ?? 0; }

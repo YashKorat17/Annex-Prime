@@ -71,7 +71,7 @@ pub async fn dispatch(a: &A, e: Event) -> anyhow::Result<()> {
         "devices.signed-out" => tell_signed_out(a, &e).await,
         "aes.shared" => super::aes::share_notice(a, &e).await,
         "aes.delivered" => {
-            super::aes::sent_notice(a, &e.to, e.count).await;
+            super::aes::sent_notice(a, &e.tid, &e.to, e.count).await;
             Ok(())
         }
         "aes.withdrawn" => super::aes::taken_notice(a, &e.tid, &e.to, e.count).await,

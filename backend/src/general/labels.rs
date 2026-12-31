@@ -1,10 +1,11 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use axum::Json;
 use bson::{doc, Bson, DateTime as BsonDateTime, Document};
+use dashmap::DashMap;
 use futures::stream::{self, StreamExt};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -317,14 +318,19 @@ async fn find_labels_by_tags(state: &AppState, tid: &str, tags: &[String]) -> Fx
     out
 }
 
-/// room_for refuses labels past what a product keeps (see MAX_PRODUCT_LABELS).
-async fn room_for(tid: &str, pid: &str, more: usize) -> Result<(), AppErr> {
-    let Some(a) = crate::general::live::app() else { return Ok(()) };
+/// room_for refuses labels past what a product keeps (see MAX_PRODUCT_LABELS). It answers with the company's turn to add
+/// labels, which the caller holds until they are saved: requests sent at the same moment would otherwise all count the
+/// same labels and find the same room, 500 labels each.
+async fn room_for(tid: &str, pid: &str, more: usize) -> Result<tokio::sync::OwnedMutexGuard<()>, AppErr> {
+    static ADDING: LazyLock<DashMap<String, Arc<tokio::sync::Mutex<()>>>> = LazyLock::new(DashMap::new);
+    let turn = ADDING.entry(tid.to_string()).or_default().value().clone();
+    let turn = turn.lock_owned().await;
+    let Some(a) = crate::general::live::app() else { return Ok(turn) };
     let have = crate::general::store::col(&a, "product_labels").count_limit(doc! {"tid": tid, "pro_id": pid}, MAX_PRODUCT_LABELS).await.map_err(|e| AppErr::Internal(e.into()))?;
     if have + more as i64 > MAX_PRODUCT_LABELS {
         return Err(AppErr::Biz(format!("A product keeps up to {MAX_PRODUCT_LABELS} labels; sell or remove some of them first")));
     }
-    Ok(())
+    Ok(turn)
 }
 
 /// note writes a change of labels, batches or weight ranges to the activity log.
@@ -505,6 +511,8 @@ pub async fn list_product_labels(
     Query(q): Query<LabelListQuery>,
 ) -> Response {
     let actor = match auth_labels(&state, &Method::GET, &headers, false).await { Ok(a) => a, Err(r) => return r };
+    // A product keeps up to MAX_PRODUCT_LABELS labels, and these read all of one or of a batch: heavy reads, few at a time.
+    let _seat = match crate::general::guard::old_seat().await { Ok(s) => s, Err(r) => return r };
     let pid = q.product_id.as_deref().unwrap_or("").trim().to_string();
     let tag = q.tag.as_deref().unwrap_or("").trim().to_ascii_uppercase();
     if pid.is_empty() && tag.is_empty() {
@@ -568,6 +576,7 @@ pub async fn get_product_label_summary(
     Query(q): Query<ProductIdQuery>,
 ) -> Response {
     let actor = match auth_labels(&state, &Method::GET, &headers, false).await { Ok(a) => a, Err(r) => return r };
+    let _seat = match crate::general::guard::old_seat().await { Ok(s) => s, Err(r) => return r };
     let pid = q.product_id.as_deref().unwrap_or("").trim();
     if pid.is_empty() {
         return fail_resp(400, "Choose a product");
@@ -787,6 +796,7 @@ pub async fn create_product_label(
     if !rack_id.is_empty() && get_live_doc(&state, tid, "racks", &rack_id).await.ok().flatten().is_none() {
         rack_id.clear();
     }
+    let _turn = match room_for(tid, pid, 1).await { Ok(t) => t, Err(e) => return e.into_response("create_product_label") };
     let id = new_uuid();
     let now = bson_now_ms();
     let mut d = doc! {
@@ -858,9 +868,7 @@ pub async fn create_product_labels_bulk(
         tags.push(l.tag.clone());
     }
     let existing = find_labels_by_tags(&state, tid, &tags).await;
-    if let Err(e) = room_for(tid, pid, tags.len().saturating_sub(existing.len())).await {
-        return e.into_response("create_product_labels_bulk");
-    }
+    let _turn = match room_for(tid, pid, tags.len().saturating_sub(existing.len())).await { Ok(t) => t, Err(e) => return e.into_response("create_product_labels_bulk") };
     let (rt, ranges) = read_product_ranges(&prod);
     let now = bson_now_ms();
     let mut to_insert = Vec::new();
@@ -1099,6 +1107,7 @@ pub async fn list_label_batches(
     Query(q): Query<ProductIdQuery>,
 ) -> Response {
     let actor = match auth_labels(&state, &Method::GET, &headers, false).await { Ok(a) => a, Err(r) => return r };
+    let _seat = match crate::general::guard::old_seat().await { Ok(s) => s, Err(r) => return r };
     let pid = q.product_id.as_deref().unwrap_or("").trim();
     if pid.is_empty() {
         return fail_resp(400, "Choose a product");
@@ -1190,7 +1199,15 @@ async fn upsert_batch_labels(
         tags.push(l.tag.clone());
     }
     let existing = find_labels_by_tags(state, tid, &tags).await;
-    room_for(tid, pid, tags.len().saturating_sub(existing.len())).await?;
+    let _turn = room_for(tid, pid, tags.len().saturating_sub(existing.len())).await?;
+    // Labels that are there already come into the batch too, of any product: the batch has the same limit of its own.
+    if let Some(a) = crate::general::live::app() {
+        let have = crate::general::store::col(&a, "product_labels").count_limit(doc! {"tid": tid, "bat_id": batch_id}, MAX_PRODUCT_LABELS).await.map_err(|e| AppErr::Internal(e.into()))?;
+        let coming = existing.values().filter(|d| d.get_str("bat_id").ok() != Some(batch_id)).count() + tags.len().saturating_sub(existing.len());
+        if have + coming as i64 > MAX_PRODUCT_LABELS {
+            return Err(AppErr::Biz(format!("A batch keeps up to {MAX_PRODUCT_LABELS} labels; start another one")));
+        }
+    }
     let (rt, ranges) = read_product_ranges(prod);
     let now: BsonDateTime = bson_now_ms();
     let mut old_deltas: FxHashMap<String, BatchDelta> = FxHashMap::default();
@@ -1323,6 +1340,7 @@ pub async fn get_label_batch(
     Path(id): Path<String>,
 ) -> Response {
     let actor = match auth_labels(&state, &Method::GET, &headers, false).await { Ok(a) => a, Err(r) => return r };
+    let _seat = match crate::general::guard::old_seat().await { Ok(s) => s, Err(r) => return r };
     let tid = &actor.tenant_id;
     let id = id.trim();
     let c_lo = encode_str_key(id);
@@ -1496,6 +1514,7 @@ pub async fn delete_label_batch(
     Path(id): Path<String>,
 ) -> Response {
     let actor = match auth_labels(&state, &Method::DELETE, &headers, true).await { Ok(a) => a, Err(r) => return r };
+    let _seat = match crate::general::guard::old_seat().await { Ok(s) => s, Err(r) => return r };
     let tid = &actor.tenant_id;
     let id = id.trim();
     let Some((batch, _)) = (match state.db.get_doc(&state.db.main_db, "label_batches", id).await {

@@ -214,18 +214,64 @@ pub fn shared_company(c: &Company) -> Company {
     out
 }
 
+/// fair_bills are the newest bills others sent a company, up to limit. Once there are more than that, every sender has the same
+/// claim on the places, its newest first: whoever sends hundreds would else push out what everybody else sent.
+async fn fair_bills(a: &A, tid: &str, limit: i64) -> Result<Vec<Record>, E> {
+    let (mut all, mut have): (Vec<Record>, HashSet<String>) = (Vec::new(), HashSet::new());
+    let mut cut = false;
+    for kind in AES_KINDS {
+        let rows = find_records(a, kind, doc! {"aes_to": tid, "is_delete": {"$ne": true}}, FindOpts::new().sort(doc! {"aes_at": -1, "_id": 1}).limit(limit)).await?;
+        // A short list is one page of the newest; the whole one, when it is full, asks each sender's newest on its own too. Both
+        // looks read by index as much as they give, however many bills one sender has there.
+        let full = rows.len() as i64 == limit && limit >= 100;
+        cut |= full;
+        let mut found = rows;
+        if full {
+            let each = doc! {"$match": {"aes_to": tid, "is_delete": {"$ne": true}, "$expr": {"$eq": ["$tid", "$$sender"]}}};
+            let stages = vec![
+                doc! {"$match": {"aes_to": tid}},
+                doc! {"$group": {"_id": "$tid"}},
+                doc! {"$limit": 200},
+                doc! {"$lookup": {"from": kind, "let": {"sender": "$_id"}, "pipeline": [each, {"$sort": {"aes_at": -1, "_id": 1}}, {"$limit": limit / 10}], "as": "rows"}},
+                doc! {"$unwind": "$rows"},
+                doc! {"$replaceRoot": {"newRoot": "$rows"}},
+            ];
+            for d in col(a, kind).aggregate(stages).await? {
+                let mut r: Record = crate::m::from_doc(d).map_err(|e| E::Db(crate::db::DbError::db(e)))?;
+                r.kind = kind.to_string();
+                found.push(r);
+            }
+        }
+        all.extend(found.into_iter().filter(|r| have.insert(r.id.clone())));
+    }
+    let newest = |x: &Record, y: &Record| y.aes_at.ms().cmp(&x.aes_at.ms()).then_with(|| x.id.cmp(&y.id));
+    all.sort_by(newest);
+    if cut {
+        // Every sender's newest, then everyone's second, and so on until the places are taken.
+        let mut turn: HashMap<String, usize> = HashMap::new();
+        let mut turns: Vec<(usize, Record)> = all
+            .into_iter()
+            .map(|r| {
+                let n = turn.entry(r.tenant_id.clone()).or_default();
+                *n += 1;
+                (*n, r)
+            })
+            .collect();
+        turns.sort_by_key(|x| x.0);
+        turns.truncate(limit as usize);
+        all = turns.into_iter().map(|x| x.1).collect();
+        all.sort_by(newest);
+    }
+    all.truncate(limit as usize);
+    Ok(all)
+}
+
 /// list_aes lists the invoices, payments and purchase orders Annex users have sent this company, newest first (limit:
 /// 15 unless asked, up to 500), and the processes they make for it.
 pub async fn list_aes(a: A, c: Ctx) -> Res {
     let limit = list_limit(&c, 500)?;
     let tid = c.tenant().to_string();
-    let mut bills: Vec<Record> = Vec::new();
-    for kind in AES_KINDS {
-        let rows = find_records(&a, kind, doc! {"aes_to": &tid, "is_delete": {"$ne": true}}, FindOpts::new().sort(doc! {"aes_at": -1, "_id": 1}).limit(limit)).await.map_err(E::from)?;
-        bills.extend(rows);
-    }
-    bills.sort_by(|x, y| y.aes_at.ms().cmp(&x.aes_at.ms()).then_with(|| x.id.cmp(&y.id)));
-    bills.truncate(limit as usize);
+    let mut bills = fair_bills(&a, &tid, limit).await?;
     with_names(&a, &mut bills).await;
     // Sellers and their customers in one query each, not one per bill.
     let seller_ids: Vec<&str> = bills.iter().map(|b| b.tenant_id.as_str()).collect();
@@ -607,7 +653,7 @@ pub async fn decide_match(a: A, c: Ctx) -> Res {
         Ok::<_, E>((to, sent, taken))
     })
     .await?;
-    emit_delivered(&a, &to.id, sent);
+    emit_delivered(&a, c.tenant(), &to.id, sent);
     if taken > 0 {
         emit(&a, Event { kind: "aes.withdrawn".into(), tid: c.tenant().into(), to: input.company_id.clone(), count: taken, ..Default::default() });
     }
@@ -672,7 +718,7 @@ pub async fn accept_aes(a: A, c: Ctx) -> Res {
         return Err(fail(400, "Sign to accept: your business accepts with a signature"));
     }
     if !input.sign.is_empty() {
-        valid_images(&a, &tid, std::slice::from_ref(&input.sign)).await?;
+        valid_images(&a, &c, std::slice::from_ref(&input.sign), &[]).await?;
     }
     let acc = AesAcceptance { at: now(), by: u.id.clone(), by_name: u.name.clone(), sign: input.sign.clone(), ..Default::default() };
     let res = col(&a, &r.kind)

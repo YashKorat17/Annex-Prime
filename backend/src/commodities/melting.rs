@@ -1304,6 +1304,8 @@ pub async fn list_melting(
         Ok(a) => a,
         Err(r) => return r,
     };
+    // Up to five hundred batches with all their pieces, or the company's products and dies: heavy reads, few at a time.
+    let _seat = match crate::general::guard::old_seat().await { Ok(s) => s, Err(r) => return r };
     match list_melting_inner(&state, &actor.tenant_id, q).await {
         Ok(bytes) => ok_json_bytes(StatusCode::OK, bytes),
         Err(e) => e.into_response("list_melting"),
@@ -1387,6 +1389,7 @@ pub async fn melting_suggestions(
         Ok(a) => a,
         Err(r) => return r,
     };
+    let _seat = match crate::general::guard::old_seat().await { Ok(s) => s, Err(r) => return r };
     match melting_suggestions_inner(&state, &actor, q).await {
         Ok(v) => ok_val(StatusCode::OK, "Suggestions", v),
         Err(e) => e.into_response("melting_suggestions"),

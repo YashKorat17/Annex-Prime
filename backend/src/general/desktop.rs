@@ -22,6 +22,7 @@ use crate::auth::{
     desktop_plan, enforce_csrf, enforce_plan, enforce_public_rate_limit, enforce_rate_limit_named,
     fail_resp, require_read, require_write, AuthedActor,
 };
+use crate::db::FindOpts;
 use crate::docdb::{encode_str_key, successor};
 use crate::general::handlers::AppState;
 use crate::models::Access;
@@ -42,12 +43,54 @@ const PRINTER_PREFIX: &str = "apt_";
 const PRINTER_ONLINE_TTL: u64 = 45;
 const PRINTER_BEAT_DEFAULT: i64 = 60;
 const MAX_LAYOUTS: usize = 100;
+/// MAX_LAYOUTS_BYTES is how much a company's layouts take together: every list of them, and so every opening of the label page and
+/// of the designer, reads them all.
+const MAX_LAYOUTS_BYTES: i64 = 16 << 20;
 /// MAX_LAYOUT_BYTES is one layout with the pictures drawn into it. All of a company's are read together to list them.
 const MAX_LAYOUT_BYTES: usize = 2 << 20;
 /// MAX_JOB_TEXT is what a print job may carry in itself; a PDF or a picture is a file of its own.
 const MAX_JOB_TEXT: usize = 1 << 20;
 /// MAX_WAITING is how many jobs wait for one computer.
 const MAX_WAITING: usize = 50;
+/// MAX_JOB is the longest one job is, whole: its layout, its data, its page and the rest.
+const MAX_JOB: usize = 4 << 20;
+/// MAX_WAITING_BYTES is how much the jobs on their way to one computer take together: they are read when it connects.
+const MAX_WAITING_BYTES: i64 = 32 << 20;
+/// How much one company's print jobs take a day: their files, which are kept for two days, and the jobs themselves, kept for
+/// ninety. A busy shop prints a few dozen megabytes.
+const DAY_FILES: i64 = 600 << 20;
+const DAY_JOBS: i64 = 100 << 20;
+/// PRINTED is what each company's jobs took today: the day, the files' bytes and the jobs'.
+static PRINTED: std::sync::LazyLock<DashMap<String, (i64, i64, i64)>> = std::sync::LazyLock::new(DashMap::new);
+
+/// day_has_room counts a job for its company, unless the day holds no more of them.
+fn day_has_room(tid: &str, file: i64, job: i64) -> bool {
+    let today = Utc::now().timestamp() / 86_400;
+    if PRINTED.len() > 10_000 {
+        PRINTED.retain(|_, v| v.0 == today);
+    }
+    let mut had = PRINTED.entry(tid.to_string()).or_insert((today, 0, 0));
+    if had.0 != today {
+        *had = (today, 0, 0);
+    }
+    if had.1 + file > DAY_FILES || had.2 + job > DAY_JOBS {
+        return false;
+    }
+    had.1 += file;
+    had.2 += job;
+    true
+}
+
+/// size_of is how many documents a filter finds in a collection and their bytes together, worked out in the database.
+async fn size_of(col: &str, filter: Document) -> Result<(i64, i64), AppErr> {
+    let Some(a) = live::app() else { return Ok((0, 0)) };
+    let all = a.db.collection(col).aggregate(vec![doc! {"$match": filter}, doc! {"$group": {"_id": null, "n": {"$sum": 1}, "bytes": {"$sum": {"$bsonSize": "$$ROOT"}}}}]).await.map_err(|e| AppErr::Internal(e.into()))?;
+    Ok(all.first().map(|d| (gi64(d, "n"), gi64(d, "bytes"))).unwrap_or_default())
+}
+
+fn bytes_of(d: &Document) -> usize {
+    bson::serialize_to_vec(d).map_or(usize::MAX, |v| v.len())
+}
 /// Wrong passwords for one login from one address before AnnexOne Desktop's sign-in rests for 15 minutes.
 const MAX_DESKTOP_FAILS: i64 = 5;
 const TOO_MANY_WRONG: &str = "Too many wrong passwords. Try again in 15 minutes, or reset your password.";
@@ -921,6 +964,7 @@ pub async fn printer_list_layouts(State(state): State<Arc<AppState>>, headers: H
 }
 
 async fn list_layouts_inner(state: &AppState, tid: &str) -> Response {
+    let _seat = match crate::general::guard::old_seat().await { Ok(s) => s, Err(r) => return r };
     let mut list = preset_layouts_json();
     if let Ok(rows) = state.db.query_idx_docs(&state.db.main_db, "printing_layouts", "tid_1_u_at_-1", encode_str_key(tid), None, None, false, false, Some(MAX_LAYOUTS as i32)).await {
         for (d, _) in rows { list.push(layout_doc_to_json(&d, false)); }
@@ -929,7 +973,8 @@ async fn list_layouts_inner(state: &AppState, tid: &str) -> Response {
 }
 
 /// clean_elements is a layout's elements as they are kept: a list of up to 500. Their sizes and places are numbers and
-/// their colours read as colours, since pages and computers draw them as they come; what does not is left out.
+/// their colours read as colours, since pages and computers draw them as they come; what does not is left out. A picture's
+/// address on this server is one of a stored image: whoever opens the label asks for it as themselves.
 fn clean_elements(v: &Value) -> Option<Vec<Bson>> {
     const NUMBERS: [&str; 8] = ["x", "y", "width", "height", "rotate", "fontSize", "stroke", "quiet"];
     let list = v.as_array().filter(|a| a.len() <= 500)?;
@@ -938,6 +983,10 @@ fn clean_elements(v: &Value) -> Option<Vec<Bson>> {
         let kept = e.iter().filter(|(k, v)| match k.as_str() {
             k if NUMBERS.contains(&k) => v.is_number() || v.as_str().is_some_and(|s| s.trim().parse::<f64>().is_ok_and(f64::is_finite)),
             "color" | "fill" => v.as_str().is_some_and(colour),
+            "value" if e.get("type").and_then(Value::as_str) == Some("image") => v.as_str().is_none_or(|s| {
+                let id = s.trim().strip_prefix("/api/images/").map(|x| x.strip_suffix("?size=thumb").unwrap_or(x));
+                !s.trim_start().starts_with(['/', '\\']) || id.is_some_and(|x| (1..=64).contains(&x.len()) && x.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+            }),
             _ => true,
         });
         json_to_bson(&Value::Object(kept.map(|(k, v)| (k.clone(), v.clone())).collect()))
@@ -963,9 +1012,12 @@ pub async fn printer_save_layout(State(state): State<Arc<AppState>>, headers: He
     }
     let tid = &actor.tenant_id;
     let now = bson_now_ms();
+    let (others, held) = match size_of("printing_layouts", doc! {"tid": tid, "_id": {"$ne": &id}}).await {
+        Ok(v) => v,
+        Err(e) => return e.into_response("printer_save_layout"),
+    };
     let lid = if id.is_empty() {
-        let cur = state.db.query_idx_docs(&state.db.main_db, "printing_layouts", "tid_1_u_at_-1", encode_str_key(tid), None, None, false, false, Some((MAX_LAYOUTS + 1) as i32)).await.unwrap_or_default();
-        if cur.len() >= MAX_LAYOUTS { return fail_resp(409, &format!("A company keeps up to {MAX_LAYOUTS} layouts")); }
+        if others >= MAX_LAYOUTS as i64 { return fail_resp(409, &format!("A company keeps up to {MAX_LAYOUTS} layouts")); }
         format!("LAY-{}", new_uuid()[..8].to_ascii_uppercase())
     } else { id.clone() };
     let mut d = doc! {
@@ -994,8 +1046,12 @@ pub async fn printer_save_layout(State(state): State<Arc<AppState>>, headers: He
     if let Some(lp) = body.get("labelProps") { d.insert("lp", json_to_bson(lp)); }
     // Variables made for this layout alone (a label made before any API): their names, labels and sample values.
     if let Some(vs) = body.get("variables").and_then(Value::as_array) { d.insert("vars", vs.iter().take(80).map(json_to_bson).collect::<Vec<_>>()); }
-    if bson::serialize_to_vec(&d).map_or(usize::MAX, |v| v.len()) > MAX_LAYOUT_BYTES {
+    let size = bytes_of(&d);
+    if size > MAX_LAYOUT_BYTES {
         return fail_resp(413, "A layout can be up to 2 MB; use smaller pictures in it");
+    }
+    if held + size as i64 > MAX_LAYOUTS_BYTES {
+        return fail_resp(413, &format!("All layouts together can be up to {} MB; use smaller pictures in them, or delete some", MAX_LAYOUTS_BYTES >> 20));
     }
     if id.is_empty() {
         if let Err(e) = state.db.insert_doc(&state.db.main_db, "printing_layouts", &lid, &d).await {
@@ -1126,6 +1182,8 @@ pub async fn printer_device_input(State(state): State<Arc<AppState>>, headers: H
     let now = bson_now_ms();
     let now_rfc = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let Some(bo) = body.as_object_mut() else { return fail_resp(400, "Send the device's input as a JSON object") };
+    // local says a page got it from its own computer's scale (scale.svelte.ts): nothing that came through the server is that.
+    bo.remove("local");
     bo.insert("deviceId".into(), json!(dev_id));
     bo.insert("deviceName".into(), json!(dev_name));
     bo.insert("kind".into(), json!(kind_s));
@@ -1373,15 +1431,27 @@ pub async fn submit_print_job(State(state): State<Arc<AppState>>, headers: Heade
     let mut file_doc: Option<Document> = None;
 
     if !layout_id.is_empty() || !layout_type.is_empty() || jtype == "layout" {
-        let mut all_layouts = preset_layouts_json();
-        if let Ok(rows) = state.db.query_idx_docs(&state.db.main_db, "printing_layouts", "tid_1_u_at_-1", encode_str_key(tid), None, None, false, false, Some(MAX_LAYOUTS as i32)).await {
-            for (d, _) in rows { all_layouts.push(layout_doc_to_json(&d, false)); }
-        }
+        // One layout is read, not all: the one named, or the company's own marked for the type, a built-in one of the type, or
+        // the company's newest of it.
+        let preset = |k: &str, v: &str| preset_layouts_json().into_iter().find(|l| l.get(k).and_then(Value::as_str) == Some(v));
         let found = if !layout_id.is_empty() {
-            all_layouts.into_iter().find(|l| l.get("id").and_then(Value::as_str) == Some(layout_id))
+            match preset("id", layout_id) {
+                Some(l) => Some(l),
+                None => state.db.get_doc(&state.db.main_db, "printing_layouts", layout_id).await.ok().flatten().filter(|(d, _)| gstr(d, "tid") == *tid).map(|(d, _)| layout_doc_to_json(&d, false)),
+            }
         } else {
-            all_layouts.iter().find(|l| l.get("preset").and_then(Value::as_bool) != Some(true) && l.get("useForType").and_then(Value::as_bool) == Some(true) && l.get("type").and_then(Value::as_str) == Some(layout_type)).cloned()
-                .or_else(|| all_layouts.into_iter().find(|l| l.get("type").and_then(Value::as_str) == Some(layout_type)))
+            let Some(a) = live::app() else { return fail_resp(503, "The server is restarting; try again in a moment") };
+            let newest = |only: Document| {
+                let a = a.clone();
+                async move { a.db.collection("printing_layouts").find(only, FindOpts::new().sort(doc! {"u_at": -1}).limit(1)).await.unwrap_or_default().pop().map(|d| layout_doc_to_json(&d, false)) }
+            };
+            match newest(doc! {"tid": tid, "type": layout_type, "use_type": true}).await {
+                Some(l) => Some(l),
+                None => match preset("type", layout_type) {
+                    Some(l) => Some(l),
+                    None => newest(doc! {"tid": tid, "type": layout_type}).await,
+                },
+            }
         };
         let Some(layout_json) = found else { return fail_resp(422, "That layout is no longer there; choose another, or print the PDF"); };
         let mut data = if let Some(rec) = body.get("record").and_then(Value::as_object) {
@@ -1482,20 +1552,31 @@ pub async fn submit_print_job(State(state): State<Arc<AppState>>, headers: Heade
     };
     let dev_id = gstr(&target, "_id");
     let dev_name = gstr(&target, "name");
-    let printer = [
+    let printer = short_text([
         body.get("printer").and_then(Value::as_str).unwrap_or(""),
         body.get("printerName").and_then(Value::as_str).unwrap_or(""),
         &gstr(&target, "def_printer"),
-    ].into_iter().find(|s| !s.is_empty()).unwrap_or("").to_string();
-    let mut waiting = encode_str_key(&dev_id);
-    waiting.extend_from_slice(&encode_str_key("queued"));
-    let past = successor(&waiting);
-    let queued = state.db.query_idx_docs(&state.db.main_db, "printing_jobs", "tid_1_dev_1_status_1_c_at_1", encode_str_key(tid), Some(waiting), past, false, false, Some(MAX_WAITING as i32)).await.unwrap_or_default();
-    if queued.len() >= MAX_WAITING {
-        return fail_resp(429, &format!("{dev_name} has {MAX_WAITING} jobs waiting; turn it on, or cancel some first"));
-    }
+    ].into_iter().find(|s| !s.is_empty()).unwrap_or(""), 200);
+    // The jobs on their way to the computer: those that wait for it, and those sent that it has said nothing of yet. It gets
+    // them all again when it connects (printer_events), those of the last day.
+    let since = bson::DateTime::from_millis(Utc::now().timestamp_millis() - 24 * 3600 * 1000);
+    let way = doc! {"tid": tid, "dev": &dev_id, "status": {"$in": ["queued", "sent"]}, "c_at": {"$gte": since}};
+    let (queued, held) = match size_of("printing_jobs", way).await {
+        Ok(v) => v,
+        Err(e) => return e.into_response("submit_print_job"),
+    };
     job_doc.insert("dev", &dev_id);
     set_s(&mut job_doc, "printer", &printer);
+    let size = bytes_of(&job_doc);
+    if size > MAX_JOB {
+        return fail_resp(413, "This is too long to print in one job; print a shorter period or fewer pages");
+    }
+    if queued >= MAX_WAITING as i64 || held + size as i64 > MAX_WAITING_BYTES {
+        return fail_resp(429, &format!("{dev_name} has {queued} jobs waiting; turn it on, or wait until it has printed some"));
+    }
+    if !day_has_room(tid, gi64(&job_doc, "size"), size as i64) {
+        return fail_resp(429, "Your business has printed as much today as AnnexOne keeps; print again tomorrow, or save the PDF and print that");
+    }
 
     if let Some(mut fd) = file_doc {
         fd.insert("dev", &dev_id);

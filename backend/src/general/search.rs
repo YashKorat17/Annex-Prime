@@ -1114,9 +1114,10 @@ pub async fn search_records(a: A, c: Ctx) -> Res {
     with_names(&a, &mut rows).await;
     #[derive(Serialize)]
     struct Out<'x> {
-        data: &'x [Record],
+        data: serde_json::Value,
         engine: &'x str,
         message: String,
     }
-    reply(200, &Out { data: &rows, engine, message: format!("{} matches", rows.len()) })
+    // Products among them come without who makes their steps and what they are paid, for a role that does not read works.
+    reply(200, &Out { data: super::rowjson::seen(&role, "products", &rows), engine, message: format!("{} matches", rows.len()) })
 }

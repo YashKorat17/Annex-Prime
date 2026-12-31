@@ -5,6 +5,22 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.30', date: '2027-01-01',
+  changes: [
+   'Safer for every business: we worked through the security review again and closed over forty weak spots. Most of them you will never notice; the ones you may notice are below.',
+   'Roles: someone whose role does not open works no longer sees what employees are paid, on a product, in a search, in a notice or in the reply to a save. Linking a new customer to their AnnexOne account takes the right to change invoices, as changing the link did before.',
+   'Works: putting a work on a product’s step takes a role that may see products, and a change to what a customer pays for a step takes a role that may change customers.',
+   'Customers: after “Find business”, a “Not this business” button takes the match back and gives you back what you had typed. Typing another username or GSTIN takes it back too, so invoices never go to a business you did not mean.',
+   'AES: the list of received invoices always has room for every business that sent you some, even when one of them sends hundreds. One business can ring your bell 60 times an hour and email you 10 times an hour, not more.',
+   'CAD: the picture of a private design can no longer be used on a product, a file or a link by somebody who may not see the design. A link stops showing designs when the person who made it leaves the team or may not give them any more.',
+   'Private companies: a new device is let in from a device that already opens the company, or from your main device.',
+   'Printing: up to 32 MB of print jobs can wait for one computer, and all layouts together can be up to 16 MB.',
+   'Storage: uploads that arrive together are counted together, so a full Storage says so at once, and two folders moved at the same moment can no longer end up inside each other.',
+   'Uploads: when one person sends many photos or files at once, they take turns, and nobody else has to wait for them.',
+   'Hindi and Gujarati: a very long message from a customer no longer freezes the page.',
+  ],
+ },
+ {
   version: '2.28', date: '2027-01-01',
   changes: [
    'Works: a finished process stays finished when a team member who cannot open products changes its work, even only its note. Before, saving the work opened the process again.',

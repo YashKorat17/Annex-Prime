@@ -84,17 +84,18 @@ fn at(v: &Value, path: &str) -> Value {
         Some((h, r)) => (h, Some(r)),
         None => (path, None),
     };
+    // What it walks through is only looked at: what it ends at alone is copied.
     let next = match v {
-        Value::Object(m) => m.get(head).cloned(),
+        Value::Object(m) => m.get(head),
         Value::Array(a) => match head.parse::<usize>() {
-            Ok(n) => a.get(n).cloned(),
+            Ok(n) => a.get(n),
             Err(_) => return Value::Array(a.iter().map(|x| at(x, path)).filter(|x| !x.is_null()).collect()),
         },
         _ => None,
     };
     match (next, rest) {
-        (Some(x), Some(r)) => at(&x, r),
-        (Some(x), None) => x,
+        (Some(x), Some(r)) => at(x, r),
+        (Some(x), None) => x.clone(),
         (None, _) => Value::Null,
     }
 }
@@ -102,9 +103,23 @@ fn at(v: &Value, path: &str) -> Value {
 /// MOST_TEXT is the longest text one field answers with. A path into a list of records is written once for each time a
 /// text names it, so a short text could otherwise ask for hundreds of megabytes.
 const MOST_TEXT: usize = 32 << 10;
+/// MOST_ANSWER is how much one API answers with, in bytes, all its fields together, and MOST_PATHS how many places it reads
+/// for that: a list of records may be a field's value too, and every field may name the same long one.
+const MOST_ANSWER: usize = 2 << 20;
+const MOST_PATHS: usize = 400;
 
-/// written fills a text's {{paths}} from a record's data, up to MOST_TEXT.
-fn written(template: &str, data: &Value) -> String {
+/// weight is about how many bytes a value is as JSON.
+fn weight(v: &Value) -> usize {
+    match v {
+        Value::String(s) => s.len() + 2,
+        Value::Array(a) => a.iter().map(|x| weight(x) + 1).sum::<usize>() + 2,
+        Value::Object(o) => o.iter().map(|(k, x)| k.len() + weight(x) + 4).sum::<usize>() + 2,
+        _ => 8,
+    }
+}
+
+/// written fills a text's {{paths}} from a record's data, up to MOST_TEXT and the paths left to read.
+fn written(template: &str, data: &Value, left: &mut usize) -> String {
     let (mut out, mut rest) = (String::new(), template);
     while let Some((before, after)) = rest.split_once("{{") {
         out.push_str(before);
@@ -113,6 +128,10 @@ fn written(template: &str, data: &Value) -> String {
             rest = after;
             break;
         };
+        if *left == 0 {
+            return out;
+        }
+        *left -= 1;
         let part = text(&at(data, path.trim()));
         if out.len() + part.len() > MOST_TEXT {
             out.extend(part.chars().take(MOST_TEXT.saturating_sub(out.len()) / 4));
@@ -141,14 +160,26 @@ impl LabelApi {
     fn answer(&self, data: &Map<String, Value>) -> Map<String, Value> {
         let whole = Value::Object(data.clone());
         let mut out = Map::new();
+        let (mut left, mut room) = (MOST_PATHS, MOST_ANSWER);
         for f in &self.fields {
-            let v = if f.from.contains("{{") { Value::String(written(&f.from, &whole)) } else { at(&whole, f.from.trim()) };
+            let v = if f.from.contains("{{") {
+                Value::String(written(&f.from, &whole, &mut left))
+            } else if left == 0 {
+                Value::Null
+            } else {
+                left -= 1;
+                at(&whole, f.from.trim())
+            };
             // A layout draws a list of rows as a table; a list of plain values is one line of text.
             let v = match v {
                 Value::Array(a) if !a.iter().any(Value::is_object) => Value::String(text(&Value::Array(a))),
                 Value::Null => Value::String(String::new()),
                 v => v,
             };
+            // Past what an answer holds, a field is blank.
+            let size = weight(&v);
+            let v = if size > room { Value::String(String::new()) } else { v };
+            room -= size.min(room);
             out.insert(f.key.clone(), v);
         }
         out
@@ -249,6 +280,9 @@ fn clean_fields(fields: Vec<ApiField>) -> Result<Vec<ApiField>, E> {
     }
     if out.is_empty() {
         return Err(biz(format!("An API answers 1 to {MAX_FIELDS} fields")));
+    }
+    if out.iter().map(|f| paths(&f.from).len()).sum::<usize>() > MOST_PATHS {
+        return Err(biz(format!("An API reads up to {MOST_PATHS} values; name fewer in its texts")));
     }
     Ok(out)
 }

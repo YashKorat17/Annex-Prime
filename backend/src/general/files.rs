@@ -328,7 +328,7 @@ pub async fn get_image(a: A, c: Ctx) -> Res {
     if img.used_for == "cad" && img.created_by != c.actor().id {
         let who = Who::new(&c.actor().id, &c.actor().role, c.actor().root);
         let shelf = super::shelf::shelf_of(&a.old, tid).await.map_err(|_| fail(503, "The image could not be opened; try again in a moment"))?;
-        if !shelf.all().any(|x| x.specs.as_ref().is_some_and(|s| s.images.iter().any(|i| i == id)) && shelf.can(x, &who).see) && !(can_read(&c.actor().role, "dies") && super::dies::carries(&a, tid, id).await.map_err(E::from)?) {
+        if !shelf.carrying(id).any(|x| shelf.can(x, &who).see) && !(can_read(&c.actor().role, "dies") && super::dies::carries(&a, tid, id).await.map_err(E::from)?) {
             return Err(super::web::db_error(&crate::db::DbError::NoDocuments));
         }
     }

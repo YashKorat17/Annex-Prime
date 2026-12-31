@@ -191,6 +191,13 @@ pub async fn get_ai_reorder(
             Ok(v) => v,
             Err(r) => return r,
         };
+    // The plan is worked out of orders, suppliers and retail bills as well, and names them: a role that reads statistics
+    // without those does not read it. The low stock page then goes by how much of each minimum is missing.
+    for kind in ["orders", "customers", "retail"] {
+        if let Err(r) = require_read(&actor, kind) {
+            return r;
+        }
+    }
     let (service, z) = match query.service.unwrap_or(95) {
         90 => (90, 1.2816),
         99 => (99, 2.3263),

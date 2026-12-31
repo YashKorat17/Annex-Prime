@@ -115,6 +115,25 @@ fn few(fs: &[F], d: &Document, keep: &[&str]) -> Map<String, Value> {
     fs.iter().filter(|f| keep.contains(&f.j)).filter_map(|f| d.get(f.b).and_then(|v| val(&f.t, v)).map(|j| (f.j.to_string(), j))).collect()
 }
 
+/// hide_rates takes what employees are paid for each type of process out of a company's JSON, for a role that reads neither
+/// works nor wages.
+pub fn hide_rates(role: &str, company: &mut Value) {
+    if crate::auth::can_read(role, "works") || crate::auth::can_read(role, "wages") {
+        return;
+    }
+    for t in company.get_mut("processTypes").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        t.retain(|k, _| !k.starts_with("employee"));
+    }
+}
+
+/// seen is records' JSON as a role reads them, for a reply to a change: a product without who makes its steps and what they
+/// are paid (hide_pay), whoever changed it.
+pub fn seen<T: serde::Serialize>(role: &str, kind: &str, rows: &T) -> Value {
+    let mut v = crate::m::json(rows);
+    hide_pay(role, kind, &mut v);
+    v
+}
+
 /// hide_pay takes who makes a product's steps and what they are paid out of its JSON (a record, or a list of them), for
 /// a role that does not read works.
 pub fn hide_pay(role: &str, kind: &str, v: &mut Value) {

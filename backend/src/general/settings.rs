@@ -928,6 +928,8 @@ fn privacy_of_json(co: &Document, main: bool, device: &str) -> Value {
     })
 }
 
+/// valid_images checks a logo or signature: the company's own image, and none that belongs to a CAD design, an order or a
+/// purity sample, which not everybody may see, while a logo and a signature go out on every bill.
 async fn valid_images(state: &AppState, tid: &str, ids: &[String]) -> Result<(), AppErr> {
     if ids.is_empty() { return Ok(()); }
     let mut uniq = ids.to_vec();
@@ -936,7 +938,7 @@ async fn valid_images(state: &AppState, tid: &str, ids: &[String]) -> Result<(),
     if uniq.len() != ids.len() { return Err(AppErr::Biz("An image is missing; upload it again".into())); }
     let keys: Vec<Vec<u8>> = ids.iter().map(|id| encode_str_key(id)).collect();
     let rows = state.db.batch_get_docs(&state.db.files_db, "images", &keys).await?;
-    let cnt = rows.into_iter().filter(|(_, raw, _)| bson::deserialize_from_slice::<Document>(raw).ok().is_some_and(|d| gstr(&d, "tid") == tid)).count();
+    let cnt = rows.into_iter().filter(|(_, raw, _)| bson::deserialize_from_slice::<Document>(raw).ok().is_some_and(|d| gstr(&d, "tid") == tid && !matches!(gstr(&d, "use").as_str(), "cad" | "orders" | "touch"))).count();
     if cnt != ids.len() {
         return Err(AppErr::Biz("An image is missing; upload it again".into()));
     }
@@ -1002,11 +1004,7 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     let access = access_res.ok();
     let mut company = company_doc_to_json(&co_doc);
     // What employees are paid for a process is for people who read works or wages.
-    if !can_read(&actor.role, "works") && !can_read(&actor.role, "wages") {
-        for t in company["processTypes"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
-            t.retain(|k, _| !k.starts_with("employee"));
-        }
-    }
+    super::rowjson::hide_rates(&actor.role, &mut company);
     (
         StatusCode::OK,
         Json(json!({
@@ -2261,6 +2259,16 @@ pub async fn decide_privacy_request(State(state): State<Arc<AppState>>, headers:
     };
     if !firm_ids(&user_doc).contains(&cid) || (cid != sess.tenant_id && !whole_account(&state, &actor, &sess).await) { return fail_resp(403, "Not allowed for this company"); }
     if req.get("status").and_then(Value::as_str) != Some("pending") { return ok_val(StatusCode::OK, "Already handled", Value::Null); }
+    // A device is let in from one that opens the company already, or from the account's main one: a sign-in with the account's
+    // password on any other could let itself in, or its neighbour. Anyone the company is of may keep a device out.
+    if dec == "accept" {
+        let co = state.db.get_doc(&state.db.main_db, "companies", &cid).await.ok().flatten().map(|(d, _)| d).unwrap_or_default();
+        let opens = cid == sess.tenant_id || co.get_array("allow_dev").is_ok_and(|a| a.iter().any(|x| x.as_str() == Some(sess.device.as_str())));
+        let main = gstr(&user_doc, "main_dev") == sess.device;
+        if sess.device.is_empty() || sess.device == dev_id || !(opens || main) {
+            return fail_resp(403, "Accept it on a device that already opens this company, or on your main device");
+        }
+    }
     let now = bson_now_ms();
     let decided = state.db.update_doc_with(&state.db.main_db, "companies", &cid, |old| {
         // The company changed to one device only, or is private no longer, since this device asked: that took the account's
@@ -2964,6 +2972,15 @@ pub async fn list_audit(State(state): State<Arc<AppState>>, headers: HeaderMap, 
         m.insert("detail".into(), json!("A file that is not open to you"));
         m.remove("changes");
     }
+    // The same for a design's pictures: the entry of one sent up names it, and its ID is all it takes to show it elsewhere.
+    let who = crate::general::shelf::Who::new(&actor.user_id, &actor.role, actor.root);
+    let pictures: Vec<String> = slice.iter().filter(|d| others_picture(d, &who)).map(|d| gstr(d, "rec_id")).collect();
+    let hidden = crate::general::storage::pictures_hidden_from(&state, tid, &who, &pictures).await;
+    for m in data.iter_mut().filter_map(Value::as_object_mut).filter(|m| m.get("entity") == Some(&json!("images")) && m.get("recordId").and_then(Value::as_str).is_some_and(|id| hidden.iter().any(|h| h == id))) {
+        m.insert("detail".into(), json!("A picture that is not open to you"));
+        m.insert("recordId".into(), json!(""));
+        m.remove("changes");
+    }
     // A product's stock history says who changed it; where from and with what is for who runs the team.
     if !crate::auth::can_write(&actor.role, "team") {
         for m in data.iter_mut().filter_map(Value::as_object_mut) {
@@ -2985,7 +3002,17 @@ pub async fn get_audit(State(state): State<Arc<AppState>>, headers: HeaderMap, A
     if gstr(&doc, "entity") == "storage" && !crate::general::storage::hidden_from(&state, &actor.tenant_id, &actor.user_id, &actor.role, actor.root, &[gstr(&doc, "rec_id")]).await.is_empty() {
         return fail_resp(403, "This file is not open to you");
     }
+    let who = crate::general::shelf::Who::new(&actor.user_id, &actor.role, actor.root);
+    if others_picture(&doc, &who) && !crate::general::storage::pictures_hidden_from(&state, &actor.tenant_id, &who, &[gstr(&doc, "rec_id")]).await.is_empty() {
+        return fail_resp(403, "This picture is not open to you");
+    }
     ok_val(StatusCode::OK, &gstr(&doc, "action"), audit_to_json(&doc, true))
+}
+
+/// others_picture says an entry of the activity log is of a CAD design's picture somebody else sent up (files.rs writes what
+/// an image is for first in its words).
+fn others_picture(d: &Document, who: &crate::general::shelf::Who) -> bool {
+    gstr(d, "entity") == "images" && gstr(d, "detail").starts_with("cad ") && gstr(d, "act_id") != who.id
 }
 
 async fn password_taken(state: &AppState, user_doc: &Document, firm: &str, password: &str) -> bool {

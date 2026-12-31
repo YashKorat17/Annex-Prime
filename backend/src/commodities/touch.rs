@@ -131,7 +131,8 @@ fn comes_in(r: &Record) -> bool {
 /// what was given, where and how much was taken. What a place answered is entered on the Purity Counter alone: an answer
 /// a form sends counts for nothing, and those the bill has stay. was is the bill before the change, with the revision its
 /// form was opened on.
-pub async fn clean_tests(a: &A, tid: &str, r: &mut Record, was: Option<(&Record, &str)>) -> Result<(), E> {
+pub async fn clean_tests(a: &A, c: &Ctx, r: &mut Record, was: Option<(&Record, &str)>) -> Result<(), E> {
+    let tid = c.tenant();
     (r.touch_wait, r.touch_tests) = (0, 0);
     // Points for stock are for a product that comes in and has samples. Once one of its purities is typed, the line says
     // them itself; until then they are kept as they were given.
@@ -193,7 +194,8 @@ pub async fn clean_tests(a: &A, tid: &str, r: &mut Record, was: Option<(&Record,
     }
     photos.sort();
     photos.dedup();
-    valid_images(a, tid, &photos).await?;
+    let old: Vec<String> = had.values().flat_map(|t| &t.images).cloned().collect();
+    valid_images(a, c, &photos, &old).await?;
     count_tests(r);
     r.after_touch = r.after_touch && r.touch_wait > 0;
     Ok(())
@@ -395,7 +397,7 @@ async fn answer_lines(a: &A, c: &Ctx, s: &Settings, r: &mut Record, rows: &[&Ans
         }
         if let Some(images) = &row.images {
             check_photos(images)?;
-            valid_images(a, c.tenant(), images).await?;
+            valid_images(a, c, images, &t.images).await?;
             t.images = images.clone();
         }
         if t.was_bps != 0 && (row.undo || row.touch_bps == Some(0)) {
@@ -755,7 +757,7 @@ pub async fn add_piece(a: A, c: Ctx) -> Res {
     i.test = TouchTest { id: new_id(), place_id: i.test.place_id, weight_mg: i.test.weight_mg, given: i.test.given, note: i.test.note, images: i.test.images, ..Default::default() };
     let places = places_by_id(&a, tid, HashSet::from([i.test.place_id.clone()])).await?;
     ready(&mut i.test, &places)?;
-    valid_images(&a, tid, &i.test.images).await?;
+    valid_images(&a, &c, &i.test.images, &[]).await?;
     if !(0..=MAX_WEIGHT).contains(&i.weight_mg) {
         return Err(biz("The weight is outside the supported range").into());
     }

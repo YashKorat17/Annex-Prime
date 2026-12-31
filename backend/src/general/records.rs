@@ -14,13 +14,14 @@ use super::labels::MAX_BILL_LABELS;
 use super::industry::{gst_of, slab_for, tax_free, valid_gstin, valid_hsn, valid_phone};
 use super::ledger::{normalize_rate, rate_milli_of, type_of, PAY_METHODS};
 use crate::commodities::metals::{fine_step, gram_step, is_imitation, round_fine, settings_of, valid_metal_name, MAX_MONEY, MAX_WEIGHT, METAL_KINDS};
+use super::shelf::{shelf_of, Who};
 use super::store::{col, find_records, page_after, read_company, records_by_id, text_filter, with_names};
 use super::util::{new_id, past, title_words, valid_day};
 use super::web::{biz, fail, Ctx, Res, E};
 use super::A;
 use crate::db::{DbError, FindOpts};
 use crate::m::Time;
-use crate::mdl::{Company, Line, ProductSell, Record, RetailPrice, SellBlock, SellVariant, Stock, StockGroup, WeightRange};
+use crate::mdl::{Company, Image, Line, ProductSell, Record, RetailPrice, SellBlock, SellVariant, Stock, StockGroup, WeightRange};
 
 /// PARTY_TYPES: who a customer record is to the business (Record.party_type); blank is both.
 pub const PARTY_TYPES: [&str; 4] = ["", "customer", "vendor", "both"];
@@ -614,14 +615,29 @@ pub async fn price_lines(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
 }
 
 /// valid_images holds a record's photos to the company's own, each once.
-pub async fn valid_images(a: &A, tid: &str, ids: &[String]) -> Result<(), E> {
+/// A CAD design's picture is as private as the design, and what it is put on shows it to others: one that is not there yet
+/// (was) is taken from who sent it up, or of a design they see that is not private.
+pub async fn valid_images(a: &A, c: &Ctx, ids: &[String], was: &[String]) -> Result<(), E> {
     if ids.is_empty() {
         return Ok(());
     }
+    let tid = c.tenant();
     let n = a.files.collection("images").count(doc! {"_id": {"$in": ids}, "tid": tid}).await?;
     let unique: BTreeSet<&String> = ids.iter().collect();
     if n as usize != ids.len() || unique.len() != ids.len() {
         return Err(biz("An image is missing; upload it again"));
+    }
+    let new: Vec<&String> = ids.iter().filter(|i| !was.contains(i)).collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    let cad: Vec<Image> = a.files.collection("images").find_as(doc! {"_id": {"$in": new}, "tid": tid, "use": "cad", "c_by": {"$ne": &c.actor().id}}, FindOpts::new()).await?;
+    if !cad.is_empty() {
+        let who = Who::new(&c.actor().id, &c.actor().role, c.actor().root);
+        let shelf = shelf_of(&a.old, tid).await?;
+        if !cad.iter().all(|i| shelf.carrying(&i.id).any(|x| who.boss || (shelf.can(x, &who).see && !shelf.closed(x)))) {
+            return Err(biz("One of these pictures is a CAD design's that is private, or not open to you: choose another"));
+        }
     }
     Ok(())
 }
@@ -768,14 +784,15 @@ fn clean_variants(vs: &mut [SellVariant]) -> Result<(), String> {
 
 /// clean_sell tidies and checks a product's shopping-link settings; nothing set is none. Its description's photos must
 /// be the company's own (valid_images).
-pub async fn clean_sell(a: &A, tid: &str, input: Option<ProductSell>) -> Result<Option<ProductSell>, E> {
+pub async fn clean_sell(a: &A, c: &Ctx, input: Option<ProductSell>, was: Option<&ProductSell>) -> Result<Option<ProductSell>, E> {
     let Some(mut input) = input else { return Ok(None) };
     let (blocks, images) = clean_blocks(&input.blocks).map_err(biz)?;
     if input.variants.len() > 20 {
         return Err(biz("A product shows up to 20 variants"));
     }
     clean_variants(&mut input.variants).map_err(biz)?;
-    valid_images(a, tid, &images).await?;
+    let had: Vec<String> = was.iter().flat_map(|s| &s.blocks).map(|b| b.image.clone()).collect();
+    valid_images(a, c, &images, &had).await?;
     let mut photos = BTreeMap::new();
     for (k, v) in input.photos {
         let k = k.trim().to_string();

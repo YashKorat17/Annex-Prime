@@ -188,7 +188,8 @@ class ScaleController {
         const stop = listenDeviceInput(
           data => {
             if (desktop?.deviceId && data.deviceId === desktop.deviceId && Date.now() - this.localAt < LIVE_TIMEOUT_MS) return;
-            this.feed(data);
+            // What comes over the network is another computer's, whatever it says of itself: only the listener below is this one's own.
+            this.feed({ ...data, local: false });
           },
           conn => {
             this.connected = conn;

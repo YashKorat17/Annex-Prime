@@ -277,6 +277,8 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
     let converted = || filled(key(&[("conv_id", 1)]), "conv_id");
     // AES looks across companies: invoices and payments that reached one, and customers holding its GSTIN or a username.
     let reached = || filled(plain(&[("aes_to", 1), ("aes_at", -1), ("_id", 1)]), "aes_to");
+    // One sender's bills to a business, newest first: its AES page gives every sender places of their own (aes_pages.rs fair_bills).
+    let reached_by = || filled(plain(&[("aes_to", 1), ("tid", 1), ("aes_at", -1), ("_id", 1)]), "aes_to");
     // The signature an AES acceptance was signed with shows to both businesses: the image API finds the record by it.
     let signed = || filled(one("aes_accept.sign"), "aes_accept.sign");
     // A joining business finds the customers and products holding its phone number by their phone keys.
@@ -320,6 +322,7 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
             m(key(&[("lines.pro_id", 1), ("date", 1)])),
             settled(),
             reached(),
+            reached_by(),
             signed(),
             m(key(&[("date", 1)])),
             partner(),
@@ -331,8 +334,8 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
     put("retail", vec![party_if_any(), m(key(&[("lines.pro_id", 1), ("date", 1)])), m(key(&[("date", 1)])), partner()]);
     put("estimates", vec![party(), lines(), converted()]);
     // Purchase orders reach the business they are placed with (AES) as bills do: its AES page reads them by aes_to.
-    put("orders", vec![party(), lines(), converted(), reached(), signed(), filled(one("due"), "due")]);
-    put("payments", vec![party(), settled(), reached(), signed()]);
+    put("orders", vec![party(), lines(), converted(), reached(), reached_by(), signed(), filled(one("due"), "due")]);
+    put("payments", vec![party(), settled(), reached(), reached_by(), signed()]);
     put("expenses", vec![party_if_any()]);
     put("commodities", vec![party_if_any(), filled(key(&[("pay_id", 1)]), "pay_id"), m(key(&[("c", 1), ("date", 1)]))]);
     put("employees", vec![party_if_any(), names(), m(key(&[("e_type", 1)])).partial(doc! {"e_type": "self"})]);

@@ -219,9 +219,9 @@ pub fn emit_shared(a: &A, was: &str, r: &Record) {
 }
 
 /// emit_delivered sends aes.delivered: n invoices reached a company at once (deliver).
-pub fn emit_delivered(a: &A, to: &str, n: i64) {
+pub fn emit_delivered(a: &A, from: &str, to: &str, n: i64) {
     if n > 0 && !to.is_empty() {
-        emit(a, Event { kind: "aes.delivered".into(), tid: to.into(), to: to.into(), count: n, ..Default::default() });
+        emit(a, Event { kind: "aes.delivered".into(), tid: from.into(), to: to.into(), count: n, ..Default::default() });
     }
 }
 
@@ -235,6 +235,45 @@ fn what_of(kind: &str) -> &'static str {
     }
 }
 
+/// Heard is what a business hears of one more thing another did to it on AES this hour.
+struct Heard {
+    bell: bool,
+    /// The last one the bell shows this hour, which says that there are more.
+    last: bool,
+    mail: bool,
+}
+
+/// heard counts one more thing from does to to. The bell shows the first ones an hour from one sender, and email says so for
+/// fewer, so nobody's bell or inbox can be filled by saving, changing and taking back bills to them.
+async fn heard(a: &A, from: &str, to: &str, mails: bool) -> Heard {
+    const BELLS_AN_HOUR: i64 = 60;
+    const MAILS_AN_HOUR: i64 = 10;
+    let hour = std::time::Duration::from_secs(3600);
+    let mut ops = vec![Op::IncrWindow(format!("annexprime:limit:aes-bell:{from}:{to}"), 1, hour)];
+    if mails {
+        ops.push(Op::IncrWindow(format!("annexprime:limit:aes-mail:{from}:{to}"), 1, hour));
+    }
+    match a.kv.run(ops).await {
+        Ok(v) => {
+            let n = v.first().map_or(0, |v| v.int());
+            Heard { bell: n <= BELLS_AN_HOUR, last: n == BELLS_AN_HOUR, mail: v.get(1).is_some_and(|v| v.int() <= MAILS_AN_HOUR) }
+        }
+        Err(_) => Heard { bell: true, last: false, mail: false },
+    }
+}
+
+/// tell gives a business a notice of what another did, within what it hears from that one in an hour.
+async fn tell(a: &A, from: &str, to: &str, mut n: Notice, mails: bool) {
+    let h = heard(a, from, to, mails).await;
+    if !h.bell {
+        return;
+    }
+    if h.last {
+        n.text.push_str(". There is more from them this hour: see it under AES");
+    }
+    notice(a, to, n, h.mail).await;
+}
+
 /// share_notice tells the company a saved invoice reached, and any company it left, what happened to it (the
 /// aes.shared event).
 pub async fn share_notice(a: &A, e: &Event) -> anyhow::Result<()> {
@@ -245,22 +284,17 @@ pub async fn share_notice(a: &A, e: &Event) -> anyhow::Result<()> {
     let from = read_company(a, &e.tid).await?;
     if !e.was.is_empty() && (e.was != e.to || e.deleted) {
         let text = format!("{} withdrew {what} {}", from.name, e.code);
-        notice(a, &e.was, Notice { kind: NOTICE_AES.into(), text, link: "/aes".into(), from: from.name.clone(), reference: e.code.clone(), ..Default::default() }, false).await;
+        tell(a, &e.tid, &e.was, Notice { kind: NOTICE_AES.into(), text, link: "/aes".into(), from: from.name.clone(), reference: e.code.clone(), ..Default::default() }, false).await;
     }
     if e.to.is_empty() || e.deleted {
         return Ok(());
     }
     if e.was == e.to {
         let text = format!("{} changed {what} {}; check it in your books", from.name, e.code);
-        notice(a, &e.to, Notice { kind: NOTICE_AES.into(), text, link: format!("/aes/{}", e.id), from: from.name.clone(), reference: e.code.clone(), ..Default::default() }, false).await;
+        tell(a, &e.tid, &e.to, Notice { kind: NOTICE_AES.into(), text, link: format!("/aes/{}", e.id), from: from.name.clone(), reference: e.code.clone(), ..Default::default() }, false).await;
     } else {
         let text = format!("{} sent you {what} {}", from.name, e.code);
-        // The bell shows every one; email says so for the first few an hour from one sender, so nobody's inbox can be
-        // filled by saving bills to them.
-        const MAILS_AN_HOUR: i64 = 10;
-        let key = format!("annexprime:limit:aes-mail:{}:{}", e.tid, e.to);
-        let mail = a.kv.one(Op::IncrWindow(key, 1, std::time::Duration::from_secs(3600))).await.is_ok_and(|v| v.int() <= MAILS_AN_HOUR);
-        notice(a, &e.to, Notice { kind: NOTICE_AES.into(), text, link: format!("/aes/{}", e.id), from: from.name.clone(), reference: e.code.clone(), ..Default::default() }, mail).await;
+        tell(a, &e.tid, &e.to, Notice { kind: NOTICE_AES.into(), text, link: format!("/aes/{}", e.id), from: from.name.clone(), reference: e.code.clone(), ..Default::default() }, true).await;
     }
     Ok(())
 }
@@ -375,9 +409,13 @@ pub async fn released(a: &A, names: &[String]) -> Result<(), DbError> {
 pub async fn claimed(a: &A, company: &Company) {
     match claim_invoices(a, company).await {
         Ok((n, waiting)) => {
-            sent_notice(a, &company.id, n).await;
+            sent_notice(a, &company.id, &company.id, n).await;
             for p in &waiting {
-                ask_notice(a, p, company, true).await;
+                // A company that keeps changing its GSTIN asks the same sellers each time: they hear of it a few times.
+                let h = heard(a, &company.id, &p.tenant_id, true).await;
+                if h.bell {
+                    ask_notice(a, p, company, h.mail).await;
+                }
             }
         }
         Err(e) => tracing::warn!("AES: finding invoices for {} failed: {e}", company.id),
@@ -410,11 +448,13 @@ pub async fn joined_notices(a: &A, company: &Company) {
     }
 }
 
-/// sent_notice tells a company that invoices reached it together.
-pub async fn sent_notice(a: &A, tid: &str, n: i64) {
+/// sent_notice tells a company that invoices reached it together: from one business (from), or, when it is what it changed
+/// itself that brought them (from is the company), from all who had billed it.
+pub async fn sent_notice(a: &A, from: &str, tid: &str, n: i64) {
     if n > 0 {
-        let text = format!("Annex users have sent you {n} invoice{}", if n == 1 { "" } else { "s" });
-        notice(a, tid, Notice { kind: NOTICE_AES.into(), text, link: "/aes".into(), ..Default::default() }, true).await;
+        let seller = if from == tid || from.is_empty() { String::new() } else { read_company(a, from).await.map(|c| c.name).unwrap_or_default() };
+        let text = format!("{} sent you {n} invoice{}", if seller.is_empty() { "Annex users have" } else { &seller }, if n == 1 { "" } else { "s" });
+        tell(a, from, tid, Notice { kind: NOTICE_AES.into(), text, link: "/aes".into(), from: seller, ..Default::default() }, true).await;
     }
 }
 
@@ -422,6 +462,6 @@ pub async fn sent_notice(a: &A, tid: &str, n: i64) {
 pub async fn taken_notice(a: &A, from: &str, to: &str, n: i64) -> anyhow::Result<()> {
     let seller = read_company(a, from).await?;
     let text = format!("{} withdrew {n} invoice{}", seller.name, if n == 1 { "" } else { "s" });
-    notice(a, to, Notice { kind: NOTICE_AES.into(), text, link: "/aes".into(), from: seller.name, ..Default::default() }, false).await;
+    tell(a, from, to, Notice { kind: NOTICE_AES.into(), text, link: "/aes".into(), from: seller.name, ..Default::default() }, false).await;
     Ok(())
 }

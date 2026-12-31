@@ -21,6 +21,9 @@ const CODE_WAIT: Duration = Duration::from_secs(60);
 const CODE_ATTEMPTS: i64 = 5;
 /// TRIES_IN_ALL is how many wrong tries from all clients end a sign-up or reset code (check_public_code).
 const TRIES_IN_ALL: i64 = 25;
+/// WRONG_A_DAY is how many wrong tries one address's codes of a purpose take in a day, whoever types them. Every new code starts
+/// its tries again, and forty a day would else be a thousand guesses.
+const WRONG_A_DAY: i64 = 50;
 pub const CODES_A_DAY: i64 = 10;
 /// CODES_TO_AN_EMAIL is the same for the codes anyone may ask for without signing in (sign-up, reset and a new server's root), whoever asks:
 /// each asker has CODES_A_DAY, so one stranger cannot use up the day of the person whose email it is.
@@ -64,7 +67,8 @@ async fn deliver(a: &A, m: Message) -> anyhow::Result<()> {
     }
     let sent = b.build().send(m).await;
     // A mail server that answers, if only to say no, is up.
-    super::breaker::note(SERVER, sent.as_ref().err().is_none_or(|e| e.status().is_some()));
+    // Nor is it down when this side would not send the email: to an address the server says it cannot take, say.
+    super::breaker::note(SERVER, sent.as_ref().err().is_none_or(|e| e.status().is_some() || e.is_client()));
     match sent {
         Ok(_) => Ok(()),
         Err(e) if e.status().is_some_and(|s| s.to_string().starts_with("535") || s.to_string().starts_with("534")) => Err(LoginRefused(e.to_string()).into()),
@@ -240,7 +244,16 @@ pub async fn check_public_code(a: &A, c: &Ctx, purpose: &str, email: &str, code:
     if n.int() > CODE_ATTEMPTS {
         return Err(super::web::biz("Too many wrong codes; ask for a new one"));
     }
-    try_code(a, purpose, email, code, TRIES_IN_ALL).await
+    let wrong = format!("{}:wrong", code_key(purpose, email));
+    let day = a.kv.one(Op::Get(wrong.clone())).await.map_err(|_| super::web::E::Http(503, "Verification service unavailable; try again".into()))?;
+    if day.int() >= WRONG_A_DAY {
+        return Err(super::web::biz("Too many wrong codes for this email today. Try again tomorrow."));
+    }
+    let done = try_code(a, purpose, email, code, TRIES_IN_ALL).await;
+    if matches!(&done, Err(super::web::E::Biz(_))) {
+        let _ = a.kv.one(Op::IncrWindow(wrong, 1, Duration::from_secs(24 * 3600))).await;
+    }
+    done
 }
 
 fn tries_key(purpose: &str, email: &str, ip: &str) -> String {

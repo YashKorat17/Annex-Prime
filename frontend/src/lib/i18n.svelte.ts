@@ -38,7 +38,7 @@ async function dictionary(code: Exclude<Lang, 'en'>): Promise<Dict> {
 
 // strong: the words around the changing parts are long enough to be the app's own, so any text may fill them; a weak
 // template ("New {0}", "{0} sales") is used only when what fills it is itself a word of the dictionary ("New invoice").
-interface Template { pre: string; post: string; re: RegExp; out: string; strong: boolean }
+interface Template { pre: string; post: string; mid: string[]; re: RegExp; out: string; strong: boolean }
 let words: Map<string, string> | null = null;
 let templates: Template[] = [];
 let months: string[] = [];
@@ -75,12 +75,12 @@ function load(dict: Dict, code: Exclude<Lang, 'en'>) {
   const order: number[] = [];
   // Two changing parts side by side ("by {0}{1}.") cannot both be lazy: the first takes a run of words up to a
   // comma or a stop ("amount"), the second the rest (", before tax").
-  parts.forEach((p, i) => { if (i % 2) { source += parts[i + 1] === '' && i + 2 < parts.length ? '([^,;:.·()]*)' : '(.*?)'; order.push(+p); } else source += escape(p); });
+  parts.forEach((p, i) => { if (i % 2) { source += parts[i + 1] === '' && i + 2 < parts.length ? '([^,;:.·()]{0,80})' : '(.*?)'; order.push(+p); } else source += escape(p); });
   const pre = parts[0], post = parts[parts.length - 1];
   const re = new RegExp(source + '$', 's');
   // the translation's {n} refer to the English's {n}; remember which group holds each
   const out2 = out.replace(/\{(\d+)\}/g, (_, n) => `{${order.indexOf(+n)}}`);
-  templates.push({ pre, post, re, out: out2, strong });
+  templates.push({ pre, post, mid: parts.filter((p, i) => i % 2 === 0 && i > 0 && i < parts.length - 1 && p), re, out: out2, strong });
  }
  templates.sort((a, b) => b.pre.length + b.post.length - (a.pre.length + a.post.length));
  months = monthWords[code];
@@ -118,6 +118,14 @@ function lookup(key: string, depth = 0): string | undefined {
  return out;
 }
 
+/** The template's fixed words are all in the text, in their order. Without them its pattern would try every way of sharing the text out
+ *  among its changing parts before giving up, and a text somebody made for that (a report sent in by a stranger) holds the page for minutes. */
+function inOrder(key: string, t: Template): boolean {
+ let at = t.pre.length;
+ for (const m of t.mid) { const i = key.indexOf(m, at); if (i < 0) return false; at = i + m.length; }
+ return at <= key.length - t.post.length;
+}
+
 function find(key: string, depth: number): string | undefined {
  let out: string | undefined;
  // numbers in their places: "Showing 1 of 30" is "Showing {0} of {1}"
@@ -130,7 +138,7 @@ function find(key: string, depth: number): string | undefined {
  if (out === undefined) {
   // The most specific template first; a weak one only when each part that changes is a number or a word it knows.
   for (const t of templates) {
-   if (key.length < t.pre.length + t.post.length || !key.startsWith(t.pre) || !key.endsWith(t.post)) continue;
+   if (key.length < t.pre.length + t.post.length || !key.startsWith(t.pre) || !key.endsWith(t.post) || !inOrder(key, t)) continue;
    const m = t.re.exec(key);
    if (!m) continue;
    const fills = m.slice(1).map((v) => fill(v, depth));

@@ -61,8 +61,14 @@
  let partyType=$state<'customer'|'vendor'|'both'>(start.id?partyTypeOf(start):'customer');
  let party=$state({name:start.name,phones:start.phones.join(', '),email:start.email,address:start.address,city:start.city,state:start.state,gstin:start.gstin,username:start.username});
  // Saving a business found here confirms it, so a GSTIN match goes without a further check.
+ // aesOk is the business the seller has said this customer is: found here, or as it was. It holds for the details that were found with it: another
+ // search, or somebody typing other ones, takes it back, and the bills then wait for a yes on the AES page. aesWas is what the form held before the
+ // business was found, for "Not this business": party follows what is typed, so that comes back too.
+ let aesWas:{party:typeof party;ok:string}|null=null;
  let aesOk=$state(start.aesOk??'');let aesQuery=$state('');let aesNote=$state('');let aesError=$state('');let aesBusy=$state(false);
- async function findAes(){const q=aesQuery.trim();aesNote='';aesError='';if(!q)return;aesBusy=true;try{const {message,data:b}=await findBusiness(q);party={name:b.name,phones:b.phones.join(', '),email:b.email,address:b.address,city:b.city,state:b.state,gstin:b.gstin,username:b.username};aesOk=b.aesOk??'';aesNote=`${message}. Check these details: saving sends this customer's invoices to this business.`}catch(e){aesError=(e as Error).message}finally{aesBusy=false}}
+ async function findAes(){const q=aesQuery.trim();aesNote='';aesError='';if(!q)return;if(aesWas)aesOk='';aesBusy=true;try{const {message,data:b}=await findBusiness(q);aesWas??={party:{...party},ok:aesOk};party={name:b.name,phones:b.phones.join(', '),email:b.email,address:b.address,city:b.city,state:b.state,gstin:b.gstin,username:b.username};aesOk=b.aesOk??'';aesNote=`${message}. Check these details: saving sends this customer's invoices to this business.`}catch(e){aesError=(e as Error).message}finally{aesBusy=false}}
+ function aesTyped(e:Event){const {name,value}=e.target as HTMLInputElement;if(name in party)party[name as keyof typeof party]=value;if(name==='username'||name==='gstin'||(aesWas&&(name==='name'||name==='phones'))){aesOk='';aesNote='';aesWas=null}}
+ function aesDrop(){if(aesWas){party=aesWas.party;aesOk=aesWas.ok}aesWas=null;aesNote=''}
  // New gold or silver records take the metal the app works in; saved ones keep theirs.
  let recordMetal=$derived((editing&&start.metal?start.metal:metal) as Metal);
  // The unit weights are typed in here, and a rate by weight (a bill line's labour, a fine cut) is per: the metal's (Settings →
@@ -1138,7 +1144,10 @@
   if(kind==='employees'){r.templateIds=[...employeeTpl];r.employeeType=empType;r.affInvoiceBps=0;r.affWorks=[];
    if(empType==='affiliate'){if((affInvoice??0)<0||(affInvoice??0)>100||affWork.some(x=>(x.value??0)<0||(x.mode==='pct'&&(x.value??0)>100))){formError='Commissions are 0–100%, or an amount of zero or more.';return}
     r.affInvoiceBps=Math.round((affInvoice||0)*100);r.affWorks=affWork.filter(x=>x.value).map(x=>({templateId:x.templateId,mode:x.mode,value:Math.round((x.value||0)*100)}))}}
-  if(kind==='customers'){r.aesOk=aesOk;r.partyType=partyType;if(!editing)r.metals=[recordMetal];if(!r.phones.length){formError='Enter at least one phone number for the customer.';return}}
+  if(kind==='customers'){
+   // Sent only when it changed, blank to take it back: an answer given on the AES page since the form opened stays.
+   if(editing&&aesOk===(start.aesOk??''))delete r.aesOk;else r.aesOk=aesOk;
+   r.partyType=partyType;if(!editing)r.metals=[recordMetal];if(!r.phones.length){formError='Enter at least one phone number for the customer.';return}}
   if(kind==='products'){r.images=[...images];r.taxByPrice=!!gstSet.priceSlab&&prodByPrice;if(imit?stockLines.length>1||stockLines.some(x=>x.weightMg<0||(x.pieces??0)<0||(!editing&&x.weightMg+(x.pieces??0)<1)):stockLines.some(x=>x.touchBps<1||x.touchBps>10000||x.weightMg<(editing?0:1))||new Set(stockLines.map(x=>x.touchBps)).size!==stockLines.length){formError=imit?'Enter the stock as a weight and pieces of zero or more.':'Each stock line needs its own purity (0.01–100%) and a weight.';return}
    if(editing){r.stockMoves=stockMoves;r.stockReason=stockReason.trim()}else r.stocks=stockLines;
    // Catalog: public (on every shopping link's site, which prices it by its own rules) or not. What it held for links before sites stays as stored.
@@ -1300,7 +1309,7 @@
  </div>{/if}
  {#if hasScaleBar && hasFeature('printing')}<ScaleBar onF9={applyScaleWeight} unit={wUnit} allowPieces={isDocument || (kind === 'racks' && counts.pieces) || (kind === 'products' && imit) || (kind === 'works' && hasPieces(workType))} />{/if}
  {#if kind==='customers'}
-  <div class="grid gap-4 md:grid-cols-2">
+  <div class="grid gap-4 md:grid-cols-2" oninput={aesTyped}>
    <section class="form-card md:col-span-2 border-border/80 shadow-xs">
     <div class="form-card-head flex items-center justify-between pb-1">
      <h3><Network class="text-primary size-4"/>Annex Ecosystem</h3>
@@ -1314,7 +1323,7 @@
      </div>
      <Button type="button" variant="outline" disabled={aesBusy||!aesQuery.trim()} onclick={findAes}><Search data-icon="inline-start"/>{aesBusy?'Finding…':'Find business'}</Button>
     </div>
-    {#if aesNote}<div class="flex items-start gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-800"><CheckCircle2 class="size-4 shrink-0 mt-0.5 text-emerald-600"/><span>{aesNote}</span></div>{/if}
+    {#if aesNote}<div class="flex flex-wrap items-start gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-800"><CheckCircle2 class="size-4 shrink-0 mt-0.5 text-emerald-600"/><span class="min-w-44 flex-1">{aesNote}</span><Button type="button" size="sm" variant="outline" class="shrink-0" onclick={aesDrop}>Not this business</Button></div>{/if}
     {#if aesError}<div class="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive"><TriangleAlert class="size-4 shrink-0 mt-0.5"/><span>{aesError}</span></div>{/if}
     <label class="field max-w-sm pt-1"><span class="label flex items-center justify-between"><span>AnnexOne username</span><span class="text-[11px] text-muted-foreground">Optional ID</span></span><div class="relative"><span class="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm font-semibold">@</span><Input class="pl-7" name="username" maxlength={30} pattern={patterns.username} title="3–30 letters, numbers, dots, hyphens or underscores" autocapitalize="none" autocomplete="off" placeholder="username" value={party.username}/></div></label>
    </section>

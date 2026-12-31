@@ -29,6 +29,8 @@ use crate::general::plans::kind_feature;
 use crate::general::records::label_tag;
 
 pub const MAX_KEYSET_PAGE: usize = 2000;
+/// MAX_REFILLS is how many lines the list of rack refills shows.
+const MAX_REFILLS: usize = 1000;
 const SYNC_OVERLAP_MS: i64 = 30_000;
 pub const MAX_DELTA: usize = 1000;
 
@@ -1833,6 +1835,9 @@ pub async fn bulk_update_racks(State(state): State<Arc<AppState>>, headers: Head
         return fail_resp(422, "Choose between 1 and 1,000 racks");
     }
     let grp = body.get("group").and_then(Value::as_str).map(group_path);
+    if grp.as_ref().is_some_and(|g| g.len() > 240) {
+        return fail_resp(422, "One or more fields are too long");
+    }
     let now = bson_now_ms();
     let mut saved = Vec::with_capacity(ids.len());
     for id in &ids {
@@ -2066,32 +2071,34 @@ impl TempLine<'_> {
     }
 }
 
-/// temp_lines is every line the temporary racks of one metal (as stored) hold of a product, whatever its touch.
-fn temp_lines<'a>(racks: &[&'a Document], metal: &str, pid: &str) -> Vec<TempLine<'a>> {
-    let mut out = Vec::new();
-    for rack in racks.iter().copied().filter(|t| gbool(t, "tmp") && gstr(t, "c") == metal) {
-        for it in rack.get_array("r_items").ok().into_iter().flatten().filter_map(Bson::as_document).filter(|it| gstr(it, "pro_id") == pid) {
+/// temp_lines is every line the temporary racks hold, whatever its touch, by metal (as stored) and product. It is made once for
+/// a request: each of many racks has many lines to look for in it.
+fn temp_lines<'a>(racks: &[&'a Document]) -> FxHashMap<&'a str, FxHashMap<&'a str, Vec<TempLine<'a>>>> {
+    let mut out: FxHashMap<&str, FxHashMap<&str, Vec<TempLine>>> = FxHashMap::default();
+    for rack in racks.iter().copied().filter(|t| gbool(t, "tmp")) {
+        let metal = rack.get_str("c").unwrap_or_default();
+        for it in rack.get_array("r_items").ok().into_iter().flatten().filter_map(Bson::as_document) {
             let (touch, wt, pcs) = (gi64(it, "touch"), gi64(it, "wt"), gi64(it, "pcs"));
             if wt > 0 || pcs > 0 {
-                out.push(TempLine { rack, touch, wt, pcs });
+                out.entry(metal).or_default().entry(it.get_str("pro_id").unwrap_or_default()).or_default().push(TempLine { rack, touch, wt, pcs });
             }
         }
     }
     out
 }
 
-/// nearest puts the lines closest to a touch first, the fullest first among equals.
-fn nearest(lines: &mut [TempLine], touch: i64) {
-    lines.sort_by_key(|l| ((l.touch - touch).abs(), std::cmp::Reverse((l.wt, l.pcs))));
-}
-
 /// short_lines are a rack's product lines that hold less than their refill mark (sold on a bill or trimmed since the
-/// rack was last full), as (product, touch, mark, now), each a weight and pieces.
+/// rack was last full), as (product, touch, mark, now), each a weight and pieces. What the rack holds is read once for all
+/// its marks: both can be hundreds of lines, on each of hundreds of racks.
 fn short_lines(rack: &Document) -> Vec<(String, i64, (i64, i64), (i64, i64))> {
     let mut out = Vec::new();
+    let mut held: FxHashMap<(&str, i64), (i64, i64)> = FxHashMap::default();
+    for it in rack.get_array("r_items").ok().into_iter().flatten().filter_map(Bson::as_document) {
+        held.entry((it.get_str("pro_id").unwrap_or_default(), gi64(it, "touch"))).or_insert_with(|| (gi64(it, "wt"), gi64(it, "pcs")));
+    }
     for f in rack.get_array("fill").ok().into_iter().flatten().filter_map(Bson::as_document) {
         let (pid, touch, mark) = (gstr(f, "pro_id"), gi64(f, "touch"), (gi64(f, "wt"), gi64(f, "pcs")));
-        let now = held_on_rack(rack, &pid, touch);
+        let now = held.get(&(pid.as_str(), touch)).copied().unwrap_or((0, 0));
         if mark.0 > now.0 || mark.1 > now.1 {
             out.push((pid, touch, mark, now));
         }
@@ -2107,36 +2114,43 @@ fn short_lines(rack: &Document) -> Vec<(String, i64, (i64, i64), (i64, i64))> {
 /// rack that is not low is left out: its own page offers its refills (GET /api/records/racks/{id}/refill).
 pub(super) fn refills_of(racks: &[&Document], range_bps: i64, low_mg: i64) -> Vec<Value> {
     // Only the temporary racks can give anything: looking through every rack for each short line took a shop of many racks long.
-    let temporary: Vec<&Document> = racks.iter().copied().filter(|r| gbool(r, "tmp")).collect();
-    let mut out: Vec<Value> = Vec::new();
-    if temporary.is_empty() {
-        return out;
+    let all = temp_lines(racks);
+    // The fullest line at the touch nearest to the short one's, for each short line of each low rack.
+    let mut found = Vec::new();
+    if all.is_empty() {
+        return Vec::new();
     }
     for r in racks.iter().filter(|r| !gbool(r, "tmp") && low_limit(r, low_mg).is_some_and(|limit| gi64(r, "wt") <= limit)) {
+        let Some(held) = all.get(r.get_str("c").unwrap_or_default()) else { continue };
         for (pid, touch, mark, now) in short_lines(r) {
-            let (short_w, short_p) = ((mark.0 - now.0).max(0), (mark.1 - now.1).max(0));
-            let mut temps = temp_lines(&temporary, &gstr(r, "c"), &pid);
-            nearest(&mut temps, touch);
-            let Some(best) = temps.first() else { continue };
-            out.push(json!({
-                "rackId": gstr(r, "_id"), "rackName": gstr(r, "name"), "rackCode": gstr(r, "code"), "rackQty": gstr(r, "r_qty"),
-                "productId": pid, "touchBps": touch,
-                "markWeightMg": mark.0, "markPieces": mark.1, "nowWeightMg": now.0, "nowPieces": now.1,
-                "shortWeightMg": short_w, "shortPieces": short_p,
-                "fromRackId": gstr(best.rack, "_id"), "fromRackName": gstr(best.rack, "name"), "fromRackCode": gstr(best.rack, "code"), "fromWeightMg": best.wt, "fromPieces": best.pcs,
-                "fromTouchBps": best.touch, "near": near_touch(range_bps, touch, best.touch), "more": temps.len() - 1,
-                "moveWeightMg": short_w.min(best.wt), "movePieces": short_p.min(best.pcs),
-                "metal": metal_from_bson(&gstr(r, "c")),
-            }));
+            let Some(temps) = held.get(pid.as_str()) else { continue };
+            let Some(best) = temps.iter().min_by_key(|l| ((l.touch - touch).abs(), std::cmp::Reverse((l.wt, l.pcs)))) else { continue };
+            found.push((r, pid, touch, mark, now, best, temps.len() - 1));
         }
     }
-    out.sort_by_key(|v| std::cmp::Reverse(v["shortWeightMg"].as_i64().unwrap_or(0)));
-    out
+    // The shortest come first, and no more than somebody works through.
+    found.sort_by_key(|x| std::cmp::Reverse((x.3 .0 - x.4 .0).max(0)));
+    found.truncate(MAX_REFILLS);
+    let row = |(r, pid, touch, mark, now, best, more): (&&Document, String, i64, (i64, i64), (i64, i64), &TempLine, usize)| {
+        let (short_w, short_p) = ((mark.0 - now.0).max(0), (mark.1 - now.1).max(0));
+        json!({
+            "rackId": gstr(r, "_id"), "rackName": gstr(r, "name"), "rackCode": gstr(r, "code"), "rackQty": gstr(r, "r_qty"),
+            "productId": pid, "touchBps": touch,
+            "markWeightMg": mark.0, "markPieces": mark.1, "nowWeightMg": now.0, "nowPieces": now.1,
+            "shortWeightMg": short_w, "shortPieces": short_p,
+            "fromRackId": gstr(best.rack, "_id"), "fromRackName": gstr(best.rack, "name"), "fromRackCode": gstr(best.rack, "code"), "fromWeightMg": best.wt, "fromPieces": best.pcs,
+            "fromTouchBps": best.touch, "near": near_touch(range_bps, touch, best.touch), "more": more,
+            "moveWeightMg": short_w.min(best.wt), "movePieces": short_p.min(best.pcs),
+            "metal": metal_from_bson(&gstr(r, "c")),
+        })
+    };
+    found.into_iter().map(row).collect()
 }
 
 /// GET /api/records/racks/refill?metal= — what temporary racks can refill now (refills_of), with the products' names.
 pub async fn rack_refills(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<RefillQuery>) -> Response {
     let actor = match auth_kind(&state, &Method::GET, &headers, "racks", false).await { Ok(a) => a, Err(r) => return r };
+    let _seat = match crate::general::guard::old_seat().await { Ok(s) => s, Err(r) => return r };
     let tid = &actor.tenant_id;
     let racks = match super::pages::list(&state, tid, "racks").await {
         Ok(v) => v,
@@ -2163,6 +2177,7 @@ pub async fn rack_refills(State(state): State<Arc<AppState>>, headers: HeaderMap
 /// low weight, limitMg.
 pub async fn rack_refill_options(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     let actor = match auth_kind(&state, &Method::GET, &headers, "racks", false).await { Ok(a) => a, Err(r) => return r };
+    let _seat = match crate::general::guard::old_seat().await { Ok(s) => s, Err(r) => return r };
     let tid = &actor.tenant_id;
     let racks = match super::pages::list(&state, tid, "racks").await {
         Ok(v) => v,
@@ -2184,6 +2199,7 @@ pub async fn rack_refill_options(State(state): State<Arc<AppState>>, headers: He
             }
         }
         let short = short_lines(rack);
+        let mut held = temp_lines(&racks).remove(rack.get_str("c").unwrap_or_default()).unwrap_or_default();
         let prods = if pids.is_empty() { None } else { super::pages::tenant(&state, tid, &["products"]).await.ok() };
         for pid in pids {
             let holds: Vec<Value> = lines("r_items").filter(|it| gstr(it, "pro_id") == pid).map(|it| json!({ "touchBps": gi64(it, "touch"), "weightMg": gi64(it, "wt"), "pieces": gi64(it, "pcs") })).collect();
@@ -2191,7 +2207,7 @@ pub async fn rack_refill_options(State(state): State<Arc<AppState>>, headers: He
                 "touchBps": touch, "markWeightMg": mark.0, "markPieces": mark.1, "nowWeightMg": now.0, "nowPieces": now.1,
                 "shortWeightMg": (mark.0 - now.0).max(0), "shortPieces": (mark.1 - now.1).max(0),
             })).collect();
-            let mut temps = temp_lines(&racks, &gstr(rack, "c"), &pid);
+            let mut temps = held.remove(pid.as_str()).unwrap_or_default();
             temps.sort_by_key(|l| std::cmp::Reverse((l.wt, l.pcs)));
             let p = prods.as_ref().and_then(|t| t.doc("products", &pid));
             products.push(json!({ "productId": pid, "productName": p.map(|p| gstr(p, "name")).unwrap_or_default(), "productCode": p.map(|p| gstr(p, "code")).unwrap_or_default(), "holds": holds, "short": short, "temps": temps.iter().map(TempLine::json).collect::<Vec<_>>() }));
@@ -2691,7 +2707,7 @@ async fn price_order_or_invoice_lines(
         let rng_rm = if kind == "invoices" { v.get("rangeRemoveCount").and_then(Value::as_i64).unwrap_or(0).clamp(0, 10_000) } else { 0 };
         if rng_rm > 0 && !pid.is_empty() {
             ln.insert("rng_rm", rng_rm);
-            set_s(&mut ln, "rng_id", v.get("rangeId").and_then(Value::as_str).unwrap_or("").trim());
+            set_s(&mut ln, "rng_id", v.get("rangeId").and_then(Value::as_str).map(str::trim).filter(|s| s.len() <= 64).unwrap_or(""));
         }
         if kind == "orders" {
             let lbl = v.get("label").and_then(Value::as_str).unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
@@ -3116,6 +3132,9 @@ async fn convert_order(state: &AppState, actor: &AuthedActor, co: &Company, id: 
         return Err(AppErr::Biz("Dates must use YYYY-MM-DD, and the due date cannot be before the bill date".into()));
     }
     let notes = body.get("notes").and_then(Value::as_str).map(String::from).unwrap_or_else(|| gstr(&order, "notes"));
+    if notes.len() > 2000 {
+        return Err(AppErr::Biz("One or more fields are too long".into()));
+    }
     // An order line as the invoice form would send it, for lines invoiced as ordered and for the lines left.
     let raw_of = |ln: &Document| -> Value {
         let bags: Vec<Value> = ln.get_array("bags").ok().map(|bs| {

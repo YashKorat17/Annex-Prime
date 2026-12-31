@@ -117,6 +117,10 @@ pub async fn create_record(a: A, c: Ctx) -> Res {
     } else if r.party_type == "both" {
         r.party_type.clear(); // blank is both, as for customers saved before
     }
+    // Who the customer is on AES decides who reads all their bills, so it takes the right to change invoices, as an edit does.
+    if !(r.username.is_empty() && r.aes_ok.is_empty()) && !can_write(&c.actor().role, "invoices") {
+        return Err(biz("The customer's AnnexOne account decides who reads their bills; someone who may change invoices can set it").into());
+    }
     match kind.as_str() {
         "invoices" => {
             r.kind_type = type_of(&r.kind_type).into();
@@ -263,9 +267,9 @@ pub async fn create_record(a: A, c: Ctx) -> Res {
         let kind = r0.kind.as_str();
         let mut r = r0.clone();
         let mut extra: Vec<Record> = Vec::new();
-        valid_images(a, tid, &r.images).await?;
+        valid_images(a, c, &r.images, &[]).await?;
         if kind == "products" {
-            r.sell = clean_sell(a, tid, r.sell.take()).await?;
+            r.sell = clean_sell(a, c, r.sell.take(), None).await?;
             r.retail = clean_retail_price(r.retail.take())?;
         } else {
             (r.sell, r.retail) = (None, None);
@@ -293,7 +297,7 @@ pub async fn create_record(a: A, c: Ctx) -> Res {
         }
         if LINE_KINDS.contains(&kind) {
             r.after_touch = r.after_touch && pending;
-            clean_tests(a, tid, &mut r, None).await?;
+            clean_tests(a, c, &mut r, None).await?;
             price_lines(a, tid, &mut r).await?;
             price_affiliate(a, c, &mut r, None).await?;
         }
@@ -785,7 +789,8 @@ pub async fn update_record(a: A, c: Ctx) -> Res {
                 }
                 // Find confirms a company; an edit without it leaves the answer given on the AES page.
                 r.username = input.username.trim().to_lowercase();
-                if !input.aes_ok.is_empty() {
+                // A blank answer that is sent takes it back: the form's "Not this business".
+                if !input.aes_ok.is_empty() || raw_has(rawr, "aesOk") {
                     r.aes_ok = input.aes_ok.clone();
                 }
                 relinked = r.username != before.username || r.gstin != before.gstin || r.aes_ok != before.aes_ok;
@@ -817,9 +822,13 @@ pub async fn update_record(a: A, c: Ctx) -> Res {
             "products" => {
                 // Metal never changes here. Stock changes only as moves with a reason, so a sale made while the form
                 // was open stays counted.
-                valid_images(a, tid, &input.images).await?;
+                valid_images(a, c, &input.images, &before.images).await?;
                 if !input.stock_moves.is_empty() && (input.stock_reason.trim().len() < 3 || input.stock_reason.len() > 500) {
                     return Err(biz("Enter a reason of at least 3 characters for the stock change"));
+                }
+                // Each is a change of its own in stock, on racks and in the history: no more than a product has purities.
+                if input.stock_moves.len() > 100 {
+                    return Err(biz("Change up to 100 purities at once"));
                 }
                 let s = settings_for(a, tid).await?;
                 let imitation = is_imitation(&s, r.metal.as_str());
@@ -838,7 +847,7 @@ pub async fn update_record(a: A, c: Ctx) -> Res {
                     (input.sale_rate_paise, input.purchase_rate_paise, input.sale_wastage_bps, input.purchase_wastage_bps, input.min_stock_mg);
                 // Its own auto-remove weight (productclear.rs); 0 uses Settings' default.
                 r.clear_mg = input.clear_mg.clamp(0, MAX_WEIGHT);
-                r.sell = clean_sell(a, tid, input.sell.clone()).await?;
+                r.sell = clean_sell(a, c, input.sell.clone(), before.sell.as_ref()).await?;
                 r.retail = clean_retail_price(input.retail.clone())?;
                 r.range_type = clean_range_type(&input.range_type);
                 r.weight_ranges = clean_weight_ranges(&input.weight_ranges)?;
@@ -873,7 +882,7 @@ pub async fn update_record(a: A, c: Ctx) -> Res {
                 (r.name, r.business_name, r.phones, r.city, r.lines, r.date, r.notes, r.discount_paise) =
                     (input.name.clone(), input.business_name.clone(), input.phones.clone(), input.city.clone(), input.lines.clone(), input.date.clone(), input.notes.clone(), input.discount_paise);
                 (r.affiliate_id, r.affiliate_bps) = (input.affiliate_id.clone(), input.affiliate_bps);
-                clean_tests(a, tid, &mut r, None).await?;
+                clean_tests(a, c, &mut r, None).await?;
                 price_lines(a, tid, &mut r).await?;
                 price_affiliate(a, c, &mut r, Some(&before)).await?;
                 post_invoice(a, c, &r).await?;
@@ -916,7 +925,7 @@ pub async fn update_record(a: A, c: Ctx) -> Res {
                     r.status = "issued".into();
                 }
                 r.after_touch = held && input.after_touch;
-                clean_tests(a, tid, &mut r, Some((&before, &input.rev))).await?;
+                clean_tests(a, c, &mut r, Some((&before, &input.rev))).await?;
                 price_lines(a, tid, &mut r).await?;
                 price_affiliate(a, c, &mut r, Some(&before)).await?;
                 if kind == "invoices" && !held {
@@ -953,17 +962,17 @@ pub async fn update_record(a: A, c: Ctx) -> Res {
     all.push(saved.clone());
     index_records(&a, &all);
     emit_shared(&a, &was_to, &saved);
-    emit_delivered(&a, &reached.id, sent);
+    emit_delivered(&a, c.tenant(), &reached.id, sent);
     if relinked {
         let (a2, r2) = (a.clone(), saved.clone());
         spawn("customer check", async move { ask_customer(&a2, &r2).await });
     }
     let message = format!("{} {} updated", label_of(&saved), saved.code);
-    let saved = named(&a, saved).await;
+    let shown = super::rowjson::seen(&c.actor().role, &kind, &named(&a, saved).await);
     if !affected.is_empty() {
-        return super::web::reply(200, &json!({"message": message, "data": crate::m::json(&saved), "affectedInvoices": affected}));
+        return super::web::reply(200, &json!({"message": message, "data": shown, "affectedInvoices": affected}));
     }
-    ok(200, &message, &saved)
+    ok(200, &message, &shown)
 }
 
 /// fail_e is an HTTP error with words, as a business error's E.
@@ -1084,7 +1093,7 @@ pub async fn bulk_update(a: A, c: Ctx) -> Res {
     }
     index_records(&a, &saved);
     with_names(&a, &mut saved).await;
-    ok(200, &format!("{} {one}{} updated", saved.len(), if saved.len() == 1 { "" } else { "s" }), &saved)
+    ok(200, &format!("{} {one}{} updated", saved.len(), if saved.len() == 1 { "" } else { "s" }), &super::rowjson::seen(&c.actor().role, &kind, &saved))
 }
 
 /// archive_record: DELETE /records/:kind/:id deletes a record (softly: it stays in the log and its history); what it
@@ -1599,7 +1608,7 @@ pub async fn finish_stock(a: A, c: Ctx) -> Res {
         Ok::<_, E>(after)
     })
     .await?;
-    ok(200, if input.finished { "Marked finished" } else { "Marked unfinished" }, &r)
+    ok(200, if input.finished { "Marked finished" } else { "Marked unfinished" }, &super::rowjson::seen(&c.actor().role, "products", &r))
 }
 
 // ----- retail bills' payments -----

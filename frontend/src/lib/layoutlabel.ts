@@ -35,6 +35,9 @@ const showText = (e: LayoutElement) => e.showValue ?? companyLook().barText === 
 // An SVG drawing placed in the label's box, kept a vector.
 const place = (svg: string, x: number, y: number, w: number, h: number, turn: string) => `<g${turn}>${svg.replace('<svg ', `<svg x="${x}" y="${y}" width="${w}" height="${h}" `)}</g>`;
 
+// A picture is one inside the layout or a stored image. The layout is a colleague's, and this browser asks for its pictures as the
+// person looking: any other address of the app would be opened in their name.
+const picture = (src?: string) => !!src && /^(data:image\/|\/api\/images\/[A-Za-z0-9-]{1,64}(\?size=thumb)?$)/.test(src);
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /** The label drawn as SVG markup for the preview, 1 unit a millimetre. */
@@ -61,7 +64,7 @@ export async function layoutSvg(layout: LabelLayout, vars: LabelVars): Promise<s
    const s = e.stroke || 0.3;
    parts.push(box.w >= box.h ? `<line x1="${box.x}" y1="${box.y + box.h / 2}" x2="${box.x + box.w}" y2="${box.y + box.h / 2}" stroke="#000" stroke-width="${s}"/>` : `<line x1="${box.x + box.w / 2}" y1="${box.y}" x2="${box.x + box.w / 2}" y2="${box.y + box.h}" stroke="#000" stroke-width="${s}"/>`);
   } else if (e.type === 'box') parts.push(`<rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" fill="none" stroke="#000" stroke-width="${e.stroke || 0.3}"/>`);
-  else if (e.type === 'image') { const src = e.field ? vars[e.field] : e.value; if (src && /^(data:image\/|\/api\/)/.test(src)) parts.push(`<image href="${esc(src)}" x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" preserveAspectRatio="xMidYMid meet"/>`); }
+  else if (e.type === 'image') { const src = e.field ? vars[e.field] : e.value; if (src && picture(src)) parts.push(`<image href="${esc(src)}" x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" preserveAspectRatio="xMidYMid meet"/>`); }
  }
  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="100%" height="100%">${parts.join('')}</svg>`;
 }

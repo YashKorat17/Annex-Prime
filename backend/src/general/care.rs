@@ -208,11 +208,15 @@ pub async fn open_ticket(
         return fail_resp(404, "We could not find this business. Check its company ID.");
     };
     let tid = co_doc.get_str("_id").unwrap_or_default().to_string();
+    // One sender has a few of the day's reports of a business, so that nobody uses up the places of its other customers.
+    if let Err(r) = enforce_public_rate_limit(&headers, &format!("care-day:{tid}"), 10, 86400, &state.redis).await { return r; }
     // Whoever sends them, a business gets at most 200 reports a day through this form and 10 emails about them an hour.
     if state.redis.incr_rate_limit(&format!("annexprime:limit:care-in:{tid}"), 86400).await.is_ok_and(|n| n > 200) {
         return fail_resp(429, "This business has many reports waiting. Call them, or try again tomorrow.");
     }
     let mails = state.redis.incr_rate_limit(&format!("annexprime:limit:care-in-mail:{tid}"), 3600).await.is_ok_and(|n| n <= 10);
+    // AnnexOne hears of fraud and privacy apart from that: junk sent to a business must not keep a safety report from it.
+    let safety = SAFETY_TOPICS.contains(&body.topic.as_str()) && state.redis.incr_rate_limit(&format!("annexprime:limit:care-in-safety:{tid}"), 3600).await.is_ok_and(|n| n <= 20);
     let co_name = co_doc.get_str("name").unwrap_or_default().to_string();
     let co_email = co_doc.get_str("email").unwrap_or_default().to_string();
     let id = new_uuid();
@@ -244,7 +248,7 @@ pub async fn open_ticket(
             let body_txt = format!("{notice_txt}:\r\n\r\n{text}\r\n\r\nAnswer it in AnnexOne under Customer care.\r\n");
             mail_later(&tid_c, &co_email, &format!("New customer care report {code_c}"), &body_txt);
         }
-        if mails && !st.cfg.care_email.is_empty() && SAFETY_TOPICS.contains(&topic.as_str()) {
+        if safety && !st.cfg.care_email.is_empty() {
             let body_txt = format!("Business: {co_name} ({slug})\r\nTopic: {topic}\r\nFrom: {name_c}, {phone} {email}\r\n\r\n{text}\r\n");
             mail_later(&tid_c, &st.cfg.care_email, &format!("Customer safety report {code_c}"), &body_txt);
         }

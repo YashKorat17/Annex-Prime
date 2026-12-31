@@ -270,6 +270,9 @@ pub async fn outcome(a: &A, x: After, status: u16, _route: &str, user_login: &st
             }
             if !x.device.is_empty() {
                 ops.push(Op::Set(x.keys[4].clone(), b"1".to_vec(), Some(KNOWN_TTL)));
+                // And without the login, as guard.rs `blocked` asks: a browser that signed in here stays open when somebody
+                // else behind the same address gets it blocked.
+                ops.push(Op::Set(risk_key(&["known", &x.device]), b"1".to_vec(), Some(KNOWN_TTL)));
             }
             let _ = a.kv.run(ops).await;
         }

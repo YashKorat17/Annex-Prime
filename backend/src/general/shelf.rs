@@ -454,9 +454,10 @@ impl Shelf {
         self.items.values()
     }
 
-    /// trail is an item and the folders holding it, nearest first. It ends even if folders held each other.
+    /// trail is an item and the folders holding it, nearest first. It ends even if folders held each other, and soon: a list
+    /// walks it for every item. Folders go up to 30 deep (storage.rs).
     pub fn trail<'a>(&'a self, it: &'a StorageItem) -> impl Iterator<Item = &'a StorageItem> {
-        std::iter::successors(Some(it), |x| if x.parent_id.is_empty() { None } else { self.get(&x.parent_id).map(|p| p.as_ref()) }).take(self.items.len() + 1)
+        std::iter::successors(Some(it), |x| if x.parent_id.is_empty() { None } else { self.get(&x.parent_id).map(|p| p.as_ref()) }).take(200)
     }
 
     /// can says what a person may do with an item: the nearest item naming them, itself or a folder holding it, decides. A
@@ -479,6 +480,11 @@ impl Shelf {
     /// cad is the folder of the CAD designs, once there is one.
     pub fn cad(&self) -> Option<&Arc<StorageItem>> {
         self.items.values().find(|x| x.cad && x.kind == "folder")
+    }
+
+    /// carrying is the items with this picture among their own.
+    pub fn carrying<'a>(&'a self, image: &'a str) -> impl Iterator<Item = &'a Arc<StorageItem>> {
+        self.items.values().filter(move |x| x.specs.as_ref().is_some_and(|s| s.images.iter().any(|i| i == image)))
     }
 
     /// closed is whether an item is private, by itself or by a folder holding it.

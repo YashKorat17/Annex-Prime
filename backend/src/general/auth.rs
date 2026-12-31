@@ -121,7 +121,8 @@ fn dot_atom(s: &str) -> bool {
 /// valid_email is an address alone (no name, no brackets), of an
 /// allowed provider, up to 254 characters.
 pub fn valid_email(email: &str) -> bool {
-    if email.len() > 254 {
+    // Letters of other scripts are in no address of the providers taken, and a mail server may refuse to carry them.
+    if email.len() > 254 || !email.is_ascii() {
         return false;
     }
     let Some((local, domain)) = email.split_once('@') else { return false };
@@ -582,7 +583,7 @@ pub async fn new_session(a: &A, c: &mut Ctx, u: User, company: Company, home: bo
     #[derive(Serialize)]
     struct Out<'a> {
         access: Value,
-        company: &'a Company,
+        company: Value,
         #[serde(rename = "csrfToken")]
         csrf_token: &'a str,
         firms: Vec<Firm>,
@@ -592,7 +593,10 @@ pub async fn new_session(a: &A, c: &mut Ctx, u: User, company: Company, home: bo
         root: bool,
         user: &'a User,
     }
-    reply(200, &Out { access, company: &company, csrf_token: &s.csrf, firms, message, resume: &resume, root: u.root, user: &u })
+    // As GET /auth/me answers it: what employees are paid for a process is for people who read works or wages.
+    let mut shown = crate::m::json(&company);
+    super::rowjson::hide_rates(&u.role, &mut shown);
+    reply(200, &Out { access, company: shown, csrf_token: &s.csrf, firms, message, resume: &resume, root: u.root, user: &u })
 }
 
 /// secrets_hold reads again what a sign-in was checked against, once its session, token or M-Pin is stored: the person's

@@ -35,8 +35,9 @@ use super::files::serve_upload;
 use super::guard::NoGzip;
 use super::hot::Hot;
 use super::plans::access_for;
-use super::shelf::{shelf_of, StorageItem, Who};
-use super::storage::{brochure_design, is_picture, may_give, send_picture};
+use super::shelf::{shelf_of, Shelf, StorageItem, Who};
+use super::records::valid_images;
+use super::storage::{brochure_design, is_picture, maker_of, may_give, send_picture};
 use super::store::{find_records, live_scope, read_company, records_by_id};
 use super::util::{new_id, now, random_token, sha256_hex, short_text};
 use super::web::{biz, done, fail, ok, Ctx, Res, E};
@@ -55,6 +56,9 @@ const MAX_LINKS: i64 = 50;
 /// looked through for them.
 const MAX_SHOWN: usize = 1000;
 const LOOK_THROUGH: i64 = 3000;
+/// MAX_WORDS is the most text a link's page holds, in bytes: one item with long words of its own stands under each of its range
+/// groups, and every visitor's copy of the page is made in memory. A thousand products with their details are about 1 MB.
+const MAX_WORDS: usize = 6 << 20;
 const MAX_BANNERS: usize = 8;
 const MAX_PAGES: usize = 8;
 /// How long a brochure worked out for one visitor serves the next ones: a page of photos asks once for each of them. A link
@@ -178,7 +182,8 @@ model! {
 model! {
     /// Brochure is one link. by is what its items stand under: "", category or range; show the details ticked. name is what
     /// the business calls the link in its own list; off: its page is closed until it is opened again. What came with
-    /// the Links page (name, auto, site) is None when a request leaves it out, which then changes nothing of it.
+    /// the Links page (name, auto, site) is None when a request leaves it out, which then changes nothing of it. giver is who
+    /// saved it last, by ID: its designs show for as long as that person may give them.
     pub struct Brochure {
         id: String => "_id" o, "id";
         tenant_id: String => "tid" o, "-";
@@ -192,6 +197,7 @@ model! {
         site: Option<LinkSite> => "site" o, "site" o;
         off: bool => "off" o, "off";
         made_by: String => "made_by" o, "madeBy";
+        giver: String => "gvr" o, "-";
         created_at: Time => "c_at" o, "createdAt";
         updated_at: Time => "u_at" o, "updatedAt";
     }
@@ -270,6 +276,11 @@ fn place(v: &str, name: &str, starts: &[&str]) -> Result<String, E> {
 
 fn image_ref(id: String) -> String {
     if valid_ref(&id) { id } else { String::new() }
+}
+
+/// site_images are the pictures of a link's banners and pages.
+fn site_images(s: &LinkSite) -> Vec<String> {
+    s.banners.iter().map(|x| &x.image).chain(s.pages.iter().map(|x| &x.image)).filter(|i| !i.is_empty()).cloned().collect()
 }
 
 /// clean_site takes the banners, pages and contact of a link, and leaves out the ones with nothing in them.
@@ -444,6 +455,12 @@ pub async fn save_brochure(a: A, c: Ctx) -> Res {
         r.site = r.site.or_else(|| b.site.clone());
         r.off = b.off;
     }
+    // Its banners and pages go to people outside, so their pictures are the company's own and no private design's.
+    if let Some(s) = &r.site {
+        let had = before.as_ref().and_then(|b| b.site.as_ref()).map(site_images).unwrap_or_default();
+        let new: Vec<String> = site_images(s).into_iter().filter(|i| !had.contains(i)).collect::<BTreeSet<_>>().into_iter().collect();
+        valid_images(&a, &c, &new, &[]).await?;
+    }
     if r.picks.is_empty() && !r.auto.as_ref().is_some_and(|x| x.on) {
         return Err(biz("Choose what the link shows first: products by category, or products and designs one by one").into());
     }
@@ -452,6 +469,7 @@ pub async fn save_brochure(a: A, c: Ctx) -> Res {
     r.tenant_id = c.tenant().to_string();
     r.token = before.as_ref().map(|b| b.token.clone()).unwrap_or_else(new_token);
     r.made_by = before.as_ref().map(|b| b.made_by.clone()).unwrap_or_else(|| c.actor().name.clone());
+    r.giver = c.actor().id.clone();
     r.created_at = before.as_ref().map(|b| b.created_at).unwrap_or(t);
     r.updated_at = t;
     let noted = before.as_ref().is_none_or(|b| t.ms() - b.updated_at.ms() > 600_000);
@@ -521,7 +539,7 @@ pub async fn delete_brochure(a: A, c: Ctx) -> Res {
 // ----- the page a visitor opens -----
 
 /// View is a link worked out for its visitors: its reply as it goes out, packed once for all of them, the images and
-/// picture files they may ask for, and what a chat shows of the address (statics.rs with_head).
+/// picture files they may ask for, those of the images that are pictures of its CAD designs, and what a chat shows of the address (statics.rs with_head).
 struct View {
     at: Instant,
     tid: String,
@@ -530,6 +548,7 @@ struct View {
     gz: Bytes,
     images: HashSet<String>,
     files: HashSet<String>,
+    cads: HashSet<String>,
     card: statics::Card,
 }
 
@@ -598,7 +617,7 @@ async fn view(a: &A, token: &str) -> Result<Arc<View>, Response> {
     match made {
         Ok(v) => {
             let v = Arc::new(v);
-            if VIEWS.len() > 2000 {
+            if VIEWS.len() > 200 {
                 VIEWS.retain(|_, v| v.at.elapsed() < FRESH);
             }
             // Changed while it was worked out: this visitor gets it, and nobody after.
@@ -668,6 +687,14 @@ pub async fn brochure_photo(a: A, c: Ctx) -> Res {
                 i
             }
         };
+        // A product or a banner may carry a CAD design's picture: it goes out only while a design that has it is not private.
+        if img.used_for == "cad" && !v.cads.contains(id) {
+            let shelf = shelf_of(&a.old, &v.tid).await.map_err(E::from)?;
+            let mut on = shelf.carrying(id).peekable();
+            if on.peek().is_some() && on.all(|x| shelf.closed(x)) {
+                return Err(missing());
+            }
+        }
         let (path, kind) = if small && !img.thumb.is_empty() { (&img.thumb, &img.thumb_type) } else { (&img.path, &img.mime) };
         match serve_upload(&a, &c, path, kind, Some(img.created_at), &[]).await {
             Ok(r) => r,
@@ -716,6 +743,14 @@ struct Card {
     facts: Vec<(String, String)>,
 }
 
+impl Card {
+    /// words is how much text a card holds, in bytes.
+    fn words(&self) -> usize {
+        let facts: usize = self.facts.iter().map(|(k, v)| k.len() + v.len()).sum();
+        self.title.len() + self.section.len() + self.notes.len() + facts
+    }
+}
+
 /// by_itself is the products that come onto a link without being chosen one by one, the newest first.
 async fn by_itself(a: &A, tid: &str, x: &LinkAuto) -> Result<Vec<Record>, E> {
     let mut f = live_scope(tid);
@@ -760,17 +795,41 @@ async fn build(a: &A, b: &Brochure) -> Result<View, Response> {
         }
     }
     let shelf = if picks.iter().any(|p| p.kind == "design") { Some(shelf_of(&a.old, tid).await.map_err(E::from)?) } else { None };
+    // Whoever saved the link last must still be one who may give its designs: someone who left the team, or whom a design was
+    // closed to since, shows it to nobody outside any more. A link saved before links kept who that was goes on as it is.
+    let giver = if shelf.is_some() { maker_of(&a.old, tid, &b.giver).await } else { Ok(None) };
+    let given = |s: &Shelf, id: &str| match &giver {
+        Ok(None) => true,
+        Ok(Some(w)) => may_give(s, w, id),
+        Err(()) => false,
+    };
     let m = Maker { b, co: &co, metals: metals_of(&co.settings.clone().unwrap_or_default()) };
     let mut cards: Vec<Card> = Vec::new();
+    let mut cads: HashSet<String> = HashSet::new();
+    let mut words = 0;
     for p in &picks {
-        if cards.len() >= MAX_SHOWN {
+        if cards.len() >= MAX_SHOWN || words >= MAX_WORDS {
             break;
         }
-        if let Some(r) = products.get(&p.id) {
-            cards.extend(m.products(r, p).into_iter().map(|x| edited(x, p, &r.images)));
-        } else if let Some(d) = shelf.as_ref().and_then(|s| brochure_design(s, &p.id)) {
-            let own = d.specs.as_ref().map(|s| s.images.clone()).unwrap_or_default();
-            cards.push(edited(m.design(d), p, &own));
+        // An ID is looked up as what the pick says it is: a design's sent as a product's would pass the check that asks who may
+        // give a design (save_brochure).
+        if p.kind == "design" {
+            if let Some(d) = shelf.as_ref().and_then(|s| brochure_design(s, &p.id).filter(|_| given(s, &p.id))) {
+                let own = d.specs.as_ref().map(|s| s.images.clone()).unwrap_or_default();
+                let x = edited(m.design(d), p, &own);
+                words += x.words();
+                cards.push(x);
+                cads.extend(own);
+            }
+        } else if let Some(r) = products.get(&p.id) {
+            for x in m.products(r, p) {
+                let x = edited(x, p, &r.images);
+                words += x.words();
+                cards.push(x);
+                if cards.len() >= MAX_SHOWN || words >= MAX_WORDS {
+                    break;
+                }
+            }
         }
     }
     // A page has room for all the photos of an item, one behind the other; a look that says how many shows no more.
@@ -790,7 +849,7 @@ async fn build(a: &A, b: &Brochure) -> Result<View, Response> {
     }
     let l = &b.look;
     let site = b.site.clone().unwrap_or_default();
-    images.extend(site.banners.iter().map(|x| &x.image).chain(site.pages.iter().map(|x| &x.image)).filter(|i| !i.is_empty()).cloned());
+    images.extend(site_images(&site));
     let items: Vec<Value> = cards.iter().map(|x| json!({"id": x.id, "title": x.title, "section": x.section, "notes": x.notes, "photos": x.photos, "facts": x.facts})).collect();
     let mut business = json!({"name": co.name, "logo": co.logo});
     if l.contact {
@@ -812,7 +871,7 @@ async fn build(a: &A, b: &Brochure) -> Result<View, Response> {
     };
     let raw = serde_json::to_vec(&body).map_err(|_| fail(500, "The page could not be made; try again in a moment"))?;
     let etag = sha256_hex(&String::from_utf8_lossy(&raw)).chars().take(24).collect();
-    Ok(View { at: Instant::now(), tid: tid.clone(), etag, gz: Bytes::from(pack(&raw)), raw: Bytes::from(raw), images, files, card })
+    Ok(View { at: Instant::now(), tid: tid.clone(), etag, gz: Bytes::from(pack(&raw)), raw: Bytes::from(raw), images, files, cads, card })
 }
 
 /// edited puts the changes made for the brochure over what the record says. Photos chosen but deleted since are passed over.

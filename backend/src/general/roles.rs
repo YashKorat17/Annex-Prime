@@ -132,7 +132,8 @@ pub fn gate(role: &str, method: &Method, path: &str) -> bool {
 }
 
 /// notice_opens says whether a role may see a notification, by the page it opens: a bill received is for who reads
-/// invoices, a customer's dues for who reads customers. Built-in roles see them all.
+/// invoices, a customer's dues for who reads customers, and a late work or a reminder with what is paid to whom is not for
+/// staff and viewers, whose role closes those pages.
 pub fn notice_opens(role: &str, link: &str) -> bool {
     let area = match link.trim_start_matches('/').split(['/', '?']).next().unwrap_or("") {
         "aes" => "invoices",
@@ -142,7 +143,7 @@ pub fn notice_opens(role: &str, link: &str) -> bool {
         "metal-stock" => "commodities",
         kind => kind,
     };
-    level(role, area).is_none_or(|n| n > 0)
+    crate::auth::can_read(role, area)
 }
 
 /// CLOSED is what an address a custom role does not open answers (403).
