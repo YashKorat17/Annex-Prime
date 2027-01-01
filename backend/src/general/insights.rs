@@ -2016,7 +2016,7 @@ async fn resolve_aes_target(db: &DocDb, from: &Company, party: &Record) -> Optio
     if from.aes_send_off || (party.uname.is_empty() && party.gstin.is_empty()) {
         return None;
     }
-    let Ok(Some((raw, named))) = db.find_aes_company(&party.uname, &party.gstin).await else {
+    let Ok(Some((raw, named))) = db.find_aes_company(&party.uname, &party.gstin, &party.aes_ok).await else {
         return None;
     };
     let Ok(to) = decode_company_bson(&raw) else {

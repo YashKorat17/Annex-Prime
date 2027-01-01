@@ -519,6 +519,7 @@ pub fn company_doc_to_json(d: &Document) -> Value {
     m.insert("state".into(), json!(gstr(d, "state")));
     m.insert("pincode".into(), json!(gstr(d, "pin")));
     m.insert("gstin".into(), json!(gstr(d, "gstin")));
+    if d.get_bool("gstin_ok").unwrap_or(false) { m.insert("gstinVerified".into(), json!(true)); }
     m.insert("pan".into(), json!(gstr(d, "pan")));
     if let Ok(bank) = d.get_document("bank") {
         m.insert("bank".into(), json!({
@@ -973,10 +974,9 @@ async fn taken_check(state: &AppState, username: &str, slug: &str, gstin: &str) 
         && state.db.find_one_unique(&state.db.main_db, "companies", "slug_1", &encode_str_key(slug)).await?.is_some() {
             return Ok("This company ID is already taken".into());
         }
-    if !gstin.is_empty()
-        && state.db.find_one_unique(&state.db.main_db, "companies", "gstin_1", &encode_str_key(gstin)).await?.is_some() {
-            return Ok(crate::general::web::taken_words("gstin").into());
-        }
+    if !gstin.is_empty() && state.db.gstin_verified_for(gstin, "").await? {
+        return Ok(crate::general::web::taken_words("gstin").into());
+    }
     Ok(String::new())
 }
 
@@ -1151,6 +1151,19 @@ async fn update_company_details(state: &AppState, actor: &AuthedActor, in_v: &Va
             if let Err(r) = email_free(state, &email, &owner).await { return r; }
         }
     }
+    // A GSTIN verified for another company is theirs; one nobody has verified may be typed by several. A company that gave it
+    // before it was verified for the other keeps it, and can go on saving its other details.
+    if !gstin.is_empty() {
+        let held = match state.db.gstin_verified_for(&gstin, tid).await {
+            Ok(true) => state.db.get_doc(&state.db.main_db, "companies", tid).await.map(|co| co.is_some_and(|(co, _)| gstr(&co, "gstin") != gstin)),
+            other => other,
+        };
+        match held {
+            Ok(false) => {}
+            Ok(true) => return fail_resp(409, crate::general::web::taken_words("gstin")),
+            Err(e) => return AppErr::Internal(e).into_response("update_company_details"),
+        }
+    }
     let mut email_err: Option<&'static str> = None;
     let res = state.db.update_doc_with(&state.db.main_db, "companies", tid, |old| {
         if email != gstr(old, "email") && actor.role != "owner" {
@@ -1166,6 +1179,8 @@ async fn update_company_details(state: &AppState, actor: &AuthedActor, in_v: &Va
         set_s(&mut d, "city", &city);
         set_s(&mut d, "state", &st);
         set_s(&mut d, "pin", &pin);
+        // The mark is for the GSTIN that was checked, so another one starts without it.
+        if gstin != gstr(old, "gstin") { d.remove("gstin_ok"); }
         set_s(&mut d, "gstin", &gstin);
         set_s(&mut d, "pan", &pan);
         if !ind.is_empty() { d.insert("ind", &ind); }

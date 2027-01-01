@@ -9,7 +9,7 @@ use bson::{doc, Bson, Document};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::aes::{aes_company, aes_target, emit_delivered, share_customer};
+use super::aes::{aes_companies, aes_target, answer_match, emit_delivered, gstin_holders, share_customer, turned_down};
 use super::audit;
 use super::events::{emit, notice, Event};
 use super::guard::require_write;
@@ -189,6 +189,7 @@ pub fn shared_company(c: &Company) -> Company {
         state: c.state.clone(),
         pincode: c.pincode.clone(),
         gstin: c.gstin.clone(),
+        gstin_verified: c.gstin_verified,
         pan: c.pan.clone(),
         bank: c.bank.clone(),
         upi: c.upi.clone(),
@@ -507,21 +508,22 @@ pub async fn mark_added(a: A, c: Ctx) -> Res {
 }
 
 /// find_aes finds a business to add as a customer, by the exact username, GSTIN or mobile number. A company that has
-/// turned receiving off cannot be found.
+/// turned receiving off cannot be found. The answer says whether the GSTIN shown is verified; of several businesses that
+/// give the same one unverified none is picked, as any of them may have typed somebody else's.
 pub async fn find_aes(a: A, c: Ctx) -> Res {
     let q = c.query("q").trim().to_string();
     if q.is_empty() || q.len() > 30 {
         return Err(fail(400, "Enter a username, GSTIN or mobile number"));
     }
-    let (company, named) = match aes_company(&a, &q.to_lowercase(), &q.to_uppercase()).await {
-        Ok(found) if !settings_of(&found.0).aes_receive_off => found,
-        Ok(_) => return Err(fail(404, "No business on AnnexOne has this username, GSTIN or mobile number")),
-        Err(e) if e.is_no_docs() => return Err(fail(404, "No business on AnnexOne has this username, GSTIN or mobile number")),
-        Err(e) => return Err(E::from(e).into()),
-    };
-    if company.id == c.tenant() {
+    let (mut companies, named) = aes_companies(&a, &q.to_lowercase(), &q.to_uppercase()).await.map_err(E::from)?;
+    if companies.iter().any(|co| co.id == c.tenant()) {
         return Err(fail(422, "This is your own business"));
     }
+    companies.retain(|co| !settings_of(co).aes_receive_off);
+    if companies.len() > 1 {
+        return Err(fail(409, format!("{} businesses on AnnexOne give this GSTIN, and it is verified for none of them. Ask your customer for their username and find them by it", companies.len())));
+    }
+    let Some(company) = companies.pop() else { return Err(fail(404, "No business on AnnexOne has this username, GSTIN or mobile number")) };
     // The seller sees these details before saving the customer, which confirms the company.
     let mut found = Record {
         name: company.name.clone(),
@@ -545,7 +547,12 @@ pub async fn find_aes(a: A, c: Ctx) -> Res {
             None => {}
         }
     }
-    ok(200, &format!("Found {}", company.name), &found)
+    let proof = match (company.gstin.is_empty(), company.gstin_verified) {
+        (true, _) => "",
+        (_, true) => ". AnnexOne has verified their GSTIN",
+        _ => ". Their GSTIN is not verified: anyone could have typed it",
+    };
+    ok(200, &format!("Found {}{proof}", company.name), &found)
 }
 
 /// AesMatch is a customer whose GSTIN a company on AnnexOne holds, and what the seller said about it: ask (nothing
@@ -561,15 +568,30 @@ struct AesMatch {
 }
 
 /// list_matches lists this company's customers found only by GSTIN, with what the seller needs to tell whether that
-/// company really is them. A company with receiving off cannot be found, so it is left out.
+/// company really is them. A company with receiving off cannot be found, so it is left out. Every company that gives an
+/// unverified GSTIN is a row of its own, until the seller confirms one of them.
 pub async fn list_matches(a: A, c: Ctx) -> Res {
     require_write(&c, "invoices")?;
     let limit = list_limit(&c, 500)?;
     let tid = c.tenant();
     let parties = find_records(&a, "customers", doc! {"tid": tid, "is_delete": {"$ne": true}, "gstin": {"$gt": ""}}, FindOpts::new()).await.map_err(E::from)?;
     let gstins: Vec<&str> = parties.iter().map(|p| p.gstin.as_str()).collect();
-    let holders: Vec<Company> = a.db.collection("companies").find_as(doc! {"gstin": {"$in": gstins}, "_id": {"$ne": tid}}, FindOpts::new()).await.map_err(E::from)?;
-    let held: Vec<(&Record, &Company)> = parties.iter().filter_map(|p| holders.iter().find(|h| h.gstin == p.gstin && !settings_of(h).aes_receive_off).map(|h| (p, h))).collect();
+    let holders = gstin_holders(&a, &gstins).await.map_err(E::from)?;
+    let mut by_gstin: HashMap<&str, Vec<&Company>> = HashMap::new();
+    for h in &holders {
+        by_gstin.entry(h.gstin.as_str()).or_default().push(h);
+    }
+    // This company's own GSTIN on a customer leads nowhere, as in aes_target.
+    by_gstin.retain(|_, of| of.iter().all(|h| h.id != tid));
+    let mut held: Vec<(&Record, &Company)> = Vec::new();
+    for p in &parties {
+        let Some(of) = by_gstin.get(p.gstin.as_str()) else { continue };
+        let of = of.iter().copied().filter(|h| !settings_of(h).aes_receive_off);
+        match of.clone().find(|h| h.id == p.aes_ok) {
+            Some(theirs) => held.push((p, theirs)),
+            None => held.extend(of.map(|h| (p, h))),
+        }
+    }
     // Whose usernames say who they are, a company's or one of its people's (of any company, as aes_company finds them).
     let names: Vec<&str> = held.iter().map(|(p, _)| p.username.as_str()).filter(|n| !n.is_empty()).collect();
     let mut named: HashSet<String> = HashSet::new();
@@ -587,7 +609,7 @@ pub async fn list_matches(a: A, c: Ctx) -> Res {
     for (p, to) in held {
         let state = if p.aes_ok == to.id {
             "yes"
-        } else if p.aes_no == to.id {
+        } else if turned_down(p, &to.id) {
             "no"
         } else {
             "ask"
@@ -602,6 +624,7 @@ pub async fn list_matches(a: A, c: Ctx) -> Res {
                 city: to.city.clone(),
                 state: to.state.clone(),
                 gstin: to.gstin.clone(),
+                gstin_verified: to.gstin_verified,
                 ..Default::default()
             },
             joined: to.created_at.chrono().with_timezone(&ist()).format("%Y-%m-%d").to_string(),
@@ -630,32 +653,28 @@ pub async fn decide_match(a: A, c: Ctx) -> Res {
         _ => return Err(fail(400, "Choose a customer and a business")),
     };
     let (ar, cr, ir) = (&a, &c, &input);
-    let (to, sent, taken) = audit::tx(&a, || async move {
+    let (to, sent, was, taken) = audit::tx(&a, || async move {
         let tid = cr.tenant();
         let mut party = get_record(ar, tid, "customers", &ir.customer_id).await.map_err(|_| biz("This customer is unavailable"))?;
         let before = party.clone();
-        let holder = match aes_company(ar, "", &party.gstin).await {
-            Ok((h, _)) if h.id == ir.company_id => h,
-            Ok(_) => return Err(biz("This match has changed; reload and try again")),
-            Err(e) if e.is_no_docs() => return Err(biz("This match has changed; reload and try again")),
-            Err(e) => return Err(E::from(e)),
+        let holders = gstin_holders(ar, &[party.gstin.as_str()]).await?;
+        let Some(holder) = holders.into_iter().find(|h| h.id == ir.company_id && !party.gstin.is_empty()) else {
+            return Err(biz("This match has changed; reload and try again"));
         };
-        if ir.send {
-            (party.aes_ok, party.aes_no) = (holder.id.clone(), String::new());
-        } else {
-            (party.aes_ok, party.aes_no) = (String::new(), holder.id.clone());
-        }
+        answer_match(&mut party, &holder.id, ir.send);
         party.updated_at = now();
         save_record(ar, &party).await?;
         let (to, sent, taken) = share_customer(ar, tid, &party).await?;
         let word = if ir.send { "confirmed" } else { "turned down" };
         ch(ar, cr, "updated customers", "customers", &party.id, &format!("{} · {word} {}", party.code, holder.name), Some(&before), Some(&party)).await?;
-        Ok::<_, E>((to, sent, taken))
+        // What came back came from the company confirmed until now, which need not be the one just turned down.
+        let was = if before.aes_ok.is_empty() { holder.id } else { before.aes_ok };
+        Ok::<_, E>((to, sent, was, taken))
     })
     .await?;
     emit_delivered(&a, c.tenant(), &to.id, sent);
     if taken > 0 {
-        emit(&a, Event { kind: "aes.withdrawn".into(), tid: c.tenant().into(), to: input.company_id.clone(), count: taken, ..Default::default() });
+        emit(&a, Event { kind: "aes.withdrawn".into(), tid: c.tenant().into(), to: was, count: taken, ..Default::default() });
     }
     done(200, if input.send { "Their invoices go to them now" } else { "Nothing goes to this business" })
 }

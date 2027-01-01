@@ -409,7 +409,7 @@ export interface AesAcceptance { at: string; byName: string; sign?: string; undo
 // Business details from registration; goldMg and silverMg are the metal stock balances.
 // bank and upi: the account and UPI ID the business is paid into, printed as Pay to on bills, estimates and orders.
 // industry: what kind of business it is (industry.ts); worksIn: gold, silver or general, chosen on registering.
-export interface Company { id: string; name: string; slug: string; username?: string; currency: string; businessType?: string; industry?: string; worksIn?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; logo?: string; logoFit?: LogoFit; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null; categoryColors?: Record<string,string>; trendingCategories?: Record<string,Record<string,number>> }
+export interface Company { id: string; name: string; slug: string; username?: string; currency: string; businessType?: string; industry?: string; worksIn?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; gstinVerified?: boolean; pan?: string; bank?: BankDetails; upi?: string; logo?: string; logoFit?: LogoFit; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null; categoryColors?: Record<string,string>; trendingCategories?: Record<string,Record<string,number>> }
 export const categoryColor = (c: Pick<Company, 'categoryColors'> | null | undefined, name?: string) => { if (!name || !c?.categoryColors) return ''; return c.categoryColors[name] ?? Object.entries(c.categoryColors).find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1] ?? ''; };
 // categoryPrice is a category's default price in paise a gram (a piece when the metal counts in pieces), 0 when it has none.
 export const categoryPrice = (prices: Record<string, number>, name?: string) => { const n = name?.trim().toLowerCase(); return n ? Object.entries(prices).find(([k]) => k.toLowerCase() === n)?.[1] ?? 0 : 0; };
@@ -463,7 +463,8 @@ export const imitationMetals = ['Brass', 'Merable'];
 export const metalName = /^[A-Za-z][A-Za-z0-9 -]{1,29}$/;
 // An invoice another company on AnnexOne billed to this one: what its printed bill shows, the seller, and this company as the seller's customer.
 export type AesInvoice = ERPRecord & { from: Company; party: ERPRecord };
-// A customer whose GSTIN a company on AnnexOne holds. Nothing goes there until the seller confirms it: state ask, yes or no.
+// A customer whose GSTIN a company on AnnexOne holds. Nothing goes there until the seller confirms it: state ask, yes or no. Several
+// companies may give a GSTIN that AnnexOne has not verified (company.gstinVerified), each in a row of its own.
 export interface AesMatch { customer: Pick<ERPRecord,'id'|'code'|'name'|'gstin'>; company: Company; joined: string; state: 'ask'|'yes'|'no'; invoices: number }
 // A product process another company on AnnexOne makes for this one (its customer on AES): the step, how far it is, and its cost
 // (the customer's rate). Who makes it and what that worker is paid stay with the maker. Mirrors the API's aesJob.
@@ -542,7 +543,8 @@ export const accessLabel = (x: Access) => `${x.plan}${x.free ? ' · free' : ''}$
 export interface Feature { key: string; label: string; group: string; about: string }
 export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; storageMb?: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
 export interface Subscription { accountId: string; planId: string; full: boolean; free: boolean; startsAt: string; endsAt?: string; note: string; by: string; updatedAt: string }
-export interface RootCompany { id: string; name: string; slug: string; gstin: string; city: string; state: string; main: boolean; createdAt: string }
+// gstinVerified: root checked that the GSTIN is theirs; gstinOthers: how many other companies give the same one.
+export interface RootCompany { id: string; name: string; slug: string; gstin: string; gstinVerified?: boolean; gstinOthers: number; city: string; state: string; main: boolean; createdAt: string }
 export interface RootMember { id: string; liveRate?: boolean; name: string; email: string; username: string; role: string; active: boolean; company: string; createdAt: string }
 export interface RootAccount { id: string; name: string; email: string; username: string; root?: boolean; liveRate?: boolean; storageMb?: number; active: boolean; createdAt: string; deleteAt?: string; companies: RootCompany[] | null; team: RootMember[] | null; subscription?: Subscription; access: Access }
 export interface RootOverview { accounts: number; users: number; activeUsers: number; companies: number; plans: number; subscriptions: number; free: number; ended: number; suspended: number; problems: number; blocks: number; defaultPlan: string }

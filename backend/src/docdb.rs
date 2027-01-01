@@ -315,8 +315,9 @@ impl DocDb {
     }
 
     /// find_aes_company finds the business an AES bill goes to: by username (a company's, or the company of an active
-    /// user who has it), else by GSTIN. The flag says whether it was found by username.
-    pub async fn find_aes_company(&self, username: &str, gstin: &str) -> Result<Option<(Vec<u8>, bool)>> {
+    /// user who has it), else by GSTIN. The flag says whether it was found by username. Several businesses may give the same
+    /// GSTIN while none has it verified: then it is the one the seller confirmed (ok), or none (aes.rs, gstin_holders).
+    pub async fn find_aes_company(&self, username: &str, gstin: &str, ok: &str) -> Result<Option<(Vec<u8>, bool)>> {
         let dbn = &self.main_db;
         if !username.is_empty() {
             if let Some(raw) = self.raw(dbn, "companies").find_one(doc! {"uname": username}).sort(doc! {"_id": 1}).await? {
@@ -333,11 +334,21 @@ impl DocDb {
             }
         }
         if !gstin.is_empty() {
-            if let Some(raw) = self.raw(dbn, "companies").find_one(doc! {"gstin": gstin}).sort(doc! {"_id": 1}).await? {
+            if let Some(raw) = self.raw(dbn, "companies").find_one(doc! {"gstin": gstin, "gstin_ok": true}).await? {
                 return Ok(Some((raw.into_bytes(), false)));
+            }
+            if !ok.is_empty() {
+                if let Some(raw) = self.raw(dbn, "companies").find_one(doc! {"_id": ok, "gstin": gstin}).await? {
+                    return Ok(Some((raw.into_bytes(), false)));
+                }
             }
         }
         Ok(None)
+    }
+
+    /// gstin_verified_for says whether a company other than tid (blank: any) has this GSTIN verified as its own.
+    pub async fn gstin_verified_for(&self, gstin: &str, tid: &str) -> Result<bool> {
+        Ok(self.raw(&self.main_db, "companies").find_one(doc! {"gstin": gstin, "gstin_ok": true, "_id": {"$ne": tid}}).projection(doc! {"_id": 1}).await?.is_some())
     }
 
     /// find_pending_predictions reads a company's predictions still waiting whose day has passed, the oldest first.

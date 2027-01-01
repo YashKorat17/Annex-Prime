@@ -65,5 +65,7 @@ export const addMcxExpiry = (commodity: string, date: string) => api<Reply<McxSt
 export const removeMcxExpiry = (commodity: string, date: string) => api<Reply<McxState>>(`/root/mcx/expiries/${commodity}/${date}`, 'DELETE');
 // A blank date follows the nearest contract.
 export const setMcxDefault = (commodity: string, date: string) => api<Reply<McxState>>('/root/mcx/default', 'PUT', { commodity, date });
-// Frees a GSTIN another business typed as its own, for its real holder to enter.
+// Marks a company's GSTIN as checked, which keeps it to that company alone, or takes the mark off. gstin: the one the page showed.
+export const verifyGstin = (tid: string, gstin: string, verified: boolean) => api<Reply>(`/root/companies/${tid}/gstin`, 'POST', { gstin, verified });
+// Takes a GSTIN off a business that typed somebody else's as its own, with its mark.
 export const releaseGstin = (tid: string) => api<Reply>(`/root/companies/${tid}/gstin`, 'DELETE');

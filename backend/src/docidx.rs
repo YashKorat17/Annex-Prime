@@ -408,7 +408,6 @@ static COMPANIES_IDX: &[IdxSpec] = &[
     su("slug_1", &[("slug", false)]),
     sup("uname_1", &[("uname", false)], Partial::Filled("uname")),
     sup("email_1", &[("email", false)], Partial::CompanyEmailUnique),
-    sup("gstin_1", &[("gstin", false)], Partial::Filled("gstin")),
     s("email_1_own_1", &[("email", false), ("own", false)]),
     sp("set.rc_on_1", &[("set.rc_on", false)], Partial::BoolTrue("set.rc_on")),
     // The hourly product auto-remove (productclear.rs) reads only the companies that turned it on.

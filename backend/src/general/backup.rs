@@ -1323,6 +1323,9 @@ async fn root_after(a: &A, z: &mut Archive, root_id: &str) -> anyhow::Result<Roo
                 "slug" => co.insert(k, format!("{}-{}", text(co, k).chars().take(40).collect::<String>().trim_end_matches('-'), &new_id()[..6])),
                 _ => co.remove(k),
             };
+            if k == "gstin" {
+                co.remove("gstin_ok"); // it says who the GSTIN belongs to, and goes with it
+            }
         }
     }
     Ok(Root { user, company, other })

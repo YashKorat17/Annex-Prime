@@ -2,7 +2,7 @@
  import * as Table from '$lib/components/ui/table';
  import { Tabs } from 'bits-ui';
  import { slideMark } from '$lib/slidemark';
- import { ArrowLeft, Building, Check, ChevronRight, Eye, KeyRound, LockKeyhole, LockKeyholeOpen, LogOut, Plus, Printer, Trash2 } from '@lucide/svelte';
+ import { ArrowLeft, BadgeCheck, Building, Check, ChevronRight, Eye, KeyRound, LockKeyhole, LockKeyholeOpen, LogOut, Plus, Printer, Trash2 } from '@lucide/svelte';
  import { Spinner } from '$lib/components/ui/spinner';
  import { cn } from '$lib/utils';
  import { toast } from 'svelte-sonner';
@@ -431,8 +431,8 @@
      <label class="grid gap-1.5"><span class="label">Business type</span><NativeSelect class="w-full" name="businessType" value={c.businessType||'Retailer'}>{#each businessTypes as t}<option>{t}</option>{/each}</NativeSelect></label>
      <label class="grid gap-1.5"><span class="label">Business email</span><Input name="email" type="email" value={c.email} required maxlength={254}/></label>
      <label class="grid gap-1.5"><span class="label">Phone</span><Input name="phone" type="tel" value={c.phone} required pattern={patterns.phone}/></label>
-     <label class="grid gap-1.5"><span class="label">GSTIN (optional)</span><Input name="gstin" value={c.gstin} pattern={patterns.gstin} maxlength={15} oninput={upper}/></label>
-     <label class="grid gap-1.5"><span class="label">PAN (optional)</span><Input name="pan" value={c.pan} pattern={patterns.pan} maxlength={10} oninput={upper}/></label>
+     <label class="grid content-start gap-1.5"><span class="label">GSTIN (optional)</span><Input name="gstin" value={c.gstin} pattern={patterns.gstin} maxlength={15} oninput={upper}/>{#if c.gstin&&c.gstinVerified}<span class="flex items-center gap-1 text-xs text-emerald-800"><BadgeCheck class="size-3.5 shrink-0"/>Verified by AnnexOne. A new GSTIN has to be verified again.</span>{:else if c.gstin}<span class="label text-xs">Not verified: another business could type it too. Report a problem under Customer care to have it checked.</span>{/if}</label>
+     <label class="grid content-start gap-1.5"><span class="label">PAN (optional)</span><Input name="pan" value={c.pan} pattern={patterns.pan} maxlength={10} oninput={upper}/></label>
      <label class="grid gap-1.5"><span class="label">PIN code</span><Input name="pincode" value={c.pincode} required pattern={patterns.pincode} inputmode="numeric" maxlength={6}/></label>
      <label class="grid gap-1.5 sm:col-span-2"><span class="label">Address</span><Input name="address" value={c.address} required minlength={5} maxlength={500}/></label>
      <label class="grid gap-1.5"><span class="label">City</span><Input name="city" value={c.city} required minlength={2} maxlength={80} oninput={title}/></label>

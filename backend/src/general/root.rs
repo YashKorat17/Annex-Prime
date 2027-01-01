@@ -23,7 +23,7 @@ use super::shelf::shelf_of;
 use super::site::{features_json, read_plans};
 use super::storage::erase;
 use super::store::{col, find_records, read_company, text_filter, with_names};
-use super::util::{account_password, device_name, firm_ids, ist_start, new_id, now, short_text, valid_day};
+use super::util::{account_password, device_name, firm_ids, ist_start, new_id, now, short_text, spawn, valid_day};
 use super::web::{biz, db_error, done, fail, ok, reply, Ctx, Res, E};
 use super::{audit, live, A};
 use crate::db::{DbError, FindAndModify, FindOpts};
@@ -128,6 +128,10 @@ struct RootCompany {
     name: String,
     slug: String,
     gstin: String,
+    /// Root checked that the GSTIN is theirs (verify_gstin); gstin_others counts the other companies that give it.
+    #[serde(skip_serializing_if = "is_false")]
+    gstin_verified: bool,
+    gstin_others: usize,
     city: String,
     state: String,
     main: bool,
@@ -204,10 +208,14 @@ fn account_text(x: &RootAccount) -> String {
 /// read_accounts reads every account with its companies, team, subscription and access, newest first.
 async fn read_accounts(a: &A) -> Result<Vec<RootAccount>, DbError> {
     let users: Vec<User> = a.db.collection("users").find_as(doc! {}, FindOpts::new().projection(doc! {"pwd_h": 0}).limit(20000)).await?;
-    let fields = doc! {"name": 1, "slug": 1, "gstin": 1, "city": 1, "state": 1, "own": 1, "c_at": 1};
+    let fields = doc! {"name": 1, "slug": 1, "gstin": 1, "gstin_ok": 1, "city": 1, "state": 1, "own": 1, "c_at": 1};
     let companies: Vec<Company> = a.db.collection("companies").find_as(doc! {}, FindOpts::new().projection(fields).limit(20000)).await?;
     let subs: Vec<Subscription> = a.db.collection("subscriptions").find_as(doc! {}, FindOpts::new()).await?;
     let plans = read_plans(a).await?;
+    let mut giving: HashMap<&str, usize> = HashMap::new();
+    for co in companies.iter().filter(|co| !co.gstin.is_empty()) {
+        *giving.entry(co.gstin.as_str()).or_default() += 1;
+    }
     let by_company: HashMap<&str, &Company> = companies.iter().map(|co| (co.id.as_str(), co)).collect();
     let by_sub: HashMap<&str, &Subscription> = subs.iter().map(|s| (s.id.as_str(), s)).collect();
     let by_plan: HashMap<&str, &Plan> = plans.iter().map(|p| (p.id.as_str(), p)).collect();
@@ -245,6 +253,8 @@ async fn read_accounts(a: &A) -> Result<Vec<RootAccount>, DbError> {
                 name: co.name.clone(),
                 slug: co.slug.clone(),
                 gstin: co.gstin.clone(),
+                gstin_verified: co.gstin_verified,
+                gstin_others: giving.get(co.gstin.as_str()).map_or(0, |n| n - 1),
                 city: co.city.clone(),
                 state: co.state.clone(),
                 main: tid == o.tenant_id,
@@ -971,23 +981,77 @@ async fn activity_page(a: &A, tid: &str, q: &str, skip: i64, limit: i64) -> Resu
     Ok((audit.find_as(filter, opts).await?, total))
 }
 
-/// release_gstin: DELETE /root/companies/:tid/gstin takes a company's GSTIN off it. Only one company holds a GSTIN, and nobody
-/// proves that it is theirs when they type it: when its real holder writes to Customer care, root frees it here for them
-/// to enter. The company it is taken from keeps everything else.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct VerifyIn {
+    /// The GSTIN root's page showed: the company may have typed another since.
+    gstin: String,
+    verified: bool,
+}
+
+/// verify_gstin: POST /root/companies/:tid/gstin {gstin, verified} marks a company's GSTIN as checked, once root has seen that
+/// it is theirs (their GST certificate, or the name and phone on the GST portal), or takes the mark off. Anyone can type any
+/// GSTIN, so until then several companies may give the same one. A verified one is held by this company alone: others are
+/// refused it, and AES finds this company by it and no other. The sellers with a customer of that GSTIN are asked about it.
+pub async fn verify_gstin(a: A, c: Ctx) -> Res {
+    let i: VerifyIn = c.bind("Invalid GSTIN")?;
+    let tid = c.param("tid");
+    let mut co = read_company(&a, tid).await?;
+    if co.gstin.is_empty() {
+        return Err(fail(409, format!("{} has no GSTIN", co.name)));
+    }
+    if co.gstin != i.gstin {
+        return Err(fail(409, "The GSTIN changed meanwhile; look again"));
+    }
+    if co.gstin_verified == i.verified {
+        return done(200, if i.verified { "This GSTIN is verified already" } else { "This GSTIN is not verified" });
+    }
+    let change = if i.verified { doc! {"$set": {"gstin_ok": true}} } else { doc! {"$unset": {"gstin_ok": ""}} };
+    let companies = a.db.collection("companies");
+    match companies.update_one(doc! {"_id": tid, "gstin": &co.gstin}, change).await {
+        Ok(res) if res.matched == 0 => return Err(fail(409, "The GSTIN changed meanwhile; look again")),
+        Ok(_) => {}
+        // The unique index lets one company have a GSTIN verified.
+        Err(e) if e.is_dup() => {
+            let other = companies.find_one_as::<Company>(doc! {"gstin": &co.gstin, "gstin_ok": true}, FindOpts::new().projection(doc! {"name": 1})).await?;
+            let name = other.map(|o| o.name).unwrap_or_else(|| "Another company".into());
+            return Err(fail(409, format!("{name} has this GSTIN verified. Take the mark off there first, if it is not theirs")));
+        }
+        Err(e) => return Err(e.into()),
+    }
+    super::forget_company(&a, tid);
+    let _ = audit::change(&a, &c, if i.verified { "verified the GSTIN" } else { "took the GSTIN's verified mark off" }, "companies", tid, &format!("{} · {}", co.name, co.gstin), None, None).await;
+    live::changed(&a, tid, "company", "");
+    if !i.verified {
+        return done(200, &format!("{} is no longer verified for {}", co.gstin, co.name));
+    }
+    let text = format!("AnnexOne verified your GSTIN {}. No other business can use it here now", co.gstin);
+    notice(&a, tid, Notice { kind: NOTICE_ACCOUNT.into(), text, link: "/settings?tab=business".into(), from: "AnnexOne".into(), ..Default::default() }, false).await;
+    let message = format!("{} is verified for {}", co.gstin, co.name);
+    co.gstin_verified = true;
+    // Many sellers may keep a customer with this GSTIN, and root need not wait while they are asked.
+    let b = a.clone();
+    spawn("asking sellers about a verified GSTIN", async move { super::aes::claimed(&b, &co).await });
+    done(200, &message)
+}
+
+/// release_gstin: DELETE /root/companies/:tid/gstin takes a company's GSTIN off it, with its verified mark: for one that gives
+/// somebody else's. Its real holder can have it verified whether or not others give it (verify_gstin), so this only clears a
+/// wrong one away. The company it is taken from keeps everything else.
 pub async fn release_gstin(a: A, c: Ctx) -> Res {
     let tid = c.param("tid");
     let co = read_company(&a, tid).await?;
     if co.gstin.is_empty() {
         return Err(fail(409, format!("{} has no GSTIN", co.name)));
     }
-    let res = a.db.collection("companies").update_one(doc! {"_id": tid, "gstin": &co.gstin}, doc! {"$unset": {"gstin": ""}}).await?;
+    let res = a.db.collection("companies").update_one(doc! {"_id": tid, "gstin": &co.gstin}, doc! {"$unset": {"gstin": "", "gstin_ok": ""}}).await?;
     if res.matched == 0 {
         return Err(fail(409, "The GSTIN changed meanwhile; look again"));
     }
     super::forget_company(&a, tid);
     let _ = audit::change(&a, &c, "took the GSTIN off", "companies", tid, &format!("{} · {}", co.name, co.gstin), None, None).await;
     live::changed(&a, tid, "company", "");
-    done(200, &format!("{} is free: its holder can enter it now", co.gstin))
+    done(200, &format!("{} is taken off {}", co.gstin, co.name))
 }
 
 // ----- usage -----

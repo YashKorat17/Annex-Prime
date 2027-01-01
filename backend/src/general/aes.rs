@@ -3,11 +3,13 @@
 //! company it reached, so a later payment, edit or delete shows there at once; the AES page shows that company only
 //! what a printed bill shows.
 //!
-//! A company's GSTIN is typed at registration and not verified, so holding one proves nothing: anyone could register
-//! with another business's GSTIN to collect what is billed to it. A seller's customer therefore reaches a company by
-//! GSTIN only once the seller has confirmed that company (aes_ok, on the AES page or with Find). The same holds for a
-//! mobile number, which nobody proves at registration either. A username is the seller's own choice of company, so it
-//! needs no check; for the same reason the server never writes one into a seller's customer.
+//! A company's GSTIN is typed at registration, and until AnnexOne has checked it (gstin_verified, root.rs) giving one
+//! proves nothing: anyone could register with another business's GSTIN to collect what is billed to it. Several companies
+//! may give the same one meanwhile, so it keeps nobody out; once one of them has it verified, that company alone is found
+//! by it. Verified or not, a seller's customer reaches a company by GSTIN only once the seller has confirmed that company
+//! (aes_ok, on the AES page or with Find). The same holds for a mobile number, which nobody proves at registration either.
+//! A username is the seller's own choice of company, so it needs no check; for the same reason the server never writes one
+//! into a seller's customer.
 //!
 //! This file holds the parts records and sign-up use; the AES page's own routes are in aes_page.rs.
 
@@ -75,41 +77,89 @@ fn last10(phone: &str) -> String {
     }
 }
 
-/// aes_company finds the company behind a username, GSTIN or mobile number; named says the username found it: a GSTIN
-/// or a mobile number is only what that company typed about itself. NoDocuments when none does.
-pub async fn aes_company(a: &A, username: &str, gstin: &str) -> Result<(Company, bool), DbError> {
+/// MOST_HOLDERS is how many companies that give the same GSTIN, none of them verified, a seller chooses among.
+const MOST_HOLDERS: usize = 20;
+
+/// gstin_holders are the companies each of these GSTINs may mean: the one it is verified for, alone, or else every company
+/// that gives it as its own, the oldest first. They hold only what finding a business shows of it. Companies are read
+/// across the server by design: a GSTIN is how a business finds another one.
+pub async fn gstin_holders(a: &A, gstins: &[&str]) -> Result<Vec<Company>, DbError> {
+    if gstins.is_empty() {
+        return Ok(Vec::new());
+    }
+    let shown = doc! {"name": 1, "uname": 1, "email": 1, "phone": 1, "addr": 1, "city": 1, "state": 1, "gstin": 1, "gstin_ok": 1, "c_at": 1, "set.aes_r_off": 1};
+    let mut opts = FindOpts::new().sort(doc! {"gstin": 1, "gstin_ok": -1, "c_at": 1}).projection(shown);
+    if gstins.len() == 1 {
+        opts = opts.limit(MOST_HOLDERS as i64);
+    }
+    let mut out: Vec<Company> = Vec::new();
+    for co in a.db.collection("companies").find_as::<Company>(doc! {"gstin": {"$in": gstins}}, opts).await? {
+        // Sorted by GSTIN, so those of the same one are the last ones, and the verified one comes before the others.
+        let same = out.iter().rev().take_while(|h| h.gstin == co.gstin).count();
+        if same < MOST_HOLDERS && !(same > 0 && out[out.len() - same].gstin_verified) {
+            out.push(co);
+        }
+    }
+    Ok(out)
+}
+
+/// aes_companies finds the company behind a username, GSTIN or mobile number; named says the username found it: a GSTIN
+/// or a mobile number is only what that company typed about itself. A GSTIN that nobody has verified may lead to several.
+pub async fn aes_companies(a: &A, username: &str, gstin: &str) -> Result<(Vec<Company>, bool), DbError> {
     let companies = a.db.collection("companies");
-    let mut last = DbError::NoDocuments;
     if !username.is_empty() {
         if let Some(c) = companies.find_one_as::<Company>(doc! {"uname": username}, FindOpts::new()).await? {
-            return Ok((c, true));
+            return Ok((vec![c], true));
         }
         if let Some(u) = a.db.collection("users").find_one_as::<User>(doc! {"uname": username, "active": true}, FindOpts::new().projection(doc! {"tid": 1})).await? {
-            return Ok((read_company(a, &u.tenant_id).await?, true));
+            return match read_company(a, &u.tenant_id).await {
+                Ok(c) => Ok((vec![c], true)),
+                Err(e) if e.is_no_docs() => Ok((Vec::new(), false)),
+                Err(e) => Err(e),
+            };
         }
     }
     if !gstin.is_empty() {
-        match companies.find_one_as::<Company>(doc! {"gstin": gstin}, FindOpts::new()).await {
-            Ok(Some(c)) => return Ok((c, false)),
-            Ok(None) => {}
-            Err(e) => last = e,
+        let holders = gstin_holders(a, &[gstin]).await?;
+        if !holders.is_empty() {
+            return Ok((holders, false));
         }
     }
     // A mobile number finds the business that gave it as its phone. All ten digits must match: fewer would find
     // whichever business's number ends in them.
     if digits_of(username).len() >= 10 {
-        match companies.find_one_as::<Company>(doc! {"phone": {"$regex": phone_pattern(&last10(username))}}, FindOpts::new()).await {
-            Ok(Some(c)) => return Ok((c, false)),
-            Ok(None) => last = DbError::NoDocuments,
-            Err(e) => last = e,
+        let found = companies.find_one_as::<Company>(doc! {"phone": {"$regex": phone_pattern(&last10(username))}}, FindOpts::new()).await?;
+        return Ok((found.into_iter().collect(), false));
+    }
+    Ok((Vec::new(), false))
+}
+
+/// turned_down says whether the seller answered that this customer is not that company. aes_no holds the companies turned
+/// down, a space between them: several may give the customer's GSTIN.
+pub fn turned_down(party: &Record, company: &str) -> bool {
+    party.aes_no.split(' ').any(|id| id == company)
+}
+
+/// answer_match writes the seller's answer about one company into its customer: yes makes it the customer's one company,
+/// no adds it to those turned down. The newest answers stay when there are too many.
+pub fn answer_match(party: &mut Record, company: &str, yes: bool) {
+    const MOST_ANSWERS: usize = 40;
+    let mut no: Vec<String> = party.aes_no.split(' ').filter(|id| !id.is_empty() && *id != company).map(String::from).collect();
+    if yes {
+        party.aes_ok = company.to_string();
+    } else {
+        no.push(company.to_string());
+        if party.aes_ok == company {
+            party.aes_ok.clear();
         }
     }
-    Err(last)
+    party.aes_no = no[no.len().saturating_sub(MOST_ANSWERS)..].join(" ");
 }
 
 /// aes_target is the company an invoice to this party would reach; a blank company means none, because the party is
 /// not on AnnexOne, is the seller itself, or one of the two has turned this off. sure says it may go now; otherwise a
-/// GSTIN or a mobile number found it and the seller has not confirmed that company.
+/// GSTIN or a mobile number found it and the seller has not confirmed that company. Of several that give the GSTIN it is
+/// the one confirmed, or else the first the seller has not turned down.
 pub async fn aes_target(a: &A, tid: &str, party: &Record) -> Result<(Company, bool), DbError> {
     if party.username.is_empty() && party.gstin.is_empty() {
         return Ok((Company::default(), false));
@@ -118,15 +168,18 @@ pub async fn aes_target(a: &A, tid: &str, party: &Record) -> Result<(Company, bo
     if settings_of(&from).aes_send_off {
         return Ok((Company::default(), false));
     }
-    match aes_company(a, &party.username, &party.gstin).await {
-        Err(e) if e.is_no_docs() => Ok((Company::default(), false)),
-        Err(e) => Err(e),
-        Ok((to, _)) if to.id == tid || settings_of(&to).aes_receive_off => Ok((Company::default(), false)),
-        Ok((to, named)) => {
-            let sure = named || party.aes_ok == to.id;
-            Ok((to, sure))
-        }
+    let (mut found, named) = aes_companies(a, &party.username, &party.gstin).await?;
+    if found.iter().any(|to| to.id == tid) {
+        return Ok((Company::default(), false));
     }
+    found.retain(|to| !settings_of(to).aes_receive_off);
+    let at = found.iter().position(|to| to.id == party.aes_ok).or_else(|| found.iter().position(|to| !turned_down(party, &to.id))).unwrap_or(0);
+    if at >= found.len() {
+        return Ok((Company::default(), false));
+    }
+    let to = found.swap_remove(at);
+    let sure = named || party.aes_ok == to.id;
+    Ok((to, sure))
 }
 
 /// aes_source checks the invoice a new one says it was converted from: one another company sent this one on AES,
@@ -337,21 +390,25 @@ pub async fn ask_customer(a: &A, party: &Record) {
         return;
     }
     match aes_target(a, &party.tenant_id, party).await {
-        Ok((to, sure)) if !to.id.is_empty() && !sure && party.aes_no != to.id => ask_notice(a, party, &to, false).await,
+        Ok((to, sure)) if !to.id.is_empty() && !sure && !turned_down(party, &to.id) => ask_notice(a, party, &to, false).await,
         Ok(_) => {}
         Err(e) => tracing::warn!("AES: checking customer {} failed: {e}", party.id),
     }
 }
 
-/// ask_notice asks a seller to confirm the company holding a customer's GSTIN.
+/// ask_notice asks a seller to confirm the company holding a customer's GSTIN, and says whether that GSTIN is verified.
 pub async fn ask_notice(a: &A, party: &Record, to: &Company, email: bool) {
-    let text = format!("{} on AnnexOne holds the GSTIN of your customer {}. Check it is them before invoices go there", to.name, party.name);
+    let text = if to.gstin_verified && to.gstin == party.gstin {
+        format!("{} on AnnexOne has the GSTIN of your customer {}, verified by AnnexOne. Say that it is them and their invoices go there", to.name, party.name)
+    } else {
+        format!("{} on AnnexOne holds the GSTIN of your customer {}. Check it is them before invoices go there", to.name, party.name)
+    };
     notice(a, &party.tenant_id, Notice { kind: NOTICE_MATCH.into(), text, link: "/aes?tab=matches".into(), from: to.name.clone(), ..Default::default() }, email).await;
 }
 
 /// claim_invoices gives a company what Annex users have already billed to it: invoices of customers that hold a
 /// username in it or, once the seller has confirmed it, its GSTIN. Customers still to be confirmed come back in
-/// waiting. It runs when a company joins, and when its GSTIN, a username or its choice to receive changes.
+/// waiting. It runs when a company joins, and when its GSTIN is verified.
 pub async fn claim_invoices(a: &A, company: &Company) -> Result<(i64, Vec<Record>), DbError> {
     if settings_of(company).aes_receive_off {
         return Ok((0, Vec::new()));
@@ -376,12 +433,14 @@ pub async fn claim_invoices(a: &A, company: &Company) -> Result<(i64, Vec<Record
     for p in parties {
         // The same search as a save, so a customer with this GSTIN but another company's username stays theirs.
         let (to, sure) = aes_target(a, &p.tenant_id, &p).await?;
-        if to.id != company.id {
+        // Another company may give the same GSTIN, and neither has it verified: the seller hears of this one too.
+        let beside = !sure && !to.id.is_empty() && !to.gstin_verified && to.gstin == p.gstin && p.gstin == company.gstin && !p.gstin.is_empty();
+        if to.id != company.id && !beside {
             continue;
         }
         if sure {
             by_seller.entry(p.tenant_id.clone()).or_default().push(p.id.clone());
-        } else if p.aes_no != company.id {
+        } else if !turned_down(&p, &company.id) {
             waiting.push(p);
         }
     }

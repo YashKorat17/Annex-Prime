@@ -77,6 +77,9 @@ model! {
         state: String => "state" o, "state";
         pincode: String => "pin" o, "pincode";
         gstin: String => "gstin" o, "gstin";
+        /// AnnexOne checked that this GSTIN is theirs (root.rs, verify_gstin). Only such a one is held by one company alone;
+        /// a GSTIN that changes loses the mark.
+        gstin_verified: bool => "gstin_ok" o, "gstinVerified" o;
         pan: String => "pan" o, "pan";
         bank: Option<BankDetails> => "bank" o, "bank" o;
         upi: String => "upi" o, "upi";

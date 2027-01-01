@@ -4,7 +4,7 @@
  import { instantOff, instantPrint } from '$lib/printroute';
  import { onMount } from 'svelte';
  import * as Tabs from '$lib/components/ui/tabs';
- import { ArrowLeft, Check, Eye, FileDown, FileInput, Printer, Search, X, Zap } from '@lucide/svelte';
+ import { ArrowLeft, BadgeCheck, Check, Eye, FileDown, FileInput, Printer, Search, X, Zap } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
@@ -92,6 +92,8 @@
   <dl class="flex flex-wrap gap-x-5 gap-y-1 text-sm tabular-nums"><div><dt class="label">Bills {how}</dt><dd class="font-medium">{money(g.billed)}</dd></div>{#if g.fine}<div><dt class="label">Fine</dt><dd class="font-medium">{grams(g.fine)}</dd></div>{/if}<div><dt class="label">Payments</dt><dd class="font-medium">{money(g.paid)}</dd></div><div><dt class="label">Still due</dt><dd class={['font-semibold',g.due>0&&'text-red-700']}>{money(g.due)}</dd></div>{#if g.todo}<div><dt class="label">Not in the books</dt><dd class="font-medium">{g.todo}</dd></div>{/if}</dl>
  </div>
 {/snippet}
+<!-- Whether AnnexOne has checked that a business's GSTIN is theirs, or they only typed it in. -->
+{#snippet proof(ok?:boolean)}<span class={['flex items-center gap-1 text-xs',ok?'text-emerald-800':'text-amber-800']}>{#if ok}<BadgeCheck class="size-3.5 shrink-0"/>GSTIN verified{:else}GSTIN not verified{/if}</span>{/snippet}
 {#snippet empty(words:string)}<p class="label px-2 py-8 text-center">{loading?'Loading…':text?'No matching invoices.':words}</p>{/snippet}
 {#if id}
  <div class="mx-auto grid max-w-5xl gap-3">
@@ -101,7 +103,7 @@
     <div class="min-w-0"><div class="label flex items-center gap-1.5"><span class={['metal-dot',bill.metal.toLowerCase()]}></span>{bill.metal} · {bill.kind==='payments'||bill.kind==='orders'?kindLabel(bill,false):`${invoiceTypes[bill.type]||'Sales'} invoice · ${taxLabel(bill)}`}</div><h2 class="text-2xl font-semibold break-words">{bill.code}</h2><div class="label">{dateLabel(bill.date)}{bill.dueDate?` · due ${dateLabel(bill.dueDate)}`:''}</div></div>
     <div class="text-right"><Status value={converted.get(bill.id)&&bill.kind==='invoices'?payState(converted.get(bill.id)!,store.records):bill.status}/>{#if converted.get(bill.id)}<a class="label block hover:underline" href={`/invoices/${converted.get(bill.id)!.id}`}>Converted to {converted.get(bill.id)!.code}</a>{/if}</div>
    </div>
-   <dl class="facts"><div><dt>From</dt><dd>{bill.from.name}</dd></div><div><dt>GSTIN</dt><dd>{bill.from.gstin||'—'}</dd></div><div><dt>Phone</dt><dd>{bill.from.phone||'—'}</dd></div><div><dt>Address</dt><dd>{[bill.from.address,place(bill)].filter(Boolean).join(', ')||'—'}</dd></div></dl>
+   <dl class="facts"><div><dt>From</dt><dd>{bill.from.name}</dd></div><div><dt>GSTIN</dt><dd>{bill.from.gstin||'—'}{#if bill.from.gstin}{@render proof(bill.from.gstinVerified)}{/if}</dd></div><div><dt>Phone</dt><dd>{bill.from.phone||'—'}</dd></div><div><dt>Address</dt><dd>{[bill.from.address,place(bill)].filter(Boolean).join(', ')||'—'}</dd></div></dl>
    {#if bill.kind==='payments'}<dl class="facts">{#each paymentParts(bill,rateUnits[shownUnit()]) as x}<div><dt>{x.label}</dt><dd>{x.value}</dd></div>{/each}<div><dt>Total</dt><dd>{money(bill.amountPaise)}</dd></div></dl>
    {:else}<div class="overflow-x-auto rounded-md border px-2"><LineTable lines={bill.lines} style={lineStyle(bill)}/></div>
    <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
@@ -150,9 +152,9 @@
     </section>{:else}<div class="rounded-lg border px-2">{@render empty('No business on AnnexOne makes processes for you yet.')}</div>{/each}
    </Tabs.Content>
    <Tabs.Content value="matches" class="grid gap-3">
-    <p class="label">These businesses on AnnexOne hold the GSTIN of one of your customers. A GSTIN is typed in when a business registers and is not proved, so anyone could use another business's. Check the name, email and phone, and nothing goes to them until you say it is them.</p>
+    <p class="label">These businesses on AnnexOne hold the GSTIN of one of your customers. Verified: AnnexOne has checked that it is theirs. Not verified: they typed it in, and anyone could type another business's, so check the name, email and phone. Nothing goes to them until you say it is them.</p>
     <div class="overflow-x-auto rounded-lg border px-2">{#if gstinRows.length}<Table.Root class="data-table w-full"><thead><tr><th>Your customer</th><th>Business on AnnexOne</th><th class="num">Invoices</th><th>Answer</th>{#if writable}<th class="text-right">Is it them?</th>{/if}</tr></thead><tbody>
-     {#each gstinRows as m (`${m.customer.id}/${m.company.id}`)}<tr><td><a class="font-medium hover:underline" href={`/customers/${m.customer.id}`}>{m.customer.name}</a><div class="label">{m.customer.gstin}</div></td><td><div class="font-medium">{m.company.name}</div><div class="label">{[m.company.city,m.company.state].filter(Boolean).join(', ')}</div><div class="label">{[m.company.email,m.company.phone].filter(Boolean).join(' · ')}</div><div class="label">Joined {dateLabel(m.joined)}</div></td><td class="num">{m.invoices}</td><td class={m.state==='ask'?'font-medium':''}>{answers[m.state]}</td>
+     {#each gstinRows as m (`${m.customer.id}/${m.company.id}`)}<tr><td><a class="font-medium hover:underline" href={`/customers/${m.customer.id}`}>{m.customer.name}</a><div class="label">{m.customer.gstin}</div></td><td><div class="font-medium">{m.company.name}</div>{@render proof(m.company.gstinVerified)}<div class="label">{[m.company.city,m.company.state].filter(Boolean).join(', ')}</div><div class="label">{[m.company.email,m.company.phone].filter(Boolean).join(' · ')}</div><div class="label">Joined {dateLabel(m.joined)}</div></td><td class="num">{m.invoices}</td><td class={m.state==='ask'?'font-medium':''}>{answers[m.state]}</td>
       {#if writable}<td><div class="flex justify-end gap-2">{#if m.state!=='yes'}<Button size="sm" disabled={!!deciding} onclick={()=>decide(m,true)}>Yes, send</Button>{/if}{#if m.state!=='no'}<Button size="sm" variant="outline" disabled={!!deciding} onclick={()=>decide(m,false)}>Not them</Button>{/if}</div></td>{/if}</tr>{/each}
     </tbody></Table.Root>{:else}{@render empty('No business on AnnexOne holds the GSTIN of a customer you have not added with Find.')}{/if}</div>
    </Tabs.Content>

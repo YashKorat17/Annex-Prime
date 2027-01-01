@@ -143,11 +143,12 @@ pub async fn taken(a: &A, username: &str, slug: &str, gstin: &str) -> Result<Str
             }
         }
     }
-    for (field, value) in [("slug", slug), ("gstin", gstin)] {
+    // A GSTIN is another's only once AnnexOne verified it as theirs: one that is merely typed in keeps nobody out.
+    for (field, value, held) in [("slug", slug, doc! {"slug": slug}), ("gstin", gstin, doc! {"gstin": gstin, "gstin_ok": true})] {
         if value.is_empty() {
             continue;
         }
-        if a.db.collection("companies").count_limit(doc! {field: value}, 1).await? > 0 {
+        if a.db.collection("companies").count_limit(held, 1).await? > 0 {
             return Ok(super::web::taken_words(field).to_string());
         }
     }

@@ -419,7 +419,7 @@ impl From<DbError> for Response {
 /// TAKEN_WORDS say what is already taken, by its stored field.
 pub const TAKEN_WORDS: [(&str, &str); 6] = [
     ("uname", "This username is taken; choose another"),
-    ("gstin", "This GSTIN already belongs to another company. If it is yours, leave it blank for now and write to Customer care: we check it and free it for you"),
+    ("gstin", "This GSTIN is verified for another company. If it is yours, leave it blank for now and write to Customer care: we check it and free it for you"),
     ("slug", "This company ID is taken; choose another"),
     ("email", "This email already belongs to another account"),
     ("login", "Another customer already has this user ID; choose another"),

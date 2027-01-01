@@ -19,7 +19,8 @@ use crate::db::IndexModel;
 
 /// RETIRED_INDEXES are indexes of earlier versions that a newer one starts with, so it serves their queries too, by
 /// collection. They are dropped once every index of that collection is in place.
-const RETIRED_INDEXES: [(&str, &[&str]); 4] = [
+const RETIRED_INDEXES: [(&str, &[&str]); 5] = [
+    ("companies", &["gstin_1"]), // allowed one company a GSTIN even when nobody had checked it
     ("audit", &["tid_1_rec_id_1_at_-1", "tid_1_entity_1_at_-1"]), // now with _id, the list's whole sort
     ("invoices", &["tid_1_lines.pro_id_1"]),                     // now with date, for a shop's top sellers
     ("product_labels", &["tid_1_bat_id_1"]),                     // now with c_at, so batch views stream in creation order
@@ -116,7 +117,10 @@ fn index_models() -> BTreeMap<String, Vec<IndexModel>> {
             m(one("slug")).unique(),
             once("uname"),
             m(one("email")).unique().partial(doc! {"email": {"$gt": ""}, "own": Bson::Null}),
-            once("gstin"),
+            // A GSTIN is typed, not proved, so several companies may give the same one; only one of them can have it verified
+            // (root.rs, verify_gstin). The second finds who gives a GSTIN, the verified one first and then the oldest.
+            m(plain(&[("gstin", 1), ("gstin_ok", 1)])).unique().partial(doc! {"gstin_ok": true, "gstin": {"$gt": ""}}),
+            filled(plain(&[("gstin", 1), ("gstin_ok", -1), ("c_at", 1)]), "gstin"),
             m(plain(&[("email", 1), ("own", 1)])),
             m(one("set.rc_on")).partial(doc! {"set.rc_on": true}),
             m(one("set.pc_on")).partial(doc! {"set.pc_on": true}),

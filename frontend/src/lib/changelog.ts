@@ -5,6 +5,15 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.33', date: '2027-01-01',
+  changes: [
+   'GSTIN: a GSTIN can now be verified by AnnexOne. Report a problem under Customer care, show us that it is yours, and Settings → Business says “Verified by AnnexOne”. No other business can use that GSTIN here after that.',
+   'GSTIN: nobody can keep you out of your own GSTIN any more by typing it first. Until it is verified for one business, every business that says it has it can enter it.',
+   'AES: for a customer you know by GSTIN alone, GSTIN matches and the received bill say whether the GSTIN of the business is verified. When several businesses give the same unverified GSTIN you see each of them, and still nothing goes to any of them until you say which one it is.',
+   'AES: once a GSTIN is verified, it leads to that one business only. If you had confirmed another business for that customer, new bills wait until you answer once more under GSTIN matches.',
+  ],
+ },
+ {
   version: '2.31', date: '2027-01-01',
   changes: [
    'Works: a rate with a third decimal, such as ₹4.252 a gram (₹4,252 a kg), stays whole when a new work is filled in from the last one and in the rates the form suggests. Before, it became ₹4.25.',

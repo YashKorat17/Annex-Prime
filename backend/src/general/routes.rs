@@ -269,6 +269,7 @@ pub fn router(a: &A) -> axum::Router {
     // Files any company keeps in Storage: root lists them by name and size, and deletes those that must go.
     r.api(get.clone(), "/api/root/companies/:tid/files", root_open(), h(root::root_files));
     r.api(post.clone(), "/api/root/companies/:tid/files/delete", root_open(), h(root::root_delete_files));
+    r.api(post.clone(), "/api/root/companies/:tid/gstin", root_open(), h(root::verify_gstin));
     r.api(delete.clone(), "/api/root/companies/:tid/gstin", root_open(), h(root::release_gstin));
     r.r
 }
