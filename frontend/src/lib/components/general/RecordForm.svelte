@@ -638,9 +638,9 @@
  let auto:{rate?:number;name?:string;rows?:boolean}={};
  function fillFrom(w?:Figures){
   if(!w||start.id)return;
-  if(w.ratePaise&&workIn.ratePaise===undefined)workIn.ratePaise=auto.rate=w.ratePaise/100;
+  if(w.ratePaise&&workIn.ratePaise===undefined)workIn.ratePaise=auto.rate=rateRupees(w.ratePaise);
   if(w.name&&(!workName.trim()||(company.workTemplates??[]).some(t=>t.name===workName)))workName=auto.name=w.name;
-  if(w.pieceRows.length&&!pieceRows.some(p=>p.pieces||p.rate||p.name.trim())){pieceRows=w.pieceRows.map(p=>({name:p.name,pieces:undefined,rate:p.ratePaise?p.ratePaise/100:undefined}));auto.rows=true}
+  if(w.pieceRows.length&&!pieceRows.some(p=>p.pieces||p.rate||p.name.trim())){pieceRows=w.pieceRows.map(p=>({name:p.name,pieces:undefined,rate:p.ratePaise?rateRupees(p.ratePaise):undefined}));auto.rows=true}
  }
  function unfill(){
   if(auto.rate!==undefined&&workIn.ratePaise===auto.rate)workIn.ratePaise=undefined;
@@ -689,8 +689,8 @@
  function fillStep(step:Process,kept?:{template:boolean;rate:boolean;rows:boolean}){
   const t=(company.workTemplates??[]).find(x=>x.id===step.templateId);if(t&&t.id!==templateId&&!kept?.template)pickTemplate(t);
   const b=rateBasis(company,step);
-  if(b.grams&&step.employeeRatePaise&&!kept?.rate)workIn.ratePaise=step.employeeRatePaise/100;
-  if(b.pieces&&step.employeePieceRatePaise&&!kept?.rows){if(!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined});for(const r of pieceRows)r.rate=step.employeePieceRatePaise/100}
+  if(b.grams&&step.employeeRatePaise&&!kept?.rate)workIn.ratePaise=rateRupees(step.employeeRatePaise,step.employeeRateMilli);
+  if(b.pieces&&step.employeePieceRatePaise&&!kept?.rows){if(!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined});for(const r of pieceRows)r.rate=rateRupees(step.employeePieceRatePaise,step.employeePieceRateMilli)}
  }
  // What this work did, that a step's rates are per, for the customer's side of its profit (see ProcessLink).
  let workDid=$derived({mg:workType==='diff'?workOut?.weightMg??0:workOut?.netMg??0,pcs:hasPieces(workType)?pieceOut().reduce((s,p)=>s+p.pieces,0):0});

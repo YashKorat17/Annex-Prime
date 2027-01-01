@@ -1,12 +1,13 @@
 import { toast } from 'svelte-sonner';
-import { normalize, type ERPRecord, type Metal, type WorkTemplate } from './types';
+import { normalize, rateRupees, type ERPRecord, type Metal, type WorkTemplate } from './types';
 import type { WorkspaceStore } from './workspace.svelte';
 // What the form of a work reads of the works, products and customers there are (v2.27). The server works it out (work_form.rs), so opening
 // a work downloads none of these lists: the figures a new work is filled in with, what is suggested while it is typed, the products with
 // a step still to finish, and the steps of the product the work is on. The employees, a short list, are in the store whole, and the
 // products its rows are picked from come through BillLists.
 
-/** What stays the same from a work to the next one on its template. */
+/** What stays the same from a work to the next one on its template. Rates here are in paise, with a tenth where they have a third decimal
+ * (₹4.252 is 425.2). */
 export interface Figures { templateId: string; ratePaise: number; name: string; pieceRows: { name: string; ratePaise: number }[] }
 // rates and tips are by template, and by type for a work on no template. own: the employee's own, not what others are paid.
 interface Hints { rates: Record<string, number[]>; tips: Record<string, { ratePaise: number; own: boolean }[]>; pieces: number[]; named: Record<string, number>; names: string[] }
@@ -99,11 +100,11 @@ export class WorkForm {
  /** The template of an employee's latest work, of those among these. */
  latest(employee: string, among: WorkTemplate[]) { return of(this.lasts?.own, employee)?.find(f => among.some(t => t.id === f.templateId))?.templateId; }
  /** The last rates of a template (or type), in rupees, and those to tap. */
- rates(key: string) { return (of(this.hints.rates, key) ?? []).map(r => r / 100); }
- tips(key: string) { return (of(this.hints.tips, key) ?? []).map(t => ({ rate: t.ratePaise / 100, own: t.own })); }
+ rates(key: string) { return (of(this.hints.rates, key) ?? []).map(r => rateRupees(r)); }
+ tips(key: string) { return (of(this.hints.tips, key) ?? []).map(t => ({ rate: rateRupees(t.ratePaise), own: t.own })); }
  /** The last rates of a piece, and what a piece of this name was last paid, in rupees. */
- get pieceRates() { return this.hints.pieces.map(r => r / 100); }
- pieceRate(name: string) { const r = of(this.hints.named, name.trim().toLowerCase()); return r ? r / 100 : undefined; }
+ get pieceRates() { return this.hints.pieces.map(r => rateRupees(r)); }
+ pieceRate(name: string) { const r = of(this.hints.named, name.trim().toLowerCase()); return r ? rateRupees(r) : undefined; }
  get names() { return this.hints.names; }
 
  /** After every catch-up of the store: a work saved elsewhere, a step added or finished. The server says so when nothing changed. One round

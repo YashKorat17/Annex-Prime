@@ -12,7 +12,7 @@
  import { titleWords } from '$lib/validate';
  import { grams, percent, qtyLabel, stockTotal, piecesOf, type ERPRecord } from '$lib/types';
  import { holdBeside, holdHint, type Hold } from '$lib/onhold';
- import type { findLabel, Scan } from '$lib/scan';
+ import { findLabel, readLabelCode, type Scan } from '$lib/scan';
  import OnHold from './OnHold.svelte';
  // A work's product rows, on every template: each a product picked by name, code, QR code or touch ("chain 91.6"), typed or scanned
  // (camera, paired phone, a rack's line, or a whole box), or a name that is not in products, kept as typed ("Use …"), with its weight
@@ -36,7 +36,8 @@
    ...lines.map(s => ({ value: `${p.id}|${s.touchBps}`, label: `${p.name} · ${percent(s.touchBps)}`, hint: `${grams(s.weightMg)} in stock${holdHint(holdBeside(hold(p), '', s.touchBps))}`, text: `${text} ${s.touchBps / 100} ${percent(s.touchBps)}`, exact: [], db: true }))];
  }));
  // The vector search finds products; each brings its touch options along, or of them those that hold every word typed ("chain 91.6").
- const search = (q: string) => find(q).then(ids => {
+ // A label's code is searched by the product's code in it.
+ const search = (q: string) => find(readLabelCode(q).base).then(ids => {
   const words = q.toLowerCase().split(/\s+/);
   return ids.flatMap(id => {
    const own = options.filter(o => o.value.startsWith(`${id}|`)), fit = own.filter(o => words.every(w => o.text.toLowerCase().includes(w)));
@@ -79,6 +80,16 @@
   const box = records.find(x => x.kind === 'racks' && x.id === s.rackId);
   if (box?.box) for (const item of box.rackItems) put(item.productId, item.touchBps, item.weightMg);
  }
+ // A code typed into a row's box by a barcode scanner, then Enter: a product's own, or a label's with the purity it says, puts the product
+ // into that row, as the camera's scan does. One of another metal is said to be that, where the text can be a code (no space, a digit in it).
+ function typedCode(row: WorkRow, i: number, text: string) {
+  // Enter in a box that nothing was typed into hands over the name of the product picked in it.
+  if (row.productId && (text === row.name || text.startsWith(`${row.name} · `))) return false;
+  const hit = findLabel(text, products); if (hit) { pick(row, i, `${hit.record.id}|${hit.touchBps || ''}`); return true; }
+  const other = /\s/.test(text) || !/\d/.test(text) ? undefined : findLabel(text, records)?.record; if (other?.kind !== 'products') return false;
+  error = `${other.name} is ${other.metal}; this work is ${metal}.`;
+  return true;
+ }
  // A name not in products: the row keeps it, with no product, so it never moves stock.
  function typeName(row: WorkRow, i: number, text: string, fromBlur = false) { error = ''; row.productId = ''; row.name = titleWords(text); if (!fromBlur) void focus(`input[aria-label="Weight of work product ${i + 1}"]`); }
  async function add() { rows.push({ productId: '', name: '', weight: undefined, touch: undefined }); await focus(`input[aria-label="Work product ${rows.length}"]`); }
@@ -92,7 +103,7 @@
  {#each rows as row, i (i)}
   {const k = $derived(row.productId ? key(row.productId, touchOf(row)) : '')}{const have = $derived(row.productId ? held(row) : 0)}{const noTouch = $derived(removeStock && !imit && !!k && !touchOf(row))}{const known = $derived(here(row))}{const short = $derived(removeStock && !!k && !noTouch && (wanted[k] ?? 0) > have)}
   <div class={['grid grid-cols-2 items-end gap-2', removeStock ? 'sm:grid-cols-[minmax(0,1fr)_6.5rem_6.5rem_5.5rem_auto]' : 'sm:grid-cols-[minmax(0,1fr)_7rem_6rem_auto]']}>
-   <div class="col-span-2 sm:col-span-1"><Combobox label={`Work product ${i + 1}`} placeholder={imit ? 'Name, code or QR code' : 'Name, code, QR code or purity'} {options} {search} {loading} {partial} value={picked(row)} typed={known ? undefined : row.name} onchange={v => pick(row, i, v)} free={(t, fromBlur) => typeName(row, i, t, fromBlur)}/></div>
+   <div class="col-span-2 sm:col-span-1"><Combobox label={`Work product ${i + 1}`} placeholder={imit ? 'Name, code or QR code' : 'Name, code, QR code or purity'} {options} {search} {loading} {partial} value={picked(row)} typed={known ? undefined : row.name} onchange={v => pick(row, i, v)} free={(t, fromBlur) => typeName(row, i, t, fromBlur)} code={t => typedCode(row, i, t)}/></div>
    <Input aria-label={`Weight of work product ${i + 1}`} type="number" min="0.001" step="0.001" inputmode="decimal" placeholder="Weight g" bind:value={row.weight} onfocus={() => onfocusrow?.(i)} onkeydown={e => next(e, i, false)}/>
    {#if removeStock}<Input aria-label={`Return weight of work product ${i + 1}`} type="number" min="0" step="0.001" inputmode="decimal" placeholder="Return g" bind:value={row.returnWeight} onfocus={() => onfocusreturn?.(i)} onkeydown={e => next(e, i, false)}/>{/if}
    {#if imit}<span></span>{:else}<Input aria-label={`Purity of work product ${i + 1}`} type="number" min="0" max="100" step="0.01" inputmode="decimal" placeholder="Purity %" list={row.productId ? `work-touches-${i}` : undefined} bind:value={row.touch} onkeydown={e => next(e, i, true)}/>

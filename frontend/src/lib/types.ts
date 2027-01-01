@@ -832,7 +832,8 @@ export const money = (paise: number) => moneyFormat.format(paise / 100);
 const rateFormat3 = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 3, maximumFractionDigits: 3 });
 export const rateMilliOf = (paise = 0, milli = 0) => milli || paise * 10;
 export const rateToMilli = (rupees: number | undefined) => Math.round((rupees || 0) * 1000);
-export const rateRupees = (paise = 0, milli = 0) => rateMilliOf(paise, milli) / 1000;
+// The paise may come with a tenth of their own (the rates the form of a work is filled in with, 425.2), which reads as well.
+export const rateRupees = (paise = 0, milli = 0) => Math.round(rateMilliOf(paise, milli)) / 1000;
 export const rateSplit = (rupees: number | undefined) => { const m = Math.round((rupees || 0) * 1000); return { paise: Math.round(m / 10), milli: m % 10 ? m : 0 }; };
 export const moneyRate = (paise = 0, milli = 0) => { const m = rateMilliOf(paise, milli); return m % 10 ? rateFormat3.format(m / 1000) : money(m / 10); };
 // Weights show the decimals and unit of the metal the app works in (Settings.metals), set by setWeightFormat when the company or metal changes.

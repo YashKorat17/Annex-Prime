@@ -5,6 +5,16 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.31', date: '2027-01-01',
+  changes: [
+   'Works: a rate with a third decimal, such as ₹4.252 a gram (₹4,252 a kg), stays whole when a new work is filled in from the last one and in the rates the form suggests. Before, it became ₹4.25.',
+   'Works: type or scan a product’s code or QR code into a product row and press Enter, and the product is picked. A printed label brings its purity too. Before, the code stayed in the row as plain text, and the work moved no stock. Shift+Enter still keeps what you typed as text.',
+   'Works and bills: the list marks with ↵ the product that Enter takes when you type its code, and small letters do as well. Before, a bill kept a code in small letters as a product name.',
+   'Bills in a business with more than 1,000 products: when you type part of a code, choose a product with the arrow keys and press Enter, the product you chose is taken. Before, the part you typed was kept as a product name.',
+   'Bills: scanning a product’s code a second time into the product box keeps the product’s name in the box. Before, the box looked empty.',
+  ],
+ },
+ {
   version: '2.30', date: '2027-01-01',
   changes: [
    'Safer for every business: we worked through the security review again and closed over forty weak spots. Most of them you will never notice; the ones you may notice are below.',

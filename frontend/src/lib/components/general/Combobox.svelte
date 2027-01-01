@@ -6,9 +6,11 @@
  // an exact QR or code typed by a barcode scanner is listed first, so Enter picks it.
  // `search` (the API's vector search, spelling-tolerant) returns option values best first; they follow the
  // exact matches, then options holding every typed word that it did not find.
- // `free`: what is typed may be kept as it is (a work's product that is not in products): the list ends with "Use …", which hands the text
- // to free; `typed` is that text, shown in the box while no option is picked.
- // `code`: Enter on text that is a product's label code (a barcode scanner types it) hands it over first; true: it was one, and the box clears.
+ // `free`: what is typed may be kept as it is (a work's product that is not in products): the list begins with "Use …", which hands the text
+ // to free; `typed` is that text, shown in the box while no option is picked. Enter on text that is an option's code takes that option all
+ // the same; Shift+Enter, or "Use …", keeps it as text.
+ // `code`: Enter on text that is a product's label code (a barcode scanner types it) hands it over before it is kept as text; true: it was
+ // one, and the box says what is picked then.
  // db: the option is a product saved in the company's products. A picker that also takes typed names (bills and works) marks these with
  // an icon, in the list and in the box once picked, so a name that is only typed is told apart: it has none.
  // group: the heading an option stands under (a product's category). The options come sorted by it; in a search the group of the closest
@@ -35,7 +37,8 @@
  // The answer is here: Enter takes what stands first in the list now, as the library would. Without an answer nothing is picked.
  $effect(()=>{if(pending)return;const text=entered,keys=ahead;entered='';ahead='';untrack(()=>{
   if(text&&text===query.trim()){const first=shown[0];
-   if(freeText)applyFree();else if(first){value=first.value;query='';pendingFree='';dirty=false;open=false;onchange?.(first.value)}}
+   // The answer may have brought the product whose code, or whose label, this is.
+   if(coded)take(coded);else if(code?.(text))handed();else if(freeText)applyFree();else if(first)take(first)}
   if(keys)setTimeout(()=>document.execCommand('insertText',false,keys))})});
  let grouped=$derived(options.some(o=>o.group));let most=$derived(grouped?200:50);
  // The closest match goes first: an exact code or QR, then the name itself, names that start with the text, names with
@@ -49,6 +52,9 @@
   return options.map(o=>({o,s:step(o)})).filter(x=>x.s>=0).sort((a,b)=>a.s-b.s||(a.s===5?found.get(a.o.value)!-found.get(b.o.value)!:want(b.o)-want(a.o)||a.o.label.length-b.o.label.length)).slice(0,most).map(x=>x.o)});
  let shown=$derived.by(()=>{if(!grouped)return nearest;const by=new Map<string,Option[]>();for(const o of nearest){const g=by.get(o.group??'');if(g)g.push(o);else by.set(o.group??'',[o])}return [...by.values()].flat()});
  let selected=$derived(options.find(o=>o.value===value));
+ // The option whose code or QR code is typed, where typed text may also be kept. "Use …" stands above it, but Enter takes the option: a
+ // scanner presses Enter right behind the code, and a code is no product's name.
+ let coded=$derived(free&&query.trim()&&shown[0]?.exact?.some(x=>x.toLowerCase()===query.trim().toLowerCase())?shown[0]:undefined);
  // A form opens before its lists, so what was picked may get its name only now. When somebody already types over it, the box keeps what it
  // said before (held) until the list closes, or the name would take the place of what they are typing.
  let held=$state<string>();$effect(()=>{if(!open)held=undefined});
@@ -74,15 +80,20 @@
  function commitPending(){if(!dirty||!free)return;const q=pendingFree.trim();dirty=false;pendingFree='';query='';if(q!==(selected?.label??'')){value='';free(q,true)}}
  function left(e:FocusEvent){const to=e.relatedTarget as Node|null;if(to&&!wrap?.contains(to)&&!list?.contains(to)){if(!entered)commitPending();if(open)open=false}}
 
+ // What was typed is an option now, or was handed over: the box says what is picked.
+ function handed(){open=false;query='';pendingFree='';dirty=false;if(box)box.value=selected?.label??typed??''}
+ function take(o:Option){value=o.value;onchange?.(o.value);handed()}
  function onInputKeyDown(e: KeyboardEvent) {
   if ((e.altKey || e.ctrlKey || e.metaKey) && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') { shortcut = true; queueMicrotask(() => { shortcut = false; }); }
-  if (e.key === 'Enter' && !e.shiftKey && !e.altKey && code) {
-   const text = query.trim() || box?.value?.trim() || '';
-   if (text && code(text)) { e.preventDefault(); e.stopPropagation(); open = false; query = ''; pendingFree = ''; dirty = false; if (box) box.value = ''; return; }
-  }
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') moved = true;
   const plain = !e.altKey && !e.ctrlKey && !e.metaKey;
   if (entered && plain && (e.key.length === 1 || e.key === 'Enter')) { e.preventDefault(); e.stopPropagation(); if (e.key.length === 1) ahead += e.key; return; }
+  const chosen = moved && open;
+  if (e.key === 'Enter' && plain && !e.shiftKey && !e.isComposing && coded && !chosen) { e.preventDefault(); e.stopPropagation(); take(coded); return; }
+  if (e.key === 'Enter' && !e.shiftKey && !e.altKey && code && !chosen) {
+   const text = query.trim() || box?.value?.trim() || '';
+   if (text && code(text)) { e.preventDefault(); e.stopPropagation(); handed(); return; }
+  }
   if (e.key === 'Enter' && plain && !e.shiftKey && !e.isComposing && partial && pending && !moved) { e.preventDefault(); e.stopPropagation(); entered = query.trim(); hurry?.(); return; }
   if ((e.key === 'Enter' && (e.shiftKey || e.altKey)) || ((e.code === 'KeyU' || e.key === 'u' || e.key === 'U') && e.altKey && !e.ctrlKey)) {
    const text = query.trim() || box?.value?.trim() || typed || '';
@@ -137,7 +148,7 @@
    {#each shown as o,i (o.value)}
     {#if grouped&&o.group!==shown[i-1]?.group}<p class="text-muted-foreground px-2 pt-2 pb-1 text-xs font-medium" translate="no">{o.group}</p>{/if}
     <Combobox.Item value={o.value} label={o.label} class="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 data-highlighted:bg-muted">
-     {#snippet children({selected})}<Check class={['size-4 shrink-0',!selected&&'invisible']}/><span class="min-w-0 flex-1"><span class="block truncate">{o.label}</span>{#if o.hint}<span class="label block truncate">{o.hint}</span>{/if}</span>{#if o.db}{@render dbIcon('shrink-0')}{/if}{/snippet}
+     {#snippet children({selected})}<Check class={['size-4 shrink-0',!selected&&'invisible']}/><span class="min-w-0 flex-1"><span class="block truncate">{o.label}</span>{#if o.hint}<span class="label block truncate">{o.hint}</span>{/if}</span>{#if o===coded}<kbd class="rounded border bg-white px-1.5 py-0.5 text-[10px] font-mono shadow-2xs">↵</kbd>{/if}{#if o.db}{@render dbIcon('shrink-0')}{/if}{/snippet}
     </Combobox.Item>
    {:else}{#if !freeText}<p class="label px-2 py-2">{pending?'Searching…':loading?'Loading…':partial&&!query.trim()?placeholder:'No matches.'}</p>{/if}{/each}
   </Combobox.Content>

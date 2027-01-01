@@ -46,9 +46,11 @@ export function newLabelTag() {
  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', bytes = crypto.getRandomValues(new Uint8Array(7));
  return Array.from(bytes, b => abc[b % abc.length]).join('');
 }
+// The code as it is goes first. Else small and capital letters are one, as on the server: a scanner turns them round while Caps Lock is on.
 const byCode = (code: string, records: ERPRecord[]) => {
- const old = /^annexprime:v1:[^:]+:(.+)$/.exec(code)?.[1];
- return records.find(r => (r.kind === 'products' || r.kind === 'racks') && (old ? r.id === old : r.qrCode === code || r.code === code));
+ const old = /^annexprime:v1:[^:]+:(.+)$/.exec(code)?.[1], low = code.toLowerCase();
+ const find = (is: (r: ERPRecord) => boolean) => records.find(r => (r.kind === 'products' || r.kind === 'racks') && is(r));
+ return old ? find(r => r.id === old) : find(r => r.qrCode === code || r.code === code) ?? find(r => r.qrCode?.toLowerCase() === low || r.code?.toLowerCase() === low);
 };
 // The record a code is and what its label says, if it is a label: the code as it is first, else the code before the label's parts.
 export function findLabel(code: string, records: ERPRecord[]): ({ record: ERPRecord } & Omit<LabelCode, 'base'>) | undefined {

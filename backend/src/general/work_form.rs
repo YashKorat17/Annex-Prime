@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use tokio::sync::OwnedMutexGuard;
 
 use crate::general::handlers::AppState;
+use crate::general::ledger::rate_milli_of;
 use crate::general::pages::{in_metal, list_of, tenant, Tenant};
 use crate::general::records_ext::{auth_kind, gbool, gi64, gstr};
 use crate::general::related::{opened, said};
@@ -78,11 +79,23 @@ fn commission(w: &Document) -> bool {
     text(w, "type") == "commission"
 }
 
+/// rate is what a work, or one of its piece rows, is paid at, in thousandths of a rupee, as a rate may have a third decimal; 0 when it
+/// has none.
+fn rate(d: &Document) -> i64 {
+    rate_milli_of(gi64(d, "rate"), gi64(d, "rate_m"))
+}
+
+/// paise writes a rate for the form: in paise, with a tenth where it has a third decimal (₹4.252 is 425.2). Nothing is saved from it: the
+/// form fills its box with it, or suggests it, and saves what stands in the box.
+fn paise(rate: i64) -> Value {
+    if rate % 10 == 0 { json!(rate / 10) } else { json!(rate as f64 / 10.0) }
+}
+
 /// figures is what stays the same from a work to the next one on its template: the rate, the name, and its piece rows' names and
 /// rates. Weights and pieces are never copied, so they are not sent.
 fn figures(w: &Document) -> Value {
-    let rows: Vec<Value> = docs_in(w, "w_pcs").map(|p| json!({ "name": text(p, "name"), "ratePaise": gi64(p, "rate") })).collect();
-    json!({ "templateId": text(w, "tpl_id"), "ratePaise": gi64(w, "rate"), "name": text(w, "name"), "pieceRows": rows })
+    let rows: Vec<Value> = docs_in(w, "w_pcs").map(|p| json!({ "name": text(p, "name"), "ratePaise": paise(rate(p)) })).collect();
+    json!({ "templateId": text(w, "tpl_id"), "ratePaise": paise(rate(w)), "name": text(w, "name"), "pieceRows": rows })
 }
 
 /// GET /api/page/works/last?metal=&had=: the last work on every template, which a new work is filled in from: `own`, each employee's,
@@ -139,26 +152,24 @@ pub(super) async fn hints(state: &AppState, headers: &HeaderMap, metal: &str, em
     };
     products.iter().filter(|p| in_metal("products", p, metal)).for_each(|p| name(p));
     for w in own.iter().chain(&others) {
-        let rate = gi64(w, "rate");
-        if rate != 0 {
+        if rate(w) != 0 {
             for k in keys(w) {
-                add(rates.entry(k).or_default(), rate, RATES);
+                add(rates.entry(k).or_default(), rate(w), RATES);
             }
         }
-        for p in docs_in(w, "w_pcs").filter(|p| gi64(p, "rate") != 0) {
-            add(&mut pieces, gi64(p, "rate"), RATES);
+        for p in docs_in(w, "w_pcs").filter(|p| rate(p) != 0) {
+            add(&mut pieces, rate(p), RATES);
         }
         docs_in(w, "w_items").chain(docs_in(w, "w_pcs")).for_each(&mut name);
     }
     // How often others are paid each rate, in the order the rates come up, which decides between two as usual.
     let mut usual: BTreeMap<String, Vec<(i64, usize)>> = BTreeMap::new();
     let mut at: FxHashMap<(String, i64), usize> = FxHashMap::default();
-    for w in others.iter().filter(|w| gi64(w, "rate") != 0 && !commission(w)) {
-        let rate = gi64(w, "rate");
+    for w in others.iter().filter(|w| rate(w) != 0 && !commission(w)) {
         for k in keys(w) {
             let list = usual.entry(k.clone()).or_default();
-            let i = *at.entry((k, rate)).or_insert_with(|| {
-                list.push((rate, 0));
+            let i = *at.entry((k, rate(w))).or_insert_with(|| {
+                list.push((rate(w), 0));
                 list.len() - 1
             });
             list[i].1 += 1;
@@ -167,9 +178,9 @@ pub(super) async fn hints(state: &AppState, headers: &HeaderMap, metal: &str, em
     by_date(&mut own);
     by_date(&mut others);
     let mut tips: BTreeMap<String, Vec<(i64, bool)>> = BTreeMap::new();
-    for w in own.iter().filter(|w| gi64(w, "rate") != 0 && !commission(w)) {
+    for w in own.iter().filter(|w| rate(w) != 0 && !commission(w)) {
         for k in keys(w) {
-            add(tips.entry(k).or_default(), (gi64(w, "rate"), true), TIPS);
+            add(tips.entry(k).or_default(), (rate(w), true), TIPS);
         }
     }
     for (k, mut list) in usual {
@@ -181,14 +192,16 @@ pub(super) async fn hints(state: &AppState, headers: &HeaderMap, metal: &str, em
             }
         }
     }
-    let tips: BTreeMap<String, Vec<Value>> = tips.into_iter().map(|(k, list)| (k, list.into_iter().map(|(rate, own)| json!({ "ratePaise": rate, "own": own })).collect())).collect();
-    let mut named: BTreeMap<String, i64> = BTreeMap::new();
-    for p in own.iter().chain(&others).flat_map(|w| docs_in(w, "w_pcs")).filter(|p| gi64(p, "rate") != 0) {
+    let tips: BTreeMap<String, Vec<Value>> = tips.into_iter().map(|(k, list)| (k, list.into_iter().map(|(rate, own)| json!({ "ratePaise": paise(rate), "own": own })).collect())).collect();
+    let mut named: BTreeMap<String, Value> = BTreeMap::new();
+    for p in own.iter().chain(&others).flat_map(|w| docs_in(w, "w_pcs")).filter(|p| rate(p) != 0) {
         let name = text(p, "name").trim().to_lowercase();
         if !name.is_empty() && (named.len() < PIECES || named.contains_key(&name)) {
-            named.entry(name).or_insert_with(|| gi64(p, "rate"));
+            named.entry(name).or_insert_with(|| paise(rate(p)));
         }
     }
+    let rates: BTreeMap<String, Vec<Value>> = rates.into_iter().map(|(k, list)| (k, list.into_iter().map(paise).collect())).collect();
+    let pieces: Vec<Value> = pieces.into_iter().map(paise).collect();
     said("Suggestions", &json!({ "rates": rates, "tips": tips, "pieces": pieces, "named": named, "names": names }), had)
 }
 
