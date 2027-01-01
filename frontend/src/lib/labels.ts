@@ -91,7 +91,8 @@ export async function printRackSheets(racks: ERPRecord[], products: ERPRecord[] 
  if (!racks.length) return;
  if (!fullRackLabel(size)) return printLabels(racks.map(r => ({ qr: r.qrCode || r.code, title: r.name, lines: [] })), size);
  const codes = await Promise.all(racks.map(r => qrCode(r.qrCode || r.code)));
- const metalOf = (id: string) => products.find(p => p.id === id)?.metal || '';
+ // A rack keeps products of its own metal alone, so a product that was not given has the rack's.
+ const metalOf = (id: string, r: ERPRecord) => products.find(p => p.id === id)?.metal || r.metal;
  const pages = racks.map((r, i) => {
   // One row per product, with each touch it is kept at on this rack.
   // An imitation metal's lines have no touch (0): they list pieces instead.
@@ -101,7 +102,7 @@ export async function printRackSheets(racks: ERPRecord[], products: ERPRecord[] 
    if (item.touchBps) row.touches.push(percent(item.touchBps));
    row.weight += item.weightMg; row.pieces += item.pieces ?? 0; byProduct.set(item.productId, row);
   }
-  const rows = [...byProduct.entries()].map(([id, p]) => `<tr><td><b>${esc(p.name)}</b>${metalOf(id) ? ` <i>${esc(metalOf(id))}</i>` : ''}<br><small>${esc(p.touches.length ? p.touches.join(', ') : `${p.pieces} pcs`)}</small></td><td>${esc(grams(p.weight))}</td></tr>`).join('');
+  const rows = [...byProduct.entries()].map(([id, p]) => `<tr><td><b>${esc(p.name)}</b>${metalOf(id, r) ? ` <i>${esc(metalOf(id, r))}</i>` : ''}<br><small>${esc(p.touches.length ? p.touches.join(', ') : `${p.pieces} pcs`)}</small></td><td>${esc(grams(p.weight))}</td></tr>`).join('');
   const small = byProduct.size > 8 ? ' small' : '';
   return `<section class="s${small}"><h1>${esc(r.name)}</h1>${codes[i]}<p class="code">${esc(r.qrCode || r.code)}</p>
 <div class="sum"><span>${byProduct.size} product${byProduct.size === 1 ? '' : 's'}</span><span>${r.boxWeightMg ? `Box ${esc(grams(r.boxWeightMg))} · ` : ''}Total ${esc(grams(r.weightMg))}</span></div>

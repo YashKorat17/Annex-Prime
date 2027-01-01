@@ -610,7 +610,8 @@ async function drawRackSheetsPDFPages(racks: ERPRecord[], records: ERPRecord[], 
     doc.setFontSize(10);
     doc.text(`${byProduct.size} product${byProduct.size === 1 ? '' : 's'}`, pad, y + 5);
     doc.text(`${r.boxWeightMg ? `Box ${weight(r.boxWeightMg)} g · ` : ''}Total ${weight(r.weightMg)} g`, size[0] - pad, y + 5, { align: 'right' });
-    const metalOf = (id: string) => products.get(id)?.metal || '';
+    // A rack keeps products of its own metal alone, so a product that was not given has the rack's.
+    const metalOf = (id: string) => products.get(id)?.metal || r.metal;
     const rows = [...byProduct.entries()].map(([id, p]) => [safeText(`${p.name}${metalOf(id) ? ` (${metalOf(id)})` : ''}\n${p.touches.length ? p.touches.join(', ') : `${p.pieces} pcs`}`), `${weight(p.weight)} g`]);
     autoTable(doc, {
       startY: y + 8, theme: 'plain', margin: { left: pad, right: pad, top: pad, bottom: pad }, head: [['Product type · purity', 'Weight']],

@@ -83,6 +83,10 @@ pub async fn pay_retail(a: A, c: Ctx) -> Res {
   A record's page reads `GET /api/related/{kind}/{id}` (`related.rs`): the record whole, the rows beside it cut to what the
   page shows (`part: true`, never saved). What opens on a click has its own address there (`…/statement`, `…/bills`,
   `…/unpaid`, `/api/page/{kind}/hints`); do not put it into the first answer.
+- What Works and Retail show beside their rows (tabs, people, unfinished works, groups and sums; the period's figures and
+  the buyers) is worked out from the lists in RAM too: `works_page.rs` and `retail_page.rs`; so is what the form of a work asks
+  (`work_form.rs`). Of any list, `?ids=` gives the rows of those IDs as the list shows them (up to 200), and `?all=1` every
+  row for an export, 5,000 a page.
 - What pending (draft) invoices and works would move of each product is worked out from the lists in RAM, never stored:
   `GET /api/page/products/pending` (`onhold.rs`). A new kind of document that can wait as pending goes there too.
 - A long list the browser need not hold is joined, searched and cut on the server, as Contacts is (`contact_list.rs`, 15 at a

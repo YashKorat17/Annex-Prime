@@ -19,10 +19,13 @@ description: Build or change AnnexOne web app UI (frontend/, Svelte 5 runes, sha
   one kept by the gram with `gramRatePaise(rateUnits.g, paise, milli)`, one kept a kg with `unitRate(paise, rateUnits[unit])`.
 - Data in parts: list rows and the rows beside a record hold only the shown fields and say `part`; they never go into
   `store.records` or a save (`store.update` refuses them). A page that needs a whole list says so in its `listKinds`.
+- A list page asks through `Answer` (`listpages.svelte.ts`): the page last read is drawn at once, it is asked for again after
+  every save here or elsewhere, and an answer that came late, or of another company, is not drawn.
 - The bill, order, estimate, retail and payment forms and an order's conversion open before any list is in memory and read customers,
   products and racks through `BillLists` (`src/lib/billlists.svelte.ts`): a short list whole, a long one only what is used. There,
   take them from `lists`, never from `store.records` or `records`, and wait for `lists.stock`, `fetch`, `contents` or `label` before
-  counting on a record.
+  counting on a record. A work's form does the same for its products, and asks what it needs of older works, products' steps and
+  customers' prices through `WorkForm` (`src/lib/workform.svelte.ts`): the server works it out, so add a new suggestion there.
 - Back: `pageMemory(name)` (`router.svelte.ts`) keeps a page's search, tab and rows for when it is come back to, and
   `heldFor(store)` (`held.ts`) the last answers it read. After a save leave a form with `leave(to)`, not `go(to)`. What
   opens over the page carries `{@attach backCloses}` (the kit's dialogs, sheets and menus do), so Back closes it first.

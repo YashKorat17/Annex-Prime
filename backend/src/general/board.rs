@@ -118,19 +118,37 @@ pub async fn live_book(state: &AppState, tid: &str, metal: &str, imitation: bool
 }
 
 /// Works in RAM by company, every metal's, for when each should be finished (workdue.rs).
-static WORKS: LazyLock<DashMap<String, Arc<Mutex<Option<Rows>>>>> = LazyLock::new(DashMap::new);
+static WORKS: LazyLock<DashMap<String, Arc<Mutex<Due>>>> = LazyLock::new(DashMap::new);
 
-/// due_book is when each of a company's works should be finished, as of now.
-pub async fn due_book(state: &AppState, tid: &str) -> anyhow::Result<DueBook> {
+/// Due is a company's works, and when each should be finished as last worked out from them: the list version it is as of, and
+/// since when.
+#[derive(Default)]
+struct Due {
+    rows: Option<Rows>,
+    book: Option<(Option<String>, Instant, Arc<DueBook>)>,
+}
+
+/// due_book is when each of a company's works should be finished, as of its last save. Learning the days from the finished works
+/// compares every two of them, so the book stands until something is saved, a work template changes or the day does: the Works
+/// page asks for it with every page and every search. Without Redis (no list version) it lives 5 seconds, as a list does (pages.rs).
+pub async fn due_book(state: &AppState, tid: &str) -> anyhow::Result<Arc<DueBook>> {
     super::ram::touch(tid);
     let slot = WORKS.entry(tid.to_string()).or_default().value().clone();
     let mut held = slot.lock().await;
-    let mut rows = held.take().unwrap_or_else(|| Rows::new("works", None));
-    let (synced, company) = tokio::join!(rows.sync(&state.db, tid), load_company(&state.db, &state.auth, tid));
-    synced?;
-    let out = DueBook::build(company?, &rows);
-    *held = Some(rows);
-    Ok(out)
+    let ver = state.redis.list_version(tid).await;
+    let company = load_company(&state.db, &state.auth, tid).await?;
+    let max_age = if ver.is_none() { Duration::from_secs(5) } else { Duration::from_secs(1800) };
+    if let Some((v, at, b)) = &held.book {
+        if *v == ver && at.elapsed() < max_age && b.today == today_number() && b.templates == company.work_templates {
+            return Ok(b.clone());
+        }
+    }
+    // Out of the slot while they are read: a read that fails half-way starts over next time.
+    let mut rows = held.rows.take().unwrap_or_else(|| Rows::new("works", None));
+    rows.sync(&state.db, tid).await?;
+    let book = Arc::new(DueBook::build(company, &rows));
+    *held = Due { rows: Some(rows), book: Some((ver, Instant::now(), book.clone())) };
+    Ok(book)
 }
 
 /// forget lets go of a company's books and works, or with no company of all of them.

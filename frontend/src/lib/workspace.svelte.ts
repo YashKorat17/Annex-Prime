@@ -205,6 +205,20 @@ export class WorkspaceStore {
   if (turn === this.turn) { if (this.hinted.size > 40) this.hinted.clear(); this.hinted.set(`${metal}/${customer}`, h); }
   return h;
  }
+ // The answers to a work's form (workform.svelte.ts), by their addresses, asked again as pages are: with the tag of the one held, so one
+ // that did not change is not sent again. n: which question it answers, as an earlier one may be answered later.
+ private answers = new Map<string, { n: number; tag: string; data: unknown }>();
+ private questions = 0;
+ /** The last answer to this address, at once, if there was one. */
+ knownAnswer<T>(path: string) { return this.answers.get(path)?.data as T | undefined; }
+ async answerOf<T>(path: string): Promise<T> {
+  const held = this.answers.get(path), turn = this.turn, n = ++this.questions;
+  const r = await api<{ same?: boolean; tag: string; data: T }>(`${path}${held ? `&had=${held.tag}` : ''}`), later = this.answers.get(path);
+  if (later && later.n > n) return later.data as T;
+  const data = r.same && held ? held.data as T : r.data;
+  if (turn === this.turn) { this.answers.delete(path); this.answers.set(path, { n, tag: r.tag, data }); if (this.answers.size > 40) this.answers.delete(this.answers.keys().next().value!); }
+  return data;
+ }
  // Products on hold (v2.20, onhold.ts): what pending invoices and works would move, by metal and product. The pages that list or pick
  // products ask for it, again after each reload, and the server then sends it only when it changed.
  holds = $state.raw<Record<string, Holds>>({});
@@ -463,7 +477,7 @@ export class WorkspaceStore {
   if (any && !this.onlineCheck) this.onlineCheck = setInterval(() => { if (this.user && document.visibilityState === 'visible') void this.loadPrintingDevices(); }, 120000);
   else if (!any && this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; }
  }
- signedOut() { stopIdle(); this.turn++; this.loading = null; this.bringing = null; this.again = false; this.privacyRequests = []; this.categories = []; this.categoryPrices = {}; printing.labels = []; forgetPlaces(); this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.page = null; this.pageKey = ''; this.pages.clear(); this.early.clear(); this.holds = {}; this.holdTags.clear(); this.statements.clear(); this.hinted.clear(); this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.contactTags = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { stopIdle(); this.turn++; this.loading = null; this.bringing = null; this.again = false; this.privacyRequests = []; this.categories = []; this.categoryPrices = {}; printing.labels = []; forgetPlaces(); this.loadedKinds = []; this.wanted = new Set<Kind>(); this.pendingKinds.clear(); clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[] }; this.page = null; this.pageKey = ''; this.pages.clear(); this.early.clear(); this.holds = {}; this.holdTags.clear(); this.statements.clear(); this.hinted.clear(); this.answers.clear(); this.printingFor = ''; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.contactTags = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
  // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
  // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls
@@ -504,10 +518,11 @@ export class WorkspaceStore {
  bulkEdit(edit: BulkEdit, kind: Kind) { return this.quick<ERPRecord[]>(api(`/records/${kind}`, 'PATCH', edit), rows => rows.forEach(r => this.put(r))); }
  // Several records at once (a run of racks), refreshing once at the end.
  async createMany(kind: Kind, inputs: ERPRecord[]) { try { for (const r of inputs) await api(`/records/${kind}`, 'POST', body(r)); } finally { await this.refresh(); } return { message: `Created ${inputs.length} records`, data: null }; }
- // Several records deleted in turn (ticked racks); the first the API refuses stops the rest and says how far it got.
- async removeMany(records: ERPRecord[]) {
+ // Several records deleted in turn (ticked racks); the first the API refuses stops the rest and says how far it got. gone hears of each
+ // that was deleted.
+ async removeMany(records: ERPRecord[], gone: (r: ERPRecord) => void = () => {}) {
   let done = 0;
-  try { for (const r of records) { await api(`/records/${r.kind}/${r.id}`, 'DELETE'); this.drop(r.id); done++; } }
+  try { for (const r of records) { await api(`/records/${r.kind}/${r.id}`, 'DELETE'); this.drop(r.id); gone(r); done++; } }
   catch (e) { throw new Error(`Deleted ${done} of ${records.length}. ${(e as Error).message}`); }
   finally { this.refresh().catch(() => {}); }
   return { message: `Deleted ${done} record${done === 1 ? '' : 's'}`, data: null };

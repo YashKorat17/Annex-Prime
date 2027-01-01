@@ -1,7 +1,10 @@
 <script lang="ts" module>
+ import type { ERPRecord } from '$lib/types';
  export type RefillTarget = {
   rackId: string;
   rackName: string;
+  // What the rack counts, for a rack the app does not hold (the Refill tab lists them without loading the racks).
+  rackQty?: ERPRecord['rackQty'];
   productId: string;
   productName: string;
   touchBps: number;
@@ -33,7 +36,7 @@
  let settings = $derived(settingsOf(store.company));
  let imit = $derived(!!target && isImitation(settings, target.metal));
  let wUnit = $derived(target ? unitOf(settings, target.metal) : 'g');
- let toRack = $derived(target ? store.records.find(x => x.kind === 'racks' && x.id === target.rackId) : undefined);
+ let toRack = $derived(target ? store.records.find(x => x.kind === 'racks' && x.id === target.rackId) ?? (target.rackQty !== undefined ? { rackQty: target.rackQty } : undefined) : undefined);
  let holds = $derived(toRack ? rackHolds(toRack, imit) : { weight: !!target && (target.fromWeightMg > 0 || target.fromPieces <= 0), pieces: !!target && target.fromPieces > 0 });
  let useWt = $derived(!!target && holds.weight && (target.fromWeightMg > 0 || !holds.pieces));
  let usePcs = $derived(!!target && holds.pieces && target.fromPieces > 0);

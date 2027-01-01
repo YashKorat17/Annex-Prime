@@ -3,7 +3,7 @@
 //! still open and what is owed (worked out here), not the party's whole history. What a page opens only on a click has
 //! an address of its own and is asked for then: a customer's statement (…/statement), the bills a product went on
 //! (…/bills). A form asks for hints made from the old bills (/api/page/{kind}/hints, /api/page/retail/buyers,
-//! …/unpaid) instead of every old bill.
+//! …/unpaid) instead of every old bill, and a work's form for those of the old works (work_form.rs).
 //!
 //! The rows beside the record are cut (rowjson::part) and say so ("part"): the app shows them and never saves one. All of
 //! it is read from the lists in RAM (pages.rs), each part only for a role and a plan that open it.
@@ -26,6 +26,7 @@ use crate::general::pages::{by_party, c_at, company_names, list_of, settled, ten
 use crate::general::records_ext::{auth_kind, gbool, gi64, gstr, load_name_maps, NameMaps};
 use crate::general::rowjson;
 use crate::general::settle;
+use crate::general::work_form;
 use crate::ops::{ist_today, AppErr};
 
 /// The bills and payments a customer's page lists of each metal, newest first.
@@ -72,16 +73,19 @@ static ENTRY: Cut = Cut {
     ],
 };
 
-/// What a request may say: had, the tag of the answer the app holds; metal; customer; except and also, a record's ID to
-/// leave out or to put in; page.
+/// What a request may say: had, the tag of the answer the app holds; metal; customer (an employee, of a work's form); product;
+/// except and also, a record's ID to leave out or to put in; page; q, a search, and limit, how many rows.
 #[derive(Deserialize, Default)]
 pub struct Ask {
     had: Option<String>,
     metal: Option<String>,
     customer: Option<String>,
+    product: Option<String>,
     except: Option<String>,
     also: Option<String>,
     page: Option<usize>,
+    q: Option<String>,
+    limit: Option<usize>,
 }
 
 /// said answers `data` with its tag (a hash of it), or only that nothing changed to an app that holds that very answer:
@@ -519,11 +523,16 @@ async fn unpaid(state: &AppState, headers: &HeaderMap, id: &str, q: Ask) -> Resp
     (StatusCode::OK, axum::Json(json!({ "message": format!("{} open", rows.len()), "data": rows }))).into_response()
 }
 
-/// GET /api/page/{kind}/{what}: what a form asks of the bills before it, instead of every bill.
+/// GET /api/page/{kind}/{what}: what a form asks of the bills or works before it, instead of every one of them.
 pub async fn get_hints(State(state): State<Arc<AppState>>, headers: HeaderMap, Path((kind, what)): Path<(String, String)>, Query(q): Query<Ask>) -> Response {
     match (kind.as_str(), what.as_str()) {
+        // A work's form asks the works before it, not bills (work_form.rs).
+        ("works", "last") => work_form::last(&state, &headers, &q.metal.unwrap_or_default(), q.had.as_deref()).await,
+        ("works", "hints") => work_form::hints(&state, &headers, &q.metal.unwrap_or_default(), &q.customer.unwrap_or_default(), &q.except.unwrap_or_default(), q.had.as_deref()).await,
+        ("works", "steps") => work_form::steps(&state, &headers, &q.metal.unwrap_or_default(), &q.product.unwrap_or_default(), &q.except.unwrap_or_default(), q.had.as_deref()).await,
         (_, "hints") => hints(&state, &headers, &kind, q).await,
         ("retail", "buyers") => buyers(&state, &headers, q).await,
+        ("retail", "shoppers") => super::retail_page::get_shoppers(&state, &headers, q.metal.as_deref().unwrap_or_default(), q.q.as_deref().unwrap_or_default(), q.limit.unwrap_or(50)).await,
         ("products", "pending") => super::onhold::pending(&state, &headers, q.metal.as_deref().unwrap_or_default(), q.had.as_deref()).await,
         _ => fail_resp(404, "Unknown address"),
     }

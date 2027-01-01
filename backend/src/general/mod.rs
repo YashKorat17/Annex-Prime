@@ -62,6 +62,7 @@ pub mod records_ext;
 pub mod related;
 pub mod reminders;
 pub mod reqlog;
+pub mod retail_page;
 pub mod risk;
 pub mod roles;
 pub mod root;
@@ -85,6 +86,8 @@ pub mod util;
 pub mod web;
 pub mod workdue;
 pub mod workforce;
+pub mod work_form;
+pub mod works_page;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64};

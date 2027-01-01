@@ -12,33 +12,27 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import RateInput from './RateInput.svelte';
+ import { priceOf } from '$lib/workform.svelte';
  import { money, grams, rateBasis, rateText, flatRate, unitsPaise, profitTone, type Company, type ERPRecord, type Process, type WorkPiece } from '$lib/types';
  // Saving a work on a process step a customer pays for asks how that customer is charged for it: every entry at the process's customer
  // rate (the default, which follows the process when its rate changes), or each entry at a price of its own, when its pieces are not all
  // worth the same: ₹ a piece for each piece row and, for a product priced both ways, net weight × ₹ a gram on top. A work with no piece
  // rows may still be priced by pieces: the pieces are typed here. Each row starts at its own saved price, else the last price this
- // customer was given for a row of that name, else the process's rate. Mirrors the API's ownCharge.
- let { company, records, step, product, customerName, customerId, workId = '', diff = false, rows, mg, amountPaise, start, done }:
-  { company: Company; records: ERPRecord[]; step: Process; product: ERPRecord; customerName: string; customerId: string; workId?: string; diff?: boolean;
+ // customer was given for a row of that name (last), else the process's rate. Mirrors the API's ownCharge.
+ // carried: another work of the step carries its one price already.
+ let { company, step, product, customerName, last, carried, diff = false, rows, mg, amountPaise, start, done }:
+  { company: Company; step: Process; product: ERPRecord; customerName: string; last: Record<string, number>; carried: boolean; diff?: boolean;
     rows: WorkPiece[]; mg: number; amountPaise: number; start: { own: boolean; gramRatePaise?: number; pieces?: number; pieceRatePaise?: number }; done: (choice: PriceChoice | null) => void } = $props();
  let basis = $derived(rateBasis(company, step)); let flat = $derived(flatRate(basis));
  const rupees = (paise?: number) => paise ? paise / 100 : undefined;
  const paise = (v?: number) => Math.round((v || 0) * 100);
- // The last price this customer was given for each row name, newest work first.
- const last = (() => {
-  const by = new Map<string, number>();
-  const theirs = records.filter(w => w.kind === 'works' && w.id !== workId && w.processOwn && w.processCustomerId === customerId).sort((a, b) => b.date.localeCompare(a.date));
-  for (const w of theirs) for (const p of w.pieceRows ?? []) { const k = p.name.trim().toLowerCase(); if (k && p.customerRatePaise && !by.has(k)) by.set(k, p.customerRatePaise); }
-  return by;
- })();
- const lastOf = (name: string) => last.get(name.trim().toLowerCase());
  let open = $state(true); let settled = false; let error = $state('');
  // The window opens afresh for each save, so it starts from the work and the step as they are then.
  const first = (() => {
   const b = rateBasis(company, step), own = start.own;
   return {
    mode: (own ? 'entry' : 'rate') as 'rate' | 'entry',
-   rowRates: rows.map(r => own ? rupees(r.customerRatePaise) : rupees(lastOf(r.name) ?? (b.pieces ? step.pieceRatePaise : 0))),
+   rowRates: rows.map(r => own ? rupees(r.customerRatePaise) : rupees(priceOf(last, r.name) ?? (b.pieces ? step.pieceRatePaise : 0))),
    gram: own ? rupees(start.gramRatePaise) : b.grams ? rupees(step.ratePaise) : undefined,
    pieces: own ? start.pieces || undefined : undefined,
    pieceRate: own ? rupees(start.pieceRatePaise) : b.pieces ? rupees(step.pieceRatePaise) : undefined,
@@ -53,8 +47,7 @@
  let totalPcs = $derived(rows.reduce((s, r) => s + r.pieces, 0));
  // The default: the process's rates × what the work did; a step on no template charges its price once, on its first work without prices
  // of its own, so nothing here when another work already carries it.
- let carried = $derived(records.some(w => w.kind === 'works' && w.processId === step.id && w.id !== workId && !w.processOwn));
- let ratePaise = $derived(flat ? carried ? 0 : step.ratePaise ?? 0 : unitsPaise(basis, { mg, pcs: totalPcs }, step.ratePaise, step.pieceRatePaise));
+ let ratePaise = $derived(flat ? carried ? 0 : step.ratePaise ?? 0 : unitsPaise(basis, { mg, pcs: totalPcs }, step));
  let rowPaise = $derived(rows.map((r, i) => r.pieces * paise(rowRates[i])));
  let typedPaise = $derived(rows.length ? 0 : Math.round(pieces || 0) * paise(pieceRate));
  let weightPaise = $derived(Math.round(mg * paise(gram) / 1000));
@@ -101,7 +94,7 @@
       <Table.Root class="w-full text-sm">
        <thead class="sticky top-0 bg-muted text-left"><tr><th class="px-3 py-2 font-medium">Entry</th><th class="px-3 py-2 text-right font-medium">Pieces</th><th class="px-3 py-2 text-right font-medium max-sm:hidden">Employee</th><th class="px-3 py-2 text-right font-medium">Customer ₹/pc</th><th class="px-3 py-2 text-right font-medium">Amount</th></tr></thead>
        <tbody>
-        {#each rows as r, i}{const was=$derived(lastOf(r.name))}
+        {#each rows as r, i}{const was=$derived(priceOf(last, r.name))}
          <tr class="border-t">
           <td class="px-3 py-1.5"><span class="font-medium">{r.name || `Row ${i + 1}`}</span>
            {#if was && paise(rowRates[i]) !== was}<button type="button" class="ml-1.5 inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted" title="The last price {customerName} was given for {r.name}" onclick={() => rowRates[i] = was / 100}><History class="size-3"/>Last {money(was)}</button>{/if}</td>

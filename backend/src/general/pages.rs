@@ -1,14 +1,15 @@
 //! Paged lists (v1.68): GET /api/page/{kind} answers one page of a list (15 rows by default, at most 100; all=1 for
-//! an export, at most 5000) with its total and the counts its tabs show, filtered, searched and sorted here, so the
-//! app no longer downloads every record of a list (pages of 2000) to page it itself.
+//! an export, 5000 a page; ids= for the rows of those IDs, at most 200) with its total and the counts its tabs show,
+//! filtered, searched and sorted here, so the app no longer downloads every record of a list (pages of 2000) to page it itself.
 //!
 //! Each company's lists are held in RAM (TENANTS): read whole from MongoDB the first time, then kept current with what
 //! changed since (the tid_1_u_at_1 index, as the app's own delta loads), checked when the company's list version
-//! (Redis lver, moved by every save in this server) changes or every 5 seconds. A request waits only for the lists it
+//! (Redis lver, moved by every save in this server; its own count without Redis) changes or every 5 seconds. A request waits only for the lists it
 //! needs, read side by side. A list is read whole again every 6 hours; a company nobody uses leaves RAM (ram.rs), and
 //! the ones used least recently do past MAX_DOCS documents. Rows answer as the
 //! records API's JSON (rowjson.rs) plus what the app worked out from other lists: an invoice's paid state (settle.rs), a
-//! customer's credit score, a product's low flag and the racks holding it.
+//! customer's credit score, a product's low flag and the racks holding it. What only the Works and the Retail invoices pages show
+//! is in works_page.rs and retail_page.rs.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
@@ -19,12 +20,14 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bson::{Bson, DateTime as BsonDateTime, Document};
 use dashmap::DashMap;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::auth::{fail_resp, load_company};
+use crate::general::related::opened;
+use crate::general::{retail_page, works_page};
 use crate::docdb::{encode_datetime_key, encode_str_key};
 use crate::models::RangeGroup;
 use crate::general::contact_list::Book;
@@ -32,7 +35,7 @@ use crate::general::rowjson;
 use crate::general::handlers::AppState;
 use crate::models::metal_from_bson;
 use crate::ops::{ist_today, AppErr};
-use crate::general::records_ext::{auth_kind, gbool, gi64, gstr, load_name_maps};
+use crate::general::records_ext::{auth_kind, batch_names, gbool, gi64, gstr, load_name_maps, loose_of, refills_of};
 use crate::general::settle::{self, Settled};
 
 /// The lists a page can ask for (the app's record kinds).
@@ -138,7 +141,8 @@ pub(crate) async fn tenant(state: &AppState, tid: &str, need: &[&'static str]) -
     super::ram::touch(tid);
     let slot = TENANTS.entry(tid.to_string()).or_default().value().clone();
     let mut t = slot.lock_owned().await;
-    let lver = state.redis.list_version(tid).await;
+    // Without Redis one server does it all, and its own count of the company's changes says when a list moved.
+    let lver = state.redis.list_version(tid).await.or_else(|| super::live::app().map(|a| format!("here {}", a.lists.current_gen(tid))));
     let mut reads = Vec::with_capacity(need.len());
     for k in need {
         let held = t.tables.remove(k);
@@ -302,8 +306,8 @@ pub(super) fn by_party(t: &mut Tenant) -> Arc<FxHashMap<String, Vec<(bool, Arc<D
 
 #[derive(Deserialize, Default)]
 pub struct PageQuery {
-    page: Option<usize>,
-    limit: Option<usize>,
+    pub(super) page: Option<usize>,
+    pub(super) limit: Option<usize>,
     q: Option<String>,
     metal: Option<String>,
     filter: Option<String>,
@@ -316,10 +320,26 @@ pub struct PageQuery {
     side: Option<String>,
     customer: Option<String>,
     all: Option<String>,
+    /// The rows of these IDs alone, up to 200, as the list shows them: those ticked on several of its pages, read again before something
+    /// is done with them. One that is gone, or of another metal, is not among them.
+    ids: Option<String>,
+    /// purity=1: a word may also be the purity of stock a product holds ("chain 91.6"), as a work's product rows are picked by.
+    purity: Option<String>,
+    /// refills=1, the Racks page: the racks a temporary rack can refill are marked and come first, and its other tabs are counted.
+    /// refills=ids names every one of those racks too, for the page's groups, which the app draws from the racks it holds.
+    refills: Option<String>,
+    /// The Works page's tabs, its view (records, grouped or open: the unfinished ones alone) and the groups whose works are asked for
+    /// (works_page.rs).
+    pub(super) template: Option<String>,
+    pub(super) employee: Option<String>,
+    pub(super) view: Option<String>,
+    pub(super) group: Option<String>,
+    /// The Retail invoices page's tab: unpaid, part, paid or all (retail_page.rs).
+    paid: Option<String>,
 }
 
 /// types.ts inMetal: the records of the metal the app works in (a customer who deals in it; anything of no metal).
-fn in_metal(kind: &str, d: &Document, metal: &str) -> bool {
+pub(super) fn in_metal(kind: &str, d: &Document, metal: &str) -> bool {
     match kind {
         "customers" => d.get_array("cs").map(|a| a.iter().filter_map(Bson::as_str).any(|m| metal_from_bson(m) == metal)).unwrap_or(false),
         "employees" if gstr(d, "e_type") == "self" => true,
@@ -328,8 +348,23 @@ fn in_metal(kind: &str, d: &Document, metal: &str) -> bool {
     }
 }
 
+/// types.ts fineOf for what a party started with in one metal.
+fn opening_fine(d: &Document, metal: &str) -> i64 {
+    match metal {
+        "Gold" => gi64(d, "op_fg"),
+        "Silver" => gi64(d, "op_fs"),
+        _ => d.get_document("op_fx").ok().map(|m| gi64(m, metal)).unwrap_or(0),
+    }
+}
+
 fn stock_total(d: &Document) -> i64 {
     d.get_array("stk").map(|a| a.iter().filter_map(Bson::as_document).map(|s| gi64(s, "wt")).sum()).unwrap_or(0)
+}
+
+/// The purities a product has weight of in stock, as the app writes them: 91.6%.
+fn purities(d: &Document) -> Vec<String> {
+    let held = d.get_array("stk").ok().into_iter().flatten().filter_map(Bson::as_document).filter(|s| gi64(s, "wt") > 0);
+    held.map(|s| format!("{}%", gi64(s, "touch") as f64 / 100.0)).collect()
 }
 
 /// types.ts limitState: a customer past a credit or debit limit, in money or in this metal's fine, near one (four fifths
@@ -380,11 +415,69 @@ fn listed_fields(kind: &str) -> Option<(&'static [&'static str], &'static [&'sta
         "orders" => (&["code", "name", "date", "dueDate", "type", "status", "metal", "customerId", "weightMg", "amountPaise", "invoiceIds", "convertedId", "aesTo", "lines"], fine),
         "estimates" => (&["code", "name", "date", "dueDate", "type", "noTax", "status", "metal", "customerId", "weightMg", "amountPaise", "convertedId", "lines"], fine),
         "expenses" => (&["code", "name", "category", "date", "direction", "method", "status", "metal", "customerId", "weightMg", "amountPaise"], &[]),
-        // The header's low racks (RackAlerts.svelte).
-        "racks" => (&["code", "name", "group", "qrCode", "metal", "status", "box", "temp", "rackQty", "minStockMg", "weightMg", "rackItems"], &[]),
+        // The Racks page, whose rows print their labels too, and the header's low racks (RackAlerts.svelte).
+        "racks" => (&["code", "name", "group", "qrCode", "metal", "status", "box", "temp", "rackQty", "minStockMg", "weightMg", "boxWeightMg", "rackItems"], &[]),
+        "employees" => (
+            &[
+                "code", "name", "businessName", "email", "phones", "address", "username", "category", "group", "qrCode", "metal", "status", "date", "employeeType", "templateIds", "closingPaise",
+                "closingFineGoldMg", "closingFineSilverMg", "closingFine",
+            ],
+            &[],
+        ),
+        "wages" => (&["code", "name", "date", "type", "method", "metal", "status", "customerId", "amountPaise", "weightMg", "fineMg", "ratePaise", "cutPaise"], &[]),
+        // What a work's own columns show, and what decides whether ticked works can be merged into one (mergeworks.ts).
+        "works" => (
+            &[
+                "code", "name", "date", "type", "templateId", "metal", "status", "open", "customerId", "amountPaise", "weightMg", "returnMg", "netMg", "fineMg", "ratePaise", "rateMilli", "pieceRows", "workItems",
+                "notes", "processId", "processProductId", "processCustomerId", "processOwn", "processGramRatePaise", "processGramRateMilli", "processPieceRatePaise", "processPieceRateMilli", "processPieces",
+                "processChargeSettled", "affiliateId", "affiliateBps", "removeStock", "stockFull",
+            ],
+            &[],
+        ),
+        // A retail bill's payments say how it was paid, and lock it (editLock).
+        "retail" => (
+            &["code", "name", "businessName", "phones", "city", "state", "date", "type", "status", "metal", "amountPaise", "paidPaise", "discountPaise", "pays", "lines"],
+            &["productId", "description", "label", "weightMg", "netWeightMg"],
+        ),
         _ => return None,
     })
 }
+
+/// write is rows of a list as the records API answers them, with their names: cut to what the list shows (listed_fields), or whole.
+pub(super) async fn write(state: &AppState, tid: &str, kind: &str, docs: &[Arc<Document>]) -> Vec<Map<String, Value>> {
+    let shown = listed_fields(kind);
+    // Of a row cut to its fields only the party, what lies on a rack and the lines whose text shows have a name to find.
+    let named: &[&str] = match shown {
+        Some((_, lines)) if lines.contains(&"description") => &["cus_id", "aes_to", "r_items", "lines"],
+        _ => &["cus_id", "aes_to", "r_items"],
+    };
+    let plain: Vec<Document> = docs
+        .iter()
+        .map(|d| match shown {
+            Some(_) => named.iter().filter_map(|k| d.get(*k).map(|v| (k.to_string(), v.clone()))).collect(),
+            None => (**d).clone(),
+        })
+        .collect();
+    let names = load_name_maps(state, tid, &plain).await;
+    let companies = company_names(state, &plain).await;
+    docs.iter()
+        .map(|d| {
+            let mut m = match shown {
+                Some((fields, lines)) => rowjson::part(kind, d, fields, lines),
+                None => rowjson::record(kind, d),
+            };
+            rowjson::name(kind, d, &mut m, &names, &companies);
+            // Racks and works ticked on several pages are printed, merged and deleted in the list's order, the newest first.
+            if kind == "racks" || kind == "works" {
+                m.insert("madeAt".into(), json!(c_at(d)));
+            }
+            m
+        })
+        .collect()
+}
+
+/// The lists that find a misspelt name too, once no record holds the words as they were typed.
+const FORGIVING: [&str; 4] = ["racks", "employees", "works", "wages"];
 
 /// GET /api/page/{kind}: one page of a list, as the list page of the app shows it (Records.svelte).
 pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(kind): Path<String>, Query(q): Query<PageQuery>) -> Response {
@@ -420,12 +513,21 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
         return fail_resp(400, "Search is too long");
     }
     // The lists a page's figures come from: an invoice's paid state reads payments and customers' balances, a
-    // customer's credit score their bills and payments, a product its racks, a bill or work its party's name.
+    // customer's credit score their bills and payments, a product its racks, a rack its products' names and what lies on no rack, a
+    // bill or work its party's name.
+    let refills = kind == "racks" && matches!(q.refills.as_deref(), Some("1" | "ids"));
+    let named: Option<FxHashSet<&str>> = q.ids.as_deref().map(|ids| ids.split(',').collect());
+    // The Works page names the product and the customer a work is for, to whom those are open.
+    let whole_page = kind == "works" && !export && named.is_none();
+    let beside = if whole_page { opened(&state, &actor, &["products", "customers"]).await } else { Vec::new() };
     let need: Vec<&'static str> = match kind {
         "invoices" | "customers" => vec!["invoices", "payments", "customers"],
-        "payments" | "retail" | "estimates" | "orders" => vec![kind, "customers"],
+        "payments" | "estimates" | "orders" => vec![kind, "customers"],
+        "retail" => vec!["retail", "products"],
         "products" => vec!["products", "racks"],
-        "works" | "wages" => vec![kind, "employees"],
+        "racks" if refills || !text.is_empty() => vec!["racks", "products"],
+        "works" => ["works", "employees"].into_iter().chain(beside.iter().copied()).collect(),
+        "wages" => vec!["wages", "employees"],
         _ => vec![kind],
     };
     let mut t = match tenant(&state, &tid, &need).await {
@@ -435,7 +537,7 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
     let states = if kind == "invoices" { Some(settled(&mut t)) } else { None };
     let parties = if kind == "customers" { Some(by_party(&mut t)) } else { None };
     // Names to search by: the party of a bill or payment, the employee of a work.
-    let party_names: FxHashMap<String, String> = {
+    let mut party_names: FxHashMap<String, String> = {
         let of = if kind == "works" || kind == "wages" { "employees" } else { "customers" };
         if text.is_empty() || !matches!(kind, "invoices" | "retail" | "estimates" | "orders" | "payments" | "works" | "wages") {
             FxHashMap::default()
@@ -445,7 +547,40 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
     };
     let racks = if kind == "products" { list_of(&mut t, "racks") } else { Vec::new() };
     let all_rows = list_of(&mut t, kind);
+    let metal_rows = || all_rows.iter().filter(|d| in_metal(kind, d, &metal));
+    // Racks: the products of the metal, whose stock may lie on no rack; and a search finds a rack by what lies on it.
+    let goods: Vec<Arc<Document>> = if refills && crate::auth::can_read(&actor.role, "products") { list_of(&mut t, "products").into_iter().filter(|d| in_metal("products", d, &metal)).collect() } else { Vec::new() };
+    let on_rack: FxHashMap<String, String> = if kind == "racks" && !text.is_empty() {
+        metal_rows()
+            .flat_map(|d| d.get_array("r_items").ok().into_iter().flatten().filter_map(Bson::as_document))
+            .filter_map(|i| t.doc("products", i.get_str("pro_id").ok()?))
+            .map(|p| (gstr(p, "_id"), gstr(p, "name")))
+            .collect()
+    } else {
+        FxHashMap::default()
+    };
+    let jobs = whole_page.then(|| works_page::Jobs::of(&t, &beside, metal_rows(), &metal));
+    let sold = if kind == "retail" { retail_page::names(&t, metal_rows()) } else { Default::default() };
     drop(t);
+    // One who left since is still named on their works and pay, so a search finds those by that name too.
+    if !text.is_empty() && matches!(kind, "works" | "wages") {
+        let left: FxHashSet<String> = metal_rows().map(|d| gstr(d, "cus_id")).filter(|id| !id.is_empty() && !party_names.contains_key(id)).collect();
+        party_names.extend(batch_names(&state, &tid, "employees", left).await);
+    }
+    if kind == "retail" {
+        let bills: Vec<Arc<Document>> = metal_rows().cloned().collect();
+        let ask = retail_page::Asked {
+            words: text.split_whitespace().collect(),
+            from: q.from.as_deref().unwrap_or(""),
+            to: q.to.as_deref().unwrap_or(""),
+            paid: q.paid.as_deref().unwrap_or("all"),
+            sort: q.sort.as_deref().unwrap_or("new"),
+            page: q.page.unwrap_or(1),
+            limit: q.limit.unwrap_or(15),
+            export,
+        };
+        return retail_page::answer(&state, &tid, &bills, sold, &ask).await;
+    }
 
     let settings_low = co.rack_low_mg;
     let status_of = |d: &Document| -> String {
@@ -533,6 +668,24 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
         }
         counts.insert("uncategorized".into(), json!(none));
     }
+    // Racks: what the tabs beside the list hold, whatever is searched for: the lines temporary racks can refill, and the stock on no
+    // rack (records_ext.rs lists them).
+    let mut refill: FxHashSet<String> = FxHashSet::default();
+    if refills {
+        let here: Vec<&Document> = tabbed.iter().map(|d| d.as_ref()).collect();
+        let lines = refills_of(&here, co.rack_refill_range_bps_or_default(), co.rack_low_mg);
+        counts.insert("refill".into(), json!(lines.len()));
+        refill = lines.iter().filter_map(|l| l["rackId"].as_str().map(String::from)).collect();
+        let goods: Vec<&Document> = goods.iter().map(|d| d.as_ref()).collect();
+        counts.insert("loose".into(), json!(if goods.is_empty() { 0 } else { loose_of(&here, &goods).len() }));
+    }
+    // Employees and work payments show a weight column only where one of them has a weight.
+    if kind == "employees" && !imitation {
+        counts.insert("weighed".into(), json!(usize::from(tabbed.iter().any(|d| settle::fine_of(d, &metal) != 0 || opening_fine(d, &metal) != 0))));
+    }
+    if kind == "wages" {
+        counts.insert("weighed".into(), json!(usize::from(tabbed.iter().any(|d| gi64(d, "wt") != 0 || gi64(d, "fine") != 0))));
+    }
     let category = q.category.as_deref().unwrap_or("all");
     let cat_rows: Vec<Arc<Document>> = tabbed
         .iter()
@@ -548,16 +701,19 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
     let to = q.to.as_deref().unwrap_or("");
     let filter = q.filter.as_deref().unwrap_or("all");
     let customer = q.customer.as_deref().unwrap_or("");
+    let by_purity = kind == "products" && q.purity.is_some();
     let search_of = |d: &Document| -> String {
-        let items: Vec<String> = d.get_array("r_items").map(|a| a.iter().filter_map(Bson::as_document).map(|i| gstr(i, "pro_id")).collect()).unwrap_or_default();
+        let items: Vec<String> = d.get_array("r_items").map(|a| a.iter().filter_map(Bson::as_document).filter_map(|i| on_rack.get(i.get_str("pro_id").ok()?).cloned()).collect()).unwrap_or_default();
         let phones: Vec<String> = d.get_array("phones").map(|a| a.iter().filter_map(Bson::as_str).map(String::from).collect()).unwrap_or_default();
         let party = party_names.get(&gstr(d, "cus_id")).cloned().unwrap_or_default();
-        format!("{} {} {} {} {} {} {} {} {} {} {} {}", gstr(d, "name"), gstr(d, "code"), items.join(" "), party, gstr(d, "bus_n"), phones.join(" "), gstr(d, "email"), gstr(d, "cat"), gstr(d, "grp"), gstr(d, "hsn"), gstr(d, "qr"), gstr(d, "city")).to_lowercase()
+        // A work's comment, how a work was paid for, an employee's address and user name.
+        let also: Vec<String> = if FORGIVING.contains(&kind) { ["notes", "method", "addr", "uname"].iter().map(|k| gstr(d, k)).collect() } else if by_purity { purities(d) } else { Vec::new() };
+        format!("{} {} {} {} {} {} {} {} {} {} {} {} {}", gstr(d, "name"), gstr(d, "code"), items.join(" "), party, gstr(d, "bus_n"), phones.join(" "), gstr(d, "email"), gstr(d, "cat"), gstr(d, "grp"), gstr(d, "hsn"), gstr(d, "qr"), gstr(d, "city"), also.join(" ")).to_lowercase()
     };
     // Every word of a search must be in the row, in any order, so a name typed in another order still finds it.
     let words: Vec<&str> = text.split_whitespace().collect();
     let months = if kind == "expenses" && !export { expense_months(&cat_rows) } else { Value::Null };
-    let mut picked: Vec<Arc<Document>> = cat_rows
+    let kept: Vec<Arc<Document>> = cat_rows
         .into_iter()
         .filter(|d| {
             (filter == "all"
@@ -568,12 +724,23 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
                 && (from.is_empty() || gstr(d, "date").as_str() >= from)
                 && (to.is_empty() || gstr(d, "date").as_str() <= to)
                 && (customer.is_empty() || gstr(d, "cus_id") == customer)
-                && (words.is_empty() || { let hay = search_of(d); words.iter().all(|w| hay.contains(w)) })
+                && named.as_ref().is_none_or(|ids| ids.contains(d.get_str("_id").unwrap_or_default()))
         })
         .collect();
-    // Order: a search puts an exact code or QR first, then names starting with it; customers by fine (or name);
-    // low racks first, lightest on top; anything else newest first, as the records API lists it.
-    if !text.is_empty() {
+    let mut picked: Vec<Arc<Document>> = kept.iter().filter(|d| words.is_empty() || { let hay = search_of(d); words.iter().all(|w| hay.contains(w)) }).cloned().collect();
+    // Nothing holds the words as typed: the nearest names, best first (search.rs).
+    let mut near: FxHashMap<String, usize> = FxHashMap::default();
+    if picked.is_empty() && !words.is_empty() && FORGIVING.contains(&kind) {
+        if let Some(a) = super::live::app() {
+            near = super::search::close_to(&a, &tid, kind, &text).await.into_iter().enumerate().map(|(i, id)| (id, i)).collect();
+        }
+        picked = kept.iter().filter(|d| near.contains_key(&gstr(d, "_id"))).cloned().collect();
+    }
+    // Order: a search puts an exact code or QR first, then names starting with it; customers by fine (or name); racks that can be
+    // refilled first, then the low ones, lightest on top; anything else newest first, as the records API lists it.
+    if !near.is_empty() {
+        picked.sort_by_key(|d| near.get(&gstr(d, "_id")).copied());
+    } else if !text.is_empty() {
         let rank = |d: &Document| if gstr(d, "code").to_lowercase() == text || gstr(d, "qr").to_lowercase() == text { 0 } else if gstr(d, "name").to_lowercase().starts_with(&text) { 1 } else { 2 };
         picked.sort_by_key(|d| rank(d));
     } else if kind == "customers" {
@@ -592,8 +759,11 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
     } else if kind == "racks" {
         picked.sort_by_key(|d| {
             let low = status_of(d) == "low";
-            (!low, if low { gi64(d, "wt") } else { 0 })
+            (!refill.contains(&gstr(d, "_id")), !low, if low { gi64(d, "wt") } else { 0 })
         });
+    }
+    if let Some(jobs) = jobs {
+        return works_page::answer(&state, &tid, &co, &picked, &jobs, &q, json!(statuses)).await;
     }
     // Expenses and incomes: money in and out of what is listed.
     if kind == "expenses" {
@@ -624,23 +794,13 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
         counts.insert("unpriced".into(), json!(unpriced));
     }
     let total = picked.len();
-    let limit = if export { 5000 } else { q.limit.unwrap_or(15).clamp(1, 100) };
+    let limit = if export { 5000 } else if named.is_some() { 200 } else { q.limit.unwrap_or(15).clamp(1, 100) };
     let last = total.div_ceil(limit).max(1);
     let page = q.page.unwrap_or(1).clamp(1, last);
     let docs: Vec<Arc<Document>> = picked.into_iter().skip((page - 1) * limit).take(limit).collect();
 
     // The page's rows as the records API answers them, with their names and what the app works out for them.
-    // Of a row cut to its fields only the party and what lies on a rack have a name to find.
-    let shown = listed_fields(kind);
-    let plain: Vec<Document> = docs
-        .iter()
-        .map(|d| match shown {
-            Some(_) => ["cus_id", "aes_to", "r_items"].iter().filter_map(|k| d.get(*k).map(|v| (k.to_string(), v.clone()))).collect(),
-            None => (**d).clone(),
-        })
-        .collect();
-    let names = load_name_maps(&state, &tid, &plain).await;
-    let companies = company_names(&state, &plain).await;
+    let written = write(&state, &tid, kind, &docs).await;
     let today = ist_today();
     // What each product of the page lies on, from one walk over the racks: looking through every rack's lines for each of
     // an export's 5,000 products held a thread for minutes.
@@ -667,12 +827,7 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
     }
     let credit = ["invoices", "payments"].iter().all(|k| crate::auth::can_read(&actor.role, k));
     let mut data = Vec::with_capacity(docs.len());
-    for d in &docs {
-        let mut m = match shown {
-            Some((fields, lines)) => rowjson::part(kind, d, fields, lines),
-            None => rowjson::record(kind, d),
-        };
-        rowjson::name(kind, d, &mut m, &names, &companies);
+    for (d, mut m) in docs.iter().zip(written) {
         match kind {
             "invoices" => {
                 m.insert("payState".into(), json!(status_of(d)));
@@ -684,6 +839,9 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
             }
             "products" => {
                 m.insert("racksHeld".into(), Value::Array(on_racks.remove(&gstr(d, "_id")).unwrap_or_default()));
+            }
+            "racks" if refill.contains(&gstr(d, "_id")) => {
+                m.insert("refill".into(), json!(true));
             }
             _ => {}
         }
@@ -697,6 +855,9 @@ pub async fn get_page(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
     });
     if !months.is_null() {
         reply["months"] = months;
+    }
+    if q.refills.as_deref() == Some("ids") {
+        reply["refills"] = json!(refill);
     }
     if kind == "products" {
         reply["categories"] = Value::Array(categories.into_iter().map(|(n, c)| json!({ "name": n, "count": c })).collect());

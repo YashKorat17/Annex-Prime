@@ -1171,7 +1171,7 @@ async fn charge_process_customer(state: &AppState, tid: &str, wdoc: &mut Documen
     Ok(())
 }
 
-fn rate_basis(co: &Company, template_id: &str) -> (bool, bool) {
+pub(super) fn rate_basis(co: &Company, template_id: &str) -> (bool, bool) {
     if template_id.is_empty() { return (false, false); }
     let Some(t) = co.work_templates.iter().find(|t| t.id == template_id) else { return (false, false); };
     let grams = t.kind != "piece";
@@ -1214,7 +1214,7 @@ fn own_charge(wdoc: &Document) -> (i64, bool) {
     (paise + by_wt, true)
 }
 
-fn work_charge(co: &Company, step: &Document, wdoc: &Document, first: bool) -> i64 {
+pub(super) fn work_charge(co: &Company, step: &Document, wdoc: &Document, first: bool) -> i64 {
     if gbool(wdoc, "prc_own") {
         return own_charge(wdoc).0;
     }

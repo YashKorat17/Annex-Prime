@@ -1,6 +1,7 @@
 <script lang="ts">
  import { untrack } from 'svelte';
  import { fit } from '$lib/fit';
+ import { Answer, everyRow } from '$lib/listpages.svelte';
  import * as Table from '$lib/components/ui/table';
  import { Search, Banknote, Eye, Phone, Printer, Store, Download, FileDown } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -20,7 +21,8 @@
  // customer invoices. A retail buyer is not part of the customer base: the bill holds the buyer's name, phone and city, and the Buyers tab
  // is made from the bills. A retail bill is paid at the counter or later, in part or in full; its payments stay on the bill.
  // The page reads one period at a time (all time to start): its sales, what came in over the counter by method, the best-selling
- // products and the sales day by day; what is still owed counts every bill, whatever its date.
+ // products and the sales day by day; what is still owed counts every bill, whatever its date. The server works all of it out and
+ // sends the rows that show, fifty more at a time (retail_page.rs).
  let { store }: { store: WorkspaceStore } = $props();
  let writable = $derived(canWrite(store.user?.role ?? '', 'retail'));
  let imit = $derived(isImitation(settingsOf(store.company), store.metal));
@@ -52,54 +54,33 @@
    default: return { from: '', to: '' };
   }
  });
- const inRange = (date: string) => (!range.from || date >= range.from) && (!range.to || date <= range.to);
  let periodLabel = $derived(period === 'all' ? 'all time' : range.from === range.to && range.from ? dateLabel(range.from) : `${range.from ? dateLabel(range.from) : 'the start'} – ${range.to ? dateLabel(range.to) : 'today'}`);
 
- // This metal's retail bills, and those of the period. App.svelte puts 'list' in lightPages and renders RetailPage
- // instead of Records.svelte, so this page asks the store for the retail list itself (once; deltas keep it current).
- let loadError = $state('');
- $effect(() => { if (store.user) untrack(() => void store.need(['retail']).then(() => { loadError = ''; }).catch(e => { loadError = (e as Error).message; toast.error(loadError); })); });
- let ready = $derived(store.has(['retail']) || !!loadError);
- let bills = $derived(store.view.filter(r => r.kind === 'retail'));
- let periodBills = $derived(bills.filter(r => inRange(r.date)));
- const words = () => q.trim().toLowerCase().split(/\s+/).filter(Boolean);
- const billText = (r: ERPRecord) => `${r.code ?? ''} ${r.name ?? ''} ${r.businessName ?? ''} ${(r.phones ?? []).join(' ')} ${r.city ?? ''} ${r.state ?? ''} ${(r.lines ?? []).map(l => l?.description ?? '').join(' ')}`.toLowerCase();
+ // The bills of this metal that the period, the tab and the search leave, and what the page shows over them. Asked again after every
+ // change here or elsewhere (store.view moves with each).
+ const who = () => `${store.company.id}/${store.user?.id ?? ''}`;
+ const answer = new Answer(); let reply = $derived(answer.reply); let side = $derived(reply?.retail); let shown = $derived(reply?.data ?? []); let total = $derived(reply?.total ?? 0);
+ const asked = () => { const p = new URLSearchParams({ metal: store.metal, page: '1', limit: String(limit), filter: 'all', paid: tab, sort }); if (range.from) p.set('from', range.from); if (range.to) p.set('to', range.to); if (q.trim()) p.set('q', q.trim()); return p; };
+ $effect(() => answer.ask(who(), `retail?${asked()}`, store.view, q.trim() ? 250 : 0));
  const due = (r: ERPRecord) => Math.max(0, r.amountPaise - r.paidPaise);
  const netOf = (r: ERPRecord) => (r.lines ?? []).reduce((s, l) => s + (l?.netWeightMg || l?.weightMg || 0), 0);
- const sorters: Record<Sort, (a: ERPRecord, b: ERPRecord) => number> = { new: (a, b) => b.date.localeCompare(a.date) || b.code.localeCompare(a.code), old: (a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code), big: (a, b) => b.amountPaise - a.amountPaise, due: (a, b) => due(b) - due(a) };
- let found = $derived(periodBills.filter(r => words().every(w => billText(r).includes(w))));
- let shown = $derived((tab === 'all' ? found : found.filter(r => paidOf(r) === tab)).toSorted(sorters[sort]));
- const count = (t: Paid) => t === 'all' ? found.length : found.filter(r => paidOf(r) === t).length;
-
  // What came in over the counter in the period, by method, from the payments taken on every bill (a later payment of an old bill too).
- let pays = $derived((bills ?? []).flatMap(r => (r?.pays ?? []).filter(p => inRange(p.date))));
- let received = $derived(pays.reduce((s, p) => s + p.amountPaise, 0));
- let byMethod = $derived.by(() => { const m = new Map<string, number>(); for (const p of pays) for (const x of (p?.parts ?? [])) m.set(x.method || 'Cash', (m.get(x.method || 'Cash') ?? 0) + (x.amountPaise ?? 0)); const total = [...m.values()].reduce((s, v) => s + v, 0); return [...m].sort((a, b) => b[1] - a[1]).map(([method, paise]) => ({ method, paise, share: total ? paise / total : 0 })); });
- let returned = $derived(pays.reduce((s, p) => s + (p.returnPaise ?? 0), 0));
- let sales = $derived(periodBills.reduce((s, r) => s + r.amountPaise, 0));
- let owed = $derived(bills.filter(r => due(r) > 0));
- let tiles = $derived([
-  ['Retail bills', String(periodBills.length), periodBills.length ? `Average ${money(Math.round(sales / periodBills.length))}` : 'None in this period'],
-  ['Sales', money(sales), `${grams(periodBills.reduce((s, r) => s + netOf(r), 0))} · ${money(periodBills.reduce((s, r) => s + r.discountPaise, 0))} discount`],
-  ['Received', money(received), `${pays.length} payment${pays.length === 1 ? '' : 's'} at the counter`],
-  ['Still owed', money(owed.reduce((s, r) => s + due(r), 0)), `${owed.length} bill${owed.length === 1 ? '' : 's'}, any date`],
- ]);
- // The products sold most in the period, by amount.
- let topProducts = $derived.by(() => {
-  const m = new Map<string, { name: string; mg: number; paise: number; bills: Set<string> }>();
-  for (const r of periodBills) for (const l of (r.lines ?? [])) { const key = l.productId || l.description; const x = m.get(key) ?? { name: l.description, mg: 0, paise: 0, bills: new Set<string>() }; x.mg += l.netWeightMg || l.weightMg || 0; x.paise += l.amountPaise || 0; x.bills.add(r.id); m.set(key, x); }
-  return [...m.values()].sort((a, b) => b.paise - a.paise).slice(0, 6);
- });
+ let byMethod = $derived.by(() => { const all = side?.received.methods ?? [], sum = all.reduce((s, m) => s + m.paise, 0); return all.map(m => ({ ...m, share: sum ? m.paise / sum : 0 })); });
+ let tiles = $derived(side ? [
+  ['Retail bills', String(side.period.count), side.period.count ? `Average ${money(Math.round(side.period.salesPaise / side.period.count))}` : 'None in this period'],
+  ['Sales', money(side.period.salesPaise), `${grams(side.period.weightMg)} · ${money(side.period.discountPaise)} discount`],
+  ['Received', money(side.received.paise), `${side.received.count} payment${side.received.count === 1 ? '' : 's'} at the counter`],
+  ['Still owed', money(side.owed.duePaise), `${side.owed.count} bill${side.owed.count === 1 ? '' : 's'}, any date`],
+ ] : []);
  // Sales by day (a period over two months goes by month): one bar each, from the baseline; hovering one names its day and amount.
+ // The server sends the days or months that have bills; the ones between are drawn empty.
  let trend = $derived.by(() => {
-  if (!periodBills.length) return [];
-  const first = range.from || periodBills.reduce((m, r) => r.date < m ? r.date : m, today()), last = range.to || today();
-  const days = Math.round((Date.parse(last) - Date.parse(first)) / 86400000) + 1, monthly = days > 62;
-  const keys: string[] = [];
+  if (!side?.trend) return [];
+  const { first, last, monthly } = side.trend, keys: string[] = [];
   if (monthly) { for (let d = first.slice(0, 7); d <= last.slice(0, 7); d = day(new Date(Date.UTC(Number(d.slice(0, 4)), Number(d.slice(5, 7)), 1, 12))).slice(0, 7)) keys.push(d); }
   else for (let d = first; d <= last; d = shift(d, 1)) keys.push(d);
   const sums = new Map(keys.map(k => [k, { paise: 0, n: 0 }]));
-  for (const r of periodBills) { const x = sums.get(monthly ? r.date.slice(0, 7) : r.date); if (x) { x.paise += r.amountPaise; x.n++; } }
+  for (const [k, paise, n] of side.trend.sums) if (sums.has(k)) sums.set(k, { paise, n });
   const top = Math.max(1, ...[...sums.values()].map(x => x.paise));
   return keys.map(k => ({ key: k, label: monthly ? new Intl.DateTimeFormat('en-IN', { month: 'short', year: '2-digit' }).format(new Date(`${k}-15T12:00:00`)) : dateLabel(k), ...sums.get(k)!, height: sums.get(k)!.paise / top }));
  });
@@ -108,32 +89,28 @@
  const pill: Record<Exclude<Paid, 'all'>, [string, string]> = { unpaid: ['Not paid', 'bg-red-500/15 text-red-700'], part: ['Part paid', 'bg-amber-500/15 text-amber-700'], paid: ['Paid', 'bg-emerald-500/15 text-emerald-700'] };
  const items = (r: ERPRecord) => { const names = [...new Set((r.lines ?? []).map(l => l?.description ?? ''))]; return names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2}` : names.join(', '); };
  const methods = (r: ERPRecord) => [...new Set((r?.pays ?? []).flatMap(p => (p?.parts ?? []).map(x => x.method || 'Cash')))];
- // Buyers: the people on the bills (every date), one per name and first phone, with their bills, what they bought and what those still owe.
- type Buyer = { key: string; name: string; phone: string; city: string; state: string; bills: ERPRecord[]; bought: number; owes: number; last: string };
- let buyers = $derived.by(() => {
-  const all = new Map<string, Buyer>();
-  for (const r of (bills ?? [])) {
-   const key = `${(r.name ?? '').toLowerCase()}|${(r.phones ?? []).join(',')}`;
-   const b = all.get(key) ?? { key, name: r.name ?? '', phone: (r.phones ?? []).join(', '), city: r.city ?? '', state: r.state ?? '', bills: [], bought: 0, owes: 0, last: r.date ?? '' };
-   b.bills.push(r); b.bought += r.amountPaise; b.owes += due(r); if (r.date > b.last) b.last = r.date;
-   if (!b.state && r.state) b.state = r.state;
-   all.set(key, b);
-  }
-  return [...all.values()].sort((a, b) => b.owes - a.owes || b.last.localeCompare(a.last));
- });
- let foundBuyers = $derived(buyers.filter(b => words().every(w => `${b.name} ${b.phone} ${b.city} ${b.state}`.toLowerCase().includes(w))));
- const findBuyer = (b: Buyer) => { view = 'bills'; tab = 'all'; period = 'all'; q = b.phone || b.name; limit = 50; };
+ // Buyers: the people on the bills (every date), one per name and phones, with their bills, what they bought and what those still owe;
+ // asked for while their tab shows.
+ interface Buyer { name: string; phones: string[]; city: string; state: string; bills: number; boughtPaise: number; owesPaise: number; last: string }
+ const people = new Answer<{ data: Buyer[]; total: number }>(r => r); let buyers = $derived(people.reply?.data ?? []);
+ const askedPeople = () => `retail/shoppers?${new URLSearchParams({ metal: store.metal, limit: String(limit), ...(q.trim() ? { q: q.trim() } : {}) })}`;
+ $effect(() => { if (view === 'buyers') return people.ask(who(), askedPeople(), store.view, q.trim() ? 250 : 0); });
+ const findBuyer = (b: Buyer) => { view = 'bills'; tab = 'all'; period = 'all'; q = b.phones.join(' ') || b.name; limit = 50; };
  // The bills shown, as a spreadsheet (CSV) for the accountant.
  const exportCsv = () => downloading('csv:retail', async () => {
+  const all = await everyRow('retail', asked()).catch(e => { toast.error((e as Error).message); return null; });
+  if (!all) return;
   // A name that starts like a formula is written as text, so opening the file runs nothing a buyer typed.
   const cell = (v: string | number) => { const s = (typeof v === 'string' && /^[=+@\-\t\r]/.test(v) ? "'" : '') + v; return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; };
   const rows = [['Bill', 'Date', 'Buyer', 'Phone', 'City', 'State', 'Items', 'Net weight (g)', 'Discount (₹)', 'Total (₹)', 'Paid (₹)', 'Due (₹)', 'Paid by', 'Status'],
-   ...shown.map(r => [r.code, r.date, r.name, r.phones.join(' / '), r.city, r.state, items(r), (netOf(r) / 1000).toFixed(3), (r.discountPaise / 100).toFixed(2), (r.amountPaise / 100).toFixed(2), (Math.min(r.paidPaise, r.amountPaise) / 100).toFixed(2), (due(r) / 100).toFixed(2), methods(r).join(' + '), pill[paidOf(r)][0]])];
-  saveFile(new Blob(['﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }), `Retail-bills-${store.metal}-${range.from || 'start'}-to-${range.to || today()}.csv`, `${shown.length} bill${shown.length === 1 ? '' : 's'} exported`);
+   ...all.map(r => [r.code, r.date, r.name, r.phones.join(' / '), r.city, r.state, items(r), (netOf(r) / 1000).toFixed(3), (r.discountPaise / 100).toFixed(2), (r.amountPaise / 100).toFixed(2), (Math.min(r.paidPaise, r.amountPaise) / 100).toFixed(2), (due(r) / 100).toFixed(2), methods(r).join(' + '), pill[paidOf(r)][0]])];
+  saveFile(new Blob(['﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }), `Retail-bills-${store.metal}-${range.from || 'start'}-to-${range.to || today()}.csv`, `${all.length} bill${all.length === 1 ? '' : 's'} exported`);
  });
  let pdfOf = $state('');
  // Right-click a bill (long-press on a phone): View, Edit, Take payment, Print, Instant Print, PDF, Delete.
  const billMenu = (r: ERPRecord) => recordMenu(r, { company: store.company, papers: x => store.papers(x), metal: store.metal, writable, remove: confirmRemove(x => store.action(x, 'archive')) }, [writable && due(r) > 0 && { label: 'Take payment', icon: Banknote, href: `/retail/${r.id}?pay=1` }]);
+ // The answers last read of this very page are drawn with the first paint; the effects above ask whether anything changed.
+ untrack(() => { answer.held(who(), `retail?${asked()}`); people.held(who(), askedPeople()); });
  async function pdf(r: ERPRecord) { pdfOf = r.id; try { await withPDF(`pdf:${r.id}`, async m => { const { record, records } = await store.papers(r); await m.exportRecordPDF(record, store.company, records, store.metal); }); } catch (e) { toast.error((e as Error).message); } finally { pdfOf = ''; } }
 </script>
 
@@ -141,12 +118,11 @@
  <div class="flex flex-wrap items-start justify-between gap-3">
   <div><h2 class="flex items-center gap-2 text-2xl font-semibold tracking-tight"><Store class="size-5"/>Retail invoices</h2><p class="label">Walk-in {store.metal.toLowerCase()} sales in their own table, apart from customer invoices. The buyer is written on the bill, not added to Customers.</p></div>
   <div class="no-print flex flex-wrap gap-2">
-   <Button variant="outline" disabled={!shown.length} onclick={exportCsv}><Download data-icon="inline-start"/>Export CSV</Button>
+   <Button variant="outline" disabled={!total} onclick={exportCsv}><Download data-icon="inline-start"/>Export CSV</Button>
   </div>
  </div>
  {#if imit}<p class="label rounded-md border px-3 py-2">{store.metal} has no purity, so it has no retail invoices; bill it with a sales invoice.</p>{/if}
- {#if !ready}<p class="label rounded-lg border bg-white py-12 text-center">Loading retail invoices…</p>
- {:else if loadError && !bills.length}<p class="rounded-lg border border-destructive/40 bg-white px-4 py-10 text-center text-sm text-destructive">{loadError}</p>
+ {#if !reply || !side}{#if answer.error}<p class="rounded-lg border border-destructive/40 bg-white px-4 py-10 text-center text-sm text-destructive">{answer.error}</p>{:else}<p class="label rounded-lg border bg-white py-12 text-center">Loading retail invoices…</p>{/if}
  {:else}
 
  <div class="no-print flex flex-wrap items-center gap-2">
@@ -159,7 +135,7 @@
   {#each tiles as [label, big, small] (label)}<div class="rounded-lg border bg-white p-3 sm:p-4"><div class="label">{label}</div><div {@attach fit} class="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{big}</div><div class="label truncate">{small}</div></div>{/each}
  </div>
 
- {#if periodBills.length}
+ {#if side.period.count}
   <div class="grid min-w-0 gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
    <section class="grid min-w-0 content-start gap-2 rounded-lg border bg-white p-3 sm:p-4" aria-label={`Sales by ${trendMonthly ? 'month' : 'day'}`}>
     <div class="flex items-baseline justify-between gap-2"><h3 class="font-semibold">Sales by {trendMonthly ? 'month' : 'day'}</h3><span class="label tabular-nums">{hover >= 0 && trend[hover] ? `${trend[hover].label}: ${money(trend[hover].paise)} · ${trend[hover].n} bill${trend[hover].n === 1 ? '' : 's'}` : `Best ${money(Math.max(...trend.map(t => t.paise)))}`}</span></div>
@@ -175,11 +151,11 @@
      <h3 class="font-semibold">Received by method</h3>
      {#each byMethod as m (m.method)}<div class="grid gap-1"><div class="flex justify-between gap-2 text-sm"><span>{m.method}</span><span class="tabular-nums">{money(m.paise)} <span class="label">· {Math.round(m.share * 100)}%</span></span></div><div class="h-1.5 rounded-full bg-muted"><div class="h-full rounded-full bg-neutral-700" style={`width: ${Math.max(2, m.share * 100)}%`}></div></div></div>
      {:else}<p class="label">Nothing received in this period yet.</p>{/each}
-     {#if returned}<p class="label">Change handed back: {money(returned)}</p>{/if}
+     {#if side.received.backPaise}<p class="label">Change handed back: {money(side.received.backPaise)}</p>{/if}
     </section>
     <section class="grid gap-1 rounded-lg border bg-white p-3 sm:p-4" aria-label="Top products">
      <h3 class="mb-1 font-semibold">Top products</h3>
-     {#each topProducts as p (p.name)}<div class="flex items-baseline justify-between gap-2 border-b border-dashed py-1 text-sm last:border-0"><span class="min-w-0 truncate">{p.name}<span class="label"> · {grams(p.mg)} · {p.bills.size} bill{p.bills.size === 1 ? '' : 's'}</span></span><span class="shrink-0 font-medium tabular-nums">{money(p.paise)}</span></div>{/each}
+     {#each side.top as p, i (i)}<div class="flex items-baseline justify-between gap-2 border-b border-dashed py-1 text-sm last:border-0"><span class="min-w-0 truncate">{p.name}<span class="label"> · {grams(p.weightMg)} · {p.bills} bill{p.bills === 1 ? '' : 's'}</span></span><span class="shrink-0 font-medium tabular-nums">{money(p.paise)}</span></div>{/each}
     </section>
    </div>
   </div>
@@ -187,19 +163,19 @@
 
  <Tabs.Root bind:value={view} class="grid gap-3">
   <Tabs.List variant="line" class="no-print no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Retail">
-   {#each [['bills', `Bills (${periodBills.length})`], ['buyers', `Buyers (${buyers.length})`]] as [value, label] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{label}</Tabs.Trigger>{/each}
+   {#each [['bills', `Bills (${side.period.count})`], ['buyers', `Buyers (${side.buyers})`]] as [value, label] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{label}</Tabs.Trigger>{/each}
   </Tabs.List>
   <div class="flex flex-wrap items-center gap-2">
    <div class="relative min-w-48 flex-1"><Search class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" type="search" aria-label="Search retail" placeholder={view === 'bills' ? 'Search bill, buyer, phone or product' : 'Search name, phone, city or state'} bind:value={q} oninput={() => limit = 50}/></div>
-   {#if view === 'bills'}<Tabs.Root value={tab} onValueChange={v => { tab = v as Paid; limit = 50; }}><Tabs.List aria-label="Paid or not">{#each tabs as [value, label] (value)}<Tabs.Trigger {value}>{label} ({count(value)})</Tabs.Trigger>{/each}</Tabs.List></Tabs.Root>
+   {#if view === 'bills'}<Tabs.Root value={tab} onValueChange={v => { tab = v as Paid; limit = 50; }}><Tabs.List aria-label="Paid or not">{#each tabs as [value, label] (value)}<Tabs.Trigger {value}>{label} ({reply.counts[value] ?? 0})</Tabs.Trigger>{/each}</Tabs.List></Tabs.Root>
     <NativeSelect class="w-auto" aria-label="Sort bills" bind:value={sort}><option value="new">Newest first</option><option value="old">Oldest first</option><option value="big">Biggest first</option><option value="due">Most owed first</option></NativeSelect>{/if}
   </div>
 
   <Tabs.Content value="bills">
    <!-- Wide screens: a table. Phones: one card a bill. Only the one that shows is made (shown.svelte.ts). -->
-   <TableMenu rows={shown.slice(0, limit)} menu={billMenu}>
+   <TableMenu rows={shown} menu={billMenu}>
    {#if look.table}<div class="hidden overflow-x-auto rounded-md border bg-white px-2 md:block"><Table.Root class="data-table w-full"><thead><tr><th>Bill</th><th>Buyer</th><th>Items</th><th class="num">Total</th><th class="num">Paid</th><th class="num">Due</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
-    {#each shown.slice(0, limit) as r, i (r.id)}{const p=$derived(paidOf(r))}
+    {#each shown as r, i (r.id)}{const p=$derived(paidOf(r))}
      <tr data-menu={i} class="hover:bg-muted/30">
       <td><a class="font-medium hover:underline" href={`/retail/${r.id}`}>{r.code}</a><span class="label block">{dateLabel(r.date)}</span></td>
       <td>{r.name || '—'}{#if r.phones?.length || r.city || r.state}<span class="label block">{[r.phones.join(', '), [r.city, r.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ')}</span>{/if}</td>
@@ -216,10 +192,10 @@
        <Button size="icon-sm" variant="ghost" aria-label={`Download the PDF of ${r.code}`} title="Download PDF" disabled={pdfOf === r.id} onclick={() => pdf(r)}><FileDown/></Button>
       </div></td>
      </tr>
-    {:else}<tr><td colspan="8" class="label py-10 text-center">{bills.length ? (periodBills.length ? 'No retail bills match.' : `No retail bills in ${periodLabel}. Choose another period.`) : 'No retail bills yet.'}</td></tr>{/each}
-   </tbody>{#if shown.length > 1}<tfoot><tr class="font-semibold"><td colspan="3">{shown.length} bills</td><td class="num">{money(shown.reduce((s, r) => s + r.amountPaise, 0))}</td><td class="num">{money(shown.reduce((s, r) => s + Math.min(r.paidPaise, r.amountPaise), 0))}</td><td class="num text-red-700">{money(shown.reduce((s, r) => s + due(r), 0))}</td><td colspan="2"></td></tr></tfoot>{/if}</Table.Root></div>{/if}
+    {:else}<tr><td colspan="8" class="label py-10 text-center">{side.bills ? (side.period.count ? 'No retail bills match.' : `No retail bills in ${periodLabel}. Choose another period.`) : 'No retail bills yet.'}</td></tr>{/each}
+   </tbody>{#if total > 1}<tfoot><tr class="font-semibold"><td colspan="3">{total} bills</td><td class="num">{money(side.listed.amountPaise)}</td><td class="num">{money(side.listed.paidPaise)}</td><td class="num text-red-700">{money(side.listed.duePaise)}</td><td colspan="2"></td></tr></tfoot>{/if}</Table.Root></div>{/if}
    {#if look.cards}<ul class="grid gap-2 md:hidden">
-    {#each shown.slice(0, limit) as r, i (r.id)}{const p=$derived(paidOf(r))}
+    {#each shown as r, i (r.id)}{const p=$derived(paidOf(r))}
      <li data-menu={i} class="rounded-lg border bg-white p-3">
       <a href={`/retail/${r.id}`} class="flex items-start justify-between gap-3">
        <span class="min-w-0"><span class="block font-medium">{r.name || '—'}</span><span class="label block truncate">{r.code} · {dateLabel(r.date)}{r.phones?.length ? ` · ${r.phones.join(', ')}` : ''}</span><span class="label block truncate">{items(r)} · {grams(netOf(r))}</span></span>
@@ -230,25 +206,25 @@
        <span class="flex gap-1">{#if writable && due(r) > 0}<Button size="sm" href={`/retail/${r.id}?pay=1`}><Banknote data-icon="inline-start"/>Take payment</Button>{/if}{#if r.phones?.length}<Button size="icon-sm" variant="ghost" href={`tel:${r.phones[0].replace(/[^\d+]/g,'')}`} aria-label={`Call ${r.phones[0]}`}><Phone/></Button>{/if}<Button size="icon-sm" variant="ghost" href={`/retail/${r.id}?print=1`} aria-label={`Print ${r.code}`}><Printer/></Button></span>
       </div>
      </li>
-    {:else}<li class="label rounded-lg border py-10 text-center">{bills.length ? (periodBills.length ? 'No retail bills match.' : `No retail bills in ${periodLabel}.`) : 'No retail bills yet.'}</li>{/each}
+    {:else}<li class="label rounded-lg border py-10 text-center">{side.bills ? (side.period.count ? 'No retail bills match.' : `No retail bills in ${periodLabel}.`) : 'No retail bills yet.'}</li>{/each}
    </ul>{/if}
    </TableMenu>
-   {#if shown.length > limit}<div class="mt-3 flex justify-center"><Button variant="outline" onclick={() => limit += 50}>Show {Math.min(50, shown.length - limit)} more of {shown.length - limit}</Button></div>{/if}
+   {#if total > shown.length}<div class="mt-3 flex justify-center"><Button variant="outline" onclick={() => limit = shown.length + 50}>Show {Math.min(50, total - shown.length)} more of {total - shown.length}</Button></div>{/if}
   </Tabs.Content>
 
   <Tabs.Content value="buyers">
    <div class="overflow-x-auto rounded-md border bg-white px-2"><Table.Root class="data-table w-full"><thead><tr><th>Buyer</th><th class="num">Bills</th><th class="num">Bought</th><th class="num">Owes</th><th>Last bill</th></tr></thead><tbody>
-    {#each foundBuyers.slice(0, limit) as b (b.key)}
+    {#each buyers as b, i (i)}
      <tr class="cursor-pointer hover:bg-muted/40" onclick={() => findBuyer(b)}>
-      <td><Button variant="link" class="h-auto p-0 text-left font-medium text-foreground" onclick={e => { e.stopPropagation(); findBuyer(b); }}>{b.name}</Button><span class="label block">{[b.phone, [b.city, b.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ') || '—'}</span></td>
-      <td class="num">{b.bills.length}</td>
-      <td class="num">{money(b.bought)}</td>
-      <td class={['num', b.owes > 0 && 'font-semibold text-red-700']}>{b.owes ? money(b.owes) : 'Nil'}</td>
+      <td><Button variant="link" class="h-auto p-0 text-left font-medium text-foreground" onclick={e => { e.stopPropagation(); findBuyer(b); }}>{b.name}</Button><span class="label block">{[b.phones.join(', '), [b.city, b.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ') || '—'}</span></td>
+      <td class="num">{b.bills}</td>
+      <td class="num">{money(b.boughtPaise)}</td>
+      <td class={['num', b.owesPaise > 0 && 'font-semibold text-red-700']}>{b.owesPaise ? money(b.owesPaise) : 'Nil'}</td>
       <td class="whitespace-nowrap">{dateLabel(b.last)}</td>
      </tr>
-    {:else}<tr><td colspan="5" class="label py-10 text-center">{buyers.length ? 'No buyers match.' : 'No retail buyers yet. Each retail bill names its buyer.'}</td></tr>{/each}
+    {:else}<tr><td colspan="5" class="label py-10 text-center">{!people.reply ? people.error || 'Loading…' : side.buyers ? 'No buyers match.' : 'No retail buyers yet. Each retail bill names its buyer.'}</td></tr>{/each}
    </tbody></Table.Root></div>
-   {#if foundBuyers.length > limit}<div class="mt-3 flex justify-center"><Button variant="outline" onclick={() => limit += 50}>Show more</Button></div>{/if}
+   {#if (people.reply?.total ?? 0) > buyers.length}<div class="mt-3 flex justify-center"><Button variant="outline" onclick={() => limit = buyers.length + 50}>Show more</Button></div>{/if}
   </Tabs.Content>
  </Tabs.Root>
  {/if}

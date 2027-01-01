@@ -1,6 +1,7 @@
 import type { Block as SellBlock, Variant as SellVariant } from './sell/types';
 import type { LogoFit } from './logofit';
 import type { PrintAccent } from './accents';
+import type { WorkJob } from './listpages.svelte';
 export type Kind = 'customers' | 'products' | 'racks' | 'invoices' | 'retail' | 'estimates' | 'payments' | 'orders' | 'expenses' | 'commodities' | 'employees' | 'works' | 'wages';
 // Weights are integer milligrams, money integer paise; touch, wastage and tax are hundredths of a percent (9160 = 91.6%).
 // A line's bag rows are a number of bags of one bag weight; bag count and bag weight are their totals.
@@ -120,6 +121,9 @@ export interface ERPRecord {
  touchTests?: number; touchWait?: number; afterTouch?: boolean;
  // part: a cut row, only the fields a page shows of a record beside its own (the server's related.rs); it is never saved.
  part?: boolean;
+ // On rows of the list pages (listpages.svelte.ts): when a rack or a work was made, in milliseconds, as the ticked ones stand in the
+ // list's order; refill: a temporary rack can refill this rack; job: what a work is for.
+ madeAt?: number; refill?: boolean; job?: WorkJob;
  // Works: the weight that came back and weight − return weight. The employee of a work or work payment is in customerId and customerName; a work's type is in type
  // and the company template it was entered from in templateId. A pieces work has pieceRows; any work may have workItems (the products the employee took,
  // picked from products or typed by name); a difference work keeps weight − return in fineMg. removeStock: the work took its picked products' weights off
@@ -284,8 +288,8 @@ export const flatRate = (b: RateBasis) => !b.grams && !b.pieces;
 export const rateText = (b: RateBasis, gram = 0, piece = 0) => flatRate(b) ? money(gram) : [b.grams ? `${money(gram)} / g` : '', b.pieces ? `${money(piece)} / pc` : ''].filter(Boolean).join(' + ');
 // What a work did, that a step's rates are per: its net weight (its weight on a difference work) and its pieces.
 export const workUnits = (w: Pick<ERPRecord,'type'|'netMg'|'weightMg'|'pieceRows'>) => ({ mg: w.type === 'diff' ? w.weightMg : w.netMg ?? 0, pcs: (w.pieceRows ?? []).reduce((s, p) => s + p.pieces, 0) });
-// Rates × units, in paise.
-export const unitsPaise = (b: RateBasis, u: { mg: number; pcs: number }, perGram = 0, perPiece = 0) => (b.grams ? Math.round(u.mg * perGram / 1000) : 0) + (b.pieces ? u.pcs * perPiece : 0);
+// A step's rates × units, in paise, to the tenth of a paisa a rate may have, as the server bills them (workforce.rs, work_charge).
+export const unitsPaise = (b: RateBasis, u: { mg: number; pcs: number }, p: Pick<Process, 'ratePaise'|'rateMilli'|'pieceRatePaise'|'pieceRateMilli'>) => (b.grams ? Math.round(u.mg * rateMilliOf(p.ratePaise, p.rateMilli) / 10000) : 0) + (b.pieces ? Math.round(u.pcs * rateMilliOf(p.pieceRatePaise, p.pieceRateMilli) / 10) : 0);
 // What a work with its own prices (processOwn) charges its step's customer, both parts at once: each piece row's pieces × its customer rate
 // (a work with no rows: processPieces × processPieceRatePaise), plus the net weight (the weight on a difference work) × the rate a gram.
 // Mirrors the API's ownCharge.
@@ -312,7 +316,7 @@ export const stepFigures = (c: Company, p: Process, all: ERPRecord[] = []): Step
  const basis = rateBasis(c, p), flat = flatRate(basis), own = works.reduce((s, w) => s + (w.processOwn ? ownPaise(w) : 0), 0);
  // A flat step's price goes on its first work without prices of its own; with no works yet it is the planned value.
  const rest = works.filter(w => !w.processOwn), carried = rest.length > 0 || !works.length;
- const valuePaise = own + (flat ? (carried ? p.ratePaise ?? 0 : 0) : rest.reduce((s, w) => s + unitsPaise(basis, workUnits(w), p.ratePaise, p.pieceRatePaise), 0));
+ const valuePaise = own + (flat ? (carried ? p.ratePaise ?? 0 : 0) : rest.reduce((s, w) => s + unitsPaise(basis, workUnits(w), p), 0));
  const billedPaise = p.customerId === selfCustomer ? 0 : valuePaise;
  const costPaise = works.length ? works.reduce((s, w) => s + w.amountPaise, 0) : flat ? p.employeeRatePaise ?? 0 : 0;
  return { works, basis, valuePaise, billedPaise, costPaise, profitPaise: billedPaise - costPaise, planned: !works.length };
@@ -323,7 +327,7 @@ export const workBilled = (c: Company, p: Process, w: ERPRecord, stepWorks: ERPR
  if (p.customerId === selfCustomer || w.status === 'draft') return 0;
  if (w.processOwn) return ownPaise(w);
  const basis = rateBasis(c, p);
- if (!flatRate(basis)) return unitsPaise(basis, workUnits(w), p.ratePaise, p.pieceRatePaise);
+ if (!flatRate(basis)) return unitsPaise(basis, workUnits(w), p);
  const shared = stepWorks.filter(x => !x.processOwn && x.status !== 'draft'), all = shared.length ? shared : [w], total = all.reduce((s, x) => s + x.amountPaise, 0);
  return Math.round((p.ratePaise ?? 0) * (total ? w.amountPaise / total : 1 / all.length));
 };

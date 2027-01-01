@@ -9,11 +9,10 @@
  import { Input } from '$lib/components/ui/input';
  import Combobox from './Combobox.svelte';
  import ScanPanel from './ScanPanel.svelte';
- import { searchRecords } from '$lib/api';
  import { titleWords } from '$lib/validate';
  import { grams, percent, qtyLabel, stockTotal, piecesOf, type ERPRecord } from '$lib/types';
  import { holdBeside, holdHint, type Hold } from '$lib/onhold';
- import type { Scan } from '$lib/scan';
+ import type { findLabel, Scan } from '$lib/scan';
  import OnHold from './OnHold.svelte';
  // A work's product rows, on every template: each a product picked by name, code, QR code or touch ("chain 91.6"), typed or scanned
  // (camera, paired phone, a rack's line, or a whole box), or a name that is not in products, kept as typed ("Use …"), with its weight
@@ -22,8 +21,10 @@
  // changes stock (v1.83). given is what the saved work already took, by product|touch, which counts as in stock again while it is
  // edited. A row short of stock says so; the form shows what to add under the rows (StockShortages).
  // hold: what other pending invoices and works hold of a product, shown beside it and in the list it is picked from.
- // loading: the products are still on their way: a row shows the name it was saved with, and nothing is said of its stock.
- let { rows = $bindable(), products, records, loading = false, metal, imit, removeStock = $bindable(false), given = {}, hold = () => undefined, label, onfocusrow, onfocusreturn }: { rows: WorkRow[]; products: ERPRecord[]; records: ERPRecord[]; loading?: boolean; metal: string; imit: boolean; removeStock?: boolean; given?: Record<string, number>; hold?: (p: ERPRecord) => Hold | undefined; label: string; onfocusrow?: (i: number) => void; onfocusreturn?: (i: number) => void } = $props();
+ // loading: the first products are still on their way; partial: they are only some of a long list, and find brings the others that match
+ // what is typed. A row whose product is not here yet shows the name it was saved with, and nothing is said of its stock.
+ // read finds what the camera's code is, and bring what a paired phone names, where the products and racks in memory may not hold it.
+ let { rows = $bindable(), products, records, loading = false, partial = false, search: find, read, bring, metal, imit, removeStock = $bindable(false), given = {}, hold = () => undefined, label, onfocusrow, onfocusreturn }: { rows: WorkRow[]; products: ERPRecord[]; records: ERPRecord[]; loading?: boolean; partial?: boolean; search: (q: string) => Promise<string[]>; read?: (code: string) => Promise<ReturnType<typeof findLabel>>; bring?: (s: Scan) => Promise<unknown>; metal: string; imit: boolean; removeStock?: boolean; given?: Record<string, number>; hold?: (p: ERPRecord) => Hold | undefined; label: string; onfocusrow?: (i: number) => void; onfocusreturn?: (i: number) => void } = $props();
  let el = $state<HTMLDivElement>(); let error = $state('');
  const key = (id: string, touchBps: number) => `${id}|${imit ? 0 : touchBps}`;
  const touchOf = (row: WorkRow) => imit ? 0 : Math.round((row.touch || 0) * 100);
@@ -34,8 +35,15 @@
   return [{ value: `${p.id}|`, label: p.name, hint: `${p.code} · ${held}${holdHint(hold(p))}`, text, exact: [p.qrCode, p.code].filter(Boolean), db: true },
    ...lines.map(s => ({ value: `${p.id}|${s.touchBps}`, label: `${p.name} · ${percent(s.touchBps)}`, hint: `${grams(s.weightMg)} in stock${holdHint(holdBeside(hold(p), '', s.touchBps))}`, text: `${text} ${s.touchBps / 100} ${percent(s.touchBps)}`, exact: [], db: true }))];
  }));
- // The vector search finds products; each brings its touch options along.
- const search = (q: string) => searchRecords(q, 'products').then(found => (found ?? []).flatMap(x => options.filter(o => o.value.startsWith(`${x.id}|`)).map(o => o.value)));
+ // The vector search finds products; each brings its touch options along, or of them those that hold every word typed ("chain 91.6").
+ const search = (q: string) => find(q).then(ids => {
+  const words = q.toLowerCase().split(/\s+/);
+  return ids.flatMap(id => {
+   const own = options.filter(o => o.value.startsWith(`${id}|`)), fit = own.filter(o => words.every(w => o.text.toLowerCase().includes(w)));
+   return (fit.length ? fit : own).map(o => o.value);
+  });
+ });
+ const here = (row: WorkRow) => products.some(p => p.id === row.productId);
  const picked = (row: WorkRow) => { if (!row.productId) return ''; const v = `${row.productId}|${touchOf(row)}`; return !imit && options.some(o => o.value === v) ? v : `${row.productId}|`; };
  // The touch a product goes out at when none was picked: the stock line holding the most.
  const mainTouch = (p: ERPRecord) => [...(p.stocks ?? [])].sort((a, b) => b.weightMg - a.weightMg)[0]?.touchBps ?? 0;
@@ -62,7 +70,10 @@
   if (weightMg) row.weight = weightMg / 1000;
   void focus(`input[aria-label="Weight of work product ${i + 1}"]`);
  }
- function onscan(s: Scan) {
+ // One after another, in the order they are scanned, however long bringing each takes.
+ let turn = Promise.resolve();
+ function onscan(s: Scan) { turn = turn.then(async () => { await bring?.(s); take(s); }).catch(e => { error = (e as Error).message; }); }
+ function take(s: Scan) {
   error = '';
   if (s.productId) { put(s.productId, s.touchBps); return; }
   const box = records.find(x => x.kind === 'racks' && x.id === s.rackId);
@@ -77,18 +88,18 @@
  function keep() { try { localStorage.setItem('annexprime:work-remove-stock', removeStock ? '1' : '0'); } catch { /* no storage */ } }
 </script>
 <div class="grid gap-2" bind:this={el}>
- <div class="flex flex-wrap items-center gap-2"><ScanPanel target="doc" label={label} {records} {metal} {onscan}/></div>
+ <div class="flex flex-wrap items-center gap-2"><ScanPanel target="doc" label={label} {records} {read} {metal} {onscan}/></div>
  {#each rows as row, i (i)}
-  {const k = $derived(row.productId ? key(row.productId, touchOf(row)) : '')}{const have = $derived(row.productId ? held(row) : 0)}{const noTouch = $derived(removeStock && !imit && !!k && !touchOf(row))}{const short = $derived(removeStock && !!k && !noTouch && (wanted[k] ?? 0) > have)}
+  {const k = $derived(row.productId ? key(row.productId, touchOf(row)) : '')}{const have = $derived(row.productId ? held(row) : 0)}{const noTouch = $derived(removeStock && !imit && !!k && !touchOf(row))}{const known = $derived(here(row))}{const short = $derived(removeStock && !!k && !noTouch && (wanted[k] ?? 0) > have)}
   <div class={['grid grid-cols-2 items-end gap-2', removeStock ? 'sm:grid-cols-[minmax(0,1fr)_6.5rem_6.5rem_5.5rem_auto]' : 'sm:grid-cols-[minmax(0,1fr)_7rem_6rem_auto]']}>
-   <div class="col-span-2 sm:col-span-1"><Combobox label={`Work product ${i + 1}`} placeholder={imit ? 'Name, code or QR code' : 'Name, code, QR code or purity'} {options} {search} value={picked(row)} typed={row.productId && !loading ? undefined : row.name} onchange={v => pick(row, i, v)} free={(t, fromBlur) => typeName(row, i, t, fromBlur)}/></div>
+   <div class="col-span-2 sm:col-span-1"><Combobox label={`Work product ${i + 1}`} placeholder={imit ? 'Name, code or QR code' : 'Name, code, QR code or purity'} {options} {search} {loading} {partial} value={picked(row)} typed={known ? undefined : row.name} onchange={v => pick(row, i, v)} free={(t, fromBlur) => typeName(row, i, t, fromBlur)}/></div>
    <Input aria-label={`Weight of work product ${i + 1}`} type="number" min="0.001" step="0.001" inputmode="decimal" placeholder="Weight g" bind:value={row.weight} onfocus={() => onfocusrow?.(i)} onkeydown={e => next(e, i, false)}/>
    {#if removeStock}<Input aria-label={`Return weight of work product ${i + 1}`} type="number" min="0" step="0.001" inputmode="decimal" placeholder="Return g" bind:value={row.returnWeight} onfocus={() => onfocusreturn?.(i)} onkeydown={e => next(e, i, false)}/>{/if}
    {#if imit}<span></span>{:else}<Input aria-label={`Purity of work product ${i + 1}`} type="number" min="0" max="100" step="0.01" inputmode="decimal" placeholder="Purity %" list={row.productId ? `work-touches-${i}` : undefined} bind:value={row.touch} onkeydown={e => next(e, i, true)}/>
     {#if row.productId}<datalist id={`work-touches-${i}`}>{#each products.find(x => x.id === row.productId)?.stocks ?? [] as s (s.touchBps)}<option value={s.touchBps / 100}>{grams(s.weightMg)}</option>{/each}</datalist>{/if}{/if}
    <Button type="button" size="icon" variant="ghost" aria-label={`Remove work product ${i + 1}`} onclick={() => rows.splice(i, 1)}><Trash2/></Button>
    {#if noTouch}<p class="label col-span-full">Enter the purity of {row.name}: stock is kept by purity, and what is missing can be added here.</p>
-   {:else if row.productId && !loading}<p class={['col-span-full text-sm tabular-nums', short ? 'text-destructive' : 'label']}>{short ? `Only ${grams(have)} of ${row.name} in stock${imit ? '' : ` at ${percent(touchOf(row))}`}: add the stock below, lower the weight or untick Remove the weight from stock.` : `${grams(have)} in stock${imit ? '' : ` at ${percent(touchOf(row))}`}${removeStock && (wanted[k] ?? 0) !== 0 ? ` · ${grams(have - wanted[k])} left after this work` : ''}`}</p>
+   {:else if known}<p class={['col-span-full text-sm tabular-nums', short ? 'text-destructive' : 'label']}>{short ? `Only ${grams(have)} of ${row.name} in stock${imit ? '' : ` at ${percent(touchOf(row))}`}: add the stock below, lower the weight or untick Remove the weight from stock.` : `${grams(have)} in stock${imit ? '' : ` at ${percent(touchOf(row))}`}${removeStock && (wanted[k] ?? 0) !== 0 ? ` · ${grams(have - wanted[k])} left after this work` : ''}`}</p>
    {const p = $derived(products.find(x => x.id === row.productId))}{#if p && hold(p)}<div class="col-span-full"><OnHold hold={hold(p)} stock={{ mg: stockTotal(p), pcs: piecesOf(p.stocks) }}/></div>{/if}
    {:else if row.name && !row.productId}<p class="label col-span-full">{row.name} is not in your products: kept on the work as typed; stock is not touched.</p>{/if}
   </div>

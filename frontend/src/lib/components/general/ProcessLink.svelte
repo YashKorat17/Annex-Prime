@@ -1,32 +1,34 @@
 <script lang="ts">
  import { Checkbox } from '$lib/components/ui/checkbox';
  import { NativeSelect } from '$lib/components/ui/native-select';
- import { money, processProgress, processStatuses, processTemplate, selfCustomer, selfLabel, stepEmployees, rateBasis, rateText, flatRate, unitsPaise, type Company, type ERPRecord, type Metal } from '$lib/types';
+ import { money, processProgress, processStatuses, processTemplate, selfCustomer, selfLabel, stepEmployees, rateBasis, rateText, flatRate, unitsPaise, type Company, type Metal } from '$lib/types';
+ import type { StepProduct, Steps } from '$lib/workform.svelte';
  // A work's optional link to a product's process, as in Annex Enterprise. Picking the process starts it: saving the work puts it in
  // process. Ticking "Finished" finishes it; left unticked (a process split among workers, two employees each doing part of a wax job's
  // pieces) it stays in process for the next worker's work. Only products of the work's metal with a step still open are offered, and only their open steps, those on the
  // work's template first; the step the work is already linked to always shows.
  // did: what this work did (net weight, pieces) and amountPaise what it comes to, so the step shows what the customer pays for this work
  // and the profit on it. own: what the work's own prices for the customer come to (see ProcessPrices); undefined, the step's rate charges it.
- // loading: the products are still on their way, so none having an open process is not said yet.
- let { records, loading = false, company, metal, templateId, linked = '', workId = '', processId = $bindable(''), productId = $bindable(''), markDone = $bindable(false), did = { mg: 0, pcs: 0 }, own = undefined, amountPaise = 0 }:
-  { records: ERPRecord[]; loading?: boolean; company: Company; metal: Metal; templateId: string; linked?: string; workId?: string; processId?: string; productId?: string; markDone?: boolean; did?: { mg: number; pcs: number }; own?: number; amountPaise?: number } = $props();
- let products = $derived(records.filter(r => r.kind === 'products' && r.metal === metal && (r.id === productId || (r.processes ?? []).some(p => p.status !== 'done'))));
- let product = $derived(products.find(p => p.id === productId));
+ // products: those with a step still open; loading: they are still on their way, so none having an open process is not said yet. told: the
+ // steps of the chosen product, asked for as it is chosen (workform.svelte.ts): undefined until they are here.
+ let { products: offered, loading = false, told, employeeName, company, metal, templateId, linked = '', processId = $bindable(''), productId = $bindable(''), markDone = $bindable(false), did = { mg: 0, pcs: 0 }, own = undefined, amountPaise = 0 }:
+  { products: StepProduct[]; loading?: boolean; told?: Steps | null; employeeName: (id: string) => string; company: Company; metal: Metal; templateId: string; linked?: string; processId?: string; productId?: string; markDone?: boolean; did?: { mg: number; pcs: number }; own?: number; amountPaise?: number } = $props();
+ let product = $derived(told?.product.metal === metal ? told.product : undefined);
+ // The work's own product stays in the list when all of its steps are done.
+ let products = $derived<StepProduct[]>(product && !offered.some(p => p.id === productId) ? [{ id: product.id, code: product.code, name: product.name, ...processProgress(product) }, ...offered] : offered);
  let steps = $derived.by(() => {
   const open = (product?.processes ?? []).filter(p => p.status !== 'done' || p.id === linked || p.id === processId);
   const same = templateId ? open.filter(p => p.templateId === templateId) : [];
   return same.length ? [...same, ...open.filter(p => p.id === linked && !same.includes(p))] : open;
  });
  let step = $derived(product?.processes?.find(p => p.id === processId));
- let others = $derived(step ? records.filter(r => r.kind === 'works' && r.processId === step.id && r.id !== workId).length : 0);
+ let others = $derived(step ? told?.works[step.id]?.others ?? 0 : 0);
  const templateName = (id?: string) => processTemplate(company, { templateId: id })?.name ?? '';
- const customerName = (id?: string) => id === selfCustomer ? selfLabel : id ? records.find(r => r.kind === 'customers' && r.id === id)?.name ?? '' : '';
- const employeeName = (id?: string) => id ? records.find(r => r.kind === 'employees' && r.id === id)?.name ?? '' : '';
+ const customerName = (id?: string) => id === selfCustomer ? selfLabel : id ? told?.customers[id] ?? '' : '';
  // The step's rates and this work's share of what the customer pays: on a template, the customer's rates × what this work did; on none,
  // the step's price, shared among its works.
  let basis = $derived(rateBasis(company, { templateId: step?.templateId }));
- let billed = $derived(!step || step.customerId === selfCustomer ? 0 : own !== undefined ? own : flatRate(basis) ? step.ratePaise ?? 0 : unitsPaise(basis, did, step.ratePaise, step.pieceRatePaise));
+ let billed = $derived(!step || step.customerId === selfCustomer ? 0 : own !== undefined ? own : flatRate(basis) ? step.ratePaise ?? 0 : unitsPaise(basis, did, step));
  // A customer pays for the step (its own, else the product's): saving asks how (see ProcessPrices).
  let paid = $derived(!!step && !!(step.customerId || product?.customerId) && (step.customerId || product?.customerId) !== selfCustomer);
  // Linked to a step on another template than this work's: worth a second look.
@@ -37,9 +39,10 @@
  <div class="grid gap-3 sm:grid-cols-2">
   <label class="field"><span class="label">Product (optional)</span><NativeSelect class="w-full" value={productId} onchange={e => pickProduct(e.currentTarget.value)}>
    <option value="">None</option>
-   {#each products as p (p.id)}{const g=$derived(processProgress(p))}<option value={p.id}>{p.name} · {p.code} ({g.done}/{g.total} done)</option>{/each}
+   {#each products as p (p.id)}<option value={p.id}>{p.name} · {p.code} ({p.done}/{p.total} done)</option>{/each}
   </NativeSelect></label>
-  {#if product}<label class="field"><span class="label">Process</span><NativeSelect class="w-full" bind:value={processId}>
+  {#if productId && told === undefined}<label class="field"><span class="label">Process</span><NativeSelect class="w-full" disabled><option>Reading…</option></NativeSelect></label>
+  {:else if product}<label class="field"><span class="label">Process</span><NativeSelect class="w-full" bind:value={processId}>
    <option value="">None</option>
    {#each steps as p (p.id)}<option value={p.id}>{p.code ? `${p.code} · ` : ''}{p.name}{templateName(p.templateId) ? ` · ${templateName(p.templateId)}` : ''}{customerName(p.customerId) ? ` · for ${customerName(p.customerId)}` : ''} · {processStatuses[p.status]}</option>{/each}
   </NativeSelect>{#if !steps.length}<span class="label">No open processes on this product.</span>{/if}</label>{/if}

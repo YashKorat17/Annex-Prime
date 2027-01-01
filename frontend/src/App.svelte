@@ -17,6 +17,7 @@
  import { route, go, goBack, canGoBack, leave, leaveGone } from '$lib/router.svelte';
  import { desktop } from '$lib/desktop';
  import { sparing, watchLinks, whenFree } from '$lib/ahead';
+ import { listAhead } from '$lib/listpages.svelte';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
  import { industryOf } from '$lib/industry';
  import { accessLabel, roleLabel, featureLabels, canLiveRate, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, settingsOf, unitOf, dateLabel, percent, invoiceTypes, kinds, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
@@ -133,8 +134,9 @@
  // for by themselves (store.hints, retailBuyers, unpaidOf).
  // No form waits for these: its pickers say that they are loading, and what is saved by them waits for them (RecordForm, listsIn). The
  // customers, products and racks of a bill, an order, an estimate, a payment and a rack the form reads by itself (BillLists): a short
- // list whole, from a long one only what it uses. A form not named here picks from no list.
- const formKinds:Partial<Record<Kind,Kind[]>>={invoices:['employees'],estimates:['employees'],retail:['employees'],works:['employees','works','products','customers'],wages:['employees']};
+ // list whole, from a long one only what it uses. So do the products of a work, and what it needs of the works before it the server works
+ // out (WorkForm). A form not named here picks from no list.
+ const formKinds:Partial<Record<Kind,Kind[]>>={invoices:['employees'],estimates:['employees'],retail:['employees'],works:['employees'],wages:['employees']};
  const kindOf=(v:View)=>('kind' in v?v.kind:undefined) as Kind|undefined;
  let pageKinds=$derived.by<Kind[]>(()=>{const k=kindOf(view);
   if(view.page==='form'&&k)return formKinds[k]??[];
@@ -201,7 +203,7 @@
   // A record's page, and a form that changes one, both open with that record.
   const key=bundleOf(v);if(key)store.readyPage(key);
   // A list with something in its address (a tab, a date) opens as that says, which only the page itself knows.
-  else if(v.page==='list'&&v.kind!=='retail'&&!url.search)void import('$lib/components/general/Records.svelte').then(m=>m.listAhead(v.kind,store.metal,`${store.company.id}/${store.user?.id??''}`,store.view)).catch(()=>{/* the page says so when it opens */})})});
+  else if(v.page==='list'&&!url.search)listAhead(v.kind,store.metal,`${store.company.id}/${store.user?.id??''}`,store.view)})});
  // The list a record's page goes back to: Retail invoices (/retail) are a table of their own.
  let listHome=$derived('kind' in view?{label:kindLabels[view.kind].many,href:`/${kindPath(view.kind)}`}:{label:'',href:'/'});
  // Opening a gold or silver record (from search, a link or a scan) switches the app to its metal.
@@ -394,7 +396,7 @@
   {:else if !pageReady}<PageSkeleton shape={view.page==='detail'||view.page==='form'?view.page:'list'}/>
   {:else if view.page==='overview'}{#if DashboardView.current}{const C=$derived(DashboardView.current)}<C {store} records={store.view} company={store.company} who={user.id} metal={store.metal} stamp={store.changes.records??0} papers={r=>store.papers(r)} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)} liveRate={canLiveRate(user)}/>{/if}
   {:else if view.page==='list'&&view.kind==='retail'}{#if RetailPageView.current}{const C=$derived(RetailPageView.current)}<C {store}/>{/if}
-  {:else if view.page==='list'}{#if RecordsView.current}{const C=$derived(RecordsView.current)}{#key view.kind}<C kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}{/if}
+  {:else if view.page==='list'}{#if RecordsView.current}{const C=$derived(RecordsView.current)}{#key view.kind}<C kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={(rows,gone)=>store.removeMany(rows,gone)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}{/if}
   {:else if view.page==='form'}
    {const v=$derived(view)}
    {const leaveForm=()=>goBack(v.id?`/${kindPath(v.kind)}/${v.id}`:listHome.href)}

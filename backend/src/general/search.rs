@@ -968,6 +968,24 @@ async fn nearest(a: &A, searched: &[&str], base: &Document, q: &str, want: usize
     Ok(rows)
 }
 
+/// close_to is the records of a kind that come near a search nothing holds as it was typed (pages.rs): what the index forgives a
+/// letter for, then the named records spelt nearest to it. Their IDs, the best first.
+pub(super) async fn close_to(a: &A, tid: &str, kind: &str, q: &str) -> Vec<String> {
+    let mut ids = match tokio::time::timeout(Duration::from_millis(1500), search(a, tid, kind, q, 60)).await {
+        Ok(found) => found.unwrap_or_default(),
+        Err(_) => {
+            // Too slow for everybody: the next ones do not wait for it.
+            index(a).failed();
+            Vec::new()
+        }
+    };
+    if ids.len() < 12 {
+        let have: HashSet<String> = ids.iter().cloned().collect();
+        ids.extend(nearest(a, &[kind], &live_scope(tid), q, 12 - ids.len(), &have).await.unwrap_or_default().into_iter().map(|r| r.id));
+    }
+    ids
+}
+
 /// find_in reads matching live records of the kinds searched, at once, newest first; limit 0 reads them all. With a
 /// budget a kind that runs out of time counts as no matches.
 async fn find_in<F: Fn(&str) -> Document>(a: &A, searched: &[&str], base: &Document, extra: F, limit: i64, budget: Option<Duration>) -> Result<Vec<Record>, crate::db::DbError> {

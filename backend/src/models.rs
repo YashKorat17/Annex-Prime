@@ -219,7 +219,7 @@ pub struct MetalSetting {
     pub profit_wastage_bps: i64,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorkTemplate {
     pub id: String,
     pub name: String,

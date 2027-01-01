@@ -1,25 +1,3 @@
-<script module lang="ts">
- // The server pages last read, by list and request: a list opened again (Back, or its link) shows at once from here, and
- // is asked for again only when a record has changed since or it is over 30 seconds old.
- // They are one person's in one company (who): the next one to sign in on this tab starts with none of them.
- const pageCache=new Map<string,{at:number;records:unknown;reply:unknown}>();
- let cachedFor='';
- export const cacheFor=(who:string)=>{if(who!==cachedFor){cachedFor=who;pageCache.clear();onWay.clear()}return pageCache};
- // The pages on their way, by the same key, with the records they were asked beside: a list opened while its page was asked for ahead
- // waits for that answer instead of asking twice.
- const onWay=new Map<string,{records:unknown;reply:Promise<PageReply>}>();
- type PageReply={data:ERPRecord[];total:number;page:number;counts:Record<string,number>;statuses:Record<string,number>;categories?:{name:string;count:number}[];months?:FlowMonth[]};
- function askList(key:string,records:unknown):Promise<PageReply>{const on=onWay.get(key);if(on&&on.records===records)return on.reply;
-  const reply=api<PageReply>(`/page/${key}`).then(r=>({...r,data:r.data.map(normalize)})).finally(()=>{if(onWay.get(key)?.reply===reply)onWay.delete(key)});onWay.set(key,{records,reply});return reply}
- const keep=(cache:typeof pageCache,key:string,records:unknown,reply:PageReply)=>{cache.set(key,{at:Date.now(),records,reply});if(cache.size>40)cache.delete(cache.keys().next().value!)};
- // What each list is asked for when it is opened afresh, in the words and the order of srvQuery below.
- const opening:Partial<Record<Kind,Record<string,string>>>={invoices:{stage:'all'},orders:{side:'received',progress:'unfinished'},products:{category:'all'},customers:{sort:'fine'},payments:{}};
- /** Asks for the first page of a list that is about to be opened (ahead.ts), as srvQuery will. who: as cacheFor takes it. */
- export function listAhead(kind:Kind,metal:Metal,who:string,records:unknown){const own=opening[kind];if(!own)return;
-  const key=`${kind}?${new URLSearchParams({metal,page:'1',limit:'15',filter:'all',...own})}`,cache=cacheFor(who),hit=cache.get(key);
-  if(hit&&hit.records===records&&Date.now()-hit.at<30_000)return;
-  askList(key,records).then(r=>{if(cachedFor===who)keep(cache,key,records,r)}).catch(()=>{/* the list asks again, and says why */})}
-</script>
 <!-- An invoice with samples out at purity places, whose purity, stock and rack may still change. -->
 {#snippet touchMark(r:ERPRecord)}{#if r.kind==='invoices'&&r.touchWait}<a class="relative z-10 mt-1 inline-flex w-fit items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-amber-800" href={`/purity?invoice=${r.id}`} title={r.afterTouch?'Confirmed by itself once its purity comes':'Samples out for purity'}><FlaskConical class="size-3"/>{r.afterTouch?'After purity':'Out for purity'}</a>{/if}{/snippet}
 <script lang="ts">
@@ -27,7 +5,7 @@
  import { fit } from '$lib/fit';
  import { untrack } from 'svelte';
  import { shown as look } from '$lib/shown.svelte';
- import { api } from '$lib/api';
+ import { Answer, askPage, everyRow, firstPage, pageAhead, type PageReply, type WorksView } from '$lib/listpages.svelte';
  import * as Table from '$lib/components/ui/table';
  import * as Tabs from '$lib/components/ui/tabs';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
@@ -38,7 +16,7 @@
  import { brochurePicks } from '$lib/brochurepicks';
  import { pageMemory, route } from '$lib/router.svelte';
  import TableMenu from './TableMenu.svelte';
- import ExpenseMonths, { flowRange, monthName, yearName, yearOf, type FlowMonth } from './ExpenseMonths.svelte';
+ import ExpenseMonths, { flowRange, monthName, yearName, yearOf } from './ExpenseMonths.svelte';
  import PageSkeleton from './PageSkeleton.svelte';
 
  import { Button } from '$lib/components/ui/button';
@@ -66,19 +44,19 @@
  import Owed from './Owed.svelte';
  import RackRefills from './RackRefills.svelte';
  import Categories from './Categories.svelte';
- import { gramRatePaise, wageWeight, faintScores, searchScore, limitRoom, limitState, limitUses, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, isSelfEmployee, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, categoryColor, today, type BulkEdit, type ERPRecord, kinds, normalize, type Kind, type Company, type Metal } from '$lib/types';
+ import { gramRatePaise, wageWeight, faintScores, searchScore, limitRoom, limitState, limitUses, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, inMetal, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, isSelfEmployee, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, categoryColor, today, type BulkEdit, type ERPRecord, kinds, type Kind, type Company, type Metal } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { payState } from '$lib/algorithms';
  import { viewImages } from '$lib/imageview.svelte';
  import { downloading, saveFile, withPDF } from '$lib/waiting.svelte';
  // records are those of the metal the app works in (plus customers, expenses and work, which belong to none); a customer shows that metal's balance.
- let {kind, records, company, metal, writable, search, remove, removeMany, bulkEdit, store, settleable}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;writable:boolean;search:(q:string)=>Promise<ERPRecord[]>;remove:(r:ERPRecord)=>Promise<void>;removeMany:(rows:ERPRecord[])=>Promise<{message:string}>;bulkEdit:(edit:BulkEdit,kind:Kind)=>Promise<{message:string}>;store:WorkspaceStore;settleable:boolean}=$props();
+ let {kind, records, company, metal, writable, search, remove, removeMany, bulkEdit, store, settleable}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;writable:boolean;search:(q:string)=>Promise<ERPRecord[]>;remove:(r:ERPRecord)=>Promise<void>;removeMany:(rows:ERPRecord[],gone:(r:ERPRecord)=>void)=>Promise<{message:string}>;bulkEdit:(edit:BulkEdit,kind:Kind)=>Promise<{message:string}>;store:WorkspaceStore;settleable:boolean}=$props();
  let label=$derived(kindLabels[kind].many.toLowerCase());
 
  // 15 rows a page, as every list API sends by default.
  const size=15;
  // Come back to (Back), the list stands as it was left: what was searched for, its tabs and filters, its page and its ticks.
- const memory=pageMemory<{query:string;filter:string;page:number;chosen:string[];orderSide:string;orderProgress:string;listView:string;custSort:'fine'|'name';invoiceStage:string;catTab:string;flowMonth:string;flowYear:number;period:Period;from:string;to:string}>('records'),was=memory.was;
+ const memory=pageMemory<{query:string;filter:string;page:number;chosen:string[];held:Record<string,ERPRecord>;board:WorksView;orderSide:string;orderProgress:string;listView:string;custSort:'fine'|'name';invoiceStage:string;catTab:string;flowMonth:string;flowYear:number;period:Period;from:string;to:string}>('records'),was=memory.was;
  let query=$state(was?.query??'');let filter=$state(was?.filter??'all');let page=$state(was?.page??1);let found=$state<ERPRecord[]|null>(null);let searchError=$state('');let chosen=$state<string[]>(was?.chosen??[]);
  let deleting=$state<ERPRecord|null>(null);let deleteBusy=$state(false);
  // Orders come in two: Received, customers' orders (those a shopping link brought carry a Link order tag), and Sent, the
@@ -102,27 +80,39 @@
  let lowTab=$derived(kind==='racks'&&listView==='low');let rackWork=$derived(kind==='racks'&&(listView==='refill'||listView==='loose'));
  // v1.68: Invoices, Customers, Products and Payments list from the server, one page at a time (Rust /page): the tab, filter,
  // dates and search go with the request; the reply is the page's rows, their total and the tabs' counts, with what the app
- // used to work out from other lists (an invoice's paid state, a customer's credit score, the racks holding a product). Other
- // lists, and the products' range and low views, work from lists in memory as before (store.need loads them).
- const serverKinds:Kind[]=['invoices','customers','products','payments','orders','estimates','expenses'];
- let server=$derived(serverKinds.includes(kind)&&listView==='single');
- let srv=$state.raw<PageReply|null>(null);let srvError=$state('');let srvAsk=0;
- const srvQuery=(extra:Record<string,string>={})=>{const p=new URLSearchParams({metal,page:String(page),limit:String(size),filter,...extra});const q=query.trim();if(q)p.set('q',q);
+ // used to work out from other lists (an invoice's paid state, a customer's credit score, the racks holding a product). Racks,
+ // Employees, Works and Work payments do so too. The other lists, the racks' groups and the products' range and low views, work from
+ // lists in memory as before (store.need loads them).
+ const serverKinds:Kind[]=['invoices','customers','products','payments','orders','estimates','expenses','racks','employees','works','wages'];
+ let server=$derived(serverKinds.includes(kind)&&(listView==='single'||lowTab));
+ // The tabs the Works page is on: a template's, an employee's, and its works one by one or grouped (WorksBoard).
+ let board=$state<WorksView>(was?.board??{tab:'all',who:'all',view:'records'});
+ const answer=new Answer();let srv=$derived(answer.reply);let srvError=$derived(answer.error);
+ const who=()=>`${company.id}/${store.user?.id??''}`;
+ const srvQuery=(extra:Record<string,string>={})=>{const p=new URLSearchParams({metal,page:String(page),limit:String(size),filter:lowTab?'low':filter});
   if(kind==='invoices')p.set('stage',invoiceStage);if(kind==='orders'){p.set('side',orderSide);p.set('progress',orderProgress)}if(kind==='products')p.set('category',catTab);if(kind==='customers')p.set('sort',custSort);
-  if(hasRange){if(dateRange.from)p.set('from',dateRange.from);if(dateRange.to)p.set('to',dateRange.to)}return p};
+  if(kind==='racks')p.set('refills','1');if(kind==='works'){p.set('template',board.tab);p.set('employee',board.who);p.set('view',board.view)}
+  if(hasRange){if(dateRange.from)p.set('from',dateRange.from);if(dateRange.to)p.set('to',dateRange.to)}
+  const q=query.trim();if(q)p.set('q',q);for(const [k,v] of Object.entries(extra))p.set(k,v);return p};
+ // Racks ask for a page in every tab, as the counts on their tabs come with it: beside the list for its plain first page, whatever is
+ // typed, and in their groups with the name of every rack that can be refilled, as those stand first there too.
+ let ask=$derived(server?`${kind}?${srvQuery()}`:kind==='racks'?firstPage(kind,metal,rackWork?{}:{refills:'ids'}):'');
  // Asked again when the request changes or any record changes here or elsewhere (records moves with every save and live update).
- $effect(()=>{if(!server)return;const p=srvQuery().toString();void records;const key=`${kind}?${p}`,pageCache=cacheFor(`${company.id}/${store.user?.id??''}`),hit=pageCache.get(key);
-  if(hit){const reply=hit.reply as PageReply;untrack(()=>{srv=reply;srvError=''});if(hit.records===records&&Date.now()-hit.at<30_000)return}
-  const n=++srvAsk;const t=setTimeout(()=>askList(key,untrack(()=>records)).then(r=>{if(n===srvAsk){srv=r;keep(pageCache,key,untrack(()=>records),r);srvError='';for(const x of r.data)seenRows[x.id]=x}}).catch(e=>{if(n===srvAsk)srvError=(e as Error).message}),query.trim()?250:0);return()=>clearTimeout(t)});
+ $effect(()=>{if(ask)return answer.ask(who(),ask,records,server&&query.trim()?250:0,came)});
+ // What comes with an answer: the ticked rows as they are now, and all the employees' works once the one picked has none here.
+ const came=(r:PageReply)=>{const now=r.data.filter(x=>held[x.id]);if(now.length)hold(now);if(r.works?.employee==='all'&&board.who!=='all')board.who='all'};
  // The page after or before this one, asked for as the pointer comes to its button.
- const pageAhead=(to:number)=>{if(!server||to<1||(to-1)*size>=(srv?.total??0))return;const key=`${kind}?${srvQuery({page:String(to)})}`,cache=cacheFor(`${company.id}/${store.user?.id??''}`),at=records;if(cache.get(key)?.records!==at)askList(key,at).then(r=>keep(cache,key,at,r)).catch(()=>{/* asked again on the press */})};
+ const ahead=(to:number)=>{if(server&&to>=1&&(to-1)*size<(srv?.total??0))pageAhead(who(),`${kind}?${srvQuery({page:String(to)})}`,records)};
  // Every listed row (all its pages), for an export, the printed list, labels or a bulk edit of all listed.
- async function srvAll(){return (await api<PageReply>(`/page/${kind}?${srvQuery({all:'1',page:'1'}).toString()}`)).data.map(normalize)}
+ const srvAll=()=>everyRow(kind,srvQuery());
+ // The Works page's list as it is drawn, without its page; and a part of that list the page does not bring by itself (WorksBoard).
+ let boardList=$derived.by(()=>{const p=new URLSearchParams(answer.drawn.split('?')[1]);p.delete('page');p.delete('view');return p.toString()});
+ const boardMore=(part:Record<string,string>)=>{const p=new URLSearchParams(boardList);for(const [k,v] of Object.entries(part))p.set(k,v);return askPage(`${kind}?${p}`,untrack(()=>records))};
  // Lists that still work in memory load the lists they read the first time they open (v1.69: only those).
- const listKinds:Partial<Record<Kind,Kind[]>>={racks:['racks','products'],employees:['employees','works','wages'],works:['works','employees','products','customers'],wages:['wages','employees','works'],retail:['retail','products','racks'],products:['products','racks'],commodities:['commodities']};
- let needs=$derived<Kind[]>(server||listView==='settled'?[]:listKinds[kind]??[kind]);
+ const listKinds:Partial<Record<Kind,Kind[]>>={products:['products','racks']};
+ let needs=$derived<Kind[]>(server||rackWork||listView==='settled'?[]:listKinds[kind]??[kind]);
  $effect(()=>{const k=needs;untrack(()=>void store.need(k).catch(e=>toast.error((e as Error).message)))});
- let ready=$derived(server?!!srv||!!srvError:store.has(needs));
+ let ready=$derived(server?!!srv:store.has(needs));
  // Invoices by stage: Pending (saved as pending, nothing posted yet), Confirmed (posted), or All, the default; ?stage= opens one.
  let invoiceStage=$state(was?.invoiceStage??(['pending','confirmed'].includes(route.query.get('stage')??'')?route.query.get('stage')!:'all'));
  let pendingCount=$derived(kind!=='invoices'?0:server?(srv?.counts.pending??0):sideAll.filter(x=>x.status==='draft').length);
@@ -131,7 +121,7 @@
  // Search goes through the API: exact QR or code, then the vector index, so typos and scanned codes still match.
  // Clearing `found` on each keystroke shows local matches immediately while waiting, and `asked` drops stale replies.
  let asked=0;
- $effect(()=>{const q=query.trim();found=null;searchError='';if(!q||server)return;const n=++asked;const t=setTimeout(()=>search(q).then(r=>{if(n!==asked)return;const ids=new Set(r.map(x=>x.id));found=all.filter(x=>ids.has(x.id)).sort((a,b)=>r.findIndex(x=>x.id===a.id)-r.findIndex(x=>x.id===b.id));searchError=''}).catch(e=>{if(n!==asked)return;found=null;searchError=(e as Error).message}),250);return()=>{asked++;clearTimeout(t)}});
+ $effect(()=>{const q=query.trim();found=null;searchError='';if(!q||server||rackWork)return;const n=++asked;const t=setTimeout(()=>search(q).then(r=>{if(n!==asked)return;const ids=new Set(r.map(x=>x.id));found=all.filter(x=>ids.has(x.id)).sort((a,b)=>r.findIndex(x=>x.id===a.id)-r.findIndex(x=>x.id===b.id));searchError=''}).catch(e=>{if(n!==asked)return;found=null;searchError=(e as Error).message}),250);return()=>{asked++;clearTimeout(t)}});
  const balance=(c:ERPRecord)=>amountOf(c,metal);
  // In gold and silver the main value is fine, not money: customers filter and sort by their fine balance (money in a
  // General metal, which has no fine). Receivable: they owe you; payable: you owe them.
@@ -201,9 +191,8 @@
  // Until the API answers, the list narrows by plain text so typing feels instant.
  // Racks a temporary rack can refill come first (v1.84), then the low racks, lightest on top; a search keeps its closest
  // match first.
- let refillIds=$state<string[]>([]);let refillFrom=$derived(new Set(refillIds));
- let rackCounts=$state({refill:0,loose:0});
- let rackTabs=$derived<[string,string][]>([['single','Single'],['group','Group wise'],['low',`Low racks (${kind==='racks'?all.filter(lowRack).length:0})`],['refill',`Refill (${rackCounts.refill})`],['loose',`Stock on no rack (${rackCounts.loose})`]]);
+ let refillFrom=$derived(new Set(srv?.refills));
+ let rackTabs=$derived<[string,string][]>([['single','Single'],['group','Group wise'],['low',`Low racks (${srv?.statuses.low??0})`],['refill',`Refill (${srv?.counts.refill??0})`],['loose',`Stock on no rack (${srv?.counts.loose??0})`]]);
  const lowFirst=(list:ERPRecord[])=>kind==='racks'&&!query.trim()?[...list].sort((a,b)=>Number(refillFrom.has(b.id))-Number(refillFrom.has(a.id))||Number(lowRack(b))-Number(lowRack(a))||(lowRack(a)?a.weightMg-b.weightMg:0))
   // Customers, top to bottom by fine: the biggest balance first (receivable before payable at the same size), or by name.
   :kind==='customers'&&!query.trim()?[...list].sort((a,b)=>custSort==='name'?a.name.localeCompare(b.name):filter==='payable'?mainBal(a)-mainBal(b):filter==='receivable'?mainBal(b)-mainBal(a):Math.abs(mainBal(b))-Math.abs(mainBal(a))||mainBal(b)-mainBal(a)):list;
@@ -240,24 +229,43 @@
  let lined=$derived(['invoices','estimates','orders'].includes(kind));
  // Issued invoices and payments keep the party's balance and fine from just before and after they posted.
  let posted=$derived(kind==='invoices'||kind==='payments');
- async function rackPDF(){try{await withPDF('racks',pdf=>pdf.exportRackSheetsPDF(picked,records,getLabelSize('rack')))}catch(e){toast.error((e as Error).message)}}
+ // The racks whose labels are wanted: the ticked ones as they are now, or all listed.
+ const labelRacks=async()=>{await latest();return chosenRows.length?chosenRows:server?srvAll():filtered};
+ async function rackPDF(){try{await withPDF('racks',async pdf=>pdf.exportRackSheetsPDF(await labelRacks(),records,getLabelSize('rack')))}catch(e){toast.error((e as Error).message)}}
+ async function rackPrint(){try{await printRackSheets(await labelRacks(),records)}catch(e){toast.error((e as Error).message)}}
  const exportCSV=()=>downloading(`csv:${kind}`,async()=>{const list=server?await srvAll().catch(e=>{toast.error((e as Error).message);return null}):filtered;if(!list)return;const csv=[['Reference','Name','Status','Metal','Weight (g)','Amount (INR)','Date'],...list.map(x=>[x.code,x.name||x.customerName,statusOf(x),x.metal||metal,String((kind==='customers'||kind==='employees'?fineOf(x,metal):kind==='wages'?x.fineMg:weightOf(x))/1000),String((kind==='customers'||kind==='employees'?balance(x):kind==='products'?x.saleRatePaise:x.amountPaise)/100),x.date])];const cell=(v:string)=>'"'+(/^[=+@\-\t\r]/.test(v)?"'":'')+v.replaceAll('"','""')+'"';saveFile(new Blob([String.fromCharCode(0xfeff)+csv.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}),`AnnexOne-${kindPath(kind)}.csv`)});
- async function confirmDelete(){if(!deleting)return;deleteBusy=true;try{await remove(deleting);deleting=null}catch{/* the toast shows why */}finally{deleteBusy=false}}
+ async function confirmDelete(){if(!deleting)return;deleteBusy=true;try{const {id}=deleting;await remove(deleting);tick([id],false);deleting=null}catch{/* the toast shows why */}finally{deleteBusy=false}}
  // Ticked racks that are still listed; deleted ones drop out of the ticks.
- // A server list keeps the rows of the pages seen, so a tick on another page still counts.
- let seenRows=$state<Record<string,ERPRecord>>({});
- let chosenRows=$derived(server?chosen.map(id=>seenRows[id]).filter(Boolean):all.filter(x=>chosen.includes(x.id)));
+ // A server list keeps the ticked rows, so a tick on another page still counts, also after coming back to the list.
+ let held=$state.raw<Record<string,ERPRecord>>(was?.held??{});
+ const hold=(rows:ERPRecord[])=>{held={...held,...Object.fromEntries(rows.map(r=>[r.id,{...held[r.id],...r}]))}};
+ // Racks and works go in the list's order, the newest first, in whatever order they were ticked: labels print so, and of works of one day
+ // that are merged the first made stays (mergeworks.ts). A list that is in memory as a whole says how each of them is now.
+ let chosenRows=$derived.by(()=>{
+  const rows=chosen.map(id=>held[id]).filter(r=>r&&inMetal(r,metal));
+  if(server&&kind==='products')return rows;
+  if(!server||store.has([kind]))return sideAll.filter(x=>chosen.includes(x.id)).map(x=>held[x.id]?{...held[x.id],...x}:x);
+  return rows.sort((a,b)=>(b.madeAt??0)-(a.madeAt??0)||a.id.localeCompare(b.id));
+ });
+ // Reads the ticked rows again before something is done with them: one ticked on another page may have changed since, or be gone.
+ async function latest(){
+  if(!server||!chosen.length||store.has([kind]))return;
+  const ids=[...chosen],now:ERPRecord[]=[];for(let i=0;i<ids.length;i+=200)now.push(...(await askPage(`${kind}?${new URLSearchParams({metal,ids:ids.slice(i,i+200).join(',')})}`,records)).data);
+  hold(now);tick(ids.filter(id=>!now.some(r=>r.id===id)),false);
+ }
  // What the labels and bulk edit act on: every ticked row, also one a search now hides, or all listed.
  let listed=$state<ERPRecord[]|null>(null);
  let picked=$derived(chosenRows.length?chosenRows:server?(listed??all):filtered);
  // A server list holds one page: acting on all listed loads every listed row first.
  async function withAll(go:()=>void){if(server&&!chosenRows.length){const list=await srvAll().catch(e=>{toast.error((e as Error).message);return null});if(!list)return;listed=list}else listed=null;go()}
  let bulkOpen=$state(false);let statementOpen=$state(false);
- async function confirmBulk(){deleteBusy=true;const n=chosenRows.length;try{await removeMany(chosenRows);toast.success(`Deleted ${n} ${n===1?kindLabels[kind].one.toLowerCase():label}`);chosen=[];bulkOpen=false}catch(e){toast.error((e as Error).message)}finally{deleteBusy=false}}
+ async function askBulk(){try{await latest();bulkOpen=chosenRows.length>0}catch(e){toast.error((e as Error).message)}}
+ async function confirmBulk(){deleteBusy=true;const n=chosenRows.length;try{await removeMany(chosenRows,r=>tick([r.id],false));toast.success(`Deleted ${n} ${n===1?kindLabels[kind].one.toLowerCase():label}`);chosen=[];bulkOpen=false}catch(e){toast.error((e as Error).message)}finally{deleteBusy=false}}
  // Racks tick for labels and deleting, products for bulk edit (the ticked ones, or all listed).
  let ticks=$derived(kind==='racks'||(kind==='products'&&writable));
  // By id, not bind:group, which keeps only the boxes on screen: rows on another page or in a collapsed group stay ticked.
- const tick=(ids:string[],on:boolean)=>chosen=on?[...new Set([...chosen,...ids])]:chosen.filter(id=>!ids.includes(id));
+ // rows: the rows of those ids, when they are not among the page's own (a group's works).
+ const tick=(ids:string[],on:boolean,rows=all)=>{if(on&&ids.length)hold(rows.filter(r=>ids.includes(r.id)));chosen=on?[...new Set([...chosen,...ids])]:chosen.filter(id=>!ids.includes(id))};
  let editOpen=$state(false);
  // Change catalog: the ticked products (or all listed, or the one a row's menu names) public or not.
  let catalogRows=$state<ERPRecord[]|null>(null);
@@ -265,15 +273,17 @@
  let ranged=$derived(kind==='products');
  // Customers and employees have a tab of what Settlement closed.
  let settles=$derived(kind==='customers'||kind==='employees');
- let empWeight=$derived(kind==='employees'&&!imit&&(all.some(x=>fineOf(x,metal)||fineOf(x,metal,true)||x.templateIds?.some(id=>company.workTemplates?.find(t=>t.id===id)?.type==='diff'))||(company.workTemplates??[]).some(t=>t.type==='diff')));
- let hasWageWeight=$derived(kind==='wages'&&all.some(x=>!!wageWeight(x)));
+ // Weight columns: an employee's, where one of them has fine or a template pays by difference; a work payment's, where one has a weight.
+ let empWeight=$derived(kind==='employees'&&!imit&&(!!srv?.counts.weighed||(company.workTemplates??[]).some(t=>t.type==='diff')));
+ let hasWageWeight=$derived(kind==='wages'&&!!srv?.counts.weighed);
  // Work templates: the company's names for types of work (Works and Employees lists).
  let templatesOpen=$state(false);
  // Pay slips: many employees' works and what is to pay, printed together (Works, Work payments and Employees lists).
  let slipsOpen=$state(false);
  let groupOpen=$state(false);let groupStart=$state({group:'',parent:'',ids:[] as string[]});
- function openGroup(group:string,ids:string[],parent=''){groupStart={group,parent,ids};groupOpen=true}
- const editGroup=(group:string)=>openGroup(group,all.filter(x=>x.group===group).map(x=>x.id));
+ // A rack group is picked from all the racks, which load the first time.
+ async function openGroup(group:string,ids:string[],parent=''){try{await store.need(['racks'])}catch(e){toast.error((e as Error).message);return}groupStart={group,parent,ids};groupOpen=true}
+ const editGroup=(group:string)=>openGroup(group,sideAll.filter(x=>x.group===group).map(x=>x.id));
  // Right-click a row (long-press on a phone) for all it can do: View, Edit, Print, Instant Print, its PDF, Delete (rowmenu.ts).
  // An order still open converts to its invoice from its row too, step by step (OrderConvert: party and bill type, products, then
  // the rest and save), and the invoice opens.
@@ -284,9 +294,9 @@
  const convertible=(r:ERPRecord)=>r.kind==='orders'&&['open','in_progress','ready','completed'].includes(r.status)&&!r.convertedId;
  // A row holds only what the list shows: printing one asks for the record and what its papers read (store.papers).
  const rowMenu=(r:ERPRecord)=>recordMenu(r,{company,papers:x=>store.papers(x,metal),metal,writable,remove:x=>deleting=x},convertible(r)?[{label:'Convert to invoice',icon:ArrowRight,run:()=>convertOrder(r),disabled:!canWrite(store.user?.role??'','invoices')?'Your role cannot make invoices':r.lines.length?false:'Add product lines first'}]:r.kind==='products'&&writable?[{label:'Change catalog',icon:Globe,run:()=>catalogRows=[r]}]:[]);
- $effect(()=>memory.keep({query,filter,page,chosen:[...chosen],orderSide,orderProgress,listView,custSort,invoiceStage,catTab,flowMonth,flowYear,period,from,to}));
+ $effect(()=>memory.keep({query,filter,page,chosen:[...chosen],held:Object.fromEntries(chosen.filter(id=>held[id]).map(id=>[id,held[id]])),board:{...board},orderSide,orderProgress,listView,custSort,invoiceStage,catTab,flowMonth,flowYear,period,from,to}));
  // The page last read of this very list is drawn with the first paint; the effect above asks whether anything on it changed.
- untrack(()=>{const hit=server&&cacheFor(`${company.id}/${store.user?.id??''}`).get(`${kind}?${srvQuery().toString()}`);if(hit)srv=hit.reply as PageReply});
+ untrack(()=>{if(ask)answer.held(who(),ask)});
 </script>
 {#snippet card(r:ERPRecord,i:number)}
  <article class={['record-card transition-opacity',faint[i]&&'opacity-50']} data-menu={i}>
@@ -294,7 +304,7 @@
    {#if ticks}<Checkbox class="relative z-10 mt-0.5 shrink-0" aria-label={`Select ${r.name||r.code}`} checked={chosen.includes(r.id)} onCheckedChange={v=>tick([r.id],v)}/>{/if}
    {#if kind==='products'&&r.images[0]}<button type="button" class="relative z-10 shrink-0 cursor-zoom-in rounded-md" aria-label={`See the photos of ${r.name}`} onclick={()=>viewImages(r.images,0,r.name)}><img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-12 rounded-md border object-cover"/></button>{/if}
    <div class="min-w-0 flex-1">
-    <a class="block truncate font-semibold after:absolute after:inset-0 after:rounded-lg" href={view(r)}>{titleOf(r)}{#if kind==='racks'&&r.box}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Box</span>{/if}{#if kind==='racks'&&r.temp}<span class="ml-1.5 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-xs font-medium text-amber-800">Temporary</span>{/if}{#if kind==='racks'&&refillFrom.has(r.id)}<span class="ml-1.5 inline-flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-xs font-medium text-amber-800"><ArrowRightLeft class="size-3"/>Refill ready</span>{/if}{#if kind==='orders'&&r.invoiceIds?.length&&!r.convertedId}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Part invoiced</span>{/if}{#if isAffiliate(r)}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Affiliate</span>{/if}</a>
+    <a class="block truncate font-semibold after:absolute after:inset-0 after:rounded-lg" href={view(r)}>{titleOf(r)}{#if kind==='racks'&&r.box}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Box</span>{/if}{#if kind==='racks'&&r.temp}<span class="ml-1.5 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-xs font-medium text-amber-800">Temporary</span>{/if}{#if r.refill}<span class="ml-1.5 inline-flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-xs font-medium text-amber-800"><ArrowRightLeft class="size-3"/>Refill ready</span>{/if}{#if kind==='orders'&&r.invoiceIds?.length&&!r.convertedId}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Part invoiced</span>{/if}{#if isAffiliate(r)}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Affiliate</span>{/if}</a>
     {#if sub(r)}<div class="label truncate">{sub(r)}</div>{/if}
    </div>
    {#if kind==='customers'}<div class="flex shrink-0 gap-3 text-right">{#if !imit}<Owed value={fineOf(r,metal)} format={grams} suffix=" fine" amount="text-base"/>{/if}<Owed value={balance(r)} format={money}/></div>
@@ -344,9 +354,9 @@
  {#if kind==='works'||kind==='wages'||kind==='employees'}<Button variant="outline" onclick={()=>slipsOpen=true}><ReceiptText data-icon="inline-start"/>Pay slips</Button>{/if}
  {#if kind==='racks'}
   <!-- Racks print and export only as labels, at the size in Settings: the ticked racks, or all listed. -->
-  <Button variant="outline" disabled={!filtered.length} onclick={()=>printRackSheets(picked,records).catch(e=>toast.error((e as Error).message))}><Printer data-icon="inline-start"/>Print label{picked.length===1?'':'s'} ({picked.length})</Button>
-  <Button variant="outline" disabled={!filtered.length} onclick={rackPDF}><FileStack data-icon="inline-start"/>Label PDF ({picked.length})</Button>
-  {#if writable&&chosenRows.length}<Button variant="outline" onclick={()=>bulkOpen=true}><Trash2 data-icon="inline-start"/>Delete ({chosenRows.length})</Button>{/if}
+  <Button variant="outline" disabled={!count} onclick={rackPrint}><Printer data-icon="inline-start"/>Print label{(chosenRows.length||count)===1?'':'s'} ({chosenRows.length||count})</Button>
+  <Button variant="outline" disabled={!count} onclick={rackPDF}><FileStack data-icon="inline-start"/>Label PDF ({chosenRows.length||count})</Button>
+  {#if writable&&chosenRows.length}<Button variant="outline" onclick={askBulk}><Trash2 data-icon="inline-start"/>Delete ({chosenRows.length})</Button>{/if}
  {:else}
   {#if kind==='commodities'}{#if writable}<Button variant="outline" href="/metal-stock/new?check"><ClipboardCheck data-icon="inline-start"/>Stock check</Button>{/if}<Button variant="outline" onclick={()=>statementOpen=true}><BookOpen data-icon="inline-start"/>Statement</Button>{/if}
   {#if kind==='products'&&writable}<Button variant="outline" disabled={!picked.length} onclick={()=>withAll(()=>editOpen=true)}><Pencil data-icon="inline-start"/>Bulk edit ({chosenRows.length||count})</Button><Button variant="outline" disabled={!picked.length} onclick={()=>withAll(()=>catalogRows=picked)}><Globe data-icon="inline-start"/>Change catalog ({picked.length})</Button>{/if}
@@ -374,14 +384,13 @@
 {/if}
 <!-- What the products listed cost: at each one's purchase rate, or its category's default price. -->
 {#if kind==='products'&&server&&srv?.counts.costPaise}<p class="mt-3 text-sm"><span class="label">Total cost of the stock listed</span> <strong class="font-semibold tabular-nums">{money(srv.counts.costPaise)}</strong>{#if srv.counts.unpriced}<span class="label"> · {srv.counts.unpriced} in stock {srv.counts.unpriced===1?'has':'have'} no purchase rate or category price</span>{/if}</p>{/if}
-<!-- Always here on the Racks page, for the tabs' counts and the Refill ready tags; it draws only in its own two tabs. -->
-{#if kind==='racks'}<RackRefills {store} {metal} {writable} {query} show={listView==='refill'||listView==='loose'?listView:''} bind:refillIds bind:counts={rackCounts}/>{/if}
+{#if kind==='racks'&&(listView==='refill'||listView==='loose')}<RackRefills {store} {metal} {writable} {query} show={listView}/>{/if}
 {#if lowTab}<p class="label mt-3">{settings.rackLowMg?`Racks at ${grams(settings.rackLowMg)} or less, or at their own low weight, the lightest first.`:'Racks at their own low weight or less, the lightest first.'} <a class="underline" href="/settings?tab=racks">Set the low weight</a></p>{/if}
 {#if rackWork}<!-- drawn above -->
-{:else if !ready}{#if srvError}<p class="label mt-6 py-12 text-center">{srvError}</p>{:else}<div class="mt-4"><PageSkeleton/></div>{/if}
+{:else if !ready}{#if server&&srvError}<p class="label mt-6 py-12 text-center">{srvError}</p>{:else}<div class="mt-4"><PageSkeleton/></div>{/if}
 {:else if kind==='commodities'}<MetalStockBook {company} {records} rows={filtered} {metal} {writable} remove={r=>deleting=r} menu={rowMenu}/>
 <!-- Works: a tab for each work template and a grouped view by job and employee, as in Annex Enterprise. -->
-{:else if kind==='works'}<WorksBoard rows={filtered} {records} {company} {writable} remove={r=>deleting=r} {chosen} {tick} removeChosen={()=>bulkOpen=true} merge={(ids,date)=>store.mergeWorks(ids,date)} menu={rowMenu}/>
+{:else if kind==='works'}{#if srv?.works}<WorksBoard works={srv.works} {rows} total={count} {shown} {size} list={boardList} bind:board go={to=>page=to} {ahead} more={boardMore} {company} {writable} remove={r=>deleting=r} {chosen} chosenWorks={chosenRows} {tick} removeChosen={askBulk} {latest} merge={(ids,date)=>store.mergeWorks(ids,date)} menu={rowMenu}/>{/if}
 {:else if listView==='range'&&ranged}<div class="mt-4"><RangeGroups {store} {company} {records} {metal} {writable} query={query.trim()} menu={rowMenu}/></div>
 {:else if listView==='low'&&ranged}<div class="mt-4"><LowStock {store} {company} {records} {metal} writable={writable&&canWrite(store.user?.role??'','orders')} query={query.trim()} menu={rowMenu}/></div>
 {:else if listView==='group'&&kind==='racks'}<div class="mt-4"><GroupList {kind} rows={filtered} {writable} {ticks} {chosen} {tick} searching={!!query.trim()} {racksOf} {lowRack} edit={editGroup} menu={rowMenu} hold={p=>store.holdOf(p)} addInside={parent=>openGroup('',chosenRows.filter(x=>inGroup(x.group,parent)).map(x=>x.id),parent)}/></div>
@@ -401,7 +410,7 @@
  </tr></thead><tbody>
  {#each rows as r,i (r.id)}<tr data-menu={i} class={faint[i]?'opacity-50 transition-opacity hover:opacity-100':''}>
   {#if ticks}<td class="no-print"><Checkbox aria-label={`Select ${r.name}`} checked={chosen.includes(r.id)} onCheckedChange={v=>tick([r.id],!!v)}/></td>{/if}
-  <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<button type="button" class="shrink-0 cursor-zoom-in rounded" aria-label={`See the photos of ${r.name}`} title="See the photos" onclick={()=>viewImages(r.images,0,r.name)}><img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-9 rounded border object-cover"/></button>{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{titleOf(r)}</a>{#if kind==='racks'&&r.box}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Box</span>{/if}{#if kind==='racks'&&r.temp}<span class="ml-1.5 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-xs font-medium text-amber-800">Temporary</span>{/if}{#if kind==='racks'&&refillFrom.has(r.id)}<span class="ml-1.5 inline-flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-xs font-medium text-amber-800"><ArrowRightLeft class="size-3"/>Refill ready</span>{/if}{#if kind==='orders'&&r.invoiceIds?.length&&!r.convertedId}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Part invoiced</span>{/if}{#if isAffiliate(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Affiliate</span>{/if}{#if isSelfEmployee(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Company</span>{/if}<div class="label">{sub(r)}</div></div></div></td>
+  <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<button type="button" class="shrink-0 cursor-zoom-in rounded" aria-label={`See the photos of ${r.name}`} title="See the photos" onclick={()=>viewImages(r.images,0,r.name)}><img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-9 rounded border object-cover"/></button>{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{titleOf(r)}</a>{#if kind==='racks'&&r.box}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Box</span>{/if}{#if kind==='racks'&&r.temp}<span class="ml-1.5 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-xs font-medium text-amber-800">Temporary</span>{/if}{#if r.refill}<span class="ml-1.5 inline-flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-xs font-medium text-amber-800"><ArrowRightLeft class="size-3"/>Refill ready</span>{/if}{#if kind==='orders'&&r.invoiceIds?.length&&!r.convertedId}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Part invoiced</span>{/if}{#if isAffiliate(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Affiliate</span>{/if}{#if isSelfEmployee(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Company</span>{/if}<div class="label">{sub(r)}</div></div></div></td>
   {#if kind==='customers'}<td>{#if r.phones.length}{r.phones.join(', ')}{:else}<span class="text-destructive">No phone</span>{/if}</td><td class="max-w-64 truncate">{r.address||'—'}</td>{#if !imit}<td class="num"><Owed value={fineOf(r,metal)} format={grams} amount="text-base"/></td>{/if}<td class="num"><Owed value={balance(r)} format={money}/></td><td><CreditScore score={r.credit??creditScore(r.id,store.records,undefined,metal)} compact/></td>
   {:else if kind==='employees'}<td>{r.phones.join(', ')||'—'}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num"><Owed value={balance(r)} format={money}/></td>{#if empWeight}<td class="num"><Owed value={fineOf(r,metal)} format={grams}/></td>{/if}
   {:else if kind==='products'}<td><div class="flex items-center gap-1.5">{#if r.category&&categoryColor(company,r.category)}<span class="size-2.5 shrink-0 rounded-full" style:background={categoryColor(company,r.category)}></span>{/if}<span>{r.category||'—'}</span>{#if r.category&&trendOf(r.category)}<span class="inline-flex items-center text-emerald-600" title={`Trending: the last 14 days sold ${trendOf(r.category)?.toFixed(1)}× the usual`}><TrendingUp class="size-3.5"/><span class="sr-only">Trending</span></span>{/if}</div><div class="label">{r.hsn?`HSN ${r.hsn}`:''}</div></td><td class="min-w-48">{#each r.stocks as s}<span class={['mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums',s.unfinished&&'border-dashed text-muted-foreground']} title={s.unfinished?'Unfinished goods: off bills until marked finished':undefined}>{imit?qtyLabel(s.weightMg,s.pieces):`${percent(s.touchBps)} · ${grams(s.weightMg)}`}{s.unfinished?' · unfinished':''}</span>{:else}<span class="label">No stock</span>{/each}</td><td class="min-w-32">{#each racksOf(r) as x (x.rack.id)}<a class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name} · {qtyLabel(x.weightMg,x.pieces)}</a>{:else}<span class="label">None</span>{/each}</td>
@@ -423,7 +432,7 @@
  {:else}<div class="grid justify-items-center gap-3 px-4 py-12 text-center"><p class="font-medium">{lowTab&&!query?'No racks are low':query||filter!=='all'||(kind==='products'&&catTab!=='all')||(hasPeriod&&period!=='all')?'No matching records':kind==='expenses'?`No entries in ${flowMonth?monthName(flowMonth):yearName(flowYear)}`:`No ${label} yet`}</p>{#if writable&&!query&&!lowTab&&filter==='all'&&!(kind==='products'&&catTab!=='all')&&!(hasPeriod&&period!=='all')}<Button href={`/${kindPath(kind)}/new${kind==='orders'&&orderSide==='sent'?'?type=purchase':''}`}><Plus data-icon="inline-start"/>{kind==='orders'&&orderSide==='sent'?'New purchase order':'Add the first one'}</Button>{/if}</div>{/if}
 </div>{/if}
 {#if kind==='orders'&&orderSide==='sent'}{/if}
-<div class="no-print mt-3 flex flex-wrap items-center justify-between gap-2"><span class="label">{count?`${(shown-1)*size+1}–${Math.min(shown*size,count)} of ${count}`:'0 records'}</span><div class="flex gap-2"><Button variant="outline" size="sm" disabled={shown===1} onpointerenter={()=>pageAhead(shown-1)} onclick={()=>page=shown-1}>Previous</Button><Button variant="outline" size="sm" disabled={shown*size>=count} onpointerenter={()=>pageAhead(shown+1)} onclick={()=>page=shown+1}>Next</Button></div></div>
+<div class="no-print mt-3 flex flex-wrap items-center justify-between gap-2"><span class="label">{count?`${(shown-1)*size+1}–${Math.min(shown*size,count)} of ${count}`:'0 records'}</span><div class="flex gap-2"><Button variant="outline" size="sm" disabled={shown===1} onpointerenter={()=>ahead(shown-1)} onclick={()=>page=shown-1}>Previous</Button><Button variant="outline" size="sm" disabled={shown*size>=count} onpointerenter={()=>ahead(shown+1)} onclick={()=>page=shown+1}>Next</Button></div></div>
 {/if}
 {/if}
 <Dialog.Root open={!!deleting} onOpenChange={o=>{if(!o)deleting=null}}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Delete {deleting?.code}?</Dialog.Title><Dialog.Description>{deleting?.name||deleting?.customerName} disappears from lists but stays saved, with its history, in the activity log.{kind==='commodities'&&deleting?.direction!=='check'?' Its weight comes off (or back into) metal stock.':''}{deleting&&isPosted(deleting)?' What it posted is reversed: stock, the party balance and, for a fine payment, metal stock.':''}{kind==='works'||kind==='wages'?' The employee’s balance moves back.':''}</Dialog.Description></Dialog.Header><div class="flex justify-end gap-2"><Button variant="ghost" onclick={()=>deleting=null}>Keep</Button><Button variant="destructive" disabled={deleteBusy} onclick={confirmDelete}>{deleteBusy?'Deleting…':'Delete'}</Button></div></Dialog.Content></Dialog.Root>
@@ -433,7 +442,7 @@
  <div class="flex justify-end gap-2"><Button variant="ghost" onclick={()=>bulkOpen=false}>Keep</Button><Button variant="destructive" disabled={deleteBusy} onclick={confirmBulk}>{deleteBusy?'Deleting…':`Delete ${chosenRows.length}`}</Button></div></Dialog.Content></Dialog.Root>
 {#if editOpen}<ProductBulkEdit bind:open={editOpen} rows={picked} categories={store.categories} save={saveBulk}/>{/if}
 {#if catalogRows}<CatalogEdit bind:open={()=>!!catalogRows,v=>{if(!v)catalogRows=null}} rows={catalogRows} save={saveBulk}/>{/if}
-{#if groupOpen}<GroupForm bind:open={groupOpen} {kind} {...groupStart} rows={all} save={saveBulk}/>{/if}
+{#if groupOpen}<GroupForm bind:open={groupOpen} {kind} {...groupStart} rows={sideAll} save={saveBulk}/>{/if}
 {#if kind==='commodities'}<Dialog.Root bind:open={statementOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-4xl"><Dialog.Header><Dialog.Title>Metal stock statement</Dialog.Title><Dialog.Description>Fine {metal.toLowerCase()} added and removed, with the running balance.</Dialog.Description></Dialog.Header><MetalStatement {company} {records} {metal}/></Dialog.Content></Dialog.Root>{/if}
 {#if kind==='works'||kind==='employees'}<WorkTemplates {store} bind:open={templatesOpen} {writable}/>{/if}
 {#if slipsOpen}<PaySlips bind:open={slipsOpen} {store}/>{/if}

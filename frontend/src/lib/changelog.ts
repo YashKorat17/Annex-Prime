@@ -5,6 +5,23 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.27', date: '2027-01-01',
+  changes: [
+   'Works, Racks, Employees, Work payments and Retail invoices open faster in a business with many records. The app now asks for the page you look at and its totals. Before, it first downloaded every work, rack, employee and bill.',
+   'A new work, and one you change, opens faster in a business with many records. The form asks for the last rates, the rates it suggests and the products with an open process. Before, it first downloaded every work, product and customer.',
+   'Scanning a box on a work puts its products on the work again. Before, the app could say that no product or rack has that code.',
+   'Works: the unfinished works show the first 60, the most overdue on top, and Show more brings the rest. Employees with unfinished works come first in the row of names.',
+   'Searching these pages finds every match, a page at a time. Before, a search stopped at the nearest few. You can also search work payments by how they were paid, for example cheque.',
+   'Export now gives every row of a list. Before, the file stopped at 5,000 rows for customers, products, invoices, payments, orders, estimates and expenses.',
+   'With a search typed on Works, Work payments or Racks, what you delete, merge or put in a group changes on the list at once. Before, the old rows stayed until you searched again.',
+   'An open list keeps up while your team saves one record after another on a slow connection. Before, it could stand still until they paused.',
+   'Retail invoices: pressing a buyer who has two phone numbers shows their bills. Before, it found none.',
+   'Retail invoices no longer stops answering when two of your best-selling products have the same name.',
+   'Rack labels say the metal of each product also when a team member without access to Products prints them, as they already did for you.',
+   'The profit of a work now counts the tenths of a paisa in a rate (such as ₹4.252 a gram), as the customer’s balance always did.',
+  ],
+ },
+ {
   version: '2.26', date: '2026-12-31',
   changes: [
    'Melting Process: before you weigh a batch after melting, it now shows what it will likely weigh and lose, in grams and in percent. This is worked out from your earlier meltings of about the same weight, and needs three of them weighed before and after.',
