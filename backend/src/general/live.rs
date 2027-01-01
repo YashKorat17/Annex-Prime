@@ -282,7 +282,9 @@ pub fn until_sent(a: &A, tid: String, name: String, file: Response) -> Response 
         parts.headers.insert(CONTENT_LENGTH, n.into());
     }
     let going = Sending { a: a.clone(), msg: Some(LiveMsg { tid, area: "download-cut".into(), tab: name, bump: false }), whole: false };
-    // A file whose length is known may be let go of right after its last byte, without being asked for more.
+    // A file whose length is known may be let go of right after its last byte, without being asked for more. One that is packed
+    // on its way out is asked once more after its end: gzip looks for what may follow the data. unfold panics at that, which cut
+    // the download just before its last bytes, so fuse answers every further question with the end again.
     let body = futures::stream::unfold((body.into_data_stream(), going, 0u64), move |(mut body, mut going, mut out)| async move {
         let next = body.next().await;
         match &next {
@@ -294,7 +296,8 @@ pub fn until_sent(a: &A, tid: String, name: String, file: Response) -> Response 
             None => going.whole = length.is_none_or(|n| out >= n),
         }
         next.map(|b| (b, (body, going, out)))
-    });
+    })
+    .fuse();
     Response::from_parts(parts, Body::from_stream(body))
 }
 
@@ -391,6 +394,7 @@ fn sse_named<T: Send + 'static>(rx: mpsc::Receiver<String>, event: &'static str,
     ping.reset();
     let st = St { rx, ping, ended, started: false, stop: false, _hold: hold };
     let name = if event.is_empty() { String::new() } else { format!("event: {event}\n") };
+    // fuse, as in until_sent: whatever passes the stream on may ask again after its end, and unfold alone panics at that.
     let body = futures::stream::unfold((st, name), |(mut st, name)| async move {
         if !st.started {
             st.started = true;
@@ -412,7 +416,8 @@ fn sse_named<T: Send + 'static>(rx: mpsc::Receiver<String>, event: &'static str,
             }
         }
         Some((Ok(Bytes::from(out)), (st, name)))
-    });
+    })
+    .fuse();
     let mut r = Response::new(Body::from_stream(body));
     r.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
     r.headers_mut().insert("x-accel-buffering", HeaderValue::from_static("no"));

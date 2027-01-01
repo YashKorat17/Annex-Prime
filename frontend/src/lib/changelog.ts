@@ -5,6 +5,13 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.35', date: '2027-01-01',
+  changes: [
+   'Storage: downloading a file such as a 3D design, a spreadsheet list or a long text brings the whole file again. Before, such a download could break off just before its end, and the browser said that it failed.',
+   'When a download broke off this way, the app still said Downloaded. Now it says so only when the whole file was sent. If a file you downloaded does not open, download it again.',
+  ],
+ },
+ {
   version: '2.33', date: '2027-01-01',
   changes: [
    'GSTIN: a GSTIN can now be verified by AnnexOne. Report a problem under Customer care, show us that it is yours, and Settings → Business says “Verified by AnnexOne”. No other business can use that GSTIN here after that.',
