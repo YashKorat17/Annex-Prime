@@ -5,6 +5,15 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.28', date: '2027-01-01',
+  changes: [
+   'Works: a finished process stays finished when a team member who cannot open products changes its work, even only its note. Before, saving the work opened the process again.',
+   'Works: what the customer pays for such a work stays as it was. Before, a price set for that work alone was lost, and the customer was charged the process’s own rate.',
+   'Bills: the affiliate partner and their commission stay on an invoice, retail bill or estimate when it is changed by a team member who cannot open employees. Before, saving the bill took the partner off it, and the commission off their balance.',
+   'If a process of yours was opened again this way, open its work, tick Finished and save. If a bill lost its partner, choose the partner on the bill again.',
+  ],
+ },
+ {
   version: '2.27', date: '2027-01-01',
   changes: [
    'Works, Racks, Employees, Work payments and Retail invoices open faster in a business with many records. The app now asks for the page you look at and its totals. Before, it first downloaded every work, rack, employee and bill.',

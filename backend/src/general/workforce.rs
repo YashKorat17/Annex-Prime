@@ -1111,6 +1111,11 @@ async fn apply_process_link(state: &AppState, tid: &str, wdoc: &mut Document, be
     let emp_id = gstr(wdoc, "cus_id");
     let work_id = gstr(wdoc, "_id");
     let open = gbool(wdoc, "open");
+    // Without mark_done a new work finishes its step, and so does one put on another step or one that was unfinished until now, as a
+    // caller that never says counts on. On a finished work whose step stays the same it means that nobody said anything of the step
+    // (untold), which keeps its status, its work and its date: whoever changes a work may have a role without products, and their form
+    // cannot tell whether the work finished its step.
+    let untold = mark_done.is_none() && !open && old_pid == new_pid && before.is_some_and(|b| !gbool(b, "open"));
     let done_flag = !open && mark_done.unwrap_or(true);
     let now = bson_now_ms();
     state.db.update_doc_with(&state.db.main_db, "products", &pro_id, |pold| {
@@ -1120,7 +1125,9 @@ async fn apply_process_link(state: &AppState, tid: &str, wdoc: &mut Document, be
         let mut eids: Vec<String> = step.get_array("emp_ids").ok().map(|a| a.iter().filter_map(Bson::as_str).map(String::from).collect()).unwrap_or_default();
         if !eids.contains(&emp_id) { eids.push(emp_id.clone()); }
         step.insert("emp_ids", eids); step.remove("emp_id");
-        if done_flag {
+        if untold {
+            // Its status, its work and its date stay.
+        } else if done_flag {
             step.insert("status", "done"); step.insert("w_id", &work_id); step.insert("done_at", now);
         } else if gstr(step, "w_id") == work_id {
             step.insert("status", "in-process"); step.remove("w_id"); step.remove("done_at");

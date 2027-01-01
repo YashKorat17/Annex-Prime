@@ -143,6 +143,7 @@ export interface ERPRecord {
  // Orders: remind on the due date in Annex Reminder; the order keeps that reminder in step (reminders.rs).
  remind?: boolean; affiliateId?: string; affiliateBps?: number; affiliatePaise?: number; affiliateSource?: string; reminderId?: string;
  // Works: the product step the work does and its product; markDone (sent only) finishes the step, or leaves it in process for another work.
+ // An edit without markDone leaves the step as it is: a role that cannot read products sends none.
  // Products: their steps (see Process), changed only through the process calls and by works.
  processId?: string; processProductId?: string; processCustomerId?: string; processCustomerAmountPaise?: number; processChargeSettled?: string; markDone?: boolean; processes?: Process[];
  // Works: processOwn, the work's own prices for its step's customer, picked in the price window on saving it (ProcessPrices), in place of

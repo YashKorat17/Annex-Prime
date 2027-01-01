@@ -46,7 +46,7 @@
  import { buildMetalStatement } from '$lib/statement';
  import { findLabel, type Scan } from '$lib/scan';
  import { viewImages } from '$lib/imageview.svelte';
- import { categoryPrice, bagWeight, wageWeight, limitsTitle, limitState, limitUses, blankRecord, normalize, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, gramRatePaise, retailRate, retailRateMilli, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type ProductLabel, type ProductLabelSummary, type RangeType, type Stock, rangeTypeLabels, rangeTypeOf, matchWeightRange, canWrite, weightRangeText, hasFeature, canLiveRate, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee, samplesMg, samplesOut, type TouchTest } from '$lib/types';
+ import { categoryPrice, bagWeight, wageWeight, limitsTitle, limitState, limitUses, blankRecord, normalize, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, gramRatePaise, retailRate, retailRateMilli, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type ProductLabel, type ProductLabelSummary, type RangeType, type Stock, rangeTypeLabels, rangeTypeOf, matchWeightRange, canRead, canWrite, weightRangeText, hasFeature, canLiveRate, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee, samplesMg, samplesOut, type TouchTest } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import { gstOf, industryOf, lineSlab, slabLabel, taxFree } from '$lib/industry';
  import { stockShortages, workShortages, type Shortage } from '$lib/stockcheck';
@@ -662,8 +662,10 @@
  $effect(()=>{const id=processProduct;untrack(()=>works?.on(id))});
  const employeeName=(id:string)=>records.find(x=>x.kind==='employees'&&x.id===id)?.name??'';
  const stepOf=(product:string,step:string)=>works?.stepsOf(product)?.product.processes?.find(p=>p.id===step);
- const finishedIt=()=>!!start.id&&stepOf(start.processProductId??'',start.processId??'')?.workId===start.id;
- let markDone=$state(untrack(finishedIt));
+ // finishedIt is undefined when only the step could tell and its product cannot be read, as by a member whose role holds works but not
+ // products: the save then says nothing of the step, which stays as it is. A new work and an unfinished one have finished no step.
+ const finishedIt=()=>{const step=stepOf(start.processProductId??'',start.processId??'');return step?step.workId===start.id:start.id&&!start.open?undefined:false};
+ let finished=untrack(finishedIt),markDone=$state(!!finished);
  // openLate: the form is open before its employees, the last figures and the steps of its product are in (worksIn). Whether the work finished
  // its step, and what a new work opens with (openWork), are then set as they come, before the step's own rates below; nothing is saved
  // before that (save).
@@ -676,7 +678,7 @@
   untrack(()=>{
    // What was chosen or typed while they were on their way stays.
    const kept=openLate?{template:chosenByHand(),rate:workIn.ratePaise!==undefined,rows:pieceRows.some(r=>r.rate!==undefined)}:undefined;
-   if(openLate){openLate=false;if(start.id)markDone=finishedIt();else openWork()}
+   if(openLate){openLate=false;if(start.id)markDone=!!(finished=finishedIt());else openWork()}
    if(start.id||!step||filledFor===id)return;filledFor=id;fillStep(step,kept)})});
  function fillStep(step:Process,kept?:{template:boolean;rate:boolean;rows:boolean}){
   const t=(company.workTemplates??[]).find(x=>x.id===step.templateId);if(t&&t.id!==templateId&&!kept?.template)pickTemplate(t);
@@ -698,6 +700,9 @@
   const told=works?.stepsOf(r.processProductId??''),product=told?.product,step=product?.processes?.find(p=>p.id===r.processId);
   const payer=step?step.customerId||product?.customerId||'':'';
   const keep=()=>{r.processOwn=procOwn;r.processGramRatePaise=procGram;r.processPieces=procPieces;r.processPieceRatePaise=procPieceRate};
+  // A step that is not here to read, as for a role without products, says nothing of who pays: the work keeps the prices it had, and the
+  // API drops them where no customer pays.
+  if(r.processId&&!step){keep();return Promise.resolve(true)}
   if(!product||!step||!payer||payer===selfCustomer){r.processOwn=false;return Promise.resolve(true)}
   const rows=r.pieceRows??[],mg=workUnits(r).mg;
   if(!rows.length&&!mg){keep();return Promise.resolve(true)}
@@ -1180,7 +1185,9 @@
    if(r.workItems.some(p=>!p.name||p.weightMg<(pendingSave?0:1)||(p.hasReturn&&(p.returnMg??0)<0)||p.touchBps>10000)){formError='Each product row needs a product (picked or typed), a weight, non-negative return weight and a purity of 0–100%.';return}
    if(r.removeStock&&!imit&&!pendingSave&&r.workItems.some(p=>p.productId&&p.touchBps<1)){formError='Enter the purity of each product to take its weight off stock.';return}
    if(workShort.length&&!workWarned&&!pendingSave){workWarned=true;formError=workShortError;await tick();document.getElementById('stock-short')?.scrollIntoView({behavior:'smooth',block:'center'});return}
-   r.processId=processProduct?processId:'';r.processProductId=r.processId?processProduct:'';r.markDone=markDone;
+   r.processId=processProduct?processId:'';r.processProductId=r.processId?processProduct:'';
+   // Left out, the step stays as it is (see finishedIt). Another step, or a tick somebody set, is always told.
+   r.markDone=finished===undefined&&!markDone&&r.processId===start.processId?undefined:markDone;
    r.affiliateId=affiliateId;r.affiliateBps=0;if(partner&&!workRule){formError=`${partner.name} has no commission on this work's template. Set it on their page, or choose no partner.`;return}}
   if(isDocument){if(!lines.length){formError='Add at least one product line.';return}r.lines=lines.map(x=>({...x}));
    if(canTouch){const bare=lines.filter(l=>!l.touchBps),lost=bare.find(l=>!samplesOut(l));
@@ -1190,7 +1197,9 @@
     const from=touchSave&&docSign>0?bare.find(l=>l.productId&&!l.stockTouchBps):undefined;if(from){formError=`Edit the line of ${from.description} and pick the stock it goes from, as the invoice takes it out by itself once its purity comes.`;return}
     r.afterTouch=touchSave}
    r.type=kind==='invoices'||kind==='estimates'?invType:kind==='retail'?'retail':kind==='orders'&&invType==='purchase'?'purchase':'';r.noTax=(kind==='invoices'||kind==='retail'||kind==='estimates')&&noTax;r.discountPaise=discountPaise;if(discountPaise<0||discountPaise>subtotal){formError='The discount cannot be more than the bill.';return}}
-  if(isDocument){r.affiliateId='';r.affiliateBps=0;if(earnsOnBill&&partner){r.affiliateId=partner.id;r.affiliateBps=Math.round((affiliatePct||0)*100);if(r.affiliateBps<1||r.affiliateBps>10000){formError=`Enter the commission of ${partner.name} on this bill: 0.01–100%.`;return}}}
+  // Somebody whose role cannot read employees does not see the bill's partner, so the partner and their percent stay as they were.
+  if(isDocument){r.affiliateId='';r.affiliateBps=0;if(earnsOnBill&&affiliateId&&store&&!canRead(store.user?.role??'','employees')){r.affiliateId=start.affiliateId;r.affiliateBps=start.affiliateBps}
+   else if(earnsOnBill&&partner){r.affiliateId=partner.id;r.affiliateBps=Math.round((affiliatePct||0)*100);if(r.affiliateBps<1||r.affiliateBps>10000){formError=`Enter the commission of ${partner.name} on this bill: 0.01–100%.`;return}}}
   if(kind==='commodities'&&!start.paymentId){r.direction=metalDir;
    if(!isCheck){if(metalPurity!==undefined&&metalPurity!==null&&(metalPurity<0.01||metalPurity>100)){formError='Purity is 0.01–100%; leave it blank for 100%.';return}r.weightMg=metalFineMg;r.purity=`${Math.round((metalPurity||100)*100)/100}%`}
    if(!isCheck&&r.weightMg<1){formError='Enter a weight above zero.';return}}
