@@ -136,7 +136,9 @@ pub fn router(a: &A) -> axum::Router {
     // answered. It is part of the invoices, so their right opens it.
     r.api(get.clone(), "/api/touch", vec![G::Permit("invoices")], h(touch::list_tests));
     r.api(post.clone(), "/api/touch/results", vec![G::Permit("invoices")], h(touch::save_answers));
+    r.api(post.clone(), "/api/touch/check", vec![G::Permit("invoices")], h(touch::check_answers));
     r.api(post.clone(), "/api/touch/pieces", vec![G::Permit("invoices")], h(touch::add_piece));
+    r.api(patch.clone(), "/api/touch/pieces/:id", vec![G::Permit("invoices")], h(touch::edit_piece));
     r.api(delete.clone(), "/api/touch/pieces/:id", vec![G::Permit("invoices")], h(touch::drop_piece));
     r.api(get.clone(), "/api/touch/places", vec![G::Permit("invoices")], h(touch::list_places));
     r.api(post.clone(), "/api/touch/places", vec![G::Permit("invoices")], h(touch::save_place));

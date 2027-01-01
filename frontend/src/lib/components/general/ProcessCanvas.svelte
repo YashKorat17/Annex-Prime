@@ -2,7 +2,7 @@
  import { ZoomIn, ZoomOut, Maximize2, UserRound, Workflow, HardHat, ChevronRight, ChevronDown, Plus } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { money, grams, processStatuses, processTemplate, rateText, selfCustomer, selfLabel, stepEmployees, workUnits, type ERPRecord, type Process, type ProcessJob, type StepFigures, processPill as pill, profitTone as signed } from '$lib/types';
+ import { money, grams, processStatuses, processTemplate, rateText, hasRates, selfCustomer, selfLabel, stepEmployees, workUnits, type ERPRecord, type Process, type ProcessJob, type StepFigures, type StepRates, processPill as pill, profitTone as signed } from '$lib/types';
  // The process tree as a canvas, left to right: the customer, the processes they gave (one a product made for them), each process's steps
  // in order, and the employees who handle each step, with what each did (works, grams, pieces) and what it came to. The open process
  // (current) is drawn out; the customer's others fold to one node and open in place or on their own page. Drag the empty space to move
@@ -20,6 +20,8 @@
   const ids = [...new Set([...stepEmployees(p), ...f.works.map(w => w.customerId)])];
   return ids.map(id => { const works = f.works.filter(w => w.customerId === id); return { id, name: employee(id)?.name ?? works[0]?.customerName ?? 'A removed employee', works, mg: works.reduce((s, w) => s + workUnits(w).mg, 0), pcs: works.reduce((s, w) => s + workUnits(w).pcs, 0), amount: works.reduce((s, w) => s + w.amountPaise, 0) }; });
  }
+ // What a step's employees are paid, as rates a gram and a piece.
+ const paidRates = (p: Process): StepRates => ({ ratePaise: p.employeeRatePaise, rateMilli: p.employeeRateMilli, pieceRatePaise: p.employeePieceRatePaise, pieceRateMilli: p.employeePieceRateMilli });
  // A node's card: colours, width and the left bar's colour come per node (the component's own CSS would win over them).
  const node = 'shrink-0 rounded-lg border border-l-4 px-3 py-2.5 shadow-sm';
  const tone: Record<string, string> = { pending: 'border-l-muted-foreground/40', 'in-process': 'border-l-amber-500', done: 'border-l-emerald-500' };
@@ -63,14 +65,14 @@
         {#if j.key !== current}<button type="button" class="mt-1 flex items-center gap-0.5 text-[11px] text-muted-foreground hover:text-black" aria-expanded={open} onclick={() => fold(j)}>{#if open}<ChevronDown class="size-3"/>Fold its steps{:else}<ChevronRight class="size-3"/>Show its {j.steps.length} step{j.steps.length === 1 ? '' : 's'}{/if}</button>{/if}
        </div>
        {#if open}<ul class="kids">
-        {#each j.steps as p, i (p.id)}{const f=$derived(j.figures.get(p.id)!)}{const tpl=$derived(processTemplate(store.company,p))}{const team=$derived(hands(p,f))}
+        {#each j.steps as p, i (p.id)}{const f=$derived(j.figures.get(p.id)!)}{const tpl=$derived(processTemplate(store.company,p))}{const team=$derived(hands(p,f))}{const paid=$derived(paidRates(p))}
          <li><div class="branch">
           <!-- A step, in order -->
           <div class={[node, 'w-60 bg-white', tone[p.status]]}>
            <div class="flex items-center justify-between gap-2"><span class="truncate font-mono text-[10px] text-muted-foreground">{i + 1} · {p.code}</span><span class={['rounded px-1.5 py-0.5 text-[10px] font-medium', pill[p.status]]}>{processStatuses[p.status]}</span></div>
            <p class="mt-0.5 truncate font-semibold" title={p.name}>{p.name}</p>
            <p class="truncate text-[11px] text-muted-foreground">{tpl ? tpl.name : 'No template · a price for the step'}</p>
-           {#if p.ratePaise || p.pieceRatePaise || p.employeeRatePaise || p.employeePieceRatePaise}<p class="mt-1 truncate text-[11px] tabular-nums" title="Customer's rate · employee's rate">{rateText(f.basis, p.ratePaise, p.pieceRatePaise)} · {rateText(f.basis, p.employeeRatePaise, p.employeePieceRatePaise)}</p>{/if}
+           {#if hasRates(p) || hasRates(paid)}<p class="mt-1 truncate text-[11px] tabular-nums" title="Customer's rate · employee's rate">{rateText(f.basis, p)} · {rateText(f.basis, paid)}</p>{/if}
            <p class="text-xs tabular-nums">{p.customerId !== selfCustomer ? `Pays ${money(f.billedPaise)} · ` : ''}{f.planned && f.costPaise ? 'Planned' : 'Works'} {money(f.costPaise)}</p>
            <p class={['text-xs font-semibold tabular-nums', signed(f.profitPaise)]}>Profit {money(f.profitPaise)}</p>
           </div>

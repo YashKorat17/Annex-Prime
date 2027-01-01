@@ -21,7 +21,7 @@ export interface StorageItem {
 export interface Counted { name: string; count: number; pricePaise?: number }
 /** The CAD Designer page (GET /storage/cad): its folder ('' when only some folders in it are the person's), its categories, and what they may do. */
 export interface CadHome { folderId: string; designs: number; categories: Counted[]; canEdit: boolean; canManage: boolean; canTeam: boolean }
-export interface StorageList { items: StorageItem[]; breadcrumbs: StorageItem[]; usedBytes: number; limitBytes: number; unlimited: boolean; categories: Counted[]; waiting: number; canAdd: boolean; canManage: boolean }
+export interface StorageList { items: StorageItem[]; breadcrumbs: StorageItem[]; usedBytes: number; limitBytes: number; unlimited: boolean; /** The figures are this person's own: the Team page gave them an upload limit. */ ownLimit?: boolean; categories: Counted[]; waiting: number; canAdd: boolean; canManage: boolean }
 // How long a link or a person's access lasts, in minutes; 0 has no end.
 export const spans: [number, string][] = [[5, '5 minutes'], [15, '15 minutes'], [60, '1 hour'], [1440, '1 day'], [10080, '7 days'], [43200, '30 days'], [0, 'No end']];
 export const ended = (until?: string) => !!until && new Date(until).getTime() <= Date.now();

@@ -726,6 +726,9 @@ pub async fn save_employee_costs(State(state): State<Arc<AppState>>, headers: He
             o.name = o.name.split_whitespace().collect::<Vec<_>>().join(" ");
             if !matches!(o.unit.as_str(), "grams" | "pieces" | "hours") { o.unit = "grams".into(); }
             if !o.template_id.is_empty() && !co.work_templates.iter().any(|t| t.id == o.template_id) { o.template_id.clear(); }
+            // A rate's thousandths win over its paise wherever it is read, so the two are made to agree.
+            normalize_rate(&mut o.pay_paise, &mut o.pay_milli);
+            normalize_rate(&mut o.charge_paise, &mut o.charge_milli);
             if o.name.len() > 80 || !(0..=MAX_WEIGHT).contains(&o.qty) || !(0..=10_000).contains(&o.share_bps) || !(0..=MAX_MONEY).contains(&o.pay_paise) || !(0..=MAX_MONEY).contains(&o.charge_paise) {
                 return AppErr::Biz("A work's quantity, share of time, pay or charge is outside the supported range".into()).into_response("emp_costs");
             }
@@ -853,6 +856,9 @@ fn price_work(co: &Company, metal: &str, b: &mut WorkBody) -> Result<(i64, i64, 
         return Err(AppErr::Biz("Choose a work template".into()));
     }
     if !matches!(b.w_type.as_str(), "piece" | "both") { b.piece_rows.clear(); }
+    // The work's own prices for its step's customer may have a third decimal too: kept as the work's rate is, paise and thousandths that agree.
+    normalize_rate(&mut b.process_gram_rate_paise, &mut b.process_gram_rate_milli);
+    normalize_rate(&mut b.process_piece_rate_paise, &mut b.process_piece_rate_milli);
     let step = co.fine_step(metal);
     let gstep = co.gram_step(metal);
     let need_w = matches!(b.w_type.as_str(), "weight" | "both" | "diff");

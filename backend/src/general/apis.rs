@@ -247,6 +247,7 @@ fn actor(c: &Ctx) -> AuthedActor {
         role: u.role.clone(),
         root: u.root,
         ai_full: u.ai_full,
+        upload_mb: u.upload_mb,
         csrf: String::new(),
         bearer: false,
         ip: c.ip.clone(),

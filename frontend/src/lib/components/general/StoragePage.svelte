@@ -256,7 +256,7 @@
     </div>
    </div>
    {#if !loading}<div class="grid content-center gap-1.5 max-sm:order-last max-sm:w-full sm:min-h-9 sm:w-52">
-    <p class={['label flex justify-between gap-2 tabular-nums', data.unlimited && 'sm:justify-end', tight && 'text-destructive']}><span>{bytes(data.usedBytes)} used</span>{#if !data.unlimited}<span>{tight ? `${bytes(Math.max(0, data.limitBytes - data.usedBytes))} left` : `of ${bytes(data.limitBytes)}`}</span>{/if}</p>
+    <p class={['label flex justify-between gap-2 tabular-nums', data.unlimited && 'sm:justify-end', tight && 'text-destructive']}><span title={data.ownLimit?'Your own files, and the upload limit you were given on the Team page':undefined}>{data.ownLimit?'Yours: ':''}{bytes(data.usedBytes)} used</span>{#if !data.unlimited}<span>{tight ? `${bytes(Math.max(0, data.limitBytes - data.usedBytes))} left` : `of ${bytes(data.limitBytes)}`}</span>{/if}</p>
     {#if !data.unlimited}<Progress value={pct} aria-label="Storage used" class={tight ? '*:data-[slot=progress-indicator]:bg-destructive' : ''}/>{/if}
    </div>{/if}
    {#if data.canAdd}<DropdownMenu.Root>

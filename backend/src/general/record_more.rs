@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::audit;
 use super::guard::{require_read, require_write};
-use super::ledger::ch;
+use super::ledger::{ch, normalize_rate};
 use crate::commodities::metals::{MAX_MONEY, MAX_WEIGHT};
 use super::records::{clean_list, join_keys, label_of, prefix_of};
 use super::store::{col, find_record, find_records, get_record, index_records, named, read_company, save_record, set_fields, with_names};
@@ -184,6 +184,9 @@ fn clean_marginers(mut list: Vec<Marginer>) -> Result<Vec<Marginer>, E> {
                 if !MARGIN_UNITS.contains(&l.unit.as_str()) {
                     l.unit = "grams".into();
                 }
+                // A rate's thousandths win over its paise wherever it is read, so the two are made to agree.
+                normalize_rate(&mut l.rate_paise, &mut l.rate_milli);
+                normalize_rate(&mut l.credit_paise, &mut l.credit_milli);
                 if l.name.len() > 120 || !(0..=10_000_000).contains(&l.pieces) || !(0..=MAX_WEIGHT).contains(&l.qty) || !money(l.rate_paise) || !money(l.credit_paise) || !(0..=3650).contains(&l.days) {
                     return Err(biz("A cost line's quantity, rate, pieces or days is outside the supported range"));
                 }

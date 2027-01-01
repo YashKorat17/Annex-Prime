@@ -228,9 +228,10 @@ pub static BAG: [F; 2] = [
     F { b: "cnt", j: "count", t: T::Plain },
     F { b: "bag_wt", j: "bagWeightMg", t: T::Plain },
 ];
-pub static TOUCHTEST: [F; 12] = [
+pub static TOUCHTEST: [F; 14] = [
     F { b: "id", j: "id", t: T::Plain },
     F { b: "plc", j: "placeId", t: T::Plain },
+    F { b: "name", j: "name", t: T::Plain },
     F { b: "wt", j: "weightMg", t: T::Plain },
     F { b: "bef", j: "before", t: T::Plain },
     F { b: "giv", j: "given", t: T::Plain },
@@ -241,6 +242,7 @@ pub static TOUCHTEST: [F; 12] = [
     F { b: "was", j: "wasBps", t: T::Plain },
     F { b: "was_s", j: "wasStockBps", t: T::Plain },
     F { b: "was_p", j: "wasPlusBps", t: T::Plain },
+    F { b: "s_only", j: "stockOnly", t: T::Plain },
 ];
 pub static LINE: [F; 35] = [
     F { b: "pro_id", j: "productId", t: T::Plain },

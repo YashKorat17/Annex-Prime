@@ -831,6 +831,7 @@ pub fn decode_record_bson(kind: &str, raw: &[u8], filter_metal_bson: Option<&str
                                 "rate_t" => if let Some(s) = lv.as_str() { l.rate_type = s.to_string(); },
                                 "pcs" => l.pieces = raw_i64(lv),
                                 "rate" => l.rate_paise = raw_i64(lv),
+                                "rate_m" => l.rate_milli = raw_i64(lv),
                                 "amt" => l.amount_paise = raw_i64(lv),
                                 "s_touch" => l.stock_touch_bps = raw_i64(lv),
                                 "f_rate" => l.fine_rate_paise = raw_i64(lv),

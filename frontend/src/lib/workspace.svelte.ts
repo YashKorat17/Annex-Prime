@@ -199,9 +199,9 @@ export class WorkspaceStore {
  /** The last answer of hints, at once. */
  knownHints(metal: Metal, customer = ''): BillHints { return this.hinted.get(`${metal}/${customer}`) ?? { rates: {}, billed: {} }; }
  /** The rates each product was last billed at in a metal, newest first, and how many bill lines it is on; with a customer, those of
-  * their bills alone. except: the bill being edited. */
+  * their bills alone. except: the bill being edited. exact asks for the third decimal of a rate, which a page from before v2.36 cannot take. */
  async hints(kind: Kind, metal: Metal, customer = '', except = '') {
-  const turn = this.turn, h = (await api<Reply<BillHints>>(`/page/${kind}/hints?${new URLSearchParams({ metal, customer, except })}`)).data;
+  const turn = this.turn, h = (await api<Reply<BillHints>>(`/page/${kind}/hints?${new URLSearchParams({ metal, customer, except, exact: '1' })}`)).data;
   if (turn === this.turn) { if (this.hinted.size > 40) this.hinted.clear(); this.hinted.set(`${metal}/${customer}`, h); }
   return h;
  }
@@ -560,9 +560,9 @@ export class WorkspaceStore {
  // Who signs in to the company: the Team page alone shows them, so they load when it opens.
  async loadTeam() { this.opened.add('team'); const turn = this.turn, team = (await api<Reply<User[]>>('/team?limit=200')).data ?? []; if (turn === this.turn) this.data = { ...this.data, team }; }
  private async thenTeam<T>(call: Promise<Reply<T>>) { const reply = await call; await this.loadTeam(); return reply; }
- addUser(input: { name: string; email: string; username: string; password: string; role: string }) { return this.thenTeam(api('/team', 'POST', input)); }
+ addUser(input: { name: string; email: string; username: string; password: string; role: string; uploadMb?: number }) { return this.thenTeam(api('/team', 'POST', input)); }
  // A custom role goes by its ID (u.role is its name and what it opens, written out).
- setUser(u: User, change: { role?: string; active?: boolean }) { return this.thenTeam(api(`/team/${u.id}`, 'PATCH', { role: u.roleId || u.role, active: u.active, ...change })); }
+ setUser(u: User, change: { role?: string; active?: boolean; uploadMb?: number }) { return this.thenTeam(api(`/team/${u.id}`, 'PATCH', { role: u.roleId || u.role, active: u.active, ...change })); }
  async updateAccount(username: string) { const reply = await api<Reply<User>>('/account', 'PATCH', { username }); this.user = reply.data; return reply; }
  // Changing the password, one address in two steps: the passwords email a code; the passwords and code change it, which signs out
  // the account's other devices (this one stays).
@@ -606,7 +606,7 @@ export class WorkspaceStore {
  // price, or removed. Works linked to a step change it on the API. A step's template and price left out come from its process type.
  addProcesses(product: ERPRecord, steps: ProcessStep[], processName = '') { return this.quick<ERPRecord>(api(`/records/products/${product.id}/processes`, 'POST', { processName, steps }), r => this.put(r)); }
  setProcess(product: ERPRecord, id: string, status: ProcessStatus) { return this.changeProcess(product, id, { status }); }
- changeProcess(product: ERPRecord, id: string, change: Partial<Pick<Process,'status'|'customerId'|'processName'|'name'|'ratePaise'|'pieceRatePaise'|'employeeIds'|'employeeRatePaise'|'employeePieceRatePaise'|'templateId'>>) { return this.quick<ERPRecord>(api(`/records/products/${product.id}/processes/${id}`, 'PATCH', change), r => this.put(r)); }
+ changeProcess(product: ERPRecord, id: string, change: Partial<Pick<Process,'status'|'customerId'|'processName'|'name'|'ratePaise'|'rateMilli'|'pieceRatePaise'|'pieceRateMilli'|'employeeIds'|'employeeRatePaise'|'employeeRateMilli'|'employeePieceRatePaise'|'employeePieceRateMilli'|'templateId'>>) { return this.quick<ERPRecord>(api(`/records/products/${product.id}/processes/${id}`, 'PATCH', change), r => this.put(r)); }
  removeProcess(product: ERPRecord, id: string) { return this.quick<ERPRecord>(api(`/records/products/${product.id}/processes/${id}`, 'DELETE'), r => this.put(r)); }
  // A job (one customer's steps on a product, customerId as it is: '' for stock) saved at once: steps with an id change, those without are
  // added, the job's others go; no steps deletes the job.

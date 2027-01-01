@@ -9,7 +9,7 @@
  import { NativeSelect } from '$lib/components/ui/native-select';
  import ProcessEdit from './ProcessEdit.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { money, dateLabel, processStatuses, processTemplate, selfCustomer, selfLabel, stepEmployees, stepFigures, worksByStep, rateText, type ERPRecord, type Process, type ProcessStatus, processDot as dot } from '$lib/types';
+ import { money, dateLabel, processStatuses, processTemplate, selfCustomer, selfLabel, stepEmployees, stepFigures, worksByStep, rateText, hasRates, type ERPRecord, type Process, type ProcessStatus, processDot as dot } from '$lib/types';
  // Some of one product's steps as a table, as on Annex Enterprise's product page: each step's place in the chain, its template, the customer
  // it is made for, its group of employees, its rates (in the template's unit) and what it actually comes to from the works linked to it:
  // what the customer pays, what the works cost and the profit. A status changes from its list, the shortcut buttons or a right click; Edit
@@ -36,7 +36,7 @@
     <td>{#if tpl}<Badge variant="secondary">{tpl.name}</Badge>{:else}<span class="text-muted-foreground">—</span>{/if}</td>
     {#if customer}<td>{#if own}<span class="font-medium">{selfLabel}</span>{:else if party}<a class="hover:underline" href={`/customers/${party.id}`}>{party.name}</a>{:else if p.customerId}<span class="text-muted-foreground">A removed customer</span>{:else}<span class="text-muted-foreground">For stock</span>{/if}</td>{/if}
     <td class="min-w-32">{#each team as id (id)}{const n=$derived(f.works.filter(w=>w.customerId===id).length)}<a class="block hover:underline" href={`/employees/${id}`}>{employee(id) || 'A removed employee'}{#if n}<span class="label"> · {n} work{n === 1 ? '' : 's'}</span>{/if}</a>{:else}<span class="text-muted-foreground">Not given</span>{/each}</td>
-    <td class="num whitespace-nowrap">{#if p.ratePaise || p.pieceRatePaise}<span class="block" title={own ? 'What the work is worth' : "Customer's rate"}>{own ? 'Worth' : 'Customer'} {rateText(f.basis, p.ratePaise, p.pieceRatePaise)}</span>{:else}<span class="text-muted-foreground">—</span>{/if}</td>
+    <td class="num whitespace-nowrap">{#if hasRates(p)}<span class="block" title={own ? 'What the work is worth' : "Customer's rate"}>{own ? 'Worth' : 'Customer'} {rateText(f.basis, p)}</span>{:else}<span class="text-muted-foreground">—</span>{/if}</td>
     <td class="num">{own ? '—' : money(f.billedPaise)}</td>
     <td class="num">{money(f.costPaise)}<span class="label block">{f.works.length ? `${f.works.length} work${f.works.length === 1 ? '' : 's'}` : f.costPaise ? 'Planned' : 'No works yet'}</span></td>
     <td class={['num font-medium', f.profitPaise < 0 ? 'text-red-700' : 'text-emerald-700']}>{f.billedPaise || f.costPaise ? money(f.profitPaise) : '—'}</td>

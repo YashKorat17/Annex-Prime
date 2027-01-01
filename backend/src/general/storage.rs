@@ -295,6 +295,30 @@ fn room(used: i64, more: i64, limit: i64) -> Result<(), AppErr> {
     Ok(())
 }
 
+/// Own is a member's own upload limit, set on the Team page: the files they added may take `limit` bytes together, and take
+/// `had` now. The company's limit holds beside it.
+struct Own {
+    limit: i64,
+    had: i64,
+}
+
+impl Own {
+    /// of is the limit of the person asking; None for one who has none, and for the owner and the root account.
+    fn of(shelf: &Shelf, actor: &AuthedActor, who: &Who) -> Option<Own> {
+        (actor.upload_mb > 0 && !who.boss).then(|| Own { limit: actor.upload_mb << 20, had: shelf.added_by(&who.id) })
+    }
+
+    /// room refuses what would go past it.
+    fn room(own: &Option<Own>, more: i64) -> Result<(), AppErr> {
+        match own {
+            Some(o) if o.had + more > o.limit => {
+                Err(AppErr::TooLarge(format!("Your upload limit is {} MB, and your files take {} MB of it. Delete some of your files, or ask the owner for more.", o.limit >> 20, (o.had + (1 << 20) - 1) >> 20)))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// ends is when something given for so many minutes ends.
 fn ends(minutes: Option<i64>) -> Result<Option<DateTime<Utc>>, AppErr> {
     match minutes {
@@ -476,13 +500,14 @@ pub async fn list_storage(State(state): State<Arc<AppState>>, headers: HeaderMap
         Ok(a) => a,
         Err(r) => return r,
     };
-    match list_storage_inner(&state, &actor.tenant_id, &who, q).await {
+    match list_storage_inner(&state, &actor, &who, q).await {
         Ok((n, v)) => ok_val(StatusCode::OK, &format!("{n} items"), v),
         Err(e) => e.into_response("list_storage"),
     }
 }
 
-async fn list_storage_inner(state: &AppState, tid: &str, who: &Who, q: ListQuery) -> Result<(usize, serde_json::Value), AppErr> {
+async fn list_storage_inner(state: &AppState, actor: &AuthedActor, who: &Who, q: ListQuery) -> Result<(usize, serde_json::Value), AppErr> {
+    let tid = &actor.tenant_id;
     let needle = q.q.unwrap_or_default().trim().to_lowercase();
     let category = q.category.unwrap_or_default().trim().to_lowercase();
     let want = q.state.unwrap_or_default();
@@ -545,14 +570,23 @@ async fn list_storage_inner(state: &AppState, tid: &str, who: &Who, q: ListQuery
         items.sort_by_key(|x| std::cmp::Reverse(if want == "done" { x.downloaded_at } else { Some(x.created_at) }));
     }
     items.truncate(2000);
+    // Who has an upload limit of their own is told that one, or what is left of the company's when that is less: the page
+    // measures their files against it before it sends them.
+    let own = Own::of(&shelf, actor, who);
+    let (used, limit) = match &own {
+        Some(o) if limit < 0 => (o.had, o.limit),
+        Some(o) => (o.had, o.limit.min(o.had + (limit - shelf.bytes).max(0))),
+        None => (shelf.bytes, limit),
+    };
     Ok((
         items.len(),
         serde_json::json!({
             "items": items,
             "breadcrumbs": crumbs,
-            "usedBytes": shelf.bytes,
+            "usedBytes": used,
             "limitBytes": limit,
             "unlimited": limit < 0,
+            "ownLimit": own.is_some(),
             "categories": categories.into_values().map(|(name, count)| serde_json::json!({ "name": name, "count": count })).collect::<Vec<_>>(),
             "waiting": waiting,
             "canAdd": place(&shelf, who, &parent).is_ok(),
@@ -857,10 +891,12 @@ async fn save_file(state: &AppState, actor: &AuthedActor, who: &Who, tab: &str, 
     // Checked again now that the file is here: the folder may have gone, or the space been filled, meanwhile.
     let (shelf, limit) = tokio::join!(shelf_of(state, tid), limit_of(state, tid));
     let (shelf, limit) = (shelf?, limit?);
+    let own = Own::of(&shelf, actor, who);
     let now = bson_now_ms();
     if !f.replace.is_empty() {
         let before = changeable(&shelf, who, &f.replace)?;
         room(shelf.bytes - before.size, f.size, limit)?;
+        Own::room(&own, f.size - if before.created_by == who.id { before.size } else { 0 })?;
         let out = alter(state, tid, &f.replace, |d| {
             if d.get_str("type").ok() != Some("file") {
                 return false;
@@ -885,6 +921,7 @@ async fn save_file(state: &AppState, actor: &AuthedActor, who: &Who, tab: &str, 
     }
     place(&shelf, who, &f.parent)?;
     room(shelf.bytes, f.size, limit)?;
+    Own::room(&own, f.size)?;
     if shelf.len() >= MAX_STORAGE_ITEMS {
         return Err(AppErr::Conflict("Storage item limit reached".into()));
     }
@@ -1041,6 +1078,7 @@ async fn upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, hea
     let (shelf, limit) = tokio::join!(shelf_of(state, tid), limit_of(state, tid));
     let (shelf, limit) = (shelf?, limit?);
     let used = shelf.bytes;
+    let own = Own::of(&shelf, actor, who);
     let too_big = || AppErr::TooLarge("Send large files using chunked upload (up to 2 GB)".into());
     if let Some(cl) = headers.get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok()) {
         if cl > MAX_SINGLE_UPLOAD + (1 << 20) {
@@ -1048,6 +1086,7 @@ async fn upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, hea
         }
         // The form itself takes a little beside the file.
         room(used, (cl as i64 - (2 << 20)).max(0), limit)?;
+        Own::room(&own, (cl as i64 - (2 << 20)).max(0))?;
     }
     if super::files::disk_full(&state.cfg.upload_dir, MAX_SINGLE_UPLOAD as i64) {
         return Err(AppErr::TooLarge(super::files::NO_ROOM.into()));
@@ -1094,6 +1133,7 @@ async fn upload_inner(state: &Arc<AppState>, actor: &AuthedActor, who: &Who, hea
                                 return Err(too_big());
                             }
                             room(used + coming.more(chunk.len() as i64), f.size, limit)?;
+                            Own::room(&own, f.size)?;
                             if f.size - asked > DISK_ASKED {
                                 asked = f.size;
                                 if super::files::disk_full(&state.cfg.upload_dir, 0) {
@@ -1212,16 +1252,20 @@ async fn start_upload_inner(state: &AppState, actor: &AuthedActor, who: &Who, bo
     let _turn = one_at_a_time(tid).await;
     let (shelf, limit, open) = tokio::join!(shelf_of(state, tid), limit_of(state, tid), state.db.find_docs_by_tid(&state.db.files_db, "storage_uploads", tid));
     let shelf = shelf?;
-    let freed = if replace.is_empty() {
+    // What a corrected file frees, and how much of that was the person's own.
+    let (freed, own_freed) = if replace.is_empty() {
         place(&shelf, who, &parent_id)?;
-        0
+        (0, 0)
     } else {
-        changeable(&shelf, who, &replace)?.size
+        let before = changeable(&shelf, who, &replace)?;
+        (before.size, if before.created_by == who.id { before.size } else { 0 })
     };
     // The files still on their way take their room already, so several sent together do not pass the limit between them.
     let open = open?;
     let coming: i64 = open.iter().map(|(d, _)| int_of(d, "size")).sum::<i64>() + COMING.get(tid).map_or(0, |all| all.0);
     room(shelf.bytes - freed + coming, body.size, limit?)?;
+    let own_coming: i64 = open.iter().filter(|(d, _)| d.get_str("uid").ok() == Some(actor.user_id.as_str())).map(|(d, _)| int_of(d, "size")).sum();
+    Own::room(&Own::of(&shelf, actor, who), body.size + own_coming - own_freed)?;
     if super::files::disk_full(&state.cfg.upload_dir, body.size) {
         return Err(AppErr::TooLarge(super::files::NO_ROOM.into()));
     }

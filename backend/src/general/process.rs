@@ -16,7 +16,7 @@ use super::aes::aes_target;
 use super::audit;
 use super::events::notice;
 use super::guard::{can_read, can_write, require_write};
-use super::ledger::{ch, post_party, rate_milli_of};
+use super::ledger::{ch, normalize_rate, post_party, rate_milli_of};
 use crate::commodities::metals::MAX_MONEY;
 use super::record_ops::{rupees, same_book};
 use super::store::{col, find_record, find_records, get_record, named, read_company, set_fields};
@@ -33,9 +33,22 @@ pub const PROCESS_STATUSES: [&str; 3] = ["pending", "in-process", "done"];
 /// pays for it, so its rate is only what it is worth; the employee's rate is still paid.
 pub const SELF_CUSTOMER: &str = "self";
 
-/// valid_rate checks a customer's or an employee's rate.
-fn valid_rate(v: Option<i64>) -> bool {
-    v.is_none_or(|v| (0..=MAX_MONEY).contains(&v))
+/// valid_rate checks a customer's or an employee's rate, as paise and as thousandths of a rupee.
+fn valid_rate(paise: Option<i64>, milli: Option<i64>) -> bool {
+    paise.is_none_or(|v| (0..=MAX_MONEY).contains(&v)) && milli.is_none_or(|v| (0..=MAX_MONEY * 10).contains(&v))
+}
+
+/// set_rate puts a rate that is sent on a step. A rate may have a third decimal (₹4.252), which its paise alone do not
+/// hold: the thousandths of a rupee hold it, and win over the paise wherever a rate is read, so the two are always
+/// written together. An app page that was open before the thousandths were sent sends the paise alone: the same paise as
+/// the step has leave its rate whole, any others replace it.
+fn set_rate((paise, milli): (&mut i64, &mut i64), sent: (Option<i64>, Option<i64>)) {
+    match sent {
+        (None, None) => return,
+        (Some(p), None) if p == *paise => return,
+        (p, m) => (*paise, *milli) = (p.unwrap_or(*paise), m.unwrap_or(0)),
+    }
+    normalize_rate(paise, milli);
 }
 
 /// employees are a step's group: the employees it is given to, or the one employee of a step saved before groups.
@@ -186,7 +199,7 @@ pub async fn step_works(a: &A, tid: &str, ids: &[String]) -> Result<BTreeMap<Str
         a,
         "works",
         doc! {"tid": tid, "prc_id": {"$in": ids}, "status": {"$ne": "draft"}, "is_delete": {"$ne": true}},
-        FindOpts::new().projection(doc! {"prc_id": 1, "type": 1, "net": 1, "wt": 1, "w_pcs": 1, "amt": 1, "prc_own": 1, "prc_g_rate": 1, "prc_pcs": 1, "prc_p_rate": 1}),
+        FindOpts::new().projection(doc! {"prc_id": 1, "type": 1, "net": 1, "wt": 1, "w_pcs": 1, "amt": 1, "prc_own": 1, "prc_g_rate": 1, "prc_g_rate_m": 1, "prc_pcs": 1, "prc_p_rate": 1, "prc_p_rate_m": 1}),
     )
     .await?;
     for w in works {
@@ -245,8 +258,9 @@ async fn process_employee(a: &A, c: &Ctx, product: &Record, id: &str) -> Result<
 
 /// ProcessInput is what adding or changing a step sends. On a change, a field left out stays as it was. rate_paise and
 /// piece_rate_paise are the customer's rates, employee_rate_paise and employee_piece_rate_paise the employee's, each in
-/// the unit of the step's template (see rate_basis); employee_ids is the step's whole group. id names the step a job's
-/// save changes (save_job); blank adds one.
+/// the unit of the step's template (see rate_basis), and each with its …_milli, the rate in thousandths of a rupee when
+/// it has a third decimal, else 0 (see set_rate); employee_ids is the step's whole group. id names the step a job's save
+/// changes (save_job); blank adds one.
 #[derive(Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProcessInput {
@@ -256,20 +270,24 @@ pub struct ProcessInput {
     template_id: Option<String>,
     customer_id: Option<String>,
     rate_paise: Option<i64>,
+    rate_milli: Option<i64>,
     piece_rate_paise: Option<i64>,
+    piece_rate_milli: Option<i64>,
     employee_ids: Option<Vec<String>>,
     employee_rate_paise: Option<i64>,
+    employee_rate_milli: Option<i64>,
     employee_piece_rate_paise: Option<i64>,
+    employee_piece_rate_milli: Option<i64>,
     status: String,
 }
 
 impl ProcessInput {
     /// rates_ok checks every rate a step's input sends, the size of its group and the length of its process name.
     fn rates_ok(&self) -> bool {
-        valid_rate(self.rate_paise)
-            && valid_rate(self.piece_rate_paise)
-            && valid_rate(self.employee_rate_paise)
-            && valid_rate(self.employee_piece_rate_paise)
+        valid_rate(self.rate_paise, self.rate_milli)
+            && valid_rate(self.piece_rate_paise, self.piece_rate_milli)
+            && valid_rate(self.employee_rate_paise, self.employee_rate_milli)
+            && valid_rate(self.employee_piece_rate_paise, self.employee_piece_rate_milli)
             && self.employee_ids.as_ref().is_none_or(|e| e.len() <= 20)
             && self.process_name.len() <= 80
     }
@@ -277,14 +295,18 @@ impl ProcessInput {
     /// empty: the input changes nothing on a step.
     fn empty(&self) -> bool {
         self.status.is_empty()
+            && self.name.trim().is_empty()
             && self.template_id.is_none()
             && self.customer_id.is_none()
-            && self.rate_paise.is_none()
-            && self.piece_rate_paise.is_none()
             && self.employee_ids.is_none()
-            && self.employee_rate_paise.is_none()
-            && self.employee_piece_rate_paise.is_none()
+            && [self.rate_paise, self.rate_milli, self.piece_rate_paise, self.piece_rate_milli].iter().all(Option::is_none)
+            && [self.employee_rate_paise, self.employee_rate_milli, self.employee_piece_rate_paise, self.employee_piece_rate_milli].iter().all(Option::is_none)
     }
+}
+
+/// step_name is a step's name as it is kept: each word with a capital, 2 to 60 characters; None for any other.
+fn step_name(s: &str) -> Option<String> {
+    Some(title_words(s)).filter(|n| (2..=60).contains(&n.chars().count()))
 }
 
 /// apply_process puts what an input sends on a step: a new template, customer or employee is checked first (each once
@@ -292,6 +314,11 @@ impl ProcessInput {
 async fn apply_process(a: &A, c: &Ctx, company: &Company, product: &Record, p: &mut Process, input: &ProcessInput, checked: &mut HashSet<String>) -> Result<(), E> {
     if !input.process_name.is_empty() {
         p.process_name = input.process_name.clone();
+    }
+    // A blank name leaves the step its own, and so does the one it has: a name saved before names were shaped this way
+    // neither changes nor stops a save that does not touch it.
+    if !input.name.trim().is_empty() && input.name != p.name {
+        p.name = step_name(&input.name).ok_or_else(|| biz("Give each step a name of 2 to 60 characters"))?;
     }
     if let Some(t) = input.template_id.as_ref().filter(|t| **t != p.template_id) {
         template_of(company, t, &p.name)?;
@@ -316,10 +343,11 @@ async fn apply_process(a: &A, c: &Ctx, company: &Company, product: &Record, p: &
         }
         set_employees(p, ids);
     }
-    for (to, v) in [(&mut p.rate_paise, input.rate_paise), (&mut p.piece_rate, input.piece_rate_paise), (&mut p.emp_rate, input.employee_rate_paise.filter(|_| pay)), (&mut p.emp_piece_rate, input.employee_piece_rate_paise.filter(|_| pay))] {
-        if let Some(v) = v {
-            *to = v;
-        }
+    set_rate((&mut p.rate_paise, &mut p.rate_milli), (input.rate_paise, input.rate_milli));
+    set_rate((&mut p.piece_rate, &mut p.piece_rate_milli), (input.piece_rate_paise, input.piece_rate_milli));
+    if pay {
+        set_rate((&mut p.emp_rate, &mut p.emp_rate_milli), (input.employee_rate_paise, input.employee_rate_milli));
+        set_rate((&mut p.emp_piece_rate, &mut p.emp_piece_rate_milli), (input.employee_piece_rate_paise, input.employee_piece_rate_milli));
     }
     Ok(())
 }
@@ -333,7 +361,8 @@ async fn new_process(a: &A, c: &Ctx, company: &Company, product: &Record, input:
     } else if let Some(t) = company.work_templates.iter().find(|t| t.name.eq_ignore_ascii_case(&input.name)) {
         p.template_id = t.id.clone();
     } else if let Some(t) = company.process_types.iter().find(|t| t.name.eq_ignore_ascii_case(&input.name)) {
-        (p.template_id, p.rate_paise, p.piece_rate) = (t.template_id.clone(), t.rate_paise, t.piece_rate_paise);
+        p.template_id = t.template_id.clone();
+        (p.rate_paise, p.rate_milli, p.piece_rate, p.piece_rate_milli) = (t.rate_paise, t.rate_milli, t.piece_rate_paise, t.piece_rate_milli);
     }
     apply_process(a, c, company, product, &mut p, input, checked).await?;
     template_of(company, &p.template_id, &p.name)?;
@@ -344,10 +373,10 @@ async fn new_process(a: &A, c: &Ctx, company: &Company, product: &Record, input:
 fn step_names(steps: &mut [ProcessInput]) -> Option<String> {
     for s in steps.iter_mut() {
         if s.id.is_empty() {
-            s.name = title_words(&s.name);
-            if s.name.len() < 2 || s.name.len() > 60 {
-                return Some("Pick a process type for each step".into());
-            }
+            let Some(name) = step_name(&s.name) else {
+                return Some("Give each step a name of 2 to 60 characters".into());
+            };
+            s.name = name;
         }
         if !s.rates_ok() {
             let name = if s.name.is_empty() { "a process" } else { s.name.as_str() };
@@ -370,10 +399,11 @@ fn payer(product: &Record, s: &Process) -> String {
 /// rebilled are the steps whose works charge their customer differently after a change to a product's steps: those
 /// removed, and those with another customer, template or customer's rate.
 fn rebilled(before: &Record, after: &Record) -> Vec<String> {
+    let rates = |p: &Process| (rate_milli_of(p.rate_paise, p.rate_milli), rate_milli_of(p.piece_rate, p.piece_rate_milli));
     let mut ids = Vec::new();
     for b in &before.processes {
         match after.processes.iter().find(|p| p.id == b.id) {
-            Some(p) if payer(after, p) == payer(before, b) && p.template_id == b.template_id && p.rate_paise == b.rate_paise && p.piece_rate == b.piece_rate => {}
+            Some(p) if payer(after, p) == payer(before, b) && p.template_id == b.template_id && rates(p) == rates(b) => {}
             _ => ids.push(b.id.clone()),
         }
     }
@@ -514,11 +544,21 @@ pub async fn process_notice(a: &A, tid: &str, product_id: &str, steps: &[String]
     }
 }
 
+/// put_in_order puts the steps with these IDs in the order of the IDs. They share the places they have among them, so the
+/// steps of the product's other customers stay where they are.
+fn put_in_order(steps: &mut [Process], order: &[String]) {
+    let places: Vec<usize> = (0..steps.len()).filter(|&i| order.contains(&steps[i].id)).collect();
+    let sorted: Vec<Process> = order.iter().filter_map(|id| steps.iter().find(|p| p.id == *id).cloned()).collect();
+    for (i, p) in places.into_iter().zip(sorted) {
+        steps[i] = p;
+    }
+}
+
 /// Change is one change to a product's steps.
 enum Change {
     Add { process_name: String, steps: Vec<ProcessInput> },
     Job { process_name: String, customer_id: String, steps: Vec<ProcessInput> },
-    Update(ProcessInput),
+    Update(Box<ProcessInput>),
     Delete,
 }
 
@@ -544,6 +584,7 @@ async fn apply_change(a: &A, c: &Ctx, change: &Change, product: &mut Record) -> 
             let company = read_company(a, c.tenant()).await?;
             let job: HashSet<String> = product.processes.iter().filter(|p| p.customer_id == *customer_id).map(|p| p.id.clone()).collect();
             let (mut keep, mut checked) = (HashSet::new(), HashSet::new());
+            let mut order: Vec<String> = Vec::new();
             for s in steps {
                 let mut s = s.clone();
                 if s.process_name.is_empty() && !process_name.is_empty() {
@@ -554,6 +595,7 @@ async fn apply_change(a: &A, c: &Ctx, change: &Change, product: &mut Record) -> 
                         s.customer_id = Some(customer_id.clone());
                     }
                     let p = new_process(a, c, &company, product, &s, &mut checked).await?;
+                    order.push(p.id.clone());
                     product.processes.push(p);
                     continue;
                 }
@@ -561,6 +603,7 @@ async fn apply_change(a: &A, c: &Ctx, change: &Change, product: &mut Record) -> 
                     return Err(biz("A step of this process was changed elsewhere; open it again"));
                 };
                 keep.insert(s.id.clone());
+                order.push(s.id.clone());
                 if !process_name.is_empty() {
                     product.processes[i].process_name = process_name.clone();
                 }
@@ -572,6 +615,7 @@ async fn apply_change(a: &A, c: &Ctx, change: &Change, product: &mut Record) -> 
                 return Err(biz("A product holds up to 50 processes"));
             }
             product.processes.retain(|p| !job.contains(&p.id) || keep.contains(&p.id));
+            put_in_order(&mut product.processes, &order);
         }
         Change::Update(input) => {
             let Some(i) = product.processes.iter().position(|p| p.id == c.param("pid")) else {
@@ -626,10 +670,11 @@ async fn change_processes(a: A, c: Ctx, message: &str, change: Change) -> Res {
 }
 
 /// add_process puts steps at the end of a product, in order: POST /records/products/:id/processes {steps: [{name,
-/// templateId, customerId, ratePaise, pieceRatePaise, employeeIds, employeeRatePaise, employeePieceRatePaise}]}, from
-/// the catalogue or typed; a job of several steps for a customer goes in at once. A process type's template and usual
-/// rates come with a step from the catalogue that sends none; customerId makes the step for that customer (or "self",
-/// the company), employeeIds gives it to that group.
+/// templateId, customerId, ratePaise, rateMilli, pieceRatePaise, pieceRateMilli, employeeIds, employeeRatePaise,
+/// employeeRateMilli, employeePieceRatePaise, employeePieceRateMilli}]}, from the catalogue or typed; a job of several
+/// steps for a customer goes in at once. A process type's template and usual rates come with a step from the catalogue
+/// that sends none; customerId makes the step for that customer (or "self", the company), employeeIds gives it to that
+/// group.
 pub async fn add_process(a: A, c: Ctx) -> Res {
     #[derive(Deserialize, Default)]
     #[serde(rename_all = "camelCase", default)]
@@ -653,9 +698,9 @@ pub async fn add_process(a: A, c: Ctx) -> Res {
 
 /// save_job saves a job, one customer's steps on a product, at once: PUT /records/products/:id/processes {customerId,
 /// steps}. customerId names the job as it is ("" for stock, "self" for the company's own); a step with an id changes
-/// that step of the job (a customerId moves it to another), one without goes on the end, and the job's steps left out
-/// are removed (no steps: the whole job): the works that did them keep their figures and lose the link. Statuses
-/// change by PATCH and works.
+/// that step of the job (a customerId moves it to another), one without is added, and the job's steps left out are
+/// removed (no steps: the whole job): the works that did them keep their figures and lose the link. The job's steps are
+/// kept in the order sent. Statuses change by PATCH and works.
 pub async fn save_job(a: A, c: Ctx) -> Res {
     #[derive(Deserialize, Default)]
     #[serde(rename_all = "camelCase", default)]
@@ -675,7 +720,7 @@ pub async fn save_job(a: A, c: Ctx) -> Res {
     change_processes(a, c, message, Change::Job { process_name: input.process_name, customer_id: input.customer_id, steps: input.steps }).await
 }
 
-/// update_process changes a step: PATCH /records/products/:id/processes/:pid {status, customerId, templateId,
+/// update_process changes a step: PATCH /records/products/:id/processes/:pid {status, name, customerId, templateId,
 /// employeeIds and the rates}, each optional. Done stamps when; pending or in process reopens it, so the work that
 /// finished it no longer does.
 pub async fn update_process(a: A, c: Ctx) -> Res {
@@ -689,7 +734,7 @@ pub async fn update_process(a: A, c: Ctx) -> Res {
     if !input.rates_ok() {
         return Err(fail(400, "The rates are outside the supported range, the process has over 20 employees, or its name is over 80 characters"));
     }
-    change_processes(a, c, "Process updated", Change::Update(input)).await
+    change_processes(a, c, "Process updated", Change::Update(Box::new(input))).await
 }
 
 /// delete_process removes a step: DELETE /records/products/:id/processes/:pid. The works that did it keep their

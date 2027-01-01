@@ -19,7 +19,7 @@
  import { go } from '$lib/router.svelte';
  import { stockShortages } from '$lib/stockcheck';
  import { patterns } from '$lib/validate';
- import { amountOf, fineOf, fromUnit, grams, inMetal, interState, invoiceSign, invoiceTypes, isImitation, lineTax, money, owed, owedTone, piecesOf, plays, priceLine, qtyLabel, rateFromUnit, rateToUnit, settingsOf, stockTotal, today, toUnit, touchAsked, unitOf, unitStep, unitWeight, type Bag, type ERPRecord, type Line, type LineInput, type WeightUnit } from '$lib/types';
+ import { amountOf, fineOf, fromUnit, grams, inMetal, interState, invoiceSign, invoiceTypes, isImitation, lineTax, money, owed, owedTone, piecesOf, plays, priceLine, qtyLabel, rateFromUnit, rateRupees, rateSplit, rateToUnit, settingsOf, stockTotal, today, toUnit, touchAsked, unitOf, unitStep, unitWeight, type Bag, type ERPRecord, type Line, type LineInput, type WeightUnit } from '$lib/types';
  import { gstOf, taxFree as isTaxFree } from '$lib/industry';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Convert to invoice on an order still open (open, in progress or ready), step by step, as AES's Convert into my books does:
@@ -64,7 +64,7 @@
  let racks=$derived(lists.racks.filter(r=>!r.is_delete&&r.metal===metal));
  const rowOf=(l:Line):Row=>{const rateType=l.rateType==='qty'?'qty':l.rateType==='piece'?'piece':'weight';
   return {keep:true,productId:l.productId&&products.some(p=>p.id===l.productId)?l.productId:none,description:l.description,rateType,weight:toUnit(l.weightMg,unitFor(rateType))||undefined,touch:imit?undefined:l.touchBps/100,wastage:imit||rateType==='qty'?undefined:l.wastageBps/100,
-   rate:l.ratePaise?(rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100):undefined,pieces:l.pieces||undefined,rackId:l.rackId||'',hsn:l.hsn||'',gst:l.taxBps/100,stockTouchBps:l.stockTouchBps??0,touchWas:l.touchBps,bags:l.bags??[]}};
+   rate:l.ratePaise||l.rateMilli?(rateType==='weight'?rateToUnit(l.ratePaise,wUnit):rateRupees(l.ratePaise,l.rateMilli)):undefined,pieces:l.pieces||undefined,rackId:l.rackId||'',hsn:l.hsn||'',gst:l.taxBps/100,stockTouchBps:l.stockTouchBps??0,touchWas:l.touchBps,bags:l.bags??[]}};
  let rows=$state<Row[]>([]);let loaded=$state(false);let loadError=$state('');
  async function load(){loadError='';
   try{await Promise.all([lists.fetch('customers',[order.customerId]),lists.stock(order.lines.map(l=>l.productId))]);rows=order.lines.map(rowOf);loaded=true}
@@ -87,9 +87,9 @@
  const productSearch=(q:string)=>lists.find('products',q);
  const productOf=(r:Row)=>r.productId===none?undefined:products.find(p=>p.id===r.productId);
  // A changed touch moves stock at that touch; the order's own stock touch stays only while its touch does.
- const inputOf=(r:Row):LineInput=>{const qty=r.rateType==='qty',touchBps=imit?0:Math.round((r.touch||0)*100);
+ const inputOf=(r:Row):LineInput=>{const qty=r.rateType==='qty',touchBps=imit?0:Math.round((r.touch||0)*100),typed=rateSplit(r.rateType==='weight'?0:r.rate);
   return {description:r.description,metal,rackId:r.rackId,rackName:racks.find(x=>x.id===r.rackId)?.name??'',touchBps,weightMg:fromUnit(r.weight,unitFor(r.rateType)),bags:qty?[]:r.bags,wastageBps:imit||qty?0:Math.round((r.wastage||0)*100),
-   rateType:r.rateType,pieces:qty&&!imit?0:Math.round(r.pieces||0),ratePaise:r.rateType==='weight'?rateFromUnit(r.rate,wUnit):Math.round((r.rate||0)*100),stockTouchBps:qty||touchBps!==r.touchWas?0:r.stockTouchBps,fineRatePaise:0,hsn:r.hsn.trim(),taxBps:Math.round((r.gst||0)*100)}};
+   rateType:r.rateType,pieces:qty&&!imit?0:Math.round(r.pieces||0),ratePaise:r.rateType==='weight'?rateFromUnit(r.rate,wUnit):typed.paise,...(typed.milli?{rateMilli:typed.milli}:{}),stockTouchBps:qty||touchBps!==r.touchWas?0:r.stockTouchBps,fineRatePaise:0,hsn:r.hsn.trim(),taxBps:Math.round((r.gst||0)*100)}};
  let priced=$derived(rows.map(r=>r.keep?priceLine(productOf(r)??{name:r.description,metal,hsn:r.hsn,taxBps:Math.round((r.gst||0)*100)},inputOf(r)):undefined));
  let kept=$derived(rows.map((r,i)=>r.keep?i:-1).filter(i=>i>=0));
  let lines=$derived(priced.filter((l):l is Line=>!!l));
@@ -197,7 +197,7 @@
         <label class="field"><span class="label">{row.rateType==='qty'?'Qty (g)':`Weight (${u})`}</span><Input type="number" min="0" step={unitStep(u)} bind:value={row.weight}/></label>
         {#if !imit}<label class="field"><span class="label">{row.rateType==='qty'?'Stock purity (%)':'Purity (%)'}</span><Input type="number" min="0" max="100" step="0.01" list={`touches-${i}`} bind:value={row.touch}/>{#if stock.length}<datalist id={`touches-${i}`}>{#each stock as s (s.touchBps)}<option value={s.touchBps/100}>{grams(s.weightMg)} in stock</option>{/each}</datalist>{/if}</label>{/if}
         {#if row.rateType==='qty'}
-         <RateInput label="Rate (₹)" min="0" places={2} bind:value={row.rate}/>
+         <RateInput label="Rate (₹)" min="0" bind:value={row.rate}/>
          <label class="field"><span class="label">HSN</span><Input inputmode="numeric" maxlength={8} bind:value={row.hsn}/></label>
          <label class="field"><span class="label">GST (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={row.gst}/></label>
         {:else}

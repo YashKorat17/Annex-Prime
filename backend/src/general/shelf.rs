@@ -446,6 +446,11 @@ impl Shelf {
         self.items.len()
     }
 
+    /// added_by is how many bytes the files take that one person added.
+    pub fn added_by(&self, uid: &str) -> i64 {
+        self.items.values().filter(|x| x.kind == "file" && x.created_by == uid).map(|x| x.size).sum()
+    }
+
     pub fn get(&self, id: &str) -> Option<&Arc<StorageItem>> {
         self.items.get(id)
     }

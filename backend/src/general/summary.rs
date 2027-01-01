@@ -330,7 +330,8 @@ pub(crate) fn eval_line_profit(
     };
     let cost_fine = net_f * (buy_touch + eff_buy_w) as f64 / 10000.0;
 
-    let line_has_rate = !retail && (l.rate_type == "weight" || l.rate_type == "piece") && l.rate_paise > 0;
+    let line_milli = rate_milli_of(l.rate_paise, l.rate_milli);
+    let line_has_rate = !retail && (l.rate_type == "weight" || l.rate_type == "piece") && line_milli > 0;
     let eff_sale_rate: f64 = if line_has_rate && l.rate_type == "weight" {
         l.rate_paise as f64 / 1000.0
     } else if own_sale_rate != 0 {
@@ -367,9 +368,10 @@ pub(crate) fn eval_line_profit(
             retail_amt += sign_x * (making - cost);
         }
     } else if rate {
-        if l.rate_type == "piece" && l.rate_paise > 0 {
+        if l.rate_type == "piece" && line_milli > 0 {
+            // As the bill counts it: a piece's rate may have a third decimal (₹0.125).
             amount += sign_x
-                * (l.pieces * l.rate_paise
+                * ((l.pieces * line_milli + 5) / 10
                     - ((net_f * eff_buy_rate as f64) / 1000.0).round() as i64);
         } else {
             amount += (((sign_x as f64) * net_f * (eff_sale_rate - eff_buy_rate as f64))

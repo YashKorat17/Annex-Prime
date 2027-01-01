@@ -87,7 +87,7 @@ fn rate(d: &Document) -> i64 {
 
 /// paise writes a rate for the form: in paise, with a tenth where it has a third decimal (₹4.252 is 425.2). Nothing is saved from it: the
 /// form fills its box with it, or suggests it, and saves what stands in the box.
-fn paise(rate: i64) -> Value {
+pub(super) fn paise(rate: i64) -> Value {
     if rate % 10 == 0 { json!(rate / 10) } else { json!(rate as f64 / 10.0) }
 }
 
@@ -241,7 +241,7 @@ fn steps_of(lists: &mut Lists, product: &str, except: &str) -> Value {
     works.retain(|w| text(w, "_id") != except && (steps.contains(text(w, "prc_id")) || gbool(w, "prc_own") && payers.contains(text(w, "prc_cus"))));
     by_date(&mut works);
     let mut on: BTreeMap<&str, (usize, bool)> = BTreeMap::new();
-    let mut prices: BTreeMap<&str, BTreeMap<String, i64>> = BTreeMap::new();
+    let mut prices: BTreeMap<&str, BTreeMap<String, Value>> = BTreeMap::new();
     for w in &works {
         if steps.contains(text(w, "prc_id")) {
             let s = on.entry(text(w, "prc_id")).or_default();
@@ -250,10 +250,10 @@ fn steps_of(lists: &mut Lists, product: &str, except: &str) -> Value {
         }
         if gbool(w, "prc_own") && payers.contains(text(w, "prc_cus")) {
             let last = prices.entry(text(w, "prc_cus")).or_default();
-            for r in docs_in(w, "w_pcs").filter(|r| gi64(r, "c_rate") != 0) {
+            for (r, price) in docs_in(w, "w_pcs").map(|r| (r, rate_milli_of(gi64(r, "c_rate"), gi64(r, "c_rate_m")))).filter(|(_, price)| *price != 0) {
                 let name = text(r, "name").trim().to_lowercase();
                 if !name.is_empty() && (last.len() < PIECES || last.contains_key(&name)) {
-                    last.entry(name).or_insert_with(|| gi64(r, "c_rate"));
+                    last.entry(name).or_insert_with(|| paise(price));
                 }
             }
         }

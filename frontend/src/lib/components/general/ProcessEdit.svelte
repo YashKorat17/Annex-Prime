@@ -10,7 +10,7 @@
  import RateFields from './RateFields.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { untrack } from 'svelte';
- import { inMetal, money, partyOption, selfCustomer, selfLabel, rateBasis, flatRate, stepEmployees, workTypes, type ERPRecord, type Process } from '$lib/types';
+ import { inMetal, money, partyOption, selfCustomer, selfLabel, rateBasis, flatRate, stepEmployees, typedRates, sentRates, workTypes, type ERPRecord, type Process } from '$lib/types';
 
  let { store, product, step = $bindable(null) }: { store: WorkspaceStore; product: ERPRecord; step?: Process | null } = $props();
  let name = $state('');
@@ -22,17 +22,13 @@
  let price = $state<number | undefined>();
  let piece = $state<number | undefined>();
 
- const rupees = (paise?: number) => (paise ? paise / 100 : undefined);
- const paise = (v?: number) => Math.round((v || 0) * 100);
-
  $effect(() => {
   if (step) {
    name = step.name;
    customerId = step.customerId ?? '';
    templateId = step.templateId ?? '';
    employeeIds = [...stepEmployees(step)];
-   price = rupees(step.ratePaise);
-   piece = rupees(step.pieceRatePaise);
+   ({ price, piece } = typedRates(step));
    error = '';
    // What its pickers go through: a customer's or an employee's page does not hold these lists.
    untrack(() => void store.need(['customers', 'employees']).catch(e => { error = (e as Error).message; }));
@@ -48,7 +44,7 @@
   e.preventDefault();
   if (!step) return;
   if (!name.trim()) { error = 'Please enter a step name.'; return; }
-  const rates = { ratePaise: paise(price), pieceRatePaise: paise(piece) };
+  const rates = sentRates(price, piece);
   if (Object.values(rates).some(v => v < 0)) { error = 'A rate cannot be below zero.'; return; }
   busy = true; error = '';
   try {
@@ -71,7 +67,7 @@
   <form class="grid gap-4" onsubmit={save}>
    <label class="field">
     <span class="label">Step Name</span>
-    <Input bind:value={name} placeholder="e.g. Wax, Diamond, Melting..." required/>
+    <Input bind:value={name} maxlength={60} placeholder="e.g. Wax, Diamond, Melting..." required/>
    </label>
    <div class="field">
     <span class="label">Customer (optional; Self is the company's own work)</span>

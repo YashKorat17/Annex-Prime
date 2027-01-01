@@ -314,7 +314,7 @@
   </div></TableMenu>
  {/if}
 
- {#if !loading&&!failed}<p class="label">{bytes(data.usedBytes)} of {data.unlimited?'unlimited':bytes(data.limitBytes)} Storage used · <a class="underline underline-offset-2" href="/storage">Open Storage</a></p>{/if}
+ {#if !loading&&!failed}<p class="label">{data.ownLimit?'Your files: ':''}{bytes(data.usedBytes)} of {data.unlimited?'unlimited':bytes(data.limitBytes)} Storage used · <a class="underline underline-offset-2" href="/storage">Open Storage</a></p>{/if}
  </div>
 
  <PickBar {picks} items={data.items}>

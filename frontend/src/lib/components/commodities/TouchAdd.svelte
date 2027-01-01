@@ -7,11 +7,12 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { searchRecords } from '$lib/api';
- import { addPiece, keepGiven, lastGiven } from '$lib/touch.svelte';
+ import { addPiece, keepGiven, lastGiven, stockWith, type StockTyped } from '$lib/touch.svelte';
  import { canWrite, grams, percent, today } from '$lib/types';
  import { titleWords } from '$lib/validate';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import Combobox from '../general/Combobox.svelte';
+ import StockAt from './StockAt.svelte';
  import TouchPlaces from './TouchPlaces.svelte';
  import TouchSlip from './TouchSlip.svelte';
  // Add sample on the Purity Counter: something given for purity that is on no invoice. It is a customer's own piece, whose purity is only
@@ -22,9 +23,9 @@
  // Goods of the stock are for whoever may change products, as the sample leaves the stock.
  let canStock=$derived(canWrite(store.user?.role??'','products'));
  let from=$state<From>('piece');let customer=$state('');let name=$state('');let lot=$state('');let weight=$state<number>();
- let place=$state(lastGiven().place??'');let sample=$state<number>();let purity=$state<number>();let stockAt=$state<number>();
+ let place=$state(lastGiven().place??'');let sample=$state<number>();let purity=$state<number>();let stockTyped=$state<StockTyped>();
  let given=$state(today());let note=$state('');let photos=$state<string[]>([]);let uploading=$state(false);let busy=$state(false);let error=$state('');
- $effect(()=>{if(open)untrack(()=>{customer='';name='';lot='';weight=undefined;sample=undefined;purity=undefined;stockAt=undefined;given=today();note='';photos=[];error='';
+ $effect(()=>{if(open)untrack(()=>{customer='';name='';lot='';weight=undefined;sample=undefined;purity=undefined;stockTyped=undefined;given=today();note='';photos=[];error='';
   void store.need(canStock?['customers','products']:['customers']).catch(e=>{error=(e as Error).message})})});
  let customers=$derived(store.view.filter(r=>r.kind==='customers').map(c=>({value:c.id,label:c.name+(c.businessName?` · ${c.businessName}`:''),hint:[c.phones[0],c.code].filter(Boolean).join(' · '),text:`${c.name} ${c.businessName} ${c.phones.join(' ')} ${c.code} ${c.city}`,exact:[c.code]})));
  // One choice for each product at each purity it has in stock.
@@ -35,11 +36,12 @@
  const pickLot=()=>{weight=held?held/1000:undefined};
  const mg=(v?:number)=>Math.round((v||0)*1000),bps=(v?:number)=>Math.round((v||0)*100);
  const inRange=(v:number)=>v>=1&&v<=10000;
- let problem=$derived(mg(weight)<0||mg(sample)<0?'A weight cannot be less than nothing.':from==='stock'&&lot&&mg(weight)>held?`Only ${grams(held)} is in stock.`:mg(weight)&&mg(sample)>mg(weight)?'The sample weighs more than the piece.':purity!==undefined&&purity!==null&&!inRange(bps(purity))||from==='stock'&&purity&&stockAt&&!inRange(bps(stockAt))?'A purity is between 0.01 and 100%.':'');
+ let stockAt=$derived(stockWith(bps(purity),bps(purity),stockTyped));
+ let problem=$derived(mg(weight)<0||mg(sample)<0?'A weight cannot be less than nothing.':from==='stock'&&lot&&mg(weight)>held?`Only ${grams(held)} is in stock.`:mg(weight)&&mg(sample)>mg(weight)?'The sample weighs more than the piece.':purity!==undefined&&purity!==null&&!inRange(bps(purity))||from==='stock'&&purity&&!inRange(stockAt)?'A purity is between 0.01 and 100%.':'');
  let ready=$derived(!!place&&!uploading&&!busy&&!problem&&(from==='stock'?!!lot&&mg(weight)>0:!!name.trim()));
  async function save(){if(!ready)return;busy=true;error='';const [productId,at]=lot.split('|');
   try{const r=await addPiece({metal:store.metal,weightMg:mg(weight),test:{placeId:place,weightMg:mg(sample),given:given||today(),...(note.trim()?{note:note.trim()}:{}),...(photos.length?{images:photos}:{})},
-    ...(from==='stock'?{productId,fromBps:Number(at)}:{description:titleWords(name),...(customer?{customerId:customer}:{})}),...(purity?{touchBps:bps(purity),...(from==='stock'&&stockAt?{stockBps:bps(stockAt)}:{})}:{})});
+    ...(from==='stock'?{productId,fromBps:Number(at)}:{description:titleWords(name),...(customer?{customerId:customer}:{})}),...(purity?{touchBps:bps(purity),...(from==='stock'&&stockAt?{stockBps:stockAt}:{})}:{})});
    keepGiven({place});toast.success(r.message);open=false;added()}
   catch(e){error=(e as Error).message}finally{busy=false}}
 </script>
@@ -63,10 +65,10 @@
   {/if}
  </section>
  <TouchPlaces bind:place/>
- <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+ <div class={['grid grid-cols-2 gap-3',from==='stock'&&'sm:grid-cols-4']}>
   <label class="field"><span class="label">Sample weight (g)</span><Input class="text-right" type="number" inputmode="decimal" min="0" step="0.001" placeholder="0.000" bind:value={sample}/></label>
   <label class="field"><span class="label">Purity (%), if known</span><Input class="text-right" type="number" inputmode="decimal" min="0.01" max="100" step="0.01" placeholder="0.00" bind:value={purity}/></label>
-  {#if from==='stock'}<label class="field"><span class="label">Stored in stock at (%)</span><Input class="text-right" type="number" inputmode="decimal" min="0.01" max="100" step="0.01" disabled={!purity} placeholder={purity?purity.toFixed(2):'0.00'} bind:value={stockAt}/></label>{/if}
+  {#if from==='stock'}<StockAt found={bps(purity)} kept={bps(purity)} bind:typed={stockTyped}/>{/if}
  </div>
  <TouchSlip bind:given bind:note bind:photos bind:uploading bind:error {store}/>
  {#if problem||error}<p class="text-destructive text-sm" role="alert">{problem||error}</p>{/if}

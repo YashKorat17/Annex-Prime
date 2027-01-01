@@ -10,7 +10,7 @@
  import Combobox from './Combobox.svelte';
  import { go } from '$lib/router.svelte';
  import { titleWords } from '$lib/validate';
- import { blankRecord, grams, interState, invoiceTypes, isImitation, lineTax, money, percent, plays, priceLine, type AesInvoice, type ERPRecord, type Line, type LineInput } from '$lib/types';
+ import { blankRecord, grams, interState, invoiceTypes, isImitation, lineTax, money, percent, plays, priceLine, rateSplit, type AesInvoice, type ERPRecord, type Line, type LineInput } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Converts an invoice another business sent on AES into one of this company's own, step by step, since the two keep their
  // own parties and products under their own names and IDs:
@@ -59,9 +59,11 @@
 
  // A retail bill's lines are in rupees at the day's fine rate; a purchase takes them as With Tax lines at the same rupees a gram.
  let retail=$derived(bill.type==='retail');
+ // A rate keeps its third decimal: cut to two, the purchase came to another amount than the bill.
+ const perGram=(l:Line)=>{const r=rateSplit(l.netWeightMg>0?(l.amountPaise-(l.discountPaise??0))*10/l.netWeightMg:0);return {ratePaise:r.paise,...(r.milli?{rateMilli:r.milli}:{})}};
  const inputOf=(l:Line):LineInput=>retail
-  ?{description:l.description,metal:bill.metal,touchBps:imit?0:l.touchBps,weightMg:l.weightMg,bags:l.bags??[],wastageBps:0,rateType:'qty',pieces:0,ratePaise:l.netWeightMg>0?Math.round((l.amountPaise-(l.discountPaise??0))*1000/l.netWeightMg):0,stockTouchBps:0,fineRatePaise:0,hsn:l.hsn,taxBps:l.taxBps}
-  :{description:l.description,metal:bill.metal,touchBps:imit?0:l.touchBps,weightMg:l.weightMg,bags:l.bags??[],wastageBps:imit?0:l.wastageBps,rateType:l.rateType==='retail'?'qty':l.rateType,pieces:l.pieces,ratePaise:l.ratePaise,stockTouchBps:0,fineRatePaise:0,hsn:l.hsn,taxBps:l.taxBps};
+  ?{description:l.description,metal:bill.metal,touchBps:imit?0:l.touchBps,weightMg:l.weightMg,bags:l.bags??[],wastageBps:0,rateType:'qty',pieces:0,...perGram(l),stockTouchBps:0,fineRatePaise:0,hsn:l.hsn,taxBps:l.taxBps}
+  :{description:l.description,metal:bill.metal,touchBps:imit?0:l.touchBps,weightMg:l.weightMg,bags:l.bags??[],wastageBps:imit?0:l.wastageBps,rateType:l.rateType==='retail'?'qty':l.rateType,pieces:l.pieces,ratePaise:l.ratePaise,...(l.rateMilli?{rateMilli:l.rateMilli}:{}),stockTouchBps:0,fineRatePaise:0,hsn:l.hsn,taxBps:l.taxBps};
  let noTax=$derived(!retail&&bill.noTax);
  // Step 3: the lines as your books work them out: your product's name, HSN and GST slab, and your party's state for IGST.
  let lines=$derived(bill.lines.map((l,i)=>{const p=products.find(x=>x.id===picks[i]);return priceLine(p??{name:l.description,metal:bill.metal,hsn:l.hsn,taxBps:l.taxBps},inputOf(l))}));

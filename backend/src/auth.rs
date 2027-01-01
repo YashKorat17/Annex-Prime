@@ -68,6 +68,8 @@ pub struct AuthedActor {
     pub role: String,
     pub root: bool,
     pub ai_full: bool,
+    /// How many MB of files they may keep in Storage (the Team page); 0: no limit of their own.
+    pub upload_mb: i64,
     pub csrf: String,
     pub bearer: bool,
     pub ip: String,
@@ -259,7 +261,7 @@ pub async fn authenticate_actor_ex(
         let sess = Session { user_id: uid, tenant_id: tid, csrf: String::new(), device: String::new(), agent: "AnnexOne Desktop".into(), ip: client_ip(headers), at: now, seen: now, used: None, home: false, master: false };
         let actor = AuthedActor {
             tenant_id: sess.tenant_id.clone(), user_id: user.id, name: user.name, email: user.email, role: user.role, root: user.root,
-            ai_full: user.ai_full, csrf: String::new(), bearer: true, ip: client_ip(headers), ua: "AnnexOne Desktop".into(),
+            ai_full: user.ai_full, upload_mb: user.upload_mb, csrf: String::new(), bearer: true, ip: client_ip(headers), ua: "AnnexOne Desktop".into(),
         };
         crate::general::reqlog::identify(&actor.tenant_id, &actor.user_id, &actor.name, &actor.role);
         opens(&actor)?;
@@ -312,6 +314,7 @@ pub async fn authenticate_actor_ex(
         role: user.role,
         root: user.root,
         ai_full: user.ai_full,
+        upload_mb: user.upload_mb,
         csrf: sess.csrf.clone(),
         bearer,
         ip: client_ip(headers),
@@ -765,6 +768,7 @@ fn decode_user_bson(raw: &[u8]) -> anyhow::Result<User> {
             "root" => u.root = val.as_bool().unwrap_or(false),
             "ai_full" => u.ai_full = val.as_bool().unwrap_or(false),
             "st_mb" => u.storage_mb = raw_i64(val) as i32,
+            "up_mb" => u.upload_mb = raw_i64(val),
             "firms" => if let Some(arr) = val.as_array() {
                 for v in arr {
                     if let Ok(RawBsonRef::String(s)) = v {

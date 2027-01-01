@@ -11,7 +11,7 @@
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { Textarea } from '$lib/components/ui/textarea';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { blankEmployeeCost, copyEmployeeCost, costPerMonth, costPers, employeeActuals, employeeCostTotals, employeeTemplates, grams, money, percent, outputUnits, settingsOf, uid, type CostPer, type EmployeeCost, type ERPRecord, type OutputUnit, type WorkTemplate } from '$lib/types';
+ import { blankEmployeeCost, copyEmployeeCost, costPerMonth, costPers, employeeActuals, employeeCostTotals, employeeTemplates, grams, money, percent, outputUnits, rateRupees, rateSplit, settingsOf, uid, type CostPer, type EmployeeCost, type ERPRecord, type OutputUnit, type WorkTemplate } from '$lib/types';
  // The employee cost estimator, the product marginer's twin for the people who make the products: what one employee costs the company in
  // a month (salary, food, room, a yearly bonus, a daily allowance…) and the work they give in a day, so each gram, piece or hour of their
  // work has a cost and, at the rate the company charges for it, a profit. Versions as on the marginer (one primary), auto-save, and beside
@@ -24,10 +24,10 @@
  const n = (v: number | undefined, by: number) => Math.round((Number(v) || 0) * by);
  const toEdit = (e: EmployeeCost): Edit => ({ id: e.id, name: e.name, primary: e.primary, notes: e.notes ?? '', updatedAt: e.updatedAt, days: e.daysPerMonth, hours: e.minutesPerDay / 60,
   costs: (e.costs ?? []).map(l => ({ id: l.id, name: l.name, amount: l.amountPaise ? l.amountPaise / 100 : undefined, per: l.per })),
-  outputs: (e.outputs ?? []).map(o => ({ id: o.id, name: o.name, templateId: o.templateId ?? '', unit: o.unit, qty: o.qty ? o.qty / 1000 : undefined, share: o.shareBps ? o.shareBps / 100 : undefined, pay: o.payPaise ? o.payPaise / 100 : undefined, charge: o.chargePaise ? o.chargePaise / 100 : undefined })) });
+  outputs: (e.outputs ?? []).map(o => ({ id: o.id, name: o.name, templateId: o.templateId ?? '', unit: o.unit, qty: o.qty ? o.qty / 1000 : undefined, share: o.shareBps ? o.shareBps / 100 : undefined, pay: rateRupees(o.payPaise, o.payMilli) || undefined, charge: rateRupees(o.chargePaise, o.chargeMilli) || undefined })) });
  const toApi = (e: Edit): EmployeeCost => ({ id: e.id, name: e.name.trim(), primary: e.primary, notes: e.notes, updatedAt: e.updatedAt, daysPerMonth: n(e.days, 1), minutesPerDay: n(e.hours, 60),
   costs: e.costs.map(l => ({ id: l.id, name: l.name.trim(), amountPaise: n(l.amount, 100), per: l.per })),
-  outputs: e.outputs.map(o => ({ id: o.id, name: o.name.trim(), templateId: o.templateId, unit: o.unit, qty: n(o.qty, 1000), shareBps: n(o.share, 100), payPaise: n(o.pay, 100), chargePaise: n(o.charge, 100) })) });
+  outputs: e.outputs.map(o => { const pay = rateSplit(o.pay), charge = rateSplit(o.charge); return { id: o.id, name: o.name.trim(), templateId: o.templateId, unit: o.unit, qty: n(o.qty, 1000), shareBps: n(o.share, 100), payPaise: pay.paise, payMilli: pay.milli, chargePaise: charge.paise, chargeMilli: charge.milli }; }) });
  const savedList = () => (employee.employeeCosts ?? []).map(toEdit);
  let versions = $state<Edit[]>(savedList());
  let active = $state(versions.find(x => x.primary)?.id ?? versions[0]?.id ?? '');
@@ -55,8 +55,8 @@
  let templates = $derived(employeeTemplates(store.company, employee));
  const unitOf = (t?: WorkTemplate): OutputUnit => t?.type === 'piece' ? 'pieces' : 'grams';
  let works = $derived(store.records.filter(r => r.kind === 'works' && r.customerId === employee.id).sort((a, b) => b.date.localeCompare(a.date)));
- function payOf(t: WorkTemplate) { const w = works.find(x => x.templateId === t.id); if (!w) return undefined; const p = t.type === 'piece' ? w.pieceRows?.[0]?.ratePaise : w.ratePaise; return p ? p / 100 : undefined; }
- function chargeOf(t: WorkTemplate) { const p = store.company.processTypes?.find(x => x.templateId === t.id); const r = t.type === 'piece' ? (p?.pieceRatePaise || p?.ratePaise) : p?.ratePaise; return r ? r / 100 : undefined; }
+ function payOf(t: WorkTemplate) { const w = works.find(x => x.templateId === t.id); if (!w) return undefined; const p = t.type === 'piece' ? w.pieceRows?.[0] : w; return p && rateRupees(p.ratePaise, p.rateMilli) || undefined; }
+ function chargeOf(t: WorkTemplate) { const p = store.company.processTypes?.find(x => x.templateId === t.id); return p && (t.type === 'piece' && rateRupees(p.pieceRatePaise, p.pieceRateMilli) || rateRupees(p.ratePaise, p.rateMilli)) || undefined; }
  function addOutput(t?: WorkTemplate) { if (!v) return; v.outputs.push({ id: uid(), name: t?.name ?? '', templateId: t?.id ?? '', unit: unitOf(t), pay: t ? payOf(t) : undefined, charge: t ? chargeOf(t) : undefined }); }
  let missing = $derived(templates.filter(t => !v?.outputs.some(o => o.templateId === t.id)));
  function pickTemplate(o: EditOut, id: string) { const t = templates.find(x => x.id === id) ?? store.company.workTemplates?.find(x => x.id === id); o.templateId = id; if (!t) return; if (!o.name.trim()) o.name = t.name; o.unit = unitOf(t); o.pay ??= payOf(t); o.charge ??= chargeOf(t); }

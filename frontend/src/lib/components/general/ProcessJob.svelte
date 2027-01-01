@@ -11,7 +11,7 @@
  import EmployeePicks from './EmployeePicks.svelte';
  import RateFields from './RateFields.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { money, partyOption, inMetal, workTypes, selfCustomer, selfLabel, rateBasis, flatRate, stepEmployees, worksByStep, type ProcessStep, type ProcessJob, type WorkTemplate } from '$lib/types';
+ import { money, partyOption, inMetal, workTypes, selfCustomer, selfLabel, rateBasis, flatRate, stepEmployees, typedRates, sentRates, worksByStep, type ProcessStep, type ProcessJob, type WorkTemplate } from '$lib/types';
 
  let { store, open = $bindable(false), customer = '', product = '', job, writable, onsaved }:
   { store: WorkspaceStore; open?: boolean; customer?: string; product?: string; job?: ProcessJob; writable: boolean; onsaved?: (customerId: string) => void } = $props();
@@ -35,9 +35,6 @@
  let busy = $state(false);
  let error = $state('');
 
- const rupees = (paise?: number) => (paise ? paise / 100 : undefined);
- const paise = (v?: number) => Math.round((v || 0) * 100);
-
  $effect(() => {
   if (open) untrack(() => {
    const by = job ? worksByStep(store.near) : new Map();
@@ -53,8 +50,7 @@
        id: s.id,
        name: s.name,
        templateId: s.templateId ?? '',
-       price: rupees(s.ratePaise),
-       piece: rupees(s.pieceRatePaise),
+       ...typedRates(s),
        employeeIds: [...stepEmployees(s)],
        status: s.status,
        works: by.get(s.id)?.length ?? 0
@@ -152,8 +148,7 @@
    name: r.name.trim(),
    templateId: r.templateId,
    customerId,
-   ratePaise: paise(r.price),
-   pieceRatePaise: paise(r.piece),
+   ...sentRates(r.price, r.piece),
    employeeIds: r.employeeIds
   }));
 
@@ -300,6 +295,7 @@
            <Input
             class="h-8 font-medium"
             bind:value={r.name}
+            maxlength={60}
             placeholder="Step name (e.g. Wax)"
             required
            />

@@ -4,7 +4,7 @@
 import { amountInWords } from './pdf';
 import { buildCustomerStatement, buildEmployeeStatement, type StatementRange, type WorkRange } from './statement';
 import { rateUnits } from './rateunit.svelte';
-import { dateLabel, docFine, forPage, gramRatePaise, gstRows, invoiceTypes, money, owed, pageOfRecord, paymentParts, piecesOf, printOf, samplesMg, settingsOf, shownUnit, statusLabels, unitOf, unitRateText, workLabel, type Company, type ERPRecord, type Line, type Metal } from './types';
+import { dateLabel, docFine, forPage, gramRateText, gstRows, invoiceTypes, money, moneyRate, owed, pageOfRecord, paymentParts, piecesOf, printOf, samplesMg, settingsOf, shownUnit, statusLabels, unitOf, unitRateText, workLabel, type Company, type ERPRecord, type Line, type Metal } from './types';
 
 const weight = (mg: number) => mg ? (mg / 1000).toFixed(3) : '';
 const touch = (bps: number) => bps ? (bps / 100).toFixed(2) : '';
@@ -16,9 +16,9 @@ const docTitles: Record<string, string> = { sales: 'TAX INVOICE', purchase: 'PUR
 // so up to v2.25 it was printed a kg without a word; a rate of pieces has no weight to turn.
 function rateOf(l: Line, unit: 'g' | 'kg') {
  if (!l.ratePaise && !l.rateMilli) return '';
- if (l.rateType === 'piece' || l.retailUnit || (l.rateType === 'qty' && !l.netWeightMg && l.pieces)) return money(l.ratePaise);
+ if (l.rateType === 'piece' || l.retailUnit || (l.rateType === 'qty' && !l.netWeightMg && l.pieces)) return moneyRate(l.ratePaise, l.rateMilli);
  const weighed = l.rateType !== 'qty' && l.rateType !== 'retail', per = rateUnits[weighed ? unit : 'g'];
- return `${weighed ? `₹${unitRateText(l.ratePaise, per)}` : money(gramRatePaise(per, l.ratePaise, l.rateMilli))}${per === 'kg' ? ' / kg' : ''}`;
+ return `${weighed ? `₹${unitRateText(l.ratePaise, per)}` : gramRateText(per, l.ratePaise, l.rateMilli)}${per === 'kg' ? ' / kg' : ''}`;
 }
 
 function titleOf(r: ERPRecord) {

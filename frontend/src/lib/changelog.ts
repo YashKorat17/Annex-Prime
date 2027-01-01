@@ -5,6 +5,35 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '2.36', date: '2027-01-01',
+  changes: [
+   'Team: give each member an upload limit of their own, when you add them or later under Files kept. It counts the files they keep in Storage and the CAD Designer, and the page shows how much that is now. Files they have already stay, even above the limit. Blank means no limit of their own.',
+   'Customers: a new customer’s number can be taken from your Contacts. Press From contacts, search, and the number, name, business, email and address are filled in where they are still blank. The same button is on a new buyer of a retail bill. On an Android phone with Chrome you can pick from the phone’s own contacts too.',
+   'Purity Counter: the customer gives a purity, you bill at it, and you still send a sample to check it. Now choose Only stock: the invoice, its fine and the balance stay at the customer’s purity, and only the stock and the rack change to the purity that comes back. Choose it when you give the sample (Give for purity on the invoice), or on the Purity Counter before you save.',
+   'Purity Counter: Stock + / − keeps goods in stock some points above or below the purity found. Found 55.00 with 0.50, they are in stock at 55.50. You can type the stock’s own purity instead; the two boxes follow each other.',
+   'Invoices: samples of one new invoice can go to two purity places before you save it. Saving was refused until now.',
+   'Purity Counter: a waiting sample can be edited. Press the pencil to change its name, the place, the day it was given, its weight and the note. A customer’s piece takes the new name. A sample of one of your products gets a name of its own for this page and the slip; the product and the bill keep theirs. A new weight corrects the stock by itself.',
+   'Purity Counter: changing a purity that came back now first shows what it changes and where: the invoice’s fine and amount, the party’s balance, the stock, the racks and a partner’s commission, each before and after. The same is shown when you take a purity back, and when a purity that comes in differs from the one already billed. Nothing is saved until you press Save.',
+   'Invoices: the box that opens when you select several lines is tidy again. Clear, Give for purity and Delete stand on top, the figures to change stand in one row with Apply, and choosing a rack has a row of its own. It fits a phone too.',
+   'Activity log: a slow save now says how much of its time was the internet line (“745 ms on the line”) and how much was the server. Open an entry to see both.',
+   'Saving or editing an invoice with several lines asks the database far less, so it is quicker when the server is busy.',
+   'Processes: a price with a third decimal, such as ₹4.252 a gram (₹4,252 a kg) or ₹0.125 a piece, stays whole on a product’s process step, and its works are charged by it. Before, it became ₹4.25 or ₹0.13.',
+   'Processes: a price under half a paisa a gram, such as ₹4 a kg, can be saved on a step. Before, it became nothing.',
+   'Works: the prices you type for a customer when you save a work on a step keep their third decimal too, and so does the last price the window offers you.',
+   'AES: a business you make something for sees the same whole price on its process, and the steps in the order you put them.',
+   'Processes: a new name you type for a step is saved, in the step’s own Edit as well as in Edit Process. Before, the step kept its old name.',
+   'Processes: steps stay in the order you move them to in Edit Process, and a step you put between two others stays there. Before, the order went back, and the new step went to the end.',
+   'Works: a rate with a third decimal now reads whole in the list of works, on a work’s page and on printed papers (₹4.252). Before, it read ₹4.25 although the amount was counted with ₹4.252.',
+   'Invoices, Retail, Estimates and Orders: a rate with a third decimal stays whole when you open a line with Edit and press Update line, when the form fills in or suggests a rate, when you scan a box or a label, when you give a rate to several lines, and when an order or a received bill becomes an invoice. Before, it was cut to two decimals, and the amount changed by some paise or rupees.',
+   'Invoices, Retail, Estimates and Orders: a rate with a third decimal reads whole on the page and on printed papers, your own print layouts and AnnexOne Desktop included.',
+   'Cost marginer: the page opens again for a product that has an estimate. Before, it stayed empty, and it went empty when you pressed New version.',
+   'Cost marginer and Employee cost: a rate with a third decimal stays whole when you save.',
+   'Settings, Metal and weights: when you change how many decimals of fine a metal keeps, open fine cuts are worked out again by their whole rate. Before, a third decimal was left out, and the amount came out a little different.',
+   'Statistics (What to refill) and Low stock: a purchase order made for you keeps the whole rate of your last purchase.',
+   'A step or a bill that lost its third decimal before this version keeps the shorter rate: open it and type the rate again. The works saved on a step are then charged by the new price, unless one of them is already settled with the customer: the app then says so and changes nothing.',
+  ],
+ },
+ {
   version: '2.35', date: '2027-01-01',
   changes: [
    'Storage: downloading a file such as a 3D design, a spreadsheet list or a long text brings the whole file again. Before, such a download could break off just before its end, and the browser said that it failed.',

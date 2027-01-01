@@ -15,7 +15,7 @@ interface Hints { rates: Record<string, number[]>; tips: Record<string, { ratePa
 export interface StepProduct { id: string; code: string; name: string; done: number; total: number }
 /** A product with its steps and what the form says of them: the names of who they are for; of each step, how many other works it has and
  * whether one of them carries its one price already; and the last price of their own each customer was given for a piece row, by its name
- * in small letters. */
+ * in small letters, in paise, with a tenth where it has a third decimal (rateRupees reads it). */
 export interface Steps { product: ERPRecord; customers: Record<string, string>; works: Record<string, { others: number; carried: boolean }>; prices: Record<string, Record<string, number>> }
 
 const none: Hints = { rates: {}, tips: {}, pieces: [], named: {}, names: [] };

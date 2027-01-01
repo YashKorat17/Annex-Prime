@@ -1,7 +1,7 @@
 <script lang="ts">
  import { Checkbox } from '$lib/components/ui/checkbox';
  import { NativeSelect } from '$lib/components/ui/native-select';
- import { money, processProgress, processStatuses, processTemplate, selfCustomer, selfLabel, stepEmployees, rateBasis, rateText, flatRate, unitsPaise, type Company, type Metal } from '$lib/types';
+ import { money, processProgress, processStatuses, processTemplate, selfCustomer, selfLabel, stepEmployees, rateBasis, rateText, hasRates, flatRate, unitsPaise, type Company, type Metal } from '$lib/types';
  import type { StepProduct, Steps } from '$lib/workform.svelte';
  // A work's optional link to a product's process, as in Annex Enterprise. Picking the process starts it: saving the work puts it in
  // process. Ticking "Finished" finishes it; left unticked (a process split among workers, two employees each doing part of a wax job's
@@ -56,7 +56,7 @@
     {#if customerName(step.customerId)}<span class="rounded-full border bg-white px-2 py-0.5 text-xs font-medium">For {customerName(step.customerId)}</span>{/if}
     <span class={['rounded-full border px-2 py-0.5 text-xs font-medium', step.status === 'done' ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700' : 'bg-white']}>{processStatuses[step.status]}</span>
     {#if stepEmployees(step).length}<span class="rounded-full border bg-white px-2 py-0.5 text-xs font-medium">Given to {stepEmployees(step).map(employeeName).filter(Boolean).join(', ') || 'removed employees'}</span>{/if}
-    {#if step.ratePaise || step.pieceRatePaise}<span class="rounded-full border bg-white px-2 py-0.5 text-xs font-medium" title="What the customer pays">{step.customerId === selfCustomer ? 'Worth' : 'Customer rate'} {rateText(basis, step.ratePaise, step.pieceRatePaise)}</span>{/if}
+    {#if hasRates(step)}<span class="rounded-full border bg-white px-2 py-0.5 text-xs font-medium" title="What the customer pays">{step.customerId === selfCustomer ? 'Worth' : 'Customer rate'} {rateText(basis, step)}</span>{/if}
     {#if others}<span class="rounded-full border bg-white px-2 py-0.5 text-xs font-medium">{others} other work {others === 1 ? 'entry' : 'entries'} so far</span>{/if}
    </div>
    {#if step.customerId !== selfCustomer && (billed || amountPaise)}<p class="text-xs tabular-nums"><span class="font-medium">This work:</span> the customer pays {money(billed)}{own !== undefined ? ' at this work’s own prices' : flatRate(basis) ? ' for the whole step (shared among its works)' : ''} · the work comes to {money(amountPaise)} · <span class={['font-semibold', billed - amountPaise < 0 ? 'text-red-700' : 'text-emerald-700']}>profit {money(billed - amountPaise)}</span></p>{/if}

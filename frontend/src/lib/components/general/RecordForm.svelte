@@ -18,6 +18,7 @@
  import { BillLists } from '$lib/billlists.svelte';
  import { WorkForm, type Figures } from '$lib/workform.svelte';
  import BuyerField from './BuyerField.svelte';
+ import FromContacts from './FromContacts.svelte';
  import { buyerByPhone, type RetailBuyer } from '$lib/retailbuyers';
  import ScanPanel from './ScanPanel.svelte';
  import RackPicker from './RackPicker.svelte';
@@ -28,7 +29,7 @@
  import RetailPriceEditor, { toRows as retailRows, toPrice as retailPriceOf } from './RetailPriceEditor.svelte';
  import WorkProducts, { type WorkRow } from './WorkProducts.svelte';
  import ProcessLink from './ProcessLink.svelte';
- import ProcessPrices, { type PriceChoice } from './ProcessPrices.svelte';
+ import ProcessPrices, { type PriceChoice, type WorkPrices } from './ProcessPrices.svelte';
  import BalanceChange from './BalanceChange.svelte';
  import LimitBars from './LimitBars.svelte';
  import FineActivity from '../commodities/FineActivity.svelte';
@@ -65,9 +66,13 @@
  // search, or somebody typing other ones, takes it back, and the bills then wait for a yes on the AES page. aesWas is what the form held before the
  // business was found, for "Not this business": party follows what is typed, so that comes back too.
  let aesWas:{party:typeof party;ok:string}|null=null;
+ let businessName=$state(start.businessName);
  let aesOk=$state(start.aesOk??'');let aesQuery=$state('');let aesNote=$state('');let aesError=$state('');let aesBusy=$state(false);
  async function findAes(){const q=aesQuery.trim();aesNote='';aesError='';if(!q)return;if(aesWas)aesOk='';aesBusy=true;try{const {message,data:b}=await findBusiness(q);aesWas??={party:{...party},ok:aesOk};party={name:b.name,phones:b.phones.join(', '),email:b.email,address:b.address,city:b.city,state:b.state,gstin:b.gstin,username:b.username};aesOk=b.aesOk??'';aesNote=`${message}. Check these details: saving sends this customer's invoices to this business.`}catch(e){aesError=(e as Error).message}finally{aesBusy=false}}
  function aesTyped(e:Event){const {name,value}=e.target as HTMLInputElement;if(name in party)party[name as keyof typeof party]=value;if(name==='username'||name==='gstin'||(aesWas&&(name==='name'||name==='phones'))){aesOk='';aesNote='';aesWas=null}}
+ // A number taken from Contacts counts as typed: the business found here was found with other details.
+ let fromContacts=$derived(!!store?.user&&canRead(store.user.role,'customers'));
+ function partyFrom({businessName:shop='',...p}:Partial<typeof party>&{businessName?:string}){if(aesWas){aesOk='';aesNote='';aesWas=null}party={...party,...p};businessName=shop}
  function aesDrop(){if(aesWas){party=aesWas.party;aesOk=aesWas.ok}aesWas=null;aesNote=''}
  // New gold or silver records take the metal the app works in; saved ones keep theirs.
  let recordMetal=$derived((editing&&start.metal?start.metal:metal) as Metal);
@@ -592,8 +597,8 @@
  // What the type's inputs hold, in the record's units; a field the type does not show counts as nothing.
  let workNum=$derived(Object.fromEntries((template?.fields??[]).filter(f=>!f.worked&&scaleOf[f.type]).map(f=>[f.key,Math.round((workIn[f.key]||0)*scaleOf[f.type])])) as Partial<Record<WorkKey,number>>);
  function pickTemplate(t:WorkTemplate,employee=customerId){const was=(company.workTemplates??[]).find(x=>x.id===templateId);if(t.id!==templateId)unfill();templateId=t.id;workType=t.type;if(!workName.trim()||workName===was?.name)workName=t.name;fillFrom(lastOf(t.id,employee))}
- // A row's cRate: what the process's customer pays a piece of it (paise), when the work has its own prices (see ProcessPrices).
- let pieceRows=$state<{name:string;pieces?:number;rate?:number;cRate?:number}[]>((start.pieceRows??[]).map(p=>({name:p.name,pieces:p.pieces,rate:rateRupees(p.ratePaise,p.rateMilli),cRate:p.customerRatePaise})));
+ // A row's cRate: what the process's customer pays a piece of it (rupees, as its rate), when the work has its own prices (see ProcessPrices).
+ let pieceRows=$state<{name:string;pieces?:number;rate?:number;cRate?:number}[]>((start.pieceRows??[]).map(p=>({name:p.name,pieces:p.pieces,rate:rateRupees(p.ratePaise,p.rateMilli),cRate:rateRupees(p.customerRatePaise,p.customerRateMilli)||undefined})));
  // Product rows, on every template (optional): the products the employee took, picked from products or typed by name. With removeStock
  // ticked the API takes the picked ones' weights off stock; workGiven is what the saved work took, in stock again while it is edited (a
  // work from before v1.83, without stockFull, took weight − return of a row with a return weight).
@@ -613,7 +618,7 @@
  function editWorkRow(i:number){const box=formEl?.querySelector<HTMLInputElement>(`input[aria-label="Weight of work product ${i+1}"]`);box?.focus();box?.select()}
  $effect(()=>{if(hasPieces(workType)&&!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined})});
  const liveRows=()=>pieceRows.filter(p=>p.pieces||p.rate||p.name.trim());
- const pieceOut=():WorkPiece[]=>liveRows().map(p=>{const rs=rateSplit(p.rate);return {name:titleWords(p.name),pieces:Math.round(p.pieces||0),ratePaise:rs.paise,...(rs.milli?{rateMilli:rs.milli}:{}),amountPaise:Math.round(Math.round(p.pieces||0)*rateToMilli(p.rate)/10),...(p.cRate?{customerRatePaise:p.cRate}:{})}});
+ const pieceOut=():WorkPiece[]=>liveRows().map(p=>{const rs=rateSplit(p.rate),cs=rateSplit(p.cRate);return {name:titleWords(p.name),pieces:Math.round(p.pieces||0),ratePaise:rs.paise,...(rs.milli?{rateMilli:rs.milli}:{}),amountPaise:Math.round(Math.round(p.pieces||0)*rateToMilli(p.rate)/10),...(p.cRate?{customerRatePaise:cs.paise,...(cs.milli?{customerRateMilli:cs.milli}:{})}:{})}});
  const itemOut=()=>itemRows.filter(p=>p.weight||p.productId||p.name.trim()).map(p=>{const hasReturn=removeStock&&p.returnWeight!==undefined&&p.returnWeight!==null&&!Number.isNaN(p.returnWeight);const returnMg=hasReturn?Math.round((p.returnWeight||0)*1000):0;return {...(p.productId?{productId:p.productId}:{}),name:titleWords(p.name),weightMg:Math.round((p.weight||0)*1000),...(hasReturn?{hasReturn:true,returnMg}:{}),touchBps:imit?0:Math.round((p.touch||0)*100)}});
  // The products' total fills the weight (and product return weights fill return weight), until a different total is typed directly.
  let itemsMg=$derived(itemOut().reduce((s,p)=>s+p.weightMg,0));let autoWeight=(start.workItems??[]).reduce((s,p)=>s+p.weightMg,0);
@@ -688,16 +693,18 @@
    if(start.id||!step||filledFor===id)return;filledFor=id;fillStep(step,kept)})});
  function fillStep(step:Process,kept?:{template:boolean;rate:boolean;rows:boolean}){
   const t=(company.workTemplates??[]).find(x=>x.id===step.templateId);if(t&&t.id!==templateId&&!kept?.template)pickTemplate(t);
-  const b=rateBasis(company,step);
-  if(b.grams&&step.employeeRatePaise&&!kept?.rate)workIn.ratePaise=rateRupees(step.employeeRatePaise,step.employeeRateMilli);
-  if(b.pieces&&step.employeePieceRatePaise&&!kept?.rows){if(!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined});for(const r of pieceRows)r.rate=rateRupees(step.employeePieceRatePaise,step.employeePieceRateMilli)}
+  const b=rateBasis(company,step),gram=rateRupees(step.employeeRatePaise,step.employeeRateMilli),piece=rateRupees(step.employeePieceRatePaise,step.employeePieceRateMilli);
+  if(b.grams&&gram&&!kept?.rate)workIn.ratePaise=gram;
+  if(b.pieces&&piece&&!kept?.rows){if(!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined});for(const r of pieceRows)r.rate=piece}
  }
  // What this work did, that a step's rates are per, for the customer's side of its profit (see ProcessLink).
  let workDid=$derived({mg:workType==='diff'?workOut?.weightMg??0:workOut?.netMg??0,pcs:hasPieces(workType)?pieceOut().reduce((s,p)=>s+p.pieces,0):0});
  // The work's own prices for its step's customer (see ProcessPrices): asked on saving a work on a step a customer pays for. ownNow: what they
- // come to as the form stands, for the step's figures above (undefined: the process's rate charges it).
- let procOwn=$state(!!start.processOwn);let procGram=$state(start.processGramRatePaise??0);let procPieces=$state(start.processPieces??0);let procPieceRate=$state(start.processPieceRatePaise??0);
- let ownNow=$derived(kind==='works'&&procOwn?ownPaise({type:workType,netMg:workOut?.netMg??0,weightMg:workOut?.weightMg??0,pieceRows:hasPieces(workType)?pieceOut():[],processPieces:procPieces,processPieceRatePaise:procPieceRate,processGramRatePaise:procGram}):undefined);
+ // come to as the form stands, for the step's figures above (undefined: the process's rate charges it). The form holds the rates in rupees,
+ // as the window's boxes do; procPrices are they as the work keeps them, with their thousandths of a rupee for a third decimal.
+ let procOwn=$state(!!start.processOwn);let procPrice=$state.raw<WorkPrices>({gramRate:rateRupees(start.processGramRatePaise,start.processGramRateMilli)||undefined,pieces:start.processPieces??0,pieceRate:rateRupees(start.processPieceRatePaise,start.processPieceRateMilli)||undefined});
+ const procPrices=()=>{const g=rateSplit(procPrice.gramRate),p=rateSplit(procPrice.pieceRate);return {processOwn:procOwn,processGramRatePaise:g.paise,processGramRateMilli:g.milli,processPieces:procPrice.pieces,processPieceRatePaise:p.paise,processPieceRateMilli:p.milli}};
+ let ownNow=$derived(kind==='works'&&procOwn?ownPaise({type:workType,netMg:workOut?.netMg??0,weightMg:workOut?.weightMg??0,pieceRows:hasPieces(workType)?pieceOut():[],...procPrices()}):undefined);
  let priceAsk=$state<{step:Process;product:ERPRecord;customerName:string;last:Record<string,number>;carried:boolean;rows:WorkPiece[];mg:number;amountPaise:number;done:(c:PriceChoice|null)=>void}|null>(null);
  // Saving a work on a step a customer pays for asks how they pay for it (ProcessPrices): at the process's rate, or each entry at a price of its
  // own (pieces × ₹ a piece per row, net weight × ₹ a gram). Closing the window leaves the work unsaved. A work with nothing to price yet (no
@@ -705,7 +712,7 @@
  function askPrices(r:ERPRecord):Promise<boolean>{
   const told=works?.stepsOf(r.processProductId??''),product=told?.product,step=product?.processes?.find(p=>p.id===r.processId);
   const payer=step?step.customerId||product?.customerId||'':'';
-  const keep=()=>{r.processOwn=procOwn;r.processGramRatePaise=procGram;r.processPieces=procPieces;r.processPieceRatePaise=procPieceRate};
+  const keep=()=>{Object.assign(r,procPrices())};
   // A step that is not here to read, as for a role without products, says nothing of who pays: the work keeps the prices it had, and the
   // API drops them where no customer pays.
   if(r.processId&&!step){keep();return Promise.resolve(true)}
@@ -714,9 +721,9 @@
   if(!rows.length&&!mg){keep();return Promise.resolve(true)}
   return new Promise(resolve=>{priceAsk={step,product,customerName:told?.customers[payer]??'',last:told?.prices[payer]??{},carried:!!told?.works[step.id]?.carried,rows,mg,amountPaise:workOut?.amountPaise??0,done:c=>{
    priceAsk=null;if(!c){resolve(false);return}
-   procOwn=c.own;procGram=c.gramRatePaise;procPieces=c.pieces;procPieceRate=c.pieceRatePaise;
-   if(hasPieces(workType))liveRows().forEach((p,i)=>{p.cRate=c.own?c.rowRatesPaise[i]||undefined:undefined});
-   keep();r.pieceRows=rows.map((p,i)=>({...p,customerRatePaise:c.own?c.rowRatesPaise[i]??0:0}));resolve(true)}}});
+   procOwn=c.own;procPrice={gramRate:c.gramRate,pieces:c.pieces,pieceRate:c.pieceRate};
+   if(hasPieces(workType))liveRows().forEach((p,i)=>{p.cRate=c.rowRates[i]||undefined});
+   keep();r.pieceRows=rows.map((p,i)=>{const s=rateSplit(c.rowRates[i]);return {...p,customerRatePaise:s.paise,customerRateMilli:s.milli}});resolve(true)}}});
  }
  // "Add work" on an employee's page opens with the employee named, so their template is picked at once. Of a template or type chosen before
  // the lists were in, only the last figures are still to be filled in.
@@ -741,7 +748,7 @@
  // A piece row's rate, filled in once its name is typed: what this employee was last paid for a piece of that name, else anyone.
  const pieceRateFor=(name:string)=>works?.pieceRate(name);
  let workNames=$derived(works?.names??[]);
- let lineRates=$derived.by(()=>{const type=entry==='retail'?'retail':entry==='tax'?'qty':lineRateType;return isDocument&&lineProduct?firstFew(lastRates(lineProduct,type).map(p=>type==='weight'?rateToUnit(p,wUnit):p/100)):[]});
+ let lineRates=$derived.by(()=>{const type=entry==='retail'?'retail':entry==='tax'?'qty':lineRateType;return isDocument&&lineProduct?firstFew(lastRates(lineProduct,type).map(p=>type==='weight'?rateToUnit(p,wUnit):rateRupees(p))):[]});
  // Employees: the templates they work on; their work offers only these (none ticked: all).
  let employeeTpl=$state<string[]>([...(start.templateIds??[])]);
  // Employees: an affiliate partner (handled as an employee, tagged Affiliate) earns commission on the bills and works that name them: a
@@ -810,15 +817,15 @@
   else if(product)fillRate();
   if(product&&isRetail)lineFineRate??=product.saleRatePaise/100||undefined;
   // A retail line starts at the product's retail price (Products → Retail price) where it has one.
-  lineVariant='';lineRetailUnit='';if(product&&entry==='retail'&&product.retail){const p=product.retail;if(p.wastageBps)lineWastage=p.wastageBps/100;lineRetailUnit=p.unit||'';if(p.ratePaise)lineRate=p.ratePaise/100}
+  lineVariant='';lineRetailUnit='';if(product&&entry==='retail'&&product.retail){const p=product.retail;if(p.wastageBps)lineWastage=p.wastageBps/100;lineRetailUnit=p.unit||'';if(p.ratePaise||p.rateMilli)lineRate=rateRupees(p.ratePaise,p.rateMilli)}
   if(product)setTimeout(()=>weightEl?.focus())}
  // A retail variant fills its wastage, rate and way, and its weight when it names one.
- function pickVariant(id:string){lineVariant=id;const v=product?.retail?.variants.find(x=>x.id===id);if(!v)return;lineWastage=v.wastageBps/100;lineRetailUnit=v.unit||'';lineRate=v.ratePaise/100||undefined;if(v.weightMg)lineWeight=v.weightMg/1000}
+ function pickVariant(id:string){lineVariant=id;const v=product?.retail?.variants.find(x=>x.id===id);if(!v)return;lineWastage=v.wastageBps/100;lineRetailUnit=v.unit||'';lineRate=rateRupees(v.ratePaise,v.rateMilli)||undefined;if(v.weightMg)lineWeight=v.weightMg/1000}
  // A weight or piece line (and a retail line's labour) fills its rate when the product is picked: the rate this party was last billed for
  // it (recent puts their bills first), else anyone's last, else the product's own sale or purchase rate, which is a gram's and so ×1000
  // on a weight line's ₹ per kg. A piece rate has no product rate to fall back on.
  function fillRate(){if(!product)return;const rt=entry==='retail'?'retail':lineRateType,own=invType.startsWith('purchase')?product.purchaseRatePaise:product.saleRatePaise;
-  const paise=lastRate(product.id,rt)||(rt==='weight'?own*1000:0);lineRate=(rt==='weight'?rateToUnit(paise,wUnit):paise/100)||undefined}
+  const paise=lastRate(product.id,rt)||(rt==='weight'?own*1000:0);lineRate=(rt==='weight'?rateToUnit(paise,wUnit):rateRupees(paise))||undefined}
  function typeProduct(text:string,fromBlur=false){lineProduct='';lineDescription=titleWords(text);formError='';if(!fromBlur)setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  // A scan fills the line entry, or waits while another line is being entered.
  function loadScan(s:Scan){lineTag=s.tag??'';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;lineRack=s.rackId||nextRack;rackAuto=false;lineProduct=s.productId;pickProduct();if(s.touchBps&&!imit){lineTouch=s.touchBps/100;if(!stockIn&&entry!=='tax')lineStockTouch=lineTouch}
@@ -857,6 +864,10 @@
  let boxOptions=$derived(boxes.map(b=>({value:`box:${b.id}`,label:`${b.name} · box`,hint:`${b.code} · ${b.rackItems.length} line${b.rackItems.length===1?'':'s'} · ${qtyLabel(b.weightMg,piecesOf(b.rackItems))}`,text:`${b.name} ${b.code} ${b.qrCode} box`,exact:[b.qrCode,b.code]})));
  let boxNote=$state('');
  const lastRate=(productId:string,rateType:string)=>lastRates(productId,rateType)[0]??0;
+ // The rates of a line that a box or a label brings: the product's own with GST, else the last one billed, and the fine rate typed above,
+ // each whole to its third decimal as on a line that is typed.
+ const broughtRates=(p:ERPRecord,rateType:string)=>{const r=rateSplit((entry==='tax'?p.saleRatePaise:lastRate(p.id,rateType))/100),f=rateSplit(entry==='retail'?lineFineRate:0);
+  return {ratePaise:r.paise,...(r.milli?{rateMilli:r.milli}:{}),fineRatePaise:f.paise,...(f.milli?{fineRateMilli:f.milli}:{})}};
  function addBox(box:ERPRecord){
   formError='';
   if(lines.some(l=>l.rackId===box.id)){formError=`Box ${box.name} is already on this bill.`;return}
@@ -865,7 +876,7 @@
   for(const i of box.rackItems){const p=products.find(x=>x.id===i.productId);if(!p)continue;const pieces=i.pieces??0;
    if(!imit&&i.weightMg<1){scanQueue.push({productId:p.id,rackId:box.id,touchBps:i.touchBps});waiting++;continue}
    const rateType=entry==='retail'?'retail':entry==='tax'?'qty':imit&&!i.weightMg?'piece':'weight';
-   lines.push(priceLine(p,{rackId:box.id,rackName:box.name,touchBps:i.touchBps,stockTouchBps:0,weightMg:i.weightMg,bags:[],wastageBps:entry==='tax'||imit?0:p.saleWastageBps,rateType,pieces,ratePaise:entry==='tax'?p.saleRatePaise:lastRate(p.id,rateType),fineRatePaise:entry==='retail'?Math.round((lineFineRate||0)*100):0,hsn:entry==='tax'?p.hsn:'',taxBps:entry==='tax'?p.taxBps:0}));added++}
+   lines.push(priceLine(p,{rackId:box.id,rackName:box.name,touchBps:i.touchBps,stockTouchBps:0,weightMg:i.weightMg,bags:[],wastageBps:entry==='tax'||imit?0:p.saleWastageBps,rateType,pieces,...broughtRates(p,rateType),hsn:entry==='tax'?p.hsn:'',taxBps:entry==='tax'?p.taxBps:0}));added++}
   boxNote=`Box ${box.name}: ${added} line${added===1?'':'s'} added${waiting?`, ${waiting} waiting for a weight below`:''}. Check the rates, then save; the box goes once sold.`;
   if(waiting&&!lineProduct){const next=scanQueue.shift();if(next)loadScan(next)}
  }
@@ -897,7 +908,7 @@
      const touch=l.touchBps||s.touchBps||((p.stocks.find(x=>!x.unfinished)??p.stocks[0])?.touchBps??0);
      if(imit||touch>0){
       const rateType=entry==='retail'?'retail':entry==='tax'?'qty':'weight';
-      lines.push({...priceLine(p,{rackId:s.rackId||nextRack,touchBps:imit?0:touch,stockTouchBps:imit?0:touch,weightMg:l.netMg,bags:[],wastageBps:entry==='tax'||imit?0:p.saleWastageBps,rateType,pieces:1,ratePaise:entry==='tax'?p.saleRatePaise:lastRate(p.id,rateType),fineRatePaise:entry==='retail'?Math.round((lineFineRate||0)*100):0,hsn:entry==='tax'?p.hsn:'',taxBps:entry==='tax'?p.taxBps:0}),tag:l.tag});
+      lines.push({...priceLine(p,{rackId:s.rackId||nextRack,touchBps:imit?0:touch,stockTouchBps:imit?0:touch,weightMg:l.netMg,bags:[],wastageBps:entry==='tax'||imit?0:p.saleWastageBps,rateType,pieces:1,...broughtRates(p,rateType),hsn:entry==='tax'?p.hsn:'',taxBps:entry==='tax'?p.taxBps:0}),tag:l.tag});
      }else{
       scanQueue.push({productId:p.id,rackId:s.rackId||'',touchBps:s.touchBps,weightMg:l.netMg,pieces:1,tag:l.tag});
      }
@@ -1030,13 +1041,14 @@
  }
  function clearLine(){lineTests=[];linePlus=0;lineTag='';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=false;selectedRangeLabelIds=[];lineLabel='';lineNote='';lineTouchTo=undefined;lineProduct='';lineDescription='';lineWeight=undefined;bagRows=[bagRow()];bagsOpen=false;lineTouch=undefined;lineStockTouch=undefined;lineWastage=undefined;lineRate=undefined;linePieces=undefined;lineHsn='';lineGst=undefined;lineRack=nextRack;rackAuto=false;editIndex=-1;lineRetailUnit='';lineVariant=''}
  // Edit puts a line's values back into the line entry; "Update line" puts it back in its place.
- function editLine(i:number){const l=lines[i];editIndex=i;lineTests=[...(l.tests??[])];linePlus=l.touchBps||l.stockTouchBps?0:l.stockPlusBps??0;lineTag=l.tag??'';lineTags=[...(l.tags??[])];lineRemoveRangeId=l.rangeId??'';lineRemoveCount=l.rangeRemoveCount??0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=!!(l.rangeId||l.tags?.length);selectedRangeLabelIds=[];lineLabel=l.label??'';lineNote=l.note??'';lineTouchTo=l.touchToBps?l.touchToBps/100:undefined;lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');const u=lineUnit(l.rateType);lineWeight=toUnit(l.weightMg,u);bagRows=l.bags.length?l.bags.map(b=>bagRow(b.count,toUnit(b.bagWeightMg,u))):[bagRow()];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?(l.rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100):undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRetailUnit=l.retailUnit??'';lineVariant='';lineRack=l.rackId;rackAuto=false;formError='';if(lists)quietly(lists.stock([lineProduct]));setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
+ function editLine(i:number){const l=lines[i];editIndex=i;lineTests=[...(l.tests??[])];linePlus=l.touchBps||l.stockTouchBps?0:l.stockPlusBps??0;lineTag=l.tag??'';lineTags=[...(l.tags??[])];lineRemoveRangeId=l.rangeId??'';lineRemoveCount=l.rangeRemoveCount??0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=!!(l.rangeId||l.tags?.length);selectedRangeLabelIds=[];lineLabel=l.label??'';lineNote=l.note??'';lineTouchTo=l.touchToBps?l.touchToBps/100:undefined;lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');const u=lineUnit(l.rateType);lineWeight=toUnit(l.weightMg,u);bagRows=l.bags.length?l.bags.map(b=>bagRow(b.count,toUnit(b.bagWeightMg,u))):[bagRow()];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise||l.rateMilli?(l.rateType==='weight'?rateToUnit(l.ratePaise,wUnit):rateRupees(l.ratePaise,l.rateMilli)):undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise||l.fineRateMilli)lineFineRate=rateRupees(l.fineRatePaise,l.fineRateMilli);lineRetailUnit=l.retailUnit??'';lineVariant='';lineRack=l.rackId;rackAuto=false;formError='';if(lists)quietly(lists.stock([lineProduct]));setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  function removeLine(i:number){lines.splice(i,1);picked=[];if(i===editIndex)clearLine();else if(i<editIndex)editIndex--}
  // Lines ticked in the table change together: removed, or given one wastage, rate or touch (blank leaves it as it is). Each is
  // priced again as Add line would, keeping its label, note and the stock touch it takes from. A purchase or a sales return brings
  // stock in, so there the stock, and the rack it goes on, follow the new touch, unless the line names a stock touch of its own.
  let picked=$state<number[]>([]);let bulkWst=$state<number>();let bulkRate=$state<number>();let bulkTouch=$state<number>();
- const bulkRateOf=(l:Line,v:number)=>l.rateType==='weight'?rateFromUnit(v,wUnit):Math.round(v*100);
+ // The thousandths go with the paise, also when there are none: they win over the paise, so a line that had some kept its old rate.
+ const bulkRateOf=(l:Line,v:number)=>{const s=rateSplit(v);return l.rateType==='weight'?{ratePaise:rateFromUnit(v,wUnit),rateMilli:undefined}:{ratePaise:s.paise,rateMilli:s.milli||undefined}};
  async function applyBulk(){
   if(!picked.length)return;
   if(lists)try{await lists.fetch('products',picked.map(i=>lines[i]?.productId??''))}catch(e){toast.error((e as Error).message);return}
@@ -1047,7 +1059,7 @@
   if((wst!==undefined&&(wst<0||wst>10000))||(touch!==undefined&&(touch<1||touch>10000))||(rate!==undefined&&rate<0)){toast.error('Wastage is 0–100%, purity 0.01–100%, and a rate cannot be negative.');return}
   for(const i of picked){const l=lines[i];if(!l)continue;const p=products.find(x=>x.id===l.productId);
    const stockAt=l.stockTouchBps||l.touchBps;const t=touch??l.touchBps;
-   const input={...l,wastageBps:l.rateType==='qty'||imit?l.wastageBps:(wst??l.wastageBps),touchBps:t,stockTouchBps:!stockIn&&l.rateType!=='qty'&&touch!==undefined&&stockAt!==t?stockAt:l.stockTouchBps||(!l.touchBps&&t&&l.stockPlusBps?t+l.stockPlusBps:0),ratePaise:rate===undefined?l.ratePaise:bulkRateOf(l,rate)};
+   const input={...l,wastageBps:l.rateType==='qty'||imit?l.wastageBps:(wst??l.wastageBps),touchBps:t,stockTouchBps:!stockIn&&l.rateType!=='qty'&&touch!==undefined&&stockAt!==t?stockAt:l.stockTouchBps||(!l.touchBps&&t&&l.stockPlusBps?t+l.stockPlusBps:0),...(rate===undefined?{}:bulkRateOf(l,rate))};
    lines[i]={...priceLine(p??{id:'',name:l.description,metal:l.metal,hsn:l.hsn,taxBps:l.taxBps},input),label:l.label,note:l.note,touchToBps:l.touchToBps,lowFor:l.lowFor,tag:l.tag}}
   toast.success(`${picked.length} line${picked.length===1?'':'s'} changed`);bulkWst=bulkRate=bulkTouch=undefined;
  }
@@ -1083,7 +1095,7 @@
   picked=[]}
  function deleteBulk(){if(!picked.length)return;const n=picked.length;const keep=new Set(picked);lines=lines.filter((_,i)=>!keep.has(i));picked=[];clearLine();toast.success(`${n} line${n===1?'':'s'} removed`)}
  // A line with no wastage or no rate is allowed, but it says so (and its cells show red in the table).
- const emptyNote=(l:Line)=>{const miss=[l.rateType!=='qty'&&!imit&&!l.wastageBps&&'wastage',!l.ratePaise&&(l.rateType==='retail'?'labour':'rate')].filter(Boolean);return miss.length?`${l.description}: ${miss.join(' and ')} ${miss.length>1?'are':'is'} empty.`:''};
+ const emptyNote=(l:Line)=>{const miss=[l.rateType!=='qty'&&!imit&&!l.wastageBps&&'wastage',!l.ratePaise&&!l.rateMilli&&(l.rateType==='retail'?'labour':'rate')].filter(Boolean);return miss.length?`${l.description}: ${miss.join(' and ')} ${miss.length>1?'are':'is'} empty.`:''};
  // A new piece or product row on work, with its name ready to type in.
  async function addWorkRow(){if(hasPieces(workType))pieceRows.push({name:'',pieces:undefined,rate:undefined});else itemRows.push({productId:'',name:'',weight:undefined,touch:undefined});await tick();const names=formEl?.querySelectorAll<HTMLInputElement>(hasPieces(workType)?'input[aria-label="Piece name"]':'input[aria-label^="Work product"]');names?.[names.length-1]?.focus()}
  // A new payment row, with its first field ready to type in.
@@ -1340,7 +1352,7 @@
     </div>
     <div class="grid-form pt-1">
      <label class="field"><span class="label">Customer name *</span><Input name="name" required minlength={2} maxlength={160} value={party.name} oninput={title} autocomplete="off" placeholder="e.g. Ramesh Patel"/></label>
-     <label class="field"><span class="label">Business / Shop name</span><Input name="businessName" maxlength={160} value={start.businessName} oninput={title} placeholder="e.g. Patel Jewellers"/></label>
+     <label class="field"><span class="label">Business / Shop name</span><Input name="businessName" maxlength={160} oninput={title} bind:value={businessName} placeholder="e.g. Patel Jewellers"/></label>
      <label class="field">
       <span class="label flex items-center justify-between">
        <span>Mobile / Phone numbers *</span>
@@ -1350,6 +1362,7 @@
        <Input name="phones" type="tel" inputmode="tel" autocomplete="tel" required maxlength={300} value={party.phones} placeholder="+91 98765 43210, +91 22 2345 6789"/>
        <Phone class="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 opacity-40"/>
       </div>
+      {#if fromContacts}<FromContacts form={{name:party.name,businessName,phones:party.phones,email:party.email,address:party.address,city:party.city,state:party.state}} onfill={partyFrom}/>{/if}
       <span class="text-[11px] text-muted-foreground">Supports calling and auto-linking username when customer joins AnnexOne</span>
      </label>
      <label class="field">
@@ -1574,7 +1587,7 @@
      {#if isRetail}
       <div class="grid gap-3 @md:grid-cols-2">
        <label class="field"><span class="label">{kind==='retail'?'Buyer name *':'Name *'}</span>{#if kind==='retail'}<BuyerField maxlength={160} {buyers} onpick={pickBuyer} oninput={title} bind:value={shopper.name} placeholder={buyers.length?'Type to find an earlier buyer':'e.g. Ramesh Patel'}/>{:else}<Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.name} placeholder="e.g. Ramesh Patel"/>{/if}</label>
-       <label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>Mobile numbers *</span><span class="text-[11px] text-muted-foreground">Multiple supported</span></span>{#if kind==='retail'}<BuyerField type="tel" inputmode="tel" required maxlength={300} {buyers} onpick={pickBuyer} oninput={phonesTyped} placeholder="+91 98765 43210, +91 98765 43211" bind:value={shopper.phones}/>{:else}<Input type="tel" inputmode="tel" autocomplete="tel" required={!customer} maxlength={300} readonly={!!customer} placeholder="+91 98765 43210, +91 98765 43211" bind:value={shopper.phones}/>{/if}</label>
+       <label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>Mobile numbers *</span><span class="text-[11px] text-muted-foreground">Multiple supported</span></span>{#if kind==='retail'}<BuyerField type="tel" inputmode="tel" required maxlength={300} {buyers} onpick={pickBuyer} oninput={phonesTyped} placeholder="+91 98765 43210, +91 98765 43211" bind:value={shopper.phones}/>{:else}<Input type="tel" inputmode="tel" autocomplete="tel" required={!customer} maxlength={300} readonly={!!customer} placeholder="+91 98765 43210, +91 98765 43211" bind:value={shopper.phones}/>{/if}{#if fromContacts&&!customer}<FromContacts tab={kind==='retail'?'all':'new'} form={{...shopper}} onfill={f=>shopper={...shopper,...f}}/>{/if}</label>
        {#if kind!=='retail'}<label class="field @md:col-span-2"><span class="label">Business name</span><Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.businessName} placeholder="Optional"/></label>{/if}
        <label class="field"><span class="label">City</span><Input maxlength={80} readonly={!!customer} oninput={title} bind:value={shopper.city} placeholder="e.g. Rajkot" list={kind==='retail'&&cities.length?'retail-cities':undefined}/></label>
        <div class="field"><span class="label">State</span>{#if customer}<Input readonly value={shopper.state}/>{:else}<StatePicker bind:value={shopper.state}/>{/if}</div>
@@ -1738,22 +1751,26 @@
      {/if}
      {#if kind==='orders'}<div class={['grid gap-2',imit?'@lg:grid-cols-2':'@xl:grid-cols-[1fr_10rem_1fr]']}><label class="field"><span class="label">Name for the party (optional)</span><Input maxlength={120} placeholder={product?.name||lineDescription||'Its own name'} bind:value={lineLabel}/></label>{#if !imit}<label class="field"><span class="label">Purity up to (%)</span><Input type="number" min="0.01" max="100" step="0.01" placeholder="Blank: one purity" title="Asks for purity from the line's purity up to this" bind:value={lineTouchTo}/></label>{/if}<label class="field"><span class="label">Comment for the party (optional)</span><Input maxlength={300} placeholder="e.g. plain finish, 18 inch" bind:value={lineNote}/></label></div>{/if}
      {#if stockNote}<p class="text-destructive" role="alert">{stockNote}</p>{/if}
-     <div class="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted px-3 py-2"><span class="label tabular-nums">{#if !draft}{entry==='tax'?'Amount = qty × rate':entry==='retail'?'Rate fine = fine rate × (purity + wstg) · Amount = qty × rate fine + qty × labour':imit?'Net = weight − total bag weight · stock moves by net weight and pieces':'Net = weight − total bag weight · Fine = net × (purity + wastage)'}{:else if entry==='tax'}{unitWeight(draft.netWeightMg,'g')} × {money(draft.ratePaise)} / g = {money(draft.amountPaise)}{draft.taxBps?` · GST ${percent(draft.taxBps)}`:''}{:else if entry==='retail'}{draft.retailUnit==='fixed'?`${draft.pieces} × ${money(draft.ratePaise)} a piece`:`${unitWeight(draft.netWeightMg,'g')} × ${money(retailRate(draft))} / g + ${draft.retailUnit==='pc'?`${draft.pieces} × ${money(draft.ratePaise)} a piece`:`labour ${money(retailLabour(draft))}`}`} = {money(draft.amountPaise)}{:else}Weight {unitWeight(draft.weightMg,wUnit)}{draft.bagCount?` − ${draft.bagCount} bag${draft.bagCount>1?'s':''} · ${unitWeight(draft.bagWeightMg,wUnit)}`:''} · Net {unitWeight(draft.netWeightMg,wUnit)}{imit?` · ${draft.pieces} pcs`:` · Fine ${unitWeight(draft.fineMg,wUnit)}`} · Amount {money(draft.amountPaise)}{/if}{#if draft?.stockTouchBps} · billed at {percent(draft.touchBps)}, stock at {percent(draft.stockTouchBps)}{/if}</span><div class="flex gap-2">{#if editIndex>=0}<Button type="button" size="sm" variant="ghost" onclick={clearLine}>Cancel</Button><Button type="button" size="sm" onclick={addLine} title="Enter or Alt+L"><Pencil data-icon="inline-start"/>Update line {editIndex+1}</Button>{:else}<Button type="button" size="sm" onclick={addLine} title="Enter or Alt+L"><Plus data-icon="inline-start"/>Add line</Button>{/if}</div></div>
+     <div class="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted px-3 py-2"><span class="label tabular-nums">{#if !draft}{entry==='tax'?'Amount = qty × rate':entry==='retail'?'Rate fine = fine rate × (purity + wstg) · Amount = qty × rate fine + qty × labour':imit?'Net = weight − total bag weight · stock moves by net weight and pieces':'Net = weight − total bag weight · Fine = net × (purity + wastage)'}{:else if entry==='tax'}{unitWeight(draft.netWeightMg,'g')} × {moneyRate(draft.ratePaise,draft.rateMilli)} / g = {money(draft.amountPaise)}{draft.taxBps?` · GST ${percent(draft.taxBps)}`:''}{:else if entry==='retail'}{draft.retailUnit==='fixed'?`${draft.pieces} × ${moneyRate(draft.ratePaise,draft.rateMilli)} a piece`:`${unitWeight(draft.netWeightMg,'g')} × ${money(retailRate(draft))} / g + ${draft.retailUnit==='pc'?`${draft.pieces} × ${moneyRate(draft.ratePaise,draft.rateMilli)} a piece`:`labour ${money(retailLabour(draft))}`}`} = {money(draft.amountPaise)}{:else}Weight {unitWeight(draft.weightMg,wUnit)}{draft.bagCount?` − ${draft.bagCount} bag${draft.bagCount>1?'s':''} · ${unitWeight(draft.bagWeightMg,wUnit)}`:''} · Net {unitWeight(draft.netWeightMg,wUnit)}{imit?` · ${draft.pieces} pcs`:` · Fine ${unitWeight(draft.fineMg,wUnit)}`} · Amount {money(draft.amountPaise)}{/if}{#if draft?.stockTouchBps} · billed at {percent(draft.touchBps)}, stock at {percent(draft.stockTouchBps)}{/if}</span><div class="flex gap-2">{#if editIndex>=0}<Button type="button" size="sm" variant="ghost" onclick={clearLine}>Cancel</Button><Button type="button" size="sm" onclick={addLine} title="Enter or Alt+L"><Pencil data-icon="inline-start"/>Update line {editIndex+1}</Button>{:else}<Button type="button" size="sm" onclick={addLine} title="Enter or Alt+L"><Plus data-icon="inline-start"/>Add line</Button>{/if}</div></div>
     </section>
     <section class="form-card"><div class="flex flex-wrap items-center justify-between gap-2">{@render head(Layers,`Lines (${lines.length})`)}
      <div class="flex flex-wrap gap-2">{#if rackable&&!rackAll}<Button type="button" size="sm" variant="outline" title="Makes a rack and puts every product of this purchase on it" onclick={rackFromBill}><Warehouse data-icon="inline-start"/>Create a rack</Button>{/if}
-     {#if canTouch&&lines.length}<Button type="button" size="sm" variant="outline" title="Give samples of these products to a purity place" onclick={()=>touchOpen=true}><FlaskConical data-icon="inline-start"/>Give for purity</Button>{/if}
+     {#if canTouch&&lines.length&&!picked.length}<Button type="button" size="sm" variant="outline" title="Give samples of these products to a purity place" onclick={()=>touchOpen=true}><FlaskConical data-icon="inline-start"/>Give for purity</Button>{/if}
      {#if lines.length && !byPiece && hasFeature('printing')}<Button type="button" size="sm" variant="outline" onclick={openWeightCheck}><Scale data-icon="inline-start"/>Check total weight</Button>{/if}</div></div>
-     {#if picked.length}<div class="flex flex-wrap items-end gap-2 rounded-md border bg-muted/50 p-2" role="group" aria-label="Change the selected lines">
-      <span class="self-center text-sm font-medium">{picked.length} selected</span>
-      {#if entry!=='tax'&&!imit}<label class="field w-28"><span class="label">Wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="Same" bind:value={bulkWst}/></label>{/if}
-      <RateInput fieldClass="w-40" label={entry==='retail'?'Labour (₹)':entry!=='tax'&&lineRateType==='piece'?'Rate (₹ / piece)':'Rate (₹)'} unit={entry==='retail'||entry==='tax'?'g':lineRateType==='piece'?null:wUnit} places={entry!=='retail'&&entry!=='tax'&&wUnit==='kg'?2:3} min="0" placeholder="Same" bind:value={bulkRate}/>
-      {#if !imit}<label class="field w-28"><span class="label">Purity (%)</span><Input type="number" min="0.01" max="100" step="0.01" placeholder="Same" bind:value={bulkTouch}/></label>{/if}
-      <Button type="button" size="sm" onclick={applyBulk}><Check data-icon="inline-start"/>Apply</Button>
-      {#if canTouch}<Button type="button" size="sm" variant="outline" onclick={()=>touchOpen=true}><FlaskConical data-icon="inline-start"/>Give for purity</Button>{/if}
-      <Button type="button" size="sm" variant="destructive" onclick={deleteBulk}><Trash2 data-icon="inline-start"/>Delete {picked.length}</Button>
-      <Button type="button" size="sm" variant="ghost" onclick={()=>picked=[]}>Clear</Button>
-      {#if (kind==='invoices'||kind==='estimates')&&stockIn}{#key rackAll}<GoToRack {racks} onmove={goToRack} create={canRack?createRack:undefined} startNew={rackAll}/>{/key}{/if}
+     <!-- What the ticked lines can be given, in three rows: who is ticked and what is done with them, the figures they all take, and a rack. -->
+     {#if picked.length}<div class="overflow-hidden rounded-lg border" role="group" aria-label="Change the selected lines">
+      <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b bg-muted/60 py-2 pr-2 pl-3">
+       <div class="flex items-center gap-1"><span class="font-medium tabular-nums">{picked.length} selected</span><Button type="button" size="sm" variant="ghost" onclick={()=>picked=[]}><X data-icon="inline-start"/>Clear</Button></div>
+       <div class="flex flex-wrap gap-2">{#if canTouch}<Button type="button" size="sm" variant="outline" onclick={()=>touchOpen=true}><FlaskConical data-icon="inline-start"/>Give for purity</Button>{/if}
+        <Button type="button" size="sm" variant="destructive" onclick={deleteBulk}><Trash2 data-icon="inline-start"/>Delete {picked.length}</Button></div>
+      </div>
+      <div class="flex flex-wrap items-end gap-3 p-3">
+       {#if entry!=='tax'&&!imit}<label class="field min-w-0 flex-1 basis-32"><span class="label">Wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="Same" bind:value={bulkWst}/></label>{/if}
+       {#if !imit}<label class="field min-w-0 flex-1 basis-32"><span class="label">Purity (%)</span><Input type="number" min="0.01" max="100" step="0.01" placeholder="Same" bind:value={bulkTouch}/></label>{/if}
+       <RateInput fieldClass="min-w-0 flex-1 basis-40" label={entry==='retail'?'Labour (₹)':entry!=='tax'&&lineRateType==='piece'?'Rate (₹ / piece)':'Rate (₹)'} unit={entry==='retail'||entry==='tax'?'g':lineRateType==='piece'?null:wUnit} places={entry!=='retail'&&entry!=='tax'&&wUnit==='kg'?2:3} min="0" placeholder="Same" bind:value={bulkRate}/>
+       <Button type="button" onclick={applyBulk}><Check data-icon="inline-start"/>Apply</Button>
+      </div>
+      {#if (kind==='invoices'||kind==='estimates')&&stockIn}<div class="border-t p-3">{#key rackAll}<GoToRack {racks} onmove={goToRack} create={canRack?createRack:undefined} startNew={rackAll}/>{/key}</div>{/if}
      </div>{/if}
      {#if lines.length}<div class="-mx-2 overflow-x-auto"><LineTable {lines} style={entry} unit={wUnit} marked={editIndex} warn touched={!imit} saved={savedLine} bind:selected={picked} taxOf={(_,i)=>taxed[i]?.taxPaise??0}>{#snippet actions(i)}<Button type="button" variant="ghost" size="icon-sm" aria-label={`Edit ${lines[i].description}`} title="Edit this line" onclick={()=>editLine(i)}><Pencil/></Button><Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${lines[i].description}`} title="Remove this line" onclick={()=>removeLine(i)}><Trash2/></Button>{/snippet}</LineTable></div>{:else}<p class="label rounded-md border border-dashed px-3 py-6 text-center">No lines yet. Add a product above.</p>{/if}
      {#if issuing&&shortages.length}<StockShortages {shortages} unit={wUnit} imitation={imit} code={start.code} {store} onedit={editLine} current={async()=>{await lists?.current()}}/>{/if}
@@ -1942,7 +1959,7 @@
   </section>
  {/if}
 </form>
-{#if priceAsk}<ProcessPrices {company} step={priceAsk.step} product={priceAsk.product} customerName={priceAsk.customerName} last={priceAsk.last} carried={priceAsk.carried} diff={workType==='diff'} rows={priceAsk.rows} mg={priceAsk.mg} amountPaise={priceAsk.amountPaise} start={{own:procOwn,gramRatePaise:procGram,pieces:procPieces,pieceRatePaise:procPieceRate}} done={priceAsk.done}/>{/if}
+{#if priceAsk}<ProcessPrices {company} step={priceAsk.step} product={priceAsk.product} customerName={priceAsk.customerName} last={priceAsk.last} carried={priceAsk.carried} diff={workType==='diff'} rows={priceAsk.rows} mg={priceAsk.mg} amountPaise={priceAsk.amountPaise} start={{own:procOwn,...procPrice}} done={priceAsk.done}/>{/if}
 <Dialog.Root bind:open={weightCheckOpen}>
  <Dialog.Content class="sm:max-w-md">
   <Dialog.Header>

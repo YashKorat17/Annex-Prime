@@ -365,7 +365,8 @@ async fn aes_paid(a: &A, bills: &[Record], books: &HashMap<String, Record>) -> R
 
 /// AesJob is one product process (step) another company on AnnexOne makes for this one, which is its customer on AES:
 /// the step, how far it is, its rates and what it costs so far, and when it finished. Unit says what the rates are per:
-/// g, piece, both or blank, the whole step. Who does it and what that worker is paid stay with the maker.
+/// g, piece, both or blank, the whole step; place is its place among the product's steps, in the order the maker put
+/// them. Who does it and what that worker is paid stay with the maker.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AesJob {
@@ -374,10 +375,16 @@ struct AesJob {
     name: String,
     status: String,
     rate_paise: i64,
+    /// The rate in thousandths of a rupee, where it has a third decimal; so for a piece.
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    rate_milli: i64,
     #[serde(skip_serializing_if = "is_zero_i64")]
     piece_rate_paise: i64,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    piece_rate_milli: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
     unit: String,
+    place: usize,
     amount_paise: i64,
     #[serde(skip_serializing_if = "is_zero_time")]
     created_at: Time,
@@ -440,7 +447,7 @@ async fn aes_processes(a: &A, tid: &str, limit: i64) -> Result<Vec<AesJob>, E> {
         let works = step_works(a, &p.tenant_id, &ids).await?;
         for product in &products {
             let shown = Record { id: product.id.clone(), kind: "products".into(), code: product.code.clone(), name: product.name.clone(), metal: product.metal.clone(), ..Default::default() };
-            for s in product.processes.iter().filter(|s| s.customer_id == p.id) {
+            for (place, s) in product.processes.iter().enumerate().filter(|(_, s)| s.customer_id == p.id) {
                 let (grams, pieces) = rate_basis(full, &s.template_id);
                 let unit = match (grams, pieces) {
                     (true, false) => "g",
@@ -454,8 +461,11 @@ async fn aes_processes(a: &A, tid: &str, limit: i64) -> Result<Vec<AesJob>, E> {
                     name: s.name.clone(),
                     status: s.status.clone(),
                     rate_paise: s.rate_paise,
+                    rate_milli: s.rate_milli,
                     piece_rate_paise: if pieces { s.piece_rate } else { 0 },
+                    piece_rate_milli: if pieces { s.piece_rate_milli } else { 0 },
                     unit: unit.into(),
+                    place,
                     amount_paise: step_billed(full, s, works.get(&s.id).map(Vec::as_slice).unwrap_or(&[])),
                     created_at: s.created_at,
                     completed_at: s.completed_at,

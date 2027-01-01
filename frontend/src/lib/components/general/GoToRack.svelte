@@ -38,7 +38,7 @@
  {:else}
   {#if choices.length}<RackPicker class="w-full sm:w-72" label={type==='temp'?'Temporary rack':'Rack'} {choices} bind:value={rackId}/>
    <Button type="button" size="sm" disabled={busy||!rack} onclick={()=>{if(rack)onmove(rack)}}>Go to rack<ArrowRight data-icon="inline-end"/></Button>
-  {:else}<p class="label self-center text-sm">{type==='temp'?'No temporary rack yet: tick Temporary rack on a rack to make it one.':'No rack in this metal yet.'}</p>{/if}
+  {:else}<p class="label min-w-0 flex-1 basis-56 self-center">{type==='temp'?'No temporary rack yet: tick Temporary rack on a rack to make it one.':'No rack in this metal yet.'}</p>{/if}
   {#if create}<Button type="button" size="sm" variant="outline" disabled={busy} onclick={()=>fresh=true}><Plus data-icon="inline-start"/>New rack</Button>{/if}
  {/if}
 </div>

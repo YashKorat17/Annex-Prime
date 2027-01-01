@@ -387,6 +387,8 @@ model! {
         ai_full: bool => "ai_full" o, "aiFull" o;
         live_rate: bool => "live_rate" o, "liveRate" o;
         storage_mb: i64 => "st_mb" o, "storageMb" o;
+        /// How many MB of files a team member may keep in Storage, set on the Team page; 0: no limit of their own.
+        upload_mb: i64 => "up_mb" o, "uploadMb" o;
         firms: Vec<String> => "firms" o, "-";
         last_firm: String => "last_tid" o, "-";
         delete_at: Option<Time> => "del_at" o, "-";
@@ -431,6 +433,8 @@ model! {
     pub struct TouchTest {
         id: String => "id" o, "id";
         place_id: String => "plc" o, "placeId";
+        /// what the sample itself is called, where that is not its product's name: the words on the place's slip
+        name: String => "name" o, "name" o;
         /// the weight taken off for the sample; 0 when the piece itself was tested and came back whole
         weight_mg: i64 => "wt" o, "weightMg";
         /// before: the sample comes off the bill's weight and off stock; without it the bill keeps its weight and stock
@@ -446,6 +450,9 @@ model! {
         /// what else the line had then: the touch stock kept its goods at, when that was another, and its points for stock
         was_stock_bps: i64 => "was_s" o, "wasStockBps" o;
         was_plus_bps: i64 => "was_p" o, "wasPlusBps" o;
+        /// what it finds is for stock alone: the invoice keeps the purity it is billed at, the one the customer gave. It is said
+        /// when the sample is given, and may be said otherwise until its purity is entered.
+        stock_only: bool => "s_only" o, "stockOnly" o;
     }
 }
 
@@ -1180,6 +1187,8 @@ model! {
         company: String => "-", "company" o;
         /// ms is how long the request had taken, in milliseconds, when the change was saved (its latency so far).
         ms: i64 => "ms" o, "ms" o;
+        /// wait_ms is the part of ms that passed before the whole request was here: the sender's own line, not the server.
+        wait_ms: i64 => "w_ms" o, "waitMs" o;
     }
 }
 
@@ -1200,6 +1209,8 @@ model! {
         route: String => "route" o, "route" o;
         status: i64 => "st" o, "status";
         ms: i64 => "ms" o, "ms";
+        /// wait_ms is the part of ms that passed before the whole request was here: the sender's own line, not the server.
+        wait_ms: i64 => "w_ms" o, "waitMs" o;
         ip: String => "ip" o, "ip" o;
         user_agent: String => "ua" o, "userAgent" o;
         request_id: String => "req_id" o, "requestId" o;

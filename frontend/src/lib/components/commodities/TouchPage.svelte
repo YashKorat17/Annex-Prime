@@ -13,16 +13,21 @@
  import { heldFor } from '$lib/held';
  import { viewImages } from '$lib/imageview.svelte';
  import { go, pageMemory, route } from '$lib/router.svelte';
- import { answered, callPlace, deletePlace, keepPlaces, keepsStock, keptAt, listTouch, placeName, points, pointsOf, removePiece, saveTouches, touchPicks, touchPlaces, type TouchAnswer, type TouchBill, type TouchLine, type TouchList, type TouchPick, type TouchPlace } from '$lib/touch.svelte';
+ import { answered, billedAt, callPlace, canStockOnly, deletePlace, keepPlaces, keepsStock, keptAt, listTouch, placeName, points, pointsOf, removePiece, saveTouches, stockWith, touchPicks, touchPlaces, type StockTyped, type TouchAnswer, type TouchBill, type TouchLine, type TouchList, type TouchPick, type TouchPlace } from '$lib/touch.svelte';
  import { dateLabel, grams, imageSrc, invoiceTypes, percent, today, type TouchTest } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
+ import StockAt from './StockAt.svelte';
  import TouchAdd from './TouchAdd.svelte';
+ import TouchCorrect from './TouchCorrect.svelte';
+ import TouchEdit from './TouchEdit.svelte';
+ import TouchEffects from './TouchEffects.svelte';
  import TouchPlaceForm from './TouchPlaceForm.svelte';
  // /purity (Sales → Purity Counter, the API's touch.rs): the samples of invoices' products that are out at purity places, and those that came
  // back; and pieces given for purity that are on no invoice (Add sample). A purity typed here goes on its invoice, and with it on the balance,
  // the stock and the rack; an invoice saved after purity is confirmed by the last one. A place's slip often has many products of many invoices,
  // so any number of purities are typed, Enter by Enter, and saved at once; an invoice that refuses is told of and does not hold up the others.
- // Goods that come in have two purities: what the invoice bills them at, and what stock keeps them at, some points above or below it.
+ // Goods that come in have two purities: what the invoice bills them at, and what stock keeps them at, some points above or below it. Where
+ // the customer gave a purity and the sample only checks it, what comes back may be for stock alone: the invoice stays as it is.
  // ?invoice=<id> shows one invoice's samples only (its page leads here).
  let {store,writable}:{store:WorkspaceStore;writable:boolean}=$props();
  type State='waiting'|'done';type Kept={tab:State;q:string;place:string};
@@ -48,7 +53,7 @@
  let list=$derived(lists[tab]);
  let words=$derived(q.trim().toLowerCase().split(/\s+/).filter(Boolean));
  const fits=({bill,line,test}:Row)=>{if(place&&test.placeId!==place)return false;if(!words.length)return true;
-  const text=`${bill.code} ${bill.customerName} ${line.description} ${line.rackName} ${placeName(test.placeId)} ${test.note??''}`.toLowerCase();return words.every(w=>text.includes(w))};
+  const text=`${bill.code} ${bill.customerName} ${line.description} ${test.name??''} ${line.rackName} ${placeName(test.placeId)} ${test.note??''}`.toLowerCase();return words.every(w=>text.includes(w))};
  const rowsOf=(b:TouchBill,done:boolean):Row[]=>b.lines.flatMap(line=>line.tests.filter(t=>!!t.done===done).map(test=>({bill:b,line,test})));
  let bills=$derived((list?.bills??[]).filter(b=>!only||b.id===only).map(bill=>({bill,rows:rowsOf(bill,tab==='done').filter(fits)})).filter(x=>x.rows.length));
  let own=$derived(only?[]:(list?.own??[]).flatMap(b=>rowsOf(b,tab==='done')).filter(fits));
@@ -71,21 +76,23 @@
  let half=$derived(entered.some(x=>x.row.line.tests.some(t=>!t.done&&!typed[t.id])));
  // The purity a product takes with what is typed now; 0 while a place is still waited for.
  const foundOf=(l:TouchLine)=>answered(l.tests.map(t=>bps(typed[t.id])||(t.done?t.touchBps??0:undefined)),pick,(now&&half)||l.tests.some(t=>!!t.wasBps),bps(typed[l.tests.findLast(t=>typed[t.id])?.id??'']));
- // The purity stock keeps a product at, where another one was typed for it, by its line (null: its box is empty while it is typed in). Else
- // it follows the purity by the product's points. A product given to several places has one box, on the last of its rows.
- let stockTyped=$state<Record<string,number|null>>({});
+ // What was typed of the purity stock keeps a product at, by its line, and whether what came back is for stock alone. Else stock follows the
+ // purity by the product's points. A product given to several places has one set of these boxes, on the last of its rows.
+ let stockTyped=$state<Record<string,StockTyped|undefined>>({});let onlyTyped=$state<Record<string,boolean>>({});
  const lineKey=(b:TouchBill,l:TouchLine)=>`${b.id}/${l.at}`;
- const stockOf=(b:TouchBill,l:TouchLine)=>{const found=foundOf(l);return found?bps(stockTyped[lineKey(b,l)])||keptAt(l,found):0};
- const stockShown=(b:TouchBill,l:TouchLine)=>{const at=stockOf(b,l);return stockTyped[lineKey(b,l)]===null||!at?undefined:at/100};
+ const stockOf=(b:TouchBill,l:TouchLine)=>{const found=foundOf(l);return stockWith(found,keptAt(l,found),stockTyped[lineKey(b,l)])};
+ const onlyOf=(b:TouchBill,l:TouchLine)=>canStockOnly(b,l)&&(onlyTyped[lineKey(b,l)]??l.tests.some(t=>t.stockOnly));
+ // What the invoice says with what is typed now.
+ const invoiceOf=(b:TouchBill,l:TouchLine)=>onlyOf(b,l)?billedAt(l):foundOf(l);
  const hasStockBox=(row:Row,rows:Row[])=>keepsStock(row.bill,row.line)&&rows.findLast(x=>x.bill===row.bill&&x.line===row.line)===row;
  let told=$state.raw<{confirmed:string[];words:string[];failed:{code:string;error:string}[]}|null>(null);
  const codeOf=(id:string)=>{const b=[lists.waiting,lists.done].flatMap(l=>[...l?.bills??[],...l?.own??[]]).find(b=>b.id===id);return (b?.own?b.lines[0]?.description:b?.code)??'Invoice'};
  // Sends answers and shows what came of them. The invoices, their stock and their parties changed, so the workspace reads them again.
- async function send(rows:TouchAnswer[],quietly=false){if(busy)return false;busy=true;
-  try{const r=await saveTouches(rows,pick,now&&half),bad=r.data.failed;
+ async function send(rows:TouchAnswer[],quietly=false,how=pick){if(busy)return false;busy=true;
+  try{const r=await saveTouches(rows,how,now&&half),bad=r.data.failed;
    if(!quietly){toast.success(r.message);told=r.data.confirmed.length||r.data.words.length||bad.length?{confirmed:r.data.confirmed,words:r.data.words,failed:bad.map(f=>({code:codeOf(f.invoiceId),error:f.error}))}:null}
    for(const x of rows)if(x.touchBps!==undefined&&!bad.some(f=>f.invoiceId===(x.invoiceId||x.testId))){delete typed[x.testId];delete extra[x.testId]}
-   for(const k in stockTyped)if(!entered.some(x=>lineKey(x.row.bill,x.row.line)===k))delete stockTyped[k];
+   for(const kept of [stockTyped,onlyTyped])for(const k in kept)if(!entered.some(x=>lineKey(x.row.bill,x.row.line)===k))delete kept[k];
    void store.refresh();await loadAll();return true}
   catch(e){toast.error((e as Error).message);return false}finally{busy=false}}
  // A piece on no invoice is told apart by its blank invoice.
@@ -93,17 +100,27 @@
  async function saveAll(){if(!entered.length)return;const rows:TouchAnswer[]=[];
   for(const {row,bps:found} of entered){const {bill,line,test}=row,x=extra[test.id],stock=keepsStock(bill,line)?stockOf(bill,line):0;
    if([found,stock||1].some(v=>v<1||v>10000)){toast.error(`${line.description}: a purity is between 0.01 and 100%.`);return}
-   rows.push({...answerTo(row),touchBps:found,...(stock?{stockBps:stock}:{}),...(x?.done?{done:x.done}:{}),...(x&&x.note.trim()!==(test.note??'')?{note:x.note.trim()}:{})})}
-  if(await send(rows))now=false}
+   rows.push({...answerTo(row),touchBps:found,...(stock?{stockBps:stock}:{}),...(canStockOnly(bill,line)?{stockOnly:onlyOf(bill,line)}:{}),...(x?.done?{done:x.done}:{}),...(x&&x.note.trim()!==(test.note??'')?{note:x.note.trim()}:{})})}
+  // A purity that something stands at already, on a confirmed invoice or in stock, is another one now: what it changes is shown first. One
+  // that fills in a blank, or is as it was, is saved at once, as a slip's many purities are.
+  const moves=entered.filter(({row:{bill,line}})=>line.touchBps&&(bill.own?!!line.productId:bill.status!=='draft')&&foundOf(line)&&(invoiceOf(bill,line)!==line.touchBps||stockOf(bill,line)!==(line.stockTouchBps||line.touchBps)&&keepsStock(bill,line)));
+  const save=async()=>{const ok=await send(rows);if(ok)now=false;return ok};
+  if(!moves.length){await save();return}
+  const of=new Set(moves.map(x=>x.row.bill.id));seen=false;
+  ask={title:moves.length===1?'This changes a purity that is in use':`${moves.length} purities in use change`,yes:'Save purity',run:save,rows:rows.filter(r=>of.has(r.invoiceId||r.testId)),
+   text:moves.length===1?`${moves[0].row.line.description}: ${percent(moves[0].row.line.touchBps)} now.`:'The invoices and the stock below stand at other purities now.'}}
  // Enter goes to the next product's purity, also from the box of its stock (Tab goes there), and from the last one to Save.
  function next(e:KeyboardEvent){if(e.key!=='Enter')return;e.preventDefault();const at=e.currentTarget as HTMLElement,to=[...document.querySelectorAll<HTMLInputElement>('input[data-touch]')].find(x=>at.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING);if(to){to.focus();to.select()}else document.getElementById('touch-save')?.focus()}
  function open(row:Row){const id=row.test.id;if(extra[id])delete extra[id];else extra[id]={done:today(),note:row.test.note??''}}
  // Asked before it is done: closing a sample no purity will come for, taking an answer back, and taking a piece off this page.
- let ask=$state.raw<{title:string;text:string;yes:string;run:()=>Promise<boolean>}|null>(null);
+ // rows: answers whose effects are shown with it (TouchEffects); it is not done before they are (seen).
+ let ask=$state.raw<{title:string;text:string;yes:string;run:()=>Promise<boolean>;rows?:TouchAnswer[]}|null>(null);let seen=$state(false);
+ // The sample whose window is open: one that waits (edit), or one whose purity came and is corrected.
+ let editing=$state.raw<Row|null>(null);let correcting=$state.raw<Row|null>(null);
  const askClose=(row:Row)=>{const {bill,line}=row;ask={title:'Close without a purity?',yes:'Close it',run:()=>send([{...answerTo(row),touchBps:0}]),
   text:bill.own?line.productId?`${line.description} stays in stock at ${percent(line.touchBps)}.`:`${line.description} is kept here without a purity.`:line.touchBps?`${line.description} keeps the purity it has on ${bill.code}: ${percent(line.touchBps)}.`:`${line.description} has no purity on ${bill.code} yet, so type one there before the invoice is confirmed.`}};
- const askUndo=(row:Row)=>{const {bill,line,test}=row,back=test.wasBps??0,moves=back>0&&(back!==line.touchBps||!!line.stockTouchBps);ask={title:'Take this purity back?',yes:'Take it back',run:()=>send([{...answerTo(row),undo:true}]),
-  text:bill.own?moves?`${line.description} goes back to ${percent(back)} in stock and on its rack, and its sample waits again.`:`The sample of ${line.description} waits again.`:moves?`${line.description} goes back to ${percent(back)} on ${bill.code}, in stock and on its rack, and its sample waits again.`:`The sample of ${line.description} on ${bill.code} waits again.`}};
+ const askUndo=(row:Row)=>{const {bill,line,test}=row,stock=bill.own||!!test.stockOnly,back=(test.stockOnly&&test.wasStockBps)||(test.wasBps??0),moves=back>0&&(back!==line.touchBps||!!line.stockTouchBps);seen=false;ask={title:'Take this purity back?',rows:[{...answerTo(row),undo:true}],yes:'Take it back',run:()=>send([{...answerTo(row),undo:true}]),
+  text:stock?moves?`${line.description} goes back to ${percent(back)} in stock and on its rack, and its sample waits again.`:`The sample of ${line.description} waits again.`:moves?`${line.description} goes back to ${percent(back)} on ${bill.code}, in stock and on its rack, and its sample waits again.`:`The sample of ${line.description} on ${bill.code} waits again.`}};
  const askRemove=({bill,line,test}:Row)=>{ask={title:'Remove this sample?',yes:'Remove it',text:line.productId&&test.weightMg?`${grams(test.weightMg)} of ${line.description} goes back into stock.`:`${line.description} is taken off this page.`,
   run:async()=>{busy=true;try{toast.success((await removePiece(bill.id)).message);void store.refresh();await loadAll();return true}catch(e){toast.error((e as Error).message);return false}finally{busy=false}}}};
  async function doAsked(){const a=ask;if(a&&!busy&&await a.run())ask=null}
@@ -123,11 +140,13 @@
  {#if writable&&ids.length<8}<label class={['press grid size-9 shrink-0 cursor-pointer place-items-center rounded-md border border-dashed text-muted-foreground hover:bg-muted',uploading===row.test.id&&'animate-pulse']} title="Add a photo of the sample or of the slip"><ImagePlus class="size-4"/><span class="sr-only">Add a photo</span><input class="sr-only" type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={!!uploading||busy} onchange={e=>addPhotos(row,e)}/></label>{/if}
 {/snippet}
 
+{#snippet purityBox({bill,line,test}:Row,only=onlyOf(bill,line))}<label class="field min-w-0"><span class="label truncate">{bill.own?'Purity (%)':only?'Purity found (%)':'Invoice purity (%)'}</span><Input data-touch aria-label={`Purity of ${line.description} in percent`} class="h-11 text-right text-lg font-semibold tabular-nums" type="number" inputmode="decimal" min="0.01" max="100" step="0.01" placeholder="0.00" enterkeyhint="next" bind:value={typed[test.id]} onkeydown={next}/></label>{/snippet}
+
 <!-- One sample, on its invoice's card or among those on none. rows: what the card shows, as a product's box for stock is on its last row. -->
 {#snippet sample(row:Row,rows:Row[])}{const {bill,line,test}=$derived(row)}{const others=$derived(line.tests.filter(t=>t.id!==test.id))}
  <li class="grid gap-x-5 gap-y-2.5 border-t px-4 py-3.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:px-5">
   <div class="grid min-w-0 gap-1.5">
-   <div class="flex flex-wrap items-baseline gap-x-2"><span class="min-w-0 truncate text-base font-medium" translate="no">{line.description}</span>{#if line.netWeightMg}<span class="label tabular-nums">{grams(line.netWeightMg)}</span>{/if}{#if bill.own&&!line.productId}{#if bill.customerName}<span class="label" translate="no">{bill.customerName}</span>{/if}{:else if line.touchBps}<span class="label tabular-nums">{percent(line.touchBps)}</span>{:else}<span class="text-xs font-medium text-amber-800">No purity yet</span>{/if}{#if bill.own&&line.productId}<span class="label">From stock</span>{/if}{#if line.stockTouchBps}<span class="label tabular-nums"><span>{keepsStock(bill,line)?'In stock at':'From stock at'}</span> {percent(line.stockTouchBps)}</span>{:else if tab==='waiting'&&pointsOf(line)}<span class="label tabular-nums"><span>Points for stock</span> {points(pointsOf(line))}</span>{/if}{#if line.rackName}<span class="label" translate="no">{line.rackName}</span>{/if}</div>
+   <div class="flex flex-wrap items-baseline gap-x-2"><span class="min-w-0 truncate text-base font-medium" translate="no">{test.name||line.description}</span>{#if test.name}<span class="label min-w-0 truncate" translate="no">{line.description}</span>{/if}{#if line.netWeightMg}<span class="label tabular-nums">{grams(line.netWeightMg)}</span>{/if}{#if bill.own&&!line.productId}{#if bill.customerName}<span class="label" translate="no">{bill.customerName}</span>{/if}{:else if line.touchBps}<span class="label tabular-nums">{percent(line.touchBps)}</span>{:else}<span class="text-xs font-medium text-amber-800">No purity yet</span>{/if}{#if bill.own&&line.productId}<span class="label">From stock</span>{/if}{#if line.stockTouchBps}<span class="label tabular-nums"><span>{keepsStock(bill,line)?'In stock at':'From stock at'}</span> {percent(line.stockTouchBps)}</span>{:else if tab==='waiting'&&pointsOf(line)}<span class="label tabular-nums"><span>Stock + / −</span> {points(pointsOf(line))}</span>{/if}{#if line.rackName}<span class="label" translate="no">{line.rackName}</span>{/if}</div>
    <div class="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-sm">
     <span class="inline-flex items-center gap-1.5 font-medium"><FlaskConical class="size-3.5 text-muted-foreground"/><span translate="no">{placeName(test.placeId)}</span></span>
     <span class="label tabular-nums">{grams(test.weightMg)}</span>{#if !bill.own}<span class="label">{test.before?'Before Remove':'After Remove'}</span>{/if}
@@ -136,19 +155,24 @@
    </div>
    {#if others.length}<div class="flex flex-wrap items-center gap-1.5">{#each others as t (t.id)}<span class={['inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums',t.done?'bg-emerald-500/15 text-emerald-700':'bg-amber-500/15 text-amber-800']}><span translate="no">{placeName(t.placeId)}</span><span>{!t.done?'Waiting':t.touchBps?percent(t.touchBps):'No purity'}</span></span>{/each}</div>{/if}
   </div>
-  <div class="flex flex-wrap items-end gap-2 sm:justify-end">
+  <div class="flex flex-wrap items-center gap-2 sm:justify-end">
    {@render photos(row)}
    {#if tab==='waiting'}
-    {#if writable}<Button variant="ghost" size="icon-sm" class="mb-1.5" aria-expanded={!!extra[test.id]} aria-label="Date, note and more" title="Date, note and more" onclick={()=>open(row)}><ChevronDown class={['transition-transform',extra[test.id]&&'rotate-180']}/></Button>
-     <div class="ml-auto flex items-end gap-2 sm:ml-0">
-      <label class="grid w-32 gap-1"><span class="label">{bill.own?'Purity (%)':'Invoice purity (%)'}</span><Input data-touch aria-label={`Purity of ${line.description} in percent`} class="h-11 text-right text-lg font-semibold tabular-nums" type="number" inputmode="decimal" min="0.01" max="100" step="0.01" placeholder="0.00" enterkeyhint="next" bind:value={typed[test.id]} onkeydown={next}/></label>
-      {#if hasStockBox(row,rows)}{const key=$derived(lineKey(bill,line))}<label class="grid w-36 gap-1"><span class="label">Stored in stock at (%)</span><Input aria-label={`Purity of ${line.description} in stock, in percent`} title={foundOf(line)?'What stock keeps the goods at; the invoice keeps its own purity':line.tests.length>1?'Opens once all its places have answered, or with Do not wait':'Type the purity first'} class="h-11 text-right text-lg tabular-nums" type="number" inputmode="decimal" min="0.01" max="100" step="0.01" placeholder="0.00" enterkeyhint="next" disabled={!foundOf(line)} bind:value={()=>stockShown(bill,line),v=>stockTyped[key]=v||null} onblur={()=>{if(stockTyped[key]===null)delete stockTyped[key]}} onkeydown={next}/></label>{/if}
-     </div>{/if}
+    {#if writable}<Button variant="ghost" size="icon-sm" aria-label={`Edit the sample of ${line.description}`} title="Edit: name, place, weight and date" disabled={busy} onclick={()=>editing=row}><Pencil/></Button><Button variant="ghost" size="icon-sm" aria-expanded={!!extra[test.id]} aria-label="Date, note and more" title="Date, note and more" onclick={()=>open(row)}><ChevronDown class={['transition-transform',extra[test.id]&&'rotate-180']}/></Button>
+     {#if !hasStockBox(row,rows)}<div class="ml-auto w-32 sm:ml-0">{@render purityBox(row)}</div>{/if}{/if}
    {:else}
-    <span class="ml-auto text-right sm:ml-0"><span class={['block text-xl font-semibold tabular-nums',test.touchBps?'text-emerald-700':'text-muted-foreground']}>{test.touchBps?percent(test.touchBps):'No purity'}</span>{#if test.wasBps&&test.touchBps&&(line.productId||!bill.own)}<span class="label tabular-nums">{#if test.wasBps>0}<span>Was</span> {percent(test.wasBps)}{:else}<span>Had no purity</span>{/if}</span>{/if}{#if bill.own&&line.fineMg}<span class="label block tabular-nums"><span>Fine</span> {grams(line.fineMg)}</span>{/if}</span>
-    {#if writable}<Button variant="ghost" size="icon-sm" aria-label="Take this purity back" title="Take this purity back" disabled={busy} onclick={()=>askUndo(row)}><Undo2/></Button>{/if}
+    <span class="ml-auto text-right sm:ml-0"><span class={['block text-xl font-semibold tabular-nums',test.touchBps?'text-emerald-700':'text-muted-foreground']}>{test.touchBps?percent(test.touchBps):'No purity'}</span>{#if test.wasBps&&test.touchBps&&(line.productId||!bill.own)}<span class="label tabular-nums">{#if test.stockOnly}<span>Only stock changed</span>{:else if test.wasBps>0}<span>Was</span> {percent(test.wasBps)}{:else}<span>Had no purity</span>{/if}</span>{/if}{#if bill.own&&line.fineMg}<span class="label block tabular-nums"><span>Fine</span> {grams(line.fineMg)}</span>{/if}</span>
+    {#if writable}<Button variant="ghost" size="icon-sm" aria-label={`Change the purity of ${line.description}`} title="Change this purity" disabled={busy} onclick={()=>correcting=row}><Pencil/></Button><Button variant="ghost" size="icon-sm" aria-label="Take this purity back" title="Take this purity back" disabled={busy} onclick={()=>askUndo(row)}><Undo2/></Button>{/if}
    {/if}
   </div>
+  <!-- Goods that stock keeps: what the invoice and stock take of the purity, side by side. -->
+  {#if tab==='waiting'&&writable&&hasStockBox(row,rows)}{const key=$derived(lineKey(bill,line))}{const only=$derived(onlyOf(bill,line))}
+   <div class="grid grid-cols-2 items-end gap-2 sm:col-span-2 sm:flex sm:justify-end">
+    {#if only}<p class="label col-span-2 tabular-nums sm:mr-auto sm:self-center"><span>The invoice stays at</span> {percent(billedAt(line))}</p>{/if}
+    {#if canStockOnly(bill,line)}<label class="field min-w-0 sm:w-44"><span class="label">The purity changes</span><NativeSelect class="h-11 w-full [&>select]:h-11" aria-label={`What the purity of ${line.description} changes`} bind:value={()=>only?'stock':'both',v=>onlyTyped[key]=v==='stock'}><option value="both">Invoice and stock</option><option value="stock">Only stock</option></NativeSelect></label>{/if}
+    <div class="min-w-0 sm:w-32">{@render purityBox(row,only)}</div>
+    <div class="contents sm:grid sm:w-72 sm:grid-cols-2 sm:gap-2"><StockAt big found={foundOf(line)} kept={keptAt(line,foundOf(line))} name={line.description} why={line.tests.length>1?'Opens once all its places have answered, or with Do not wait':'Type the purity first'} bind:typed={()=>stockTyped[key],v=>stockTyped[key]=v} onkeydown={next}/></div>
+   </div>{/if}
   {#if tab==='waiting'&&extra[test.id]}<div class="come grid gap-3 rounded-md bg-muted p-3 sm:col-span-2 sm:grid-cols-[11rem_minmax(0,1fr)_auto] sm:items-end">
    <label class="field"><span class="label">Came on</span><Input type="date" min={test.given} max={today()} bind:value={extra[test.id].done}/></label>
    <label class="field"><span class="label">Note</span><Input maxlength={300} placeholder="e.g. slip number" bind:value={extra[test.id].note}/></label>
@@ -214,9 +238,12 @@
  </div>{/if}
 </div>
 
-<Dialog.Root open={!!ask} onOpenChange={v=>{if(!v)ask=null}}><Dialog.Content class="sm:max-w-sm">{#if ask}<Dialog.Header><Dialog.Title>{ask.title}</Dialog.Title><Dialog.Description>{ask.text}</Dialog.Description></Dialog.Header>
- <Dialog.Footer><Button variant="ghost" onclick={()=>ask=null}>Cancel</Button><Button disabled={busy} onclick={doAsked}>{ask.yes}</Button></Dialog.Footer>{/if}</Dialog.Content></Dialog.Root>
+<Dialog.Root open={!!ask} onOpenChange={v=>{if(!v)ask=null}}><Dialog.Content class={ask?.rows?'sm:max-w-lg':'sm:max-w-sm'}>{#if ask}<Dialog.Header><Dialog.Title>{ask.title}</Dialog.Title><Dialog.Description>{ask.text}</Dialog.Description></Dialog.Header>
+ {#if ask.rows}<TouchEffects rows={ask.rows} {pick} now={now&&half} bind:ready={seen}/>{/if}
+ <Dialog.Footer><Button variant="ghost" onclick={()=>ask=null}>Cancel</Button><Button disabled={busy||!!ask.rows&&!seen} onclick={doAsked}>{ask.yes}</Button></Dialog.Footer>{/if}</Dialog.Content></Dialog.Root>
 
+{#if editing}<TouchEdit {...editing} {store} saved={loadAll} close={()=>editing=null}/>{/if}
+{#if correcting}<TouchCorrect {...correcting} {busy} save={(row,how)=>send([row],false,how)} close={()=>correcting=null}/>{/if}
 {#if writable}<TouchAdd bind:open={addOpen} {store} added={()=>{tab='waiting';void loadAll()}}/>{/if}
 
 <Dialog.Root bind:open={placesOpen}><Dialog.Content class="sm:max-w-lg"><Dialog.Header><Dialog.Title>Purity places</Dialog.Title><Dialog.Description>Where you give samples to find their purity.</Dialog.Description></Dialog.Header>

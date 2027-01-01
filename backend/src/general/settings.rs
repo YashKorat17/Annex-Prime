@@ -499,6 +499,8 @@ pub fn user_doc_to_json(d: &Document) -> Value {
     if gbool(d, "live_rate") { m.insert("liveRate".into(), json!(true)); }
     let st = gi64(d, "st_mb");
     if st != 0 { m.insert("storageMb".into(), json!(st)); }
+    let up = gi64(d, "up_mb");
+    if up != 0 { m.insert("uploadMb".into(), json!(up)); }
     Value::Object(m)
 }
 
@@ -2741,8 +2743,27 @@ pub async fn list_team(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
     }
     all.sort_by_key(|d| gdt_ms(d, "c_at"));
     all.truncate(limit);
-    let data: Vec<Value> = all.iter().map(user_doc_to_json).collect();
+    let mut data: Vec<Value> = all.iter().map(user_doc_to_json).collect();
+    // What each one's files in Storage take, beside the limit they are given here. The list does not wait on Storage: without
+    // it the page shows the limits alone.
+    if let Ok(shelf) = crate::general::shelf::shelf_of(&state, tid).await {
+        for (d, m) in all.iter().zip(&mut data) {
+            m["uploadedBytes"] = json!(shelf.added_by(&gstr(d, "_id")));
+        }
+    }
     ok_val(StatusCode::OK, &format!("{} team members", data.len()), data)
+}
+
+/// upload_limit is the MB of files a member may keep in Storage, as the Team page sends it: 0 is no limit of their own, and
+/// None is a page from before v2.36, which sends none and changes nothing.
+fn upload_limit(body: &Value) -> Result<Option<i64>, Response> {
+    match body.get("uploadMb") {
+        None => Ok(None),
+        Some(v) => match v.as_i64() {
+            Some(mb) if (0..=1_048_576).contains(&mb) => Ok(Some(mb)),
+            _ => Err(fail_resp(400, "An upload limit is 1 to 1,048,576 MB; leave it blank for none")),
+        },
+    }
 }
 
 /// team_role is the role a member is given, as their document keeps it, with the custom role's ID ("" for a built-in one).
@@ -2768,6 +2789,7 @@ pub async fn create_team_user(State(state): State<Arc<AppState>>, headers: Heade
     let email = body.get("email").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
     let uname = body.get("username").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
     let pw = body.get("password").and_then(Value::as_str).unwrap_or("");
+    let upload_mb = match upload_limit(&body) { Ok(v) => v.unwrap_or(0), Err(r) => return r };
     let Some(a) = crate::general::live::app() else { return fail_resp(503, "The server is restarting; try again in a moment") };
     // A role of the company's own is copied to the member: it must not change between the read and the save (roles.rs).
     let _lock = a.lock_tenant(&actor.tenant_id).await;
@@ -2792,6 +2814,7 @@ pub async fn create_team_user(State(state): State<Arc<AppState>>, headers: Heade
         "uname": &uname, "role": &role, "pwd_h": &hash, "active": true, "c_at": bson_now_ms(),
     };
     set_s(&mut udoc, "role_id", &role_id);
+    if upload_mb > 0 { udoc.insert("up_mb", upload_mb); }
     let role = crate::general::roles::label(&role);
     if let Err(e) = state.db.insert_doc(&state.db.main_db, "users", &id, &udoc).await {
         return AppErr::from(e).into_response("create_user");
@@ -2809,6 +2832,7 @@ pub async fn update_team_user(State(state): State<Arc<AppState>>, headers: Heade
     let _lock = a.lock_tenant(&actor.tenant_id).await;
     let Some((role, role_id)) = team_role(&state, &actor.tenant_id, body.get("role").and_then(Value::as_str).unwrap_or("")).await else { return fail_resp(400, "Select a valid role"); };
     let active = body.get("active").and_then(Value::as_bool).unwrap_or(false);
+    let upload_mb = match upload_limit(&body) { Ok(v) => v, Err(r) => return r };
     let _room = if active { Some(TEAM_ROOM.lock().await) } else { None };
     if active {
         let now_is = state.db.get_doc(&state.db.main_db, "users", &id).await.ok().flatten().map(|(d, _)| d).filter(|d| gstr(d, "tid") == actor.tenant_id);
@@ -2838,6 +2862,11 @@ pub async fn update_team_user(State(state): State<Arc<AppState>>, headers: Heade
         n.insert("role", &role);
         if role_id.is_empty() { n.remove("role_id"); } else { n.insert("role_id", &role_id); }
         n.insert("active", active);
+        match upload_mb {
+            Some(0) => { n.remove("up_mb"); }
+            Some(mb) => { n.insert("up_mb", mb); }
+            None => {}
+        }
         Ok(Some((n, ())))
     }).await;
     if let Some(m) = err_msg { return fail_resp(422, m); }
@@ -2849,9 +2878,16 @@ pub async fn update_team_user(State(state): State<Arc<AppState>>, headers: Heade
         end_sessions(&id, "", "").await;
         crate::general::storage::end_uploads(&state, &actor.tenant_id, &id).await;
     }
+    let role = crate::general::roles::label(&role);
+    // A new upload limit alone opens and closes no page: Storage reads its room again, and nobody is started over.
+    let same = |k: &str| before.get(k) == after.get(k);
+    if upload_mb.is_some() && same("role") && same("role_id") && same("active") {
+        for area in ["team", "storage"] { state.redis.publish_changed(&actor.tenant_id, area, "", false); }
+        spawn_audit(&state.db, &actor, "updated upload limit", "users", &id, &format!("{} · {}", gstr(&after, "name"), match gi64(&after, "up_mb") { 0 => "no limit of their own".to_string(), mb => format!("{mb} MB") }), "PATCH", &format!("/api/team/{id}"), Some(&user_doc_to_json(&before)), Some(&user_doc_to_json(&after)));
+        return ok_val(StatusCode::OK, "Upload limit saved", Value::Null);
+    }
     // Their open pages start again with what the new role opens.
     state.redis.publish_changed(&actor.tenant_id, "role", &id, false);
-    let role = crate::general::roles::label(&role);
     spawn_audit(&state.db, &actor, "updated team access", "users", &id, &format!("{} · {role}", gstr(&after, "name")), "PATCH", &format!("/api/team/{id}"), Some(&user_doc_to_json(&before)), Some(&user_doc_to_json(&after)));
     ok_val(StatusCode::OK, "Team access updated", Value::Null)
 }
@@ -2888,6 +2924,8 @@ fn audit_to_json(d: &Document, full: bool) -> Value {
         "ip": gstr(d, "ip"), "userAgent": gstr(d, "ua"), "method": gstr(d, "method"), "path": gstr(d, "path"),
         "ms": gi64(d, "ms"),
     });
+    // How much of that time the server waited for the request itself to arrive, over the sender's own line.
+    if gi64(d, "w_ms") > 0 { m.as_object_mut().unwrap().insert("waitMs".into(), json!(gi64(d, "w_ms"))); }
     if let Ok(changes) = d.get_array("changes") {
         let cs: Vec<Value> = changes.iter().filter_map(Bson::as_document).map(|ch| {
             json!({

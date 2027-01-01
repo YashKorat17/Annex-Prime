@@ -165,7 +165,7 @@ pub async fn ai_send_reorder(a: A, c: Ctx) -> Res {
             };
             if let Some(last) = last_line.get(l.product_id.as_str()).filter(|x| x.rate_type != "qty" && x.rate_type != "retail") {
                 line.wastage_bps = last.wastage_bps;
-                line.rate_paise = last.rate_paise;
+                (line.rate_paise, line.rate_milli) = (last.rate_paise, last.rate_milli);
                 line.rate_type = if last.rate_type.is_empty() { "weight".into() } else { last.rate_type.clone() };
                 if line.rate_type == "piece" && line.pieces == 0 {
                     let each = last.pieces as f64 * l.weight_mg as f64 / (line_net(last) as f64).max(1.0);

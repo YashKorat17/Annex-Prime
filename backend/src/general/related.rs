@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::auth::{fail_resp, load_company, AuthedActor};
 use crate::db::FindOpts;
 use crate::general::handlers::AppState;
+use crate::general::ledger::rate_milli_of;
 use crate::general::pages::{by_party, c_at, company_names, list_of, settled, tenant, Tenant, KINDS};
 use crate::general::records_ext::{auth_kind, gbool, gi64, gstr, load_name_maps, NameMaps};
 use crate::general::rowjson;
@@ -82,6 +83,7 @@ pub struct Ask {
     customer: Option<String>,
     product: Option<String>,
     except: Option<String>,
+    exact: Option<String>,
     also: Option<String>,
     page: Option<usize>,
     q: Option<String>,
@@ -538,10 +540,11 @@ pub async fn get_hints(State(state): State<Arc<AppState>>, headers: HeaderMap, P
     }
 }
 
-/// GET /api/page/{kind}/hints?metal=&customer=&except=: what a bill's form suggests from the bills before it, in one metal:
+/// GET /api/page/{kind}/hints?metal=&customer=&except=&exact=: what a bill's form suggests from the bills before it, in one metal:
 /// `{rates: {product: {rateType: [paise…]}}, billed: {product: lines}}`, each product's last few rates of every rate type,
 /// the newest first, and how many lines it is on. customer: the rates of that party's bills alone (the form puts them
-/// first); except: the bill being edited.
+/// first); except: the bill being edited. exact: a rate's third decimal too, as a tenth of a paisa (₹4.252 is 425.2); an app page
+/// that was open before v2.36 sends a rate on as whole paise, so it does not ask for it and gets them rounded.
 async fn hints(state: &AppState, headers: &HeaderMap, kind: &str, q: Ask) -> Response {
     let bills: [&'static str; 4] = ["invoices", "retail", "estimates", "orders"];
     let Some(kind) = bills.iter().copied().find(|k| *k == kind) else { return fail_resp(404, "Unknown module") };
@@ -554,7 +557,7 @@ async fn hints(state: &AppState, headers: &HeaderMap, kind: &str, q: Ask) -> Res
         Ok(t) => t,
         Err(e) => return AppErr::Internal(e).into_response("hints_lists"),
     };
-    let (metal, customer, except) = (q.metal.unwrap_or_default(), q.customer.unwrap_or_default(), q.except.unwrap_or_default());
+    let (metal, customer, except, exact) = (q.metal.unwrap_or_default(), q.customer.unwrap_or_default(), q.except.unwrap_or_default(), q.exact.is_some());
     let mut rows: Vec<Arc<Document>> = Vec::new();
     for k in &need {
         rows.extend(list_of(&mut t, k).into_iter().filter(|d| settle::metal(d) == metal && (customer.is_empty() || gstr(d, "cus_id") == customer) && gstr(d, "_id") != except));
@@ -569,7 +572,10 @@ async fn hints(state: &AppState, headers: &HeaderMap, kind: &str, q: Ask) -> Res
             continue;
         }
         *billed.entry(product.clone()).or_default() += 1;
-        let rate = gi64(l, "rate");
+        let mut rate = rate_milli_of(gi64(l, "rate"), gi64(l, "rate_m"));
+        if !exact {
+            rate = (rate + 5) / 10 * 10;
+        }
         if rate == 0 {
             continue;
         }
@@ -579,6 +585,8 @@ async fn hints(state: &AppState, headers: &HeaderMap, kind: &str, q: Ask) -> Res
             known.push(rate);
         }
     }
+    let rates: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<Value>>> =
+        rates.into_iter().map(|(id, of)| (id, of.into_iter().map(|(kind, known)| (kind, known.into_iter().map(work_form::paise).collect())).collect())).collect();
     (StatusCode::OK, axum::Json(json!({ "message": "Hints", "data": { "rates": rates, "billed": billed } }))).into_response()
 }
 

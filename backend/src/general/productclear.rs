@@ -44,6 +44,7 @@ fn automatic(tid: &str) -> AuthedActor {
         role: "system".into(),
         root: false,
         ai_full: false,
+        upload_mb: 0,
         csrf: String::new(),
         bearer: false,
         ip: String::new(),

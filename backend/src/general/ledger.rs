@@ -269,8 +269,9 @@ pub fn stock_at(p: &Record, touch: i64) -> Stock {
 }
 
 /// trim_racks keeps racks from holding more of a product than its stock at that touch: when stock has fallen below
-/// what they hold, the difference comes off them, the heaviest line first.
-pub async fn trim_racks(a: &A, c: &Ctx, p: &Record, touch: i64, detail: &str) -> Result<(), E> {
+/// what they hold, the difference comes off them, the heaviest line first. Answers the racks it changed, as they are now.
+pub async fn trim_racks(a: &A, c: &Ctx, p: &Record, touch: i64, detail: &str) -> Result<Vec<Record>, E> {
+    let mut trimmed = Vec::new();
     let (lines, held) = rack_lines(a, c.tenant(), &p.id, touch).await?;
     let stock = stock_at(p, touch);
     let (mut over, mut over_pcs) = (held.weight_mg - stock.weight_mg, held.pieces - stock.pieces);
@@ -286,11 +287,11 @@ pub async fn trim_racks(a: &A, c: &Ctx, p: &Record, touch: i64, detail: &str) ->
         if take == 0 && take_pcs == 0 {
             continue;
         }
-        move_rack(a, c, &l.rack_id, &p.id, touch, -take, -take_pcs, detail).await?;
+        trimmed.push(move_rack(a, c, &l.rack_id, &p.id, touch, -take, -take_pcs, detail).await?);
         over -= take;
         over_pcs -= take_pcs;
     }
-    Ok(())
+    Ok(trimmed)
 }
 
 /// StockCut is stock taken off a product by hand: its touch, the change of weight and pieces (below zero, as asked), the
@@ -351,10 +352,16 @@ pub async fn take_off_racks(a: &A, c: &Ctx, p: &Record, cut: &StockCut<'_>) -> R
 
 /// fill_rack checks each rack line's product is of the rack's metal, copies its name and totals the rack weight.
 pub async fn fill_rack(a: &A, tid: &str, r: &mut Record) -> Result<(), E> {
+    fill_rack_known(a, tid, r, &mut HashMap::new()).await
+}
+
+/// fill_rack_known is fill_rack for a change that has read some products already: only the others are read, and kept with
+/// them for its next rack.
+async fn fill_rack_known(a: &A, tid: &str, r: &mut Record, products: &mut HashMap<String, Record>) -> Result<(), E> {
     r.weight_mg = 0;
     // Read at once: a rack may hold hundreds of products.
-    let ids: Vec<String> = r.rack_items.iter().map(|x| x.product_id.clone()).collect();
-    let products = records_by_id(a, tid, "products", &ids).await?;
+    let ids: Vec<String> = r.rack_items.iter().map(|x| x.product_id.clone()).filter(|id| !products.contains_key(id)).collect();
+    products.extend(records_by_id(a, tid, "products", &ids).await?);
     for item in &mut r.rack_items {
         let p = products.get(&item.product_id).ok_or_else(|| biz("A product on this rack is unavailable"))?;
         if p.metal != r.metal {
@@ -378,8 +385,13 @@ pub async fn move_rack(a: &A, c: &Ctx, rack_id: &str, product_id: &str, touch: i
 /// move_line is move_rack, saying whether a person took the stock off by hand (by_hand: the refill mark comes down with it).
 #[allow(clippy::too_many_arguments)]
 async fn move_line(a: &A, c: &Ctx, rack_id: &str, product_id: &str, touch: i64, (delta, pcs): (i64, i64), detail: &str, by_hand: bool) -> Result<Record, E> {
-    let tid = c.tenant();
-    let mut r = get_record(a, tid, "racks", rack_id).await.map_err(|_| biz("A selected rack is unavailable"))?;
+    let r = get_record(a, c.tenant(), "racks", rack_id).await.map_err(|_| biz("A selected rack is unavailable"))?;
+    move_line_known(a, c, r, &mut HashMap::new(), product_id, touch, (delta, pcs), detail, by_hand).await
+}
+
+/// move_line_known is move_line for a rack already read in the same transaction, with the products read there so far.
+#[allow(clippy::too_many_arguments)]
+async fn move_line_known(a: &A, c: &Ctx, mut r: Record, products: &mut HashMap<String, Record>, product_id: &str, touch: i64, (delta, pcs): (i64, i64), detail: &str, by_hand: bool) -> Result<Record, E> {
     let before = r.clone();
     let at = now();
     let i = r.rack_items.iter().position(|x| x.product_id == product_id && x.touch_bps == touch);
@@ -412,7 +424,7 @@ async fn move_line(a: &A, c: &Ctx, rack_id: &str, product_id: &str, touch: i64, 
         None => r.rack_items.push(RackItem { product_id: product_id.into(), touch_bps: touch, weight_mg: delta, pieces: pcs, added_at: at, used_at: at, ..Default::default() }),
     }
     mark_fill(&mut r, product_id, touch, &held, (delta, pcs), by_hand);
-    fill_rack(a, tid, &mut r).await?;
+    fill_rack_known(a, c.tenant(), &mut r, products).await?;
     super::records::validate_record(&r)?;
     r.updated_at = at;
     super::store::save_record(a, &r).await?;
@@ -787,6 +799,14 @@ pub async fn unpost_invoice(a: &A, c: &Ctx, r: &Record) -> Result<(), E> {
     Ok(())
 }
 
+/// ids_of is the IDs the lines name, each once; lines without one name none.
+fn ids_of(lines: &[Line], of: impl Fn(&Line) -> &String) -> Vec<String> {
+    let mut ids: Vec<String> = lines.iter().map(|l| of(l).clone()).filter(|id| !id.is_empty()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
 /// apply_invoice posts an invoice (dir 1) or reverses it (dir −1).
 pub async fn apply_invoice(a: &A, c: &Ctx, r: &Record, dir: i64) -> Result<Option<PartyBalance>, E> {
     let tid = c.tenant();
@@ -796,12 +816,16 @@ pub async fn apply_invoice(a: &A, c: &Ctx, r: &Record, dir: i64) -> Result<Optio
     // An imitation metal's stock counts pieces too; a precious metal's pieces only price a line.
     let imitation = is_imitation(&s, r.metal.as_str());
     let mut fine = 0;
+    // The lines' products and racks are read at once, and kept here as each line leaves them: a question to the database for
+    // every line, each waiting for the one before, made a bill of many lines slow to save whenever the server was busy.
+    let mut products = records_by_id(a, tid, "products", &ids_of(&r.lines, |l| &l.product_id)).await?;
+    let mut racks = records_by_id(a, tid, "racks", &ids_of(&r.lines, |l| &l.rack_id)).await?;
     for line in &r.lines {
         fine += line.fine_mg; // every line is in the bill's metal (price_lines)
         if line.product_id.is_empty() {
             continue; // Product not in database: do not deduct or add any stock
         }
-        let Ok(product) = get_record(a, tid, "products", &line.product_id).await else {
+        let Some(product) = products.get(&line.product_id).cloned() else {
             continue; // Product not found in database: do not deduct or add any stock
         };
         let mut net = line.net_weight_mg;
@@ -816,15 +840,16 @@ pub async fn apply_invoice(a: &A, c: &Ctx, r: &Record, dir: i64) -> Result<Optio
             return Err(biz(format!("Insufficient stock for {}{}", product.name, touch_at(touch))));
         }
         let after = get_record(a, tid, "products", &product.id).await?;
+        products.insert(after.id.clone(), after.clone());
         let detail = format!("{}{label}{}", r.code, product.code);
         ch(a, c, "stock moved", "products", &product.id, &detail, Some(&product), Some(&after)).await?;
         if !line.rack_id.is_empty() {
             // A rack deleted since the invoice was issued has nothing to put back, unless it is a box this invoice sold.
-            let mut rack = get_record(a, tid, "racks", &line.rack_id).await;
-            if rack.is_err() && dir < 0 {
-                rack = revive_box(a, c, &line.rack_id, r).await;
+            let mut rack = racks.get(&line.rack_id).cloned();
+            if rack.is_none() && dir < 0 {
+                rack = revive_box(a, c, &line.rack_id, r).await.ok();
             }
-            if dir > 0 || rack.is_ok() {
+            if dir > 0 || rack.is_some() {
                 // The rack moves what it counts: weight, pieces (the line's, on a precious metal too) or both.
                 let (mut rack_net, mut rack_pcs) = (net, line.pieces);
                 let rack = rack.unwrap_or_default();
@@ -852,14 +877,22 @@ pub async fn apply_invoice(a: &A, c: &Ctx, r: &Record, dir: i64) -> Result<Optio
                 if !imitation && mv_pcs < 0 {
                     mv_pcs = -(-mv_pcs).min(held.pieces);
                 }
-                if mv != 0 || mv_pcs != 0 {
-                    move_rack(a, c, &line.rack_id, &product.id, touch, mv, mv_pcs, &detail).await?;
+                // A box that is back stays known without anything put in it, or the next line would look for it among the sold ones.
+                let rack = if mv == 0 && mv_pcs == 0 {
+                    rack
+                } else if rack.id.is_empty() {
+                    return Err(biz("A selected rack is unavailable"));
+                } else {
+                    move_line_known(a, c, rack, &mut products, &product.id, touch, (mv, mv_pcs), &detail, false).await?
+                };
+                if !rack.id.is_empty() {
+                    racks.insert(rack.id.clone(), rack);
                 }
             }
         }
         // Stock left: a line without a rack, or a reversal that found less on its rack, trims the racks.
         if sign > 0 {
-            trim_racks(a, c, &after, touch, &detail).await?;
+            racks.extend(trim_racks(a, c, &after, touch, &detail).await?.into_iter().map(|x| (x.id.clone(), x)));
         }
     }
     // A box the bill emptied is sold whole, and goes.

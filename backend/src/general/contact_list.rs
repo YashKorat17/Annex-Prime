@@ -518,7 +518,15 @@ pub async fn list_people(a: A, c: Ctx) -> Res {
         let (book, q) = (book.clone(), q.to_string());
         tokio::task::spawn_blocking(move || book.search(&q)).await.map_err(|e| E::from(anyhow::Error::from(e)))?
     };
-    let listed = |i: usize, tab: &str| { let p = &book.people[i]; if tab == "all" { !p.known } else { p.kind.word() == tab } };
+    // "new" is for the form of a customer, which takes a number from here: everyone who is not a customer yet.
+    let listed = |i: usize, tab: &str| {
+        let p = &book.people[i];
+        match tab {
+            "all" => !p.known,
+            "new" => !p.known && p.kind != Kind::Customers,
+            _ => p.kind.word() == tab,
+        }
+    };
     if all {
         let on: FxHashSet<usize> = places.into_iter().filter(|&i| listed(i, tab)).collect();
         let reachable = book.people.iter().enumerate().filter(|(_, p)| !p.known && (!p.phones.is_empty() || !p.email.is_empty()));
@@ -532,7 +540,7 @@ pub async fn list_people(a: A, c: Ctx) -> Res {
         return ok(200, &format!("{} people", rows.len()), &rows);
     }
     let mut counts = serde_json::Map::new();
-    for t in ["all"].into_iter().chain(Kind::ALL.map(Kind::word)) {
+    for t in ["all", "new"].into_iter().chain(Kind::ALL.map(Kind::word)) {
         counts.insert(t.into(), places.iter().filter(|&&i| listed(i, t)).count().into());
     }
     let total = counts.get(tab).and_then(Value::as_u64).unwrap_or(0);

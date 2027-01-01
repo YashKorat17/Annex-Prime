@@ -17,7 +17,7 @@
  import { recordMenu } from '$lib/rowmenu';
  import { route, go, pageMemory } from '$lib/router.svelte';
  import { payState, settledOf } from '$lib/algorithms';
- import { dateLabel, docFine, fineLabel, gstRows, grams, invoiceTypes, kindPath, lineStyle, money, paymentParts, processStatuses, shownUnit, taxLabel, type AesInvoice, type AesJob, type AesMatch, type ERPRecord } from '$lib/types';
+ import { dateLabel, docFine, fineLabel, gstRows, grams, hasRates, invoiceTypes, kindPath, lineStyle, money, paymentParts, processStatuses, rateText, shownUnit, taxLabel, type AesInvoice, type AesJob, type AesMatch, type ERPRecord } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { withPDF } from '$lib/waiting.svelte';
  // The Annex Ecosystem: invoices other businesses on AnnexOne billed to this one, one of them when id is set, those this one sent,
@@ -43,7 +43,8 @@
   for(const s of store.aesJobs.filter(s=>matches(s.name,s.code,s.product.name,s.product.code,s.from.name))){const key=`${s.from.id}|${s.product.id}`;let j=by.get(key);
    if(!j)by.set(key,j={key,from:s.from,product:s.product,steps:[],done:0,donePaise:0,totalPaise:0,latest:''});
    const cost=s.amountPaise??s.ratePaise??0;j.steps.push(s);j.totalPaise+=cost;if(s.status==='done'){j.done++;j.donePaise+=cost}if((s.createdAt??'')>j.latest)j.latest=s.createdAt??''}
-  for(const j of by.values())j.steps.sort((a,b)=>(a.createdAt??'').localeCompare(b.createdAt??'')||a.code.localeCompare(b.code,undefined,{numeric:true}));
+  // The maker's own order; the steps of one product stand in it together, whenever each was added.
+  for(const j of by.values())j.steps.sort((a,b)=>(a.place??0)-(b.place??0)||(a.createdAt??'').localeCompare(b.createdAt??'')||a.code.localeCompare(b.code,undefined,{numeric:true}));
   return [...by.values()].sort((a,b)=>Number(a.done===a.steps.length)-Number(b.done===b.steps.length)||b.latest.localeCompare(a.latest))});
  let finishedPaise=$derived(jobs.reduce((s,j)=>s+j.donePaise,0));
  let openSteps=$derived(store.aesJobs.filter(s=>s.status!=='done').length);
@@ -147,7 +148,7 @@
      <div class="flex flex-wrap items-start justify-between gap-2"><div class="min-w-0"><div class="font-medium">{j.product.name} <span class="label font-normal">{j.product.code}</span></div><div class="label flex items-center gap-1.5">{#if j.product.metal}<span class={['metal-dot',j.product.metal.toLowerCase()]}></span>{j.product.metal} · {/if}by {j.from.name}{j.from.phone?` · ${j.from.phone}`:''}</div></div>
       <div class="text-right text-sm tabular-nums"><div><span class="font-medium">{j.done} of {j.steps.length}</span> finished</div><div class="label">{money(j.donePaise)} of {money(j.totalPaise)}</div></div></div>
      <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Process</th><th>Status</th><th>Finished</th><th class="num">Cost</th></tr></thead><tbody>
-      {#each j.steps as s (s.id)}<tr><td><div class="font-medium">{s.name}</div><div class="label">{s.code}</div></td><td><span class={s.status==='done'?'font-medium':s.status==='in-process'?'':'text-muted-foreground'}>{processStatuses[s.status]}</span></td><td class="whitespace-nowrap">{s.completedAt?dateLabel(s.completedAt):'—'}</td><td class="num">{money(s.amountPaise??s.ratePaise??0)}{#if s.unit&&(s.ratePaise||s.pieceRatePaise)}<span class="label block">{[s.unit!=='piece'?`${money(s.ratePaise??0)} / g`:'',s.unit!=='g'?`${money(s.pieceRatePaise??0)} / pc`:''].filter(Boolean).join(' + ')}</span>{/if}</td></tr>{/each}
+      {#each j.steps as s (s.id)}<tr><td><div class="font-medium">{s.name}</div><div class="label">{s.code}</div></td><td><span class={s.status==='done'?'font-medium':s.status==='in-process'?'':'text-muted-foreground'}>{processStatuses[s.status]}</span></td><td class="whitespace-nowrap">{s.completedAt?dateLabel(s.completedAt):'—'}</td><td class="num">{money(s.amountPaise??s.ratePaise??0)}{#if s.unit&&hasRates(s)}<span class="label block">{rateText({grams:s.unit!=='piece',pieces:s.unit!=='g'},s)}</span>{/if}</td></tr>{/each}
      </tbody></Table.Root></div>
     </section>{:else}<div class="rounded-lg border px-2">{@render empty('No business on AnnexOne makes processes for you yet.')}</div>{/each}
    </Tabs.Content>

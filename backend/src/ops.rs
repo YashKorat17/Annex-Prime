@@ -458,6 +458,9 @@ pub fn spawn_audit<B: Serialize, A: Serialize>(
     // Its latency: how long the request that made the change had taken by now (the request log's clock).
     if let Some(ms) = crate::general::reqlog::elapsed_ms().filter(|v| *v > 0) {
         ev.insert("ms", ms);
+        if crate::general::reqlog::wait_ms() > 0 {
+            ev.insert("w_ms", crate::general::reqlog::wait_ms());
+        }
     }
     let Some(ev) = crate::general::audit::hold(ev) else { return };
     let db = db.clone_arc_fields();

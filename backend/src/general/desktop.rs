@@ -409,7 +409,7 @@ async fn authenticate_printer(state: &AppState, headers: &HeaderMap, feature: &s
     }
     let actor = AuthedActor {
         tenant_id: tid, user_id: user.id, name: user.name, email: user.email, role: user.role,
-        root: user.root, ai_full: user.ai_full, csrf: String::new(), bearer: true,
+        root: user.root, ai_full: user.ai_full, upload_mb: user.upload_mb, csrf: String::new(), bearer: true,
         ip: client_ip(headers), ua: headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("").to_string(),
     };
     enforce_rate_limit_named(&actor, "printer", 240, 60, &state.redis).await?;
@@ -618,7 +618,7 @@ pub async fn printer_login(State(state): State<Arc<AppState>>, headers: HeaderMa
     state.redis.publish_changed(&tid, "printing", "", false);
     spawn_audit(&state.db, &AuthedActor {
         tenant_id: tid.clone(), user_id: gstr(&user_doc, "_id"), name: gstr(&user_doc, "name"), email: gstr(&user_doc, "email"), role: gstr(&user_doc, "role"),
-        root: false, ai_full: false, csrf: String::new(), bearer: true, ip: ip.clone(), ua: "AnnexOne Desktop".into(),
+        root: false, ai_full: false, upload_mb: 0, csrf: String::new(), bearer: true, ip: ip.clone(), ua: "AnnexOne Desktop".into(),
     }, "signed in on AnnexOne Desktop", "printing_devices", &gstr(&dev, "_id"), &format!("Signed in on {name}"), "POST", "/api/desktop/login", None::<&Value>, None::<&Value>);
     ok_val(
         StatusCode::OK,

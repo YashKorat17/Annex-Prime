@@ -24,7 +24,7 @@
 //! A Piece is a sample on no invoice: a customer's own, or goods of the company's stock. Goods of the stock move to the
 //! purity they were found to have, as a purchase's do; of a customer's piece the purity is kept, and nothing else changes.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use bson::{doc, Document};
 use serde::Deserialize;
@@ -33,12 +33,12 @@ use serde_json::{json, Value};
 use super::metals::{fine_step, gram_step, is_imitation, known_metal, round_fine, settings_for, touch_at, MAX_WEIGHT};
 use crate::db::FindOpts;
 use crate::general::aes::{emit_shared, share_invoice};
-use crate::general::guard::{require_write, take_seat};
+use crate::general::guard::{require_read, require_write, take_seat};
 use crate::general::industry::valid_phone;
 use crate::general::ledger::{ch, change_stock, invoice_sign, move_stock, post_balance, price_affiliate, rack_lines, retouch_rack, stock_at, sync_commission, trim_racks, type_of, RackShift};
 use crate::general::record_ops::issue;
 use crate::general::records::{price_retail, raw_fine, retotal, valid_images, validate_record};
-use crate::general::store::{find_records, get_record, index_records, live_scope, merge, mine, rev_of, save_record, with_names};
+use crate::general::store::{find_records, get_record, index_records, live_scope, merge, mine, records_by_id, rev_of, save_record, with_names};
 use crate::general::util::{new_id, now, past, short_text, title_words, today, valid_day};
 use crate::general::web::{biz, done, fail, ok, Ctx, Res, E};
 use crate::general::{audit, live, A};
@@ -169,7 +169,8 @@ pub async fn clean_tests(a: &A, c: &Ctx, r: &mut Record, was: Option<(&Record, &
     if had.values().any(|t| !t.done.is_empty() && sent.get(t.id.as_str()).map_or(moved, |x| x.done.is_empty())) {
         return Err(E::Http(409, "A purity came in for this invoice while it was open here: open it again, so that its new purity is not lost".into()));
     }
-    let asked: HashSet<String> = sent.values().map(|t| t.place_id.clone()).collect();
+    // Read from the lines and not from sent: new samples have no ID yet, so there only one of them is left.
+    let asked: HashSet<String> = r.lines.iter().flat_map(|l| &l.tests).map(|t| t.place_id.clone()).collect();
     let places = places_by_id(a, tid, asked).await?;
     let (mut seen, mut photos): (HashSet<String>, Vec<String>) = (HashSet::new(), Vec::new());
     for l in &mut r.lines {
@@ -182,12 +183,15 @@ pub async fn clean_tests(a: &A, c: &Ctx, r: &mut Record, was: Option<(&Record, &
                 Some(old) => {
                     (t.touch_bps, t.done) = (old.touch_bps, old.done.clone());
                     (t.was_bps, t.was_stock_bps, t.was_plus_bps) = (old.was_bps, old.was_stock_bps, old.was_plus_bps);
+                    t.stock_only = if old.done.is_empty() { t.stock_only } else { old.stock_only };
                 }
                 None => {
                     (t.id, t.touch_bps, t.done) = (new_id(), 0, String::new());
                     (t.was_bps, t.was_stock_bps, t.was_plus_bps) = (0, 0, 0);
                 }
             }
+            // Goods that go out, or are not in products, have no purity of their own in stock.
+            t.stock_only &= keeps && !l.product_id.is_empty();
             ready(t, &places)?;
             photos.extend(t.images.iter().cloned());
         }
@@ -216,6 +220,7 @@ fn ready(t: &mut TouchTest, places: &BTreeMap<String, Place>) -> Result<(), E> {
         return Err(biz("Enter the day the sample was given for purity"));
     }
     t.note = clean_note(&t.note)?;
+    t.name = short_text(&t.name, 120);
     check_photos(&t.images)
 }
 
@@ -246,6 +251,9 @@ fn count_tests(r: &mut Record) {
 /// Answer is what came of one sample; one without an invoice is a piece's, whose ID is its test's. touch_bps left out
 /// changes only its photos and note, and 0 closes it without a purity; undo takes an answer back, and the sample waits
 /// again. stock_bps is the purity stock keeps the goods at, when it was typed: without it their points say it (kept_at).
+/// stock_only: the purity found is stock's alone, and the invoice keeps the one it is billed at; left out, it is used as the
+/// product's purities were used before.
+/// name, place_id and given correct how a sample was given: what it is called at any time, where and when while it waits.
 #[derive(Deserialize, Default, Clone)]
 #[serde(default, rename_all = "camelCase")]
 struct Answer {
@@ -256,7 +264,18 @@ struct Answer {
     done: String,
     note: Option<String>,
     images: Option<Vec<String>>,
+    name: Option<String>,
+    place_id: Option<String>,
+    given: Option<String>,
+    stock_only: Option<bool>,
     undo: bool,
+}
+
+impl Answer {
+    /// says that the row brings a purity, closes a sample or takes an answer back; any other row only corrects the sample.
+    fn answers(&self) -> bool {
+        self.undo || self.touch_bps.is_some()
+    }
 }
 
 /// Answers is one request's answers. pick says which touch a line of several samples takes: avg (what is left out means),
@@ -278,10 +297,8 @@ struct Entered {
     changed: bool,
 }
 
-/// save_answers: POST /api/touch/results {rows: [{invoiceId, testId, touchBps, stockBps, done, note, images, undo}], pick,
-/// now} enters what purity places answered, for any number of invoices and pieces at once. Each is saved by itself, so an
-/// invoice that refuses (its answer would leave it over-paid) does not hold up the others: the reply says what became of each.
-pub async fn save_answers(a: A, c: Ctx) -> Res {
+/// answers_of reads a request's answers, and by_bill sorts them by the invoice or the piece (true) they are for.
+fn answers_of(c: &Ctx) -> Result<Answers, axum::response::Response> {
     let input: Answers = c.bind("Send the purities as JSON")?;
     if input.rows.is_empty() || input.rows.len() > MAX_ANSWERS {
         return Err(biz(format!("Enter between 1 and {MAX_ANSWERS} purities at once")).into());
@@ -289,19 +306,32 @@ pub async fn save_answers(a: A, c: Ctx) -> Res {
     if !["", "avg", "low", "high", "last"].contains(&input.pick.as_str()) {
         return Err(biz("Choose the average, the lowest, the highest or the last purity").into());
     }
-    let mut by_bill: Vec<(bool, &str, Vec<&Answer>)> = Vec::new();
+    Ok(input)
+}
+
+fn by_bill(input: &Answers) -> Vec<(bool, &str, Vec<&Answer>)> {
+    let mut out: Vec<(bool, &str, Vec<&Answer>)> = Vec::new();
     for row in &input.rows {
         let own = row.invoice_id.is_empty();
         let id = if own { row.test_id.as_str() } else { row.invoice_id.as_str() };
-        match by_bill.iter_mut().find(|(o, x, _)| *o == own && *x == id) {
+        match out.iter_mut().find(|(o, x, _)| *o == own && *x == id) {
             Some((.., rows)) => rows.push(row),
-            None => by_bill.push((own, id, vec![row])),
+            None => out.push((own, id, vec![row])),
         }
     }
+    out
+}
+
+/// save_answers: POST /api/touch/results {rows: [{invoiceId, testId, touchBps, stockBps, done, note, images, name, placeId,
+/// given, stockOnly, undo}], pick, now} enters what purity places answered, for any number of invoices and pieces at once. Each is saved by itself, so an
+/// invoice that refuses (its answer would leave it over-paid) does not hold up the others: the reply says what became of each.
+pub async fn save_answers(a: A, c: Ctx) -> Res {
+    let input = answers_of(&c)?;
     let (mut words, mut confirmed, mut failed, mut saved): (Vec<String>, Vec<String>, Vec<Value>, usize) = Default::default();
-    for (own, id, rows) in by_bill {
+    for (own, id, rows) in by_bill(&input) {
         let _lock = a.lock_record(id).await;
-        let e = match if own { enter_piece(&a, &c, id, &rows, &input).await } else { enter(&a, &c, id, &rows, &input).await } {
+        let (ar, cr, rr, ir) = (&a, &c, &rows, &input);
+        let e = match audit::tx(&a, || async move { if own { enter_piece(ar, cr, id, rr, ir).await } else { enter(ar, cr, id, rr, ir).await } }).await {
             Ok(e) => e,
             Err(e) => {
                 failed.push(json!({"invoiceId": id, "error": refusal(e)?}));
@@ -332,7 +362,11 @@ pub async fn save_answers(a: A, c: Ctx) -> Res {
     }
     // The bills, their stock and their parties changed: every open page asks for them again.
     stock_moved(&a, &c);
-    let mut message = if saved == 1 { "Purity saved".to_string() } else { format!("{saved} purities saved") };
+    let mut message = match saved {
+        _ if !input.rows.iter().any(Answer::answers) => "Sample saved".to_string(),
+        1 => "Purity saved".to_string(),
+        n => format!("{n} purities saved"),
+    };
     if !confirmed.is_empty() {
         message += &format!(". Confirmed: {}", confirmed.join(", "));
     }
@@ -348,38 +382,156 @@ fn refusal(e: E) -> Result<String, axum::response::Response> {
     }
 }
 
-/// enter saves one invoice's answers, and gives the lines that are now known their touch.
+/// enter saves one invoice's answers, and gives the lines that are now known their touch. It runs in a transaction.
 async fn enter(a: &A, c: &Ctx, id: &str, rows: &[&Answer], how: &Answers) -> Result<Entered, E> {
-    audit::tx(a, || async move {
-        let tid = c.tenant();
-        let before = get_record(a, tid, "invoices", id).await?;
-        let mut r = before.clone();
-        let s = settings_for(a, tid).await?;
-        let mut words = Vec::new();
-        let changed = answer_lines(a, c, &s, &mut r, rows, how, &mut words).await?;
-        count_tests(&mut r);
-        let commission = settle_change(a, c, &before, &mut r).await?;
-        validate_record(&r)?;
-        r.updated_at = now();
-        save_record(a, &r).await?;
-        ch(a, c, "entered purity", "invoices", &r.id, &detail(&r, &before), Some(&before), Some(&r)).await?;
-        Ok::<_, E>(Entered { bill: r, commission, words, changed })
-    })
-    .await
+    let tid = c.tenant();
+    let before = get_record(a, tid, "invoices", id).await?;
+    let mut r = before.clone();
+    let s = settings_for(a, tid).await?;
+    let mut words = Vec::new();
+    let changed = answer_lines(a, c, &s, &mut r, rows, how, &mut words).await?;
+    count_tests(&mut r);
+    let commission = settle_change(a, c, &before, &mut r).await?;
+    validate_record(&r)?;
+    r.updated_at = now();
+    save_record(a, &r).await?;
+    ch(a, c, action_of(rows), "invoices", &r.id, &detail(&r, &before), Some(&before), Some(&r)).await?;
+    Ok(Entered { bill: r, commission, words, changed })
 }
 
-/// enter_piece saves what came of a piece on no invoice.
+/// enter_piece saves what came of a piece on no invoice. It runs in a transaction.
 async fn enter_piece(a: &A, c: &Ctx, id: &str, rows: &[&Answer], how: &Answers) -> Result<Entered, E> {
-    audit::tx(a, || async move {
-        let before = find_piece(a, c, id).await?;
-        let mut r = before.as_bill();
-        let s = settings_for(a, c.tenant()).await?;
-        let mut words = Vec::new();
-        let changed = answer_lines(a, c, &s, &mut r, rows, how, &mut words).await?;
-        keep_piece(a, c, "entered purity", &detail(&r, &before.as_bill()), Some(&before), &before.with(r.lines.clone())).await?;
-        Ok::<_, E>(Entered { bill: r, commission: Vec::new(), words, changed })
-    })
-    .await
+    let before = find_piece(a, c, id).await?;
+    let mut r = before.as_bill();
+    let s = settings_for(a, c.tenant()).await?;
+    let mut words = Vec::new();
+    let changed = answer_lines(a, c, &s, &mut r, rows, how, &mut words).await?;
+    keep_piece(a, c, action_of(rows), &detail(&r, &before.as_bill()), Some(&before), &before.with(r.lines.clone())).await?;
+    Ok(Entered { bill: r, commission: Vec::new(), words, changed })
+}
+
+/// action_of is what the activity log calls it.
+fn action_of(rows: &[&Answer]) -> &'static str {
+    if rows.iter().any(|x| x.answers()) { "entered purity" } else { "changed purity sample" }
+}
+
+// ----- what a purity would change, before it is saved -----
+
+/// check_answers: POST /api/touch/check, with the body of /api/touch/results, answers what those purities would change and
+/// saves nothing: for each invoice or piece {invoiceId, code, customerName, error} or its effects, one for each record that
+/// would be another afterwards: the invoice itself, the party's balance, the stock, the racks, the partner's commission.
+/// Each is worked out by entering the purities for real in a transaction that is then given up, so the page says beforehand
+/// what saving does, and not what somebody thought it does. What the person's role does not open is left out.
+pub async fn check_answers(a: A, c: Ctx) -> Res {
+    let input = answers_of(&c)?;
+    let mut out: Vec<Value> = Vec::new();
+    for (own, id, rows) in by_bill(&input) {
+        let _lock = a.lock_record(id).await;
+        let (ar, cr, rr, ir) = (&a, &c, &rows, &input);
+        let tried = audit::rehearse(&a, || async move {
+            let e = if own { enter_piece(ar, cr, id, rr, ir).await? } else { enter(ar, cr, id, rr, ir).await? };
+            let after = read_touched(ar, cr, audit::touched()).await?;
+            Ok((e, after))
+        })
+        .await;
+        let (e, after) = match tried {
+            Ok(x) => x,
+            Err(e) => {
+                out.push(json!({"invoiceId": id, "error": refusal(e)?}));
+                continue;
+            }
+        };
+        let before = read_touched(&a, &c, after.iter().map(|(k, i, _)| (k.clone(), i.clone())).collect()).await?;
+        let mut bill = [e.bill];
+        with_names(&a, &mut bill).await;
+        let [bill] = bill;
+        // The other business gets the invoice again only when what it says has changed, and not for stock's own purity.
+        let other = before.iter().zip(&after).any(|((_, _, was), (k, _, is))| {
+            k == "invoices" && was.as_ref().zip(is.as_ref()).is_some_and(|(b, r)| b.amount_paise != r.amount_paise || r.lines.iter().zip(&b.lines).any(|(l, o)| l.touch_bps != o.touch_bps))
+        });
+        let effects: Vec<Value> = before.iter().zip(&after).filter_map(|((kind, id, was), (.., is))| effect(kind, id, bill.metal.as_str(), was.as_ref(), is.as_ref())).collect();
+        out.push(json!({
+            "invoiceId": id, "code": if own { "" } else { bill.code.as_str() }, "name": bill.lines.first().map_or("", |l| l.description.as_str()), "customerName": bill.customer_name,
+            "posted": bill.status != "draft", "confirms": bill.after_touch && bill.touch_wait == 0 && bill.status == "draft", "shared": other && bill.status != "draft" && !bill.aes_to.is_empty(),
+            "words": e.words, "effects": effects,
+        }));
+    }
+    ok(200, "Nothing is saved yet", &out)
+}
+
+/// What a check shows a change of, in the order it is read.
+const SHOWN: [&str; 6] = ["invoices", "customers", "products", "racks", "works", "employees"];
+
+type Touched = Vec<(String, String, Option<Record>)>;
+
+/// read_touched reads the records a change touched, of the kinds a check shows and the person may open.
+async fn read_touched(a: &A, c: &Ctx, touched: Vec<(String, String)>) -> Result<Touched, E> {
+    let mut out = Vec::new();
+    for kind in SHOWN.into_iter().filter(|k| require_read(c, k).is_ok()) {
+        let ids: Vec<String> = touched.iter().filter(|(k, _)| k == kind).map(|(_, id)| id.clone()).collect();
+        let mut found = records_by_id(a, c.tenant(), kind, &ids).await?;
+        // A partner's commission is called by the partner, and a rack's goods by their product: both are named for a reply alone.
+        if matches!(kind, "works" | "racks") {
+            let mut rows: Vec<Record> = found.into_values().collect();
+            with_names(a, &mut rows).await;
+            found = rows.into_iter().map(|r| (r.id.clone(), r)).collect();
+        }
+        out.extend(ids.into_iter().map(|id| (kind.to_string(), id.clone(), found.remove(&id))));
+    }
+    Ok(out)
+}
+
+/// effect is what differs of one record, as rows {label, of, touchBps, unit, from, to}; None when nothing a person reads does.
+/// unit says how the page writes from and to: bps a purity, mg a weight, paise money, status a bill's state.
+fn effect(kind: &str, id: &str, metal: &str, was: Option<&Record>, is: Option<&Record>) -> Option<Value> {
+    let none = Record::default();
+    let (b, r) = (was.unwrap_or(&none), is.unwrap_or(&none));
+    let mut rows: Vec<Value> = Vec::new();
+    let mut row = |label: &str, of: &str, touch: i64, unit: &str, from: i64, to: i64| {
+        if from != to {
+            rows.push(json!({"label": label, "of": of, "touchBps": touch, "unit": unit, "from": from, "to": to}));
+        }
+    };
+    match kind {
+        "invoices" => {
+            for (l, o) in r.lines.iter().zip(&b.lines) {
+                row("Purity", &l.description, 0, "bps", o.touch_bps, l.touch_bps);
+                row(if comes_in(r) { "In stock at" } else { "From stock at" }, &l.description, 0, "bps", o.stock_touch(), l.stock_touch());
+            }
+            let fine = |r: &Record| r.lines.iter().map(|l| l.fine_mg).sum::<i64>();
+            row("Fine", "", 0, "mg", fine(b), fine(r));
+            row("Amount", "", 0, "paise", b.amount_paise, r.amount_paise);
+        }
+        "customers" => {
+            row("Fine balance", "", 0, "mg", b.closing_fine_of(metal), r.closing_fine_of(metal));
+            row("Balance", "", 0, "paise", b.closing_amount_of(metal), r.closing_amount_of(metal));
+        }
+        "employees" => row("Balance", "", 0, "paise", b.closing_paise, r.closing_paise),
+        "works" => row("Commission", "", 0, "paise", b.amount_paise, r.amount_paise),
+        "products" => {
+            let at: BTreeSet<i64> = b.stocks.iter().chain(&r.stocks).map(|s| s.touch_bps).collect();
+            for t in at {
+                row("In stock", "", t, "mg", stock_at(b, t).weight_mg, stock_at(r, t).weight_mg);
+            }
+        }
+        _ => {
+            let on = |r: &Record, p: &str, t: i64| r.rack_items.iter().filter(|x| x.product_id == p && x.touch_bps == t).map(|x| x.weight_mg).sum::<i64>();
+            let at: BTreeMap<(&str, i64), &str> = b.rack_items.iter().chain(&r.rack_items).map(|x| ((x.product_id.as_str(), x.touch_bps), x.product_name.as_str())).collect();
+            for ((p, t), name) in at {
+                row("On the rack", name, t, "mg", on(b, p, t), on(r, p, t));
+            }
+        }
+    }
+    if kind == "invoices" && b.status != r.status {
+        rows.push(json!({"label": "Status", "of": "", "touchBps": 0, "unit": "status", "from": b.status, "to": r.status}));
+    }
+    let named = is.or(was)?;
+    let name = match kind {
+        "invoices" => &named.code,
+        "works" => &named.customer_name,
+        _ => &named.name,
+    };
+    (!rows.is_empty()).then(|| json!({"kind": kind, "id": id, "name": name, "rows": rows}))
 }
 
 /// answer_lines enters rows on the samples of r's lines, and gives each line that is now known its touch, on the bill and in
@@ -394,6 +546,16 @@ async fn answer_lines(a: &A, c: &Ctx, s: &Settings, r: &mut Record, rows: &[&Ans
         let t = &mut r.lines[i].tests[j];
         if let Some(note) = &row.note {
             t.note = clean_note(note)?;
+        }
+        if let Some(name) = &row.name {
+            t.name = short_text(name, 120);
+        }
+        if row.place_id.is_some() || row.given.is_some() {
+            if !t.done.is_empty() {
+                return Err(biz("Its purity came already: take it back first, and then change where or when the sample was given"));
+            }
+            (t.place_id, t.given) = (row.place_id.clone().unwrap_or_else(|| t.place_id.clone()), row.given.clone().unwrap_or_else(|| t.given.clone()));
+            ready(t, &places_by_id(a, c.tenant(), HashSet::from([t.place_id.clone()])).await?)?;
         }
         if let Some(images) = &row.images {
             check_photos(images)?;
@@ -414,6 +576,11 @@ async fn answer_lines(a: &A, c: &Ctx, s: &Settings, r: &mut Record, rows: &[&Ans
             }
             (t.touch_bps, t.done) = (touch, if row.done.is_empty() { today() } else { row.done.clone() });
         } else {
+            // A sample that waits is corrected: how its product's purity is used is said of all the places that have it.
+            if let Some(only) = row.stock_only.filter(|_| t.done.is_empty()) {
+                let can = comes_in(r) && !row.invoice_id.is_empty() && !r.lines[i].product_id.is_empty();
+                r.lines[i].tests.iter_mut().filter(|t| t.done.is_empty()).for_each(|t| t.stock_only = only && can);
+            }
             continue;
         }
         if !lines.contains(&i) {
@@ -429,14 +596,24 @@ async fn answer_lines(a: &A, c: &Ctx, s: &Settings, r: &mut Record, rows: &[&Ans
         let early = !back.contains_key(&i) && l.tests.iter().any(|t| t.was_bps != 0);
         // Only a product that comes in is kept at a purity of its own; anything else has the one it is billed at.
         let keeps = comes_in(r) && !l.product_id.is_empty();
-        // The line remembers how far stock is from its purity, so that a corrected answer keeps the distance.
+        // What is found may be for stock alone. The invoice then stays at the purity it is billed at, or goes back to the one it
+        // had before its samples changed it.
+        let was_only = l.tests.iter().any(|t| t.stock_only && t.was_bps != 0);
+        let only = keeps && mine.iter().any(|x| !x.invoice_id.is_empty()) && mine.iter().find_map(|x| x.stock_only).unwrap_or_else(|| l.tests.iter().any(|t| t.stock_only));
+        let billed = l.tests.iter().map(|t| t.was_bps).find(|t| *t > 0).unwrap_or(l.touch_bps);
+        // The line remembers how far stock is from its purity, so that a corrected answer keeps the distance. Where the purity
+        // was for stock alone, that distance is from the billed one and says nothing of the next answer.
         let (touch, stock, plus, found) = match answered(&l.tests, &how.pick, how.now || early, last) {
             Some(t) if keeps => {
-                let stock = mine.iter().find_map(|x| x.stock_bps).unwrap_or_else(|| kept_at(l, t));
+                let stock = mine.iter().find_map(|x| x.stock_bps).unwrap_or_else(|| if was_only { t } else { kept_at(l, t) });
                 if !(1..=10000).contains(&stock) {
                     return Err(biz(format!("{} would be in stock at {:.2}%: a purity is between 0.01 and 100%", l.description, stock as f64 / 100.0)));
                 }
-                (t, stock, stock - t, true)
+                if only && billed < 1 {
+                    return Err(biz(format!("{} has no purity on the invoice yet, so the one that came cannot be for stock alone", l.description)));
+                }
+                let touch = if only { billed } else { t };
+                (touch, stock, stock - touch, true)
             }
             Some(t) => (t, t, 0, true),
             // Taken back: the line is again as it was saved. One saved without a touch goes back to none while nothing is
@@ -457,6 +634,9 @@ async fn answer_lines(a: &A, c: &Ctx, s: &Settings, r: &mut Record, rows: &[&Ans
                 (t.was_bps, t.was_stock_bps, t.was_plus_bps) = (0, 0, 0);
             } else if t.was_bps == 0 {
                 (t.was_bps, t.was_stock_bps, t.was_plus_bps) = was;
+            }
+            if found {
+                t.stock_only = only;
             }
         }
         changed |= retouch(a, c, s, r, i, (touch, stock), words).await?;
@@ -581,7 +761,7 @@ async fn move_touch(a: &A, c: &Ctx, r: &Record, i: usize, from: i64, to: i64, wo
     let after = get_record(a, tid, "products", &product.id).await?;
     // A piece's goods were moved by hand, which is what a product's History lists; a bill's moved with the bill.
     ch(a, c, if r.kind == "invoices" { "stock moved" } else { "adjusted stock" }, "products", &product.id, &note, Some(&product), Some(&after)).await?;
-    trim_racks(a, c, &after, from, &note).await
+    trim_racks(a, c, &after, from, &note).await.map(|_| ())
 }
 
 /// move_racks gives the racks' part of those goods the new touch: first what is on the line's own rack, where they were put,
@@ -815,6 +995,80 @@ pub async fn add_piece(a: A, c: Ctx) -> Res {
         stock_moved(&a, &c);
     }
     ok(201, "Sample added", &json!({"id": new.id}))
+}
+
+/// edit_piece: PATCH /api/touch/pieces/:id {description, customerId, weightMg, test: {placeId, weightMg, given, note, name}}
+/// corrects a piece while its purity is waited for. A customer's piece may be called otherwise or be another customer's; goods
+/// of the stock keep their product's name, and their sample takes one of its own. Stock gives or gets back the difference
+/// of the sample's weight. The metal, the product and its purity in stock stay: for another one the sample is removed.
+pub async fn edit_piece(a: A, c: Ctx) -> Res {
+    let i: PieceIn = c.bind("Send the sample as JSON")?;
+    let tid = c.tenant();
+    let _lock = a.lock_record(c.param("id")).await;
+    let was = find_piece(&a, &c, c.param("id")).await?;
+    if !was.waits {
+        return Err(biz("Take its purity back first; then the sample can be changed").into());
+    }
+    let own = was.is_stock();
+    if own {
+        require_write(&c, "products")?;
+    }
+    if !(0..=MAX_WEIGHT).contains(&i.weight_mg) {
+        return Err(biz("The weight is outside the supported range").into());
+    }
+    let places = places_by_id(&a, tid, HashSet::from([i.test.place_id.clone()])).await?;
+    let s = settings_for(&a, tid).await?;
+    let mut p = was.clone();
+    let Some((line, old)) = p.lines.first_mut().zip(was.lines.first()) else { return Err(biz("This sample was removed").into()) };
+    let Some((t, old_test)) = line.tests.first_mut().zip(old.tests.first()) else { return Err(biz("This sample was removed").into()) };
+    (t.place_id, t.weight_mg, t.given, t.note) = (i.test.place_id, i.test.weight_mg, i.test.given, i.test.note);
+    t.name = if own { i.test.name } else { String::new() };
+    ready(t, &places)?;
+    let (given, taken) = (t.given.clone(), t.weight_mg - old_test.weight_mg);
+    if t.weight_mg > i.weight_mg && i.weight_mg > 0 {
+        return Err(biz("The sample weighs more than the piece it was taken from").into());
+    }
+    (line.weight_mg, line.net_weight_mg) = (i.weight_mg, i.weight_mg);
+    if own {
+        if i.weight_mg == 0 {
+            return Err(biz("Enter how much of the stock was given for purity").into());
+        }
+        line.fine_mg = round_fine(raw_fine(line), fine_step(&s, was.metal.as_str()));
+    } else {
+        line.description = short_text(&i.description, 120);
+        if line.description.is_empty() {
+            return Err(biz("Enter what the piece is").into());
+        }
+        if !i.customer_id.is_empty() {
+            get_record(&a, tid, "customers", &i.customer_id).await?;
+        }
+        p.customer_id = i.customer_id;
+    }
+    p.date = given;
+    let (ar, cr, pr, wr) = (&a, &c, &p, &was);
+    audit::tx(&a, || async move {
+        let (a, c, p, l, old) = (ar, cr, pr, &pr.lines[0], &wr.lines[0]);
+        let more = l.weight_mg - old.weight_mg;
+        if own && (taken != 0 || more > 0) {
+            let product = get_record(a, c.tenant(), "products", &l.product_id).await?;
+            // What is in stock now, with the sample that left it, is what the piece can be taken from.
+            let held = stock_at(&product, l.stock_touch()).weight_mg + old.samples(false);
+            if held < l.weight_mg {
+                return Err(biz(format!("Only {} of {} is in stock{}", grams(held), product.name, touch_at(l.stock_touch()))));
+            }
+            if taken != 0 {
+                change_stock(a, c, product, l.stock_touch(), -taken, 0, "weight of a purity sample corrected").await?;
+            }
+        }
+        keep_piece(a, c, "changed purity sample", &format!("{COUNTER} · {}", l.description), Some(wr), p).await
+    })
+    .await?;
+    if own && taken != 0 {
+        stock_moved(&a, &c);
+    } else {
+        live::changed(&a, tid, "touch", c.header("x-tab"));
+    }
+    done(200, "Sample saved")
 }
 
 /// drop_piece: DELETE /api/touch/pieces/:id takes a piece off the page while it waits, and puts what its sample weighed back

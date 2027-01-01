@@ -13,8 +13,9 @@ export interface Bag { count: number; bagWeightMg: number }
 // A sample of a line given to a place to find its purity (touch.svelte.ts, the API's touch.rs). before: its weight came off what the bill
 // charges too (Before Remove); else the bill keeps its weight and only stock is less by it (After Remove). touchBps: what the place found;
 // done: the day it answered, blank while it is waited for (done with no touch: closed without one). wasBps, wasStockBps, wasPlusBps: the
-// line's touch before, what stock kept it at when that was another, and its points for stock.
-export interface TouchTest { id: string; placeId: string; weightMg: number; before?: boolean; given: string; note?: string; images?: string[]; touchBps?: number; done?: string; wasBps?: number; wasStockBps?: number; wasPlusBps?: number }
+// line's touch before, what stock kept it at when that was another, and its points for stock. name: what the sample is called where that is
+// not its product's name. stockOnly: what it finds is for stock alone, and the invoice keeps the purity the customer gave.
+export interface TouchTest { id: string; placeId: string; name?: string; weightMg: number; before?: boolean; given: string; note?: string; images?: string[]; touchBps?: number; done?: string; wasBps?: number; wasStockBps?: number; wasPlusBps?: number; stockOnly?: boolean }
 // stockTouchBps: the touch the stock moves at when it differs from the billed touch: bought at 50, stored at 50.50; sold at 51, taken from 50.50.
 // discountPaise: the line's share of the bill's discount; tax falls on what is left.
 export interface Line { productId: string; description: string; hsn: string; metal: string; touchBps: number; weightMg: number; bags: Bag[]; bagCount: number; bagWeightMg: number; netWeightMg: number; wastageBps: number; fineMg: number; rateType: 'weight'|'piece'|'qty'|'retail'; pieces: number; ratePaise: number; rateMilli?: number; taxBps: number; amountPaise: number; taxPaise: number; rackId: string; rackName: string; stockTouchBps?: number; fineRatePaise?: number; fineRateMilli?: number; discountPaise?: number;
@@ -248,21 +249,22 @@ export const workLabel = (r: ERPRecord, c: Company) => isCommission(r) ? 'Affili
 // One figure of a saved work entry; the difference is worked out, as it is not stored.
 export const workValue = (r: ERPRecord, key: WorkKey) => key === 'diffMg' ? diffOf(r.weightMg, r) : r[key];
 // How a work's dates, weights and amounts read: the screen's formats, or a PDF's or slip's.
-// rate: a rate by weight, where it reads another way than an amount (a kg's names its unit).
-export type WorkShow = { date:(v:string)=>string; grams:(mg:number)=>string; rupees:(paise:number)=>string; rate?:(paise:number,milli?:number)=>string };
+// rate: a rate by weight, where it reads another way than an amount (a kg's names its unit). rupees: an amount, or a rate with its thousandths,
+// which reads whole to its third decimal (moneyRate).
+export type WorkShow = { date:(v:string)=>string; grams:(mg:number)=>string; rupees:(paise:number,milli?:number)=>string; rate?:(paise:number,milli?:number)=>string };
 // The pieces a work made, over all its rows.
 export const workPieces = (r: Pick<ERPRecord,'pieceRows'>) => (r.pieceRows ?? []).reduce((s, p) => s + p.pieces, 0);
 // One field of a work entry as text, in the screen's or the PDF's formats.
 export const workCell = (r: ERPRecord, f: WorkField, show: WorkShow) =>
  f.type==='text'||f.type==='comment' ? String(workValue(r,f.key)??'') : f.type==='date' ? show.date(String(workValue(r,f.key)??''))
- : f.type==='pieces' ? (r.pieceRows??[]).map(p=>`${p.name?`${p.name} `:''}${p.pieces} × ${show.rupees(p.ratePaise)}`).join(' + ')
+ : f.type==='pieces' ? (r.pieceRows??[]).map(p=>`${p.name?`${p.name} `:''}${p.pieces} × ${show.rupees(p.ratePaise,p.rateMilli)}`).join(' + ')
  : f.type==='items' ? (r.workItems??[]).map(p=>`${p.name} ${show.grams(p.weightMg)}${p.hasReturn?` → ret ${show.grams(p.returnMg??0)} (diff ${show.grams(p.weightMg-(p.returnMg??0))}${p.reason?`: ${p.reason}`:''})`:''}${p.touchBps?` @ ${percent(p.touchBps)}`:''}`).join(' · ')
- : f.key==='ratePaise'&&show.rate ? show.rate(r.ratePaise??0,r.rateMilli)
+ : f.key==='ratePaise' ? (show.rate??show.rupees)(r.ratePaise??0,r.rateMilli)
  : show[f.type](Number(workValue(r,f.key)??0));
 // A work entry's figures in one line, for lists, statements and slips holding several types. Its products are left out (a work can
 // hold many, one line each; they show on the work's own page), and so are figures that are nil (no return weight, no rate yet).
-export const workDetail = (r: ERPRecord, show: WorkShow = { date:dateLabel, grams, rupees:money }) => (workTypeOf(r)?.fields??[])
- .filter(f=>!['date','name','amountPaise','notes','workItems'].includes(f.key) && !((f.type==='grams'||f.type==='rupees') && !Number(workValue(r,f.key))))
+export const workDetail = (r: ERPRecord, show: WorkShow = { date:dateLabel, grams, rupees:moneyRate }) => (workTypeOf(r)?.fields??[])
+ .filter(f=>!['date','name','amountPaise','notes','workItems'].includes(f.key) && !((f.type==='grams'||f.type==='rupees') && !(f.key==='ratePaise'?rateMilliOf(r.ratePaise,r.rateMilli):Number(workValue(r,f.key)))))
  .map(f=>[f.label,workCell(r,f,show)]).filter(([,v])=>v).map(([l,v])=>`${l} ${v}`).join(' · ');
 // The templates offered on an employee's work: the ones linked to them, else all.
 export const employeeTemplates = (c: Company, employee?: ERPRecord) => { const all = c.workTemplates ?? [], own = all.filter(t => employee?.templateIds?.includes(t.id)); return own.length ? own : all; };
@@ -285,12 +287,19 @@ export const stepEmployees = (p: Pick<Process,'employeeId'|'employeeIds'>) => p.
 export interface RateBasis { grams: boolean; pieces: boolean }
 export const rateBasis = (c: Company, p: Pick<Process,'templateId'>): RateBasis => { const t = processTemplate(c, p)?.type; return { grams: !!t && t !== 'piece', pieces: !!t && hasPieces(t) }; };
 export const flatRate = (b: RateBasis) => !b.grams && !b.pieces;
-// A step's rates in words: "₹0.12 / g", "₹5 / piece", both, or the step's price.
-export const rateText = (b: RateBasis, gram = 0, piece = 0) => flatRate(b) ? money(gram) : [b.grams ? `${money(gram)} / g` : '', b.pieces ? `${money(piece)} / pc` : ''].filter(Boolean).join(' + ');
+// A step's rates for its customer: a gram (or the whole step) and a piece, each in paise, and in thousandths of a rupee when it has a third
+// decimal (rateMilliOf). One under half a paisa (₹4 a kg is ₹0.004 a gram) has thousandths alone.
+export type StepRates = Pick<Process, 'ratePaise'|'rateMilli'|'pieceRatePaise'|'pieceRateMilli'>;
+export const hasRates = (p: StepRates) => !!(p.ratePaise || p.rateMilli || p.pieceRatePaise || p.pieceRateMilli);
+// They as a step's dialogs type them, in rupees (none: a blank box), and back as a step is sent. 0 thousandths say there is no third decimal.
+export const typedRates = (p: StepRates) => ({ price: rateRupees(p.ratePaise, p.rateMilli) || undefined, piece: rateRupees(p.pieceRatePaise, p.pieceRateMilli) || undefined });
+export const sentRates = (price?: number, piece?: number) => { const a = rateSplit(price), b = rateSplit(piece); return { ratePaise: a.paise, rateMilli: a.milli, pieceRatePaise: b.paise, pieceRateMilli: b.milli }; };
+// A step's rates in words: "₹0.12 / g", "₹5 / piece", both, or the step's price, which is an amount and so in whole paise.
+export const rateText = (b: RateBasis, p: StepRates) => flatRate(b) ? money(p.ratePaise ?? 0) : [b.grams ? `${moneyRate(p.ratePaise, p.rateMilli)} / g` : '', b.pieces ? `${moneyRate(p.pieceRatePaise, p.pieceRateMilli)} / pc` : ''].filter(Boolean).join(' + ');
 // What a work did, that a step's rates are per: its net weight (its weight on a difference work) and its pieces.
 export const workUnits = (w: Pick<ERPRecord,'type'|'netMg'|'weightMg'|'pieceRows'>) => ({ mg: w.type === 'diff' ? w.weightMg : w.netMg ?? 0, pcs: (w.pieceRows ?? []).reduce((s, p) => s + p.pieces, 0) });
 // A step's rates × units, in paise, to the tenth of a paisa a rate may have, as the server bills them (workforce.rs, work_charge).
-export const unitsPaise = (b: RateBasis, u: { mg: number; pcs: number }, p: Pick<Process, 'ratePaise'|'rateMilli'|'pieceRatePaise'|'pieceRateMilli'>) => (b.grams ? Math.round(u.mg * rateMilliOf(p.ratePaise, p.rateMilli) / 10000) : 0) + (b.pieces ? Math.round(u.pcs * rateMilliOf(p.pieceRatePaise, p.pieceRateMilli) / 10) : 0);
+export const unitsPaise = (b: RateBasis, u: { mg: number; pcs: number }, p: StepRates) => (b.grams ? Math.round(u.mg * rateMilliOf(p.ratePaise, p.rateMilli) / 10000) : 0) + (b.pieces ? Math.round(u.pcs * rateMilliOf(p.pieceRatePaise, p.pieceRateMilli) / 10) : 0);
 // What a work with its own prices (processOwn) charges its step's customer, both parts at once: each piece row's pieces × its customer rate
 // (a work with no rows: processPieces × processPieceRatePaise), plus the net weight (the weight on a difference work) × the rate a gram.
 // Mirrors the API's ownCharge.
@@ -303,7 +312,7 @@ export const ownPaise = (w: OwnPrices) => {
 // A work's own prices in words: "Ring 10 × ₹5 + Pendant 4 × ₹8 + 12.5 g × ₹2 / g".
 export const ownText = (w: OwnPrices) => {
  const rows = w.pieceRows ?? [], mg = workUnits(w).mg;
- return [...rows.map((p, i) => `${p.name || `Row ${i + 1}`} ${p.pieces} × ${money(p.customerRatePaise ?? 0)}`), ...(!rows.length && w.processPieces ? [`${w.processPieces} pcs × ${money(w.processPieceRatePaise ?? 0)}`] : []), ...(w.processGramRatePaise ? [`${grams(mg)} × ${money(w.processGramRatePaise)} / g`] : [])].join(' + ') || money(0);
+ return [...rows.map((p, i) => `${p.name || `Row ${i + 1}`} ${p.pieces} × ${moneyRate(p.customerRatePaise, p.customerRateMilli)}`), ...(!rows.length && w.processPieces ? [`${w.processPieces} pcs × ${moneyRate(w.processPieceRatePaise, w.processPieceRateMilli)}`] : []), ...(w.processGramRatePaise || w.processGramRateMilli ? [`${grams(mg)} × ${moneyRate(w.processGramRatePaise, w.processGramRateMilli)} / g`] : [])].join(' + ') || money(0);
 };
 // The works linked to each step, by step ID: built once for a page, not once a step.
 export const worksByStep = (records: ERPRecord[]) => { const by = new Map<string, ERPRecord[]>(); for (const w of records) if (w.kind === 'works' && w.processId) { const list = by.get(w.processId) ?? []; list.push(w); by.set(w.processId, list); } return by; };
@@ -400,7 +409,10 @@ export const notesLabel = (notes: NoteCount[]) => notes.map(n => `${n.count} × 
 // signature: the person's own saved signature (an image ID), used to accept AES invoices with a signature.
 export interface User { id: string; name: string; email: string; username?: string; role: string; roleId?: string; active: boolean; root?: boolean; signature?: string;
  /** Root let this person see live rates (MCX and live bullion feeds); root always sees them without permission. */
- liveRate?: boolean }
+ liveRate?: boolean;
+ /** uploadMb: how many MB of files this person may keep in Storage and the CAD Designer; none: only the company's own limit holds.
+  * uploadedBytes: what they keep there now, which the Team page alone is told. */
+ uploadMb?: number; uploadedBytes?: number }
 /** Live rates (MCX Futures, Alt+R, and /liverates): root always sees them without permission; other logged-in users need permission. */
 export const canLiveRate = (user: Pick<User, 'root' | 'liveRate'> | null | undefined) => !!(user?.root || user?.liveRate);
 // An AES acceptance (backend aes_pages.rs): who accepted and when, the signature image when signed, and an open asking to take it back
@@ -469,7 +481,7 @@ export interface AesMatch { customer: Pick<ERPRecord,'id'|'code'|'name'|'gstin'>
 // A product process another company on AnnexOne makes for this one (its customer on AES): the step, how far it is, and its cost
 // (the customer's rate). Who makes it and what that worker is paid stay with the maker. Mirrors the API's aesJob.
 // ratePaise/pieceRatePaise are per unit ('g', 'piece', 'both'; blank: the whole step); amountPaise is what it costs so far, from the maker's works.
-export interface AesJob { id: string; code: string; name: string; status: ProcessStatus; ratePaise?: number; pieceRatePaise?: number; unit?: ''|'g'|'piece'|'both'; amountPaise?: number; createdAt?: string; completedAt?: string; product: Pick<ERPRecord,'id'|'code'|'name'|'metal'>; from: Company }
+export interface AesJob { id: string; code: string; name: string; status: ProcessStatus; ratePaise?: number; rateMilli?: number; pieceRatePaise?: number; pieceRateMilli?: number; unit?: ''|'g'|'piece'|'both'; place?: number; amountPaise?: number; createdAt?: string; completedAt?: string; product: Pick<ERPRecord,'id'|'code'|'name'|'metal'>; from: Company }
 // One entry in the company's notifications; link is the page it opens.
 // A notification: kind says what it is about (blank on ones from before kinds: noticeKind reads it from the page it opens),
 // from whom it came or whom it is about, ref the code it names. Archived ones leave the inbox.
@@ -810,9 +822,10 @@ export interface PinStatus { set: boolean; name?: string; companies?: PinCompany
 // holds the uploaded files alone, with AnnexOne Desktop's installers; s3 is set when it is kept in the S3 bucket. An uploaded one has the day
 // its zip was made (madeAt); createdAt is when it was uploaded. backAt is when it was last put back here.
 export interface Backup { id: string; whole: boolean; part?: 'files'; s3?: string; company?: string; status: 'running'|'ready'|'failed'; auto: boolean; size: number; counts: Record<string,number>; error?: string; createdAt: string; madeAt?: string; backAt?: string; createdByName: string }
-export interface Audit { id: string; actor: string; actorId?: string; actorEmail?: string; actorRole?: string; entity?: string; action: string; recordId: string; detail: string; at: string; ip?: string; changes?: { field: string; before: unknown; after: unknown }[]; master?: boolean; ms?: number; method?: string; path?: string }
+export interface Audit { id: string; actor: string; actorId?: string; actorEmail?: string; actorRole?: string; entity?: string; action: string; recordId: string; detail: string; at: string; ip?: string; changes?: { field: string; before: unknown; after: unknown }[]; master?: boolean; ms?: number; waitMs?: number; method?: string; path?: string }
 // One request to the API (the request log, v1.72): who sent it, what it asked, how it ended and how long it took (ms).
-export interface RequestLog { id: string; at: string; actor?: string; actorId?: string; actorRole?: string; method: string; path: string; route?: string; status: number; ms: number; ip?: string; userAgent?: string; requestId?: string }
+// waitMs: how much of that went by before all of the request had come over the internet, so a slow line is told from a slow server.
+export interface RequestLog { id: string; at: string; actor?: string; actorId?: string; actorRole?: string; method: string; path: string; route?: string; status: number; ms: number; waitMs?: number; ip?: string; userAgent?: string; requestId?: string }
 // A latency as people read it: milliseconds under a second, else seconds.
 export const latency = (ms?: number) => ms === undefined || ms === null ? '—' : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10000 ? 2 : 1)} s`;
 export interface Workspace { records: ERPRecord[]; team: User[] }
@@ -893,8 +906,10 @@ export const unitRateText = (paisePerKg: number, u: WeightUnit) => unitRateNumbe
 // A rate kept by the gram (a product's, a With Tax or retail line's, a work's) in paise per the unit it is read in. A kg's is made
 // from the thousandths of a rupee the rate may hold: ₹74.125 a gram reads ₹74,125.00 a kg, as it was typed, not ₹74,130.00.
 export const gramRatePaise = (u: WeightUnit, paise = 0, milli = 0) => u === 'kg' ? rateMilliOf(paise, milli) * 100 : paise;
-// A fine cut row's rate a kg, in paise: its own when typed a kg, else its gram's rate × 1000.
-export const cutKgPaise = (p: Pick<PayPart,'ratePaise'|'rateKgPaise'>) => p.rateKgPaise || p.ratePaise * 1000;
+/** The same rate in words, without its unit, as it was typed: "₹4.252" a gram is "₹4,252.00" a kg. */
+export const gramRateText = (u: WeightUnit, paise = 0, milli = 0) => u === 'kg' ? money(gramRatePaise(u, paise, milli)) : moneyRate(paise, milli);
+// A fine cut row's rate a kg, in paise: its own when typed a kg, else its gram's rate × 1000, with the third decimal that may have.
+export const cutKgPaise = (p: Pick<PayPart,'ratePaise'|'rateMilli'|'rateKgPaise'>) => p.rateKgPaise || gramRatePaise('kg', p.ratePaise, p.rateMilli);
 // A stock check's difference (weighed − computer): +2.000 g means more metal than the computer shows.
 export const signedGrams = (mg: number) => `${mg > 0 ? '+' : mg < 0 ? '-' : ''}${grams(Math.abs(mg))}`;
 const percentFormat = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
@@ -1300,7 +1315,7 @@ export type OutputUnit = 'grams'|'pieces'|'hours';
 export const costPers: Record<CostPer,string> = { month:'a month', year:'a year', day:'a working day' };
 export const outputUnits: Record<OutputUnit,string> = { grams:'g', pieces:'pcs', hours:'h' };
 export interface CostLine { id: string; name: string; amountPaise: number; per: CostPer }
-export interface EmpOutput { id: string; name: string; templateId: string; unit: OutputUnit; qty: number; shareBps: number; payPaise: number; chargePaise: number }
+export interface EmpOutput { id: string; name: string; templateId: string; unit: OutputUnit; qty: number; shareBps: number; payPaise: number; payMilli?: number; chargePaise: number; chargeMilli?: number }
 export interface EmployeeCost { id: string; name: string; primary: boolean; daysPerMonth: number; minutesPerDay: number; costs: CostLine[]; outputs: EmpOutput[]; notes: string; updatedAt: string }
 // A new estimate starts with the company's working month and day (Settings) and a salary line.
 export const blankEmployeeCost = (name: string, s?: Pick<Settings,'workDays'|'workMinutes'>): EmployeeCost => ({ id: uid(), name, primary: false, daysPerMonth: s?.workDays || 26, minutesPerDay: s?.workMinutes || 480, costs: [{ id: uid(), name: 'Salary', amountPaise: 0, per: 'month' }], outputs: [], notes: '', updatedAt: '' });
@@ -1317,8 +1332,8 @@ export function employeeCostTotals(input: EmployeeCost) {
  const even = shares === 0 && e.outputs.length ? 10000 / e.outputs.length : 0;
  const outputs = e.outputs.map(o => {
   const share = (shares ? o.shareBps : even) / 10000, monthQty = o.qty * days * share;
-  const payPaise = Math.round(monthQty / 1000 * o.payPaise), costPaise = Math.round(fixedPaise * share) + payPaise;
-  const chargePaise = Math.round(monthQty / 1000 * o.chargePaise), profitPaise = o.chargePaise ? chargePaise - costPaise : 0;
+  const payPaise = Math.round(monthQty / 10000 * rateMilliOf(o.payPaise, o.payMilli)), costPaise = Math.round(fixedPaise * share) + payPaise;
+  const charge = rateMilliOf(o.chargePaise, o.chargeMilli), chargePaise = Math.round(monthQty / 10000 * charge), profitPaise = charge ? chargePaise - costPaise : 0;
   return { id: o.id, share, dayQty: Math.round(o.qty * share), monthQty: Math.round(monthQty), hourQty: Math.round(o.qty / hours), payPaise, costPaise, unitCost: monthQty > 0 ? Math.round(costPaise * 1000 / monthQty) : 0, chargePaise, profitPaise, marginBps: chargePaise ? Math.round(profitPaise * 10000 / chargePaise) : 0 };
  });
  const payPaise = outputs.reduce((s, o) => s + o.payPaise, 0), monthPaise = fixedPaise + payPaise, chargePaise = outputs.reduce((s, o) => s + o.chargePaise, 0);

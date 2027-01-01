@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 
 use super::util::{bound, ist_day, new_id, now};
-use super::web::Ctx;
+use super::web::{Ctx, E};
 use super::A;
 use crate::db::DbError;
 use crate::m::Time;
@@ -131,6 +131,7 @@ pub async fn change(a: &A, c: &Ctx, action: &str, entity: &str, id: &str, detail
         master: c.master,
         company: String::new(),
         ms: 0,
+        wait_ms: 0,
     };
     save(a, e).await
 }
@@ -187,7 +188,7 @@ pub fn hold(entry: Document) -> Option<Document> {
 
 async fn save_now(a: &A, mut e: Audit) -> Result<(), DbError> {
     // Its latency: how long the request that made the change had taken when it was saved.
-    e.ms = super::reqlog::elapsed_ms().unwrap_or(0);
+    (e.ms, e.wait_ms) = (super::reqlog::elapsed_ms().unwrap_or(0), super::reqlog::wait_ms());
     a.db.collection("audit").insert_one(crate::m::to_doc(&e)).await?;
     a.audit_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     keep_logs(a, vec![e]);
@@ -218,7 +219,8 @@ where
         let mut entries = std::mem::take(&mut *batch.lock());
         // Each entry's latency: how long its request had taken when the change committed.
         if let Some(ms) = super::reqlog::elapsed_ms() {
-            entries.iter_mut().for_each(|e| e.ms = ms);
+            let wait = super::reqlog::wait_ms();
+            entries.iter_mut().for_each(|e| (e.ms, e.wait_ms) = (ms, wait));
         }
         if !entries.is_empty() {
             keep_logs(a, entries.clone());
@@ -230,6 +232,52 @@ where
         }
     }
     res
+}
+
+/// rehearse runs f in a transaction as tx does, and then takes all of it back: nothing is saved or logged. It answers what f
+/// answered, so a person can be shown what a change would do, worked out by the very code that makes it.
+pub async fn rehearse<T, F, Fut>(a: &A, f: F) -> Result<T, E>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+{
+    let batch = Arc::new(Mutex::new(Vec::new()));
+    let kept = Mutex::new(None);
+    let (logged, out, f) = (batch.clone(), &kept, &f);
+    let res = BATCH
+        .scope(batch, async move {
+            a.dbc
+                .with_transaction(move || {
+                    logged.lock().clear();
+                    *out.lock() = None;
+                    async move {
+                        let v = f().await?;
+                        *out.lock() = Some(v);
+                        // An error is what ends a transaction without writing anything.
+                        Err::<(), E>(E::Biz("Only a rehearsal".into()))
+                    }
+                })
+                .await
+        })
+        .await;
+    match (kept.into_inner(), res) {
+        (Some(v), _) => Ok(v),
+        (None, Err(e)) => Err(e),
+        (None, Ok(())) => Err(E::Biz("Try again".into())),
+    }
+}
+
+/// touched is every record the running transaction has changed so far, as the log names it: its kind and its ID.
+pub fn touched() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let _ = BATCH.try_with(|b| {
+        for e in b.lock().iter() {
+            if !out.iter().any(|(k, id)| *k == e.entity && *id == e.record_id) {
+                out.push((e.entity.clone(), e.record_id.clone()));
+            }
+        }
+    });
+    out
 }
 
 /// audit_worker writes committed transactions' entries off the requests' path.
@@ -315,6 +363,8 @@ struct LogLine<'a> {
     changes: &'a [AuditChange],
     #[serde(skip_serializing_if = "is_zero_i64")]
     ms: i64,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    wait_ms: i64,
 }
 
 type Files = HashMap<String, std::io::BufWriter<std::fs::File>>;
@@ -343,6 +393,7 @@ fn write_lines(dir: &str, events: &[Audit], files: &mut Files) {
             request_id: &e.request_id,
             changes: &e.changes,
             ms: e.ms,
+            wait_ms: e.wait_ms,
         };
         let Ok(mut raw) = crate::db::mode::with_json(|| serde_json::to_vec(&line)) else { continue };
         raw.push(b'\n');

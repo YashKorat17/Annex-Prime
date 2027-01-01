@@ -24,7 +24,7 @@ use crate::ops::{
     round_fine, spawn_audit, title_words, touch_label, tx, valid_day, AppErr, MAX_MONEY, MAX_WEIGHT,
 };
 use crate::general::reminders::{sync_reminder, ReminderLink};
-use crate::general::ledger::type_of;
+use crate::general::ledger::{rate_milli_of, type_of};
 use crate::general::plans::kind_feature;
 use crate::general::records::label_tag;
 
@@ -1531,7 +1531,7 @@ async fn rework_fine(state: &AppState, actor: &AuthedActor, co: &Company, metal:
                         let amt = if gi64(p, "rate_kg") != 0 {
                             half_away(f * gi64(p, "rate_kg"), 1_000_000)
                         } else {
-                            half_away(f * gi64(p, "rate"), 1_000)
+                            half_away(f * rate_milli_of(gi64(p, "rate"), gi64(p, "rate_m")), 10_000)
                         };
                         dcut_f += f - old_f;
                         dcut_p += amt - gi64(p, "amt");

@@ -152,6 +152,8 @@ pub struct User {
     pub root: bool,
     pub ai_full: bool,
     pub storage_mb: i32,
+    /// How many MB of files the person may keep in Storage (the Team page); 0: no limit of their own.
+    pub upload_mb: i64,
     pub firms: Vec<String>,
     pub deleted: bool,
     pub suspended_why: Option<String>,
@@ -386,6 +388,7 @@ pub struct Line {
     pub rate_type: String,
     pub pieces: i64,
     pub rate_paise: i64,
+    pub rate_milli: i64,
     pub amount_paise: i64,
     pub stock_touch_bps: i64,
     pub fine_rate_paise: i64,

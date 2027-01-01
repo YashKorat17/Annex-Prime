@@ -11,7 +11,7 @@
  import { Textarea } from '$lib/components/ui/textarea';
  import * as Collapsible from '$lib/components/ui/collapsible';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { blankMarginer, copyMarginer, costBook, grams, marginLineCost, marginQtyText, marginRateUnit, marginTotals, marginUnits, money, percent, uid, type ERPRecord, type MarginLine, type MarginUnit, type Marginer } from '$lib/types';
+ import { blankMarginer, copyMarginer, costBook, grams, marginLineCost, marginQtyText, marginRateUnit, marginTotals, marginUnits, money, moneyRate, percent, rateRupees, rateSplit, rateToMilli, uid, type ERPRecord, type MarginLine, type MarginUnit, type Marginer } from '$lib/types';
  import { withPDF } from '$lib/waiting.svelte';
  // The product marginer: cost estimates of one product in versions, as in Annex Enterprise's cost estimator. Each version prices its
  // cost lines (by weight, or pieces × weight) in groups, adds material and other costs, and quotes a cash and a debit price with their
@@ -28,9 +28,9 @@
  type Edit = { id: string; name: string; primary: boolean; notes: string; updatedAt: string; material?: number; other?: number; cash?: number; debit?: number; gst?: number; ppk?: number; groups: EditGroup[] };
  const n = (v: number | undefined, by: number) => Math.round((Number(v) || 0) * by);
  const toEdit = (m: Marginer): Edit => ({ id: m.id, name: m.name, primary: m.primary, notes: m.notes, updatedAt: m.updatedAt, material: m.materialPaise / 100, other: m.otherPaise / 100, cash: m.cashMarginBps / 100, debit: m.debitMarginBps / 100, gst: m.gstBps / 100, ppk: m.piecesPerKg || undefined,
-  groups: m.groups.map(g => ({ id: g.id, name: g.name, lines: g.lines.map(l => ({ id: l.id, kind: l.kind, name: l.name, pieces: l.kind === 'piece' ? l.pieces / 1000 : undefined, qty: l.qty ? l.qty / 1000 : undefined, unit: l.unit, rate: l.ratePaise ? l.ratePaise / 100 : undefined, credit: l.creditPaise ? l.creditPaise / 100 : undefined, days: l.days || undefined })) })) });
+  groups: m.groups.map(g => ({ id: g.id, name: g.name, lines: g.lines.map(l => ({ id: l.id, kind: l.kind, name: l.name, pieces: l.kind === 'piece' ? l.pieces / 1000 : undefined, qty: l.qty ? l.qty / 1000 : undefined, unit: l.unit, rate: rateRupees(l.ratePaise, l.rateMilli) || undefined, credit: rateRupees(l.creditPaise, l.creditMilli) || undefined, days: l.days || undefined })) })) });
  const toApi = (e: Edit): Marginer => ({ id: e.id, name: e.name.trim(), primary: e.primary, notes: e.notes, updatedAt: e.updatedAt, materialPaise: n(e.material, 100), otherPaise: n(e.other, 100), cashMarginBps: n(e.cash, 100), debitMarginBps: n(e.debit, 100), gstBps: n(e.gst, 100), piecesPerKg: n(e.ppk, 1),
-  groups: e.groups.map(g => ({ id: g.id, name: g.name, lines: g.lines.map(l => ({ id: l.id, kind: l.kind, name: l.name.trim(), pieces: l.kind === 'piece' ? n(l.pieces, 1000) : 0, qty: n(l.qty, 1000), unit: l.unit, ratePaise: n(l.rate, 100), creditPaise: n(l.credit, 100), days: n(l.days, 1) })) })) });
+  groups: e.groups.map(g => ({ id: g.id, name: g.name, lines: g.lines.map(l => { const rate = rateSplit(l.rate), credit = rateSplit(l.credit); return { id: l.id, kind: l.kind, name: l.name.trim(), pieces: l.kind === 'piece' ? n(l.pieces, 1000) : 0, qty: n(l.qty, 1000), unit: l.unit, ratePaise: rate.paise, rateMilli: rate.milli, creditPaise: credit.paise, creditMilli: credit.milli, days: n(l.days, 1) }; }) })) });
  const savedList = () => (product.marginers ?? []).map(toEdit);
  let versions = $state<Edit[]>(savedList());
  let active = $state(versions.find(v => v.primary)?.id ?? versions[0]?.id ?? '');
@@ -57,8 +57,8 @@
  function remove() { const i = versions.findIndex(x => x.id === active); if (i < 0) return; const was = versions[i].primary; versions.splice(i, 1); if (was && versions[0]) versions[0].primary = true; active = versions[0]?.id ?? ''; }
  function makePrimary() { for (const x of versions) x.primary = x.id === active; }
  function addLine(g: EditGroup, kind: MarginLine['kind']) { g.lines.push({ id: uid(), kind, name: '', unit: kind === 'piece' ? 'pieces' : 'grams', pieces: kind === 'piece' ? 1 : undefined }); folded[g.id] = false; }
- function fill(l: EditLine) { const hit = book.get(l.name.trim().toLowerCase())?.line; if (!hit || l.rate) return; l.kind = hit.kind; l.unit = hit.unit; l.rate = hit.ratePaise / 100; l.credit = hit.creditPaise ? hit.creditPaise / 100 : undefined; l.days = hit.days || undefined; }
- const lineAmount = (l: EditLine, credit = false) => { const q = l.kind === 'piece' ? (l.qty ? (l.pieces || 0) * l.qty : (l.pieces || 0)) : (l.qty || 0); return Math.round(q * n(credit && l.credit ? l.credit : l.rate, 100)); };
+ function fill(l: EditLine) { const hit = book.get(l.name.trim().toLowerCase())?.line; if (!hit || l.rate) return; l.kind = hit.kind; l.unit = hit.unit; l.rate = rateRupees(hit.ratePaise, hit.rateMilli); l.credit = rateRupees(hit.creditPaise, hit.creditMilli) || undefined; l.days = hit.days || undefined; }
+ const lineAmount = (l: EditLine, credit = false) => { const q = l.kind === 'piece' ? (l.qty ? (l.pieces || 0) * l.qty : (l.pieces || 0)) : (l.qty || 0); return Math.round(q * rateToMilli(credit && l.credit ? l.credit : l.rate) / 10); };
 
  // Folding: a group in the editor hides its lines (folded), and a group of the cost sheet opens to its lines (opened). By group ID, this visit only.
  let folded = $state<Record<string, boolean>>({});
@@ -203,7 +203,7 @@
    <h3 class="font-semibold">Cost groups <span class="label font-normal">· {v.groups.length} {v.groups.length === 1 ? 'group' : 'groups'}, {lines(v.groups.reduce((s, g) => s + g.lines.length, 0))}</span></h3>
    {#if v.groups.length}<Button type="button" size="sm" variant="ghost" onclick={() => foldAll(!allFolded)}>{#if allFolded}<ChevronsUpDown data-icon="inline-start"/>Show all lines{:else}<ChevronsDownUp data-icon="inline-start"/>Fold all groups{/if}</Button>{/if}
   </div>
-  <datalist id="cost-book">{#each [...book.values()] as b (b.line.id)}<option value={b.line.name}>{money(b.line.ratePaise)} / {marginUnits[b.line.unit]}</option>{/each}</datalist>
+  <datalist id="cost-book">{#each [...book.values()] as b (b.line.id)}<option value={b.line.name}>{moneyRate(b.line.ratePaise, b.line.rateMilli)} / {marginUnits[b.line.unit]}</option>{/each}</datalist>
   {#each v.groups as g, gi (g.id)}{const gt = $derived(totals.groups[gi])}
    <section class={['grid min-w-0 gap-2 rounded-lg border bg-white p-3 transition-colors', over === `g${gi}` && 'border-black bg-muted', drag?.line === undefined && drag?.group === gi && 'opacity-50']} aria-label={`Group ${g.name}`}
     ondragover={e => enter(e, `g${gi}`, !!drag && (drag.line !== undefined || drag.group !== gi))} ondragleave={() => { if (over === `g${gi}`) over = ''; }} ondrop={e => dropOnGroup(e, gi)}>
@@ -266,7 +266,8 @@
      {#if current.groups.length}<Button type="button" size="sm" variant="ghost" onclick={() => openAll(!allOpened)}>{#if allOpened}<ChevronsDownUp data-icon="inline-start"/>Close all{:else}<ChevronsUpDown data-icon="inline-start"/>Open all{/if}</Button>{/if}
     </div>
     {#each current.groups as g, gi (g.id)}{const gt = $derived(totals.groups[gi])}
-     <Collapsible.Root class="border-b" bind:open={opened[g.id]}>
+     <!-- A group not opened yet has no entry in opened. Bound to nothing, Collapsible stops with an error, and the page stayed empty. -->
+     <Collapsible.Root class="border-b" bind:open={() => !!opened[g.id], v => opened[g.id] = v}>
       <Collapsible.Trigger class="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left hover:bg-muted">
        <ChevronRight class={['size-4 shrink-0 text-muted-foreground transition-transform', opened[g.id] && 'rotate-90']}/>
        <span class="min-w-0 flex-1 truncate font-medium">{g.name || 'Group'}</span>
@@ -276,7 +277,7 @@
       <Collapsible.Content>
        {#if g.lines.length}<Table.Root class="w-full text-sm"><tbody>
         {#each g.lines as l (l.id)}{const cost = $derived(marginLineCost(l))}{const credit = $derived(marginLineCost(l, true))}
-         <tr class="border-t border-dashed"><td class="py-1.5 pr-2 pl-9">{l.name || 'Unnamed cost'}<div class="label">{marginQtyText(l)} × {money(l.ratePaise)} / {marginRateUnit(l)}{l.creditPaise ? ` · credit ${money(l.creditPaise)}` : ''}{l.days ? ` · ${l.days} days` : ''}</div></td>
+         <tr class="border-t border-dashed"><td class="py-1.5 pr-2 pl-9">{l.name || 'Unnamed cost'}<div class="label">{marginQtyText(l)} × {moneyRate(l.ratePaise, l.rateMilli)} / {marginRateUnit(l)}{l.creditPaise || l.creditMilli ? ` · credit ${moneyRate(l.creditPaise, l.creditMilli)}` : ''}{l.days ? ` · ${l.days} days` : ''}</div></td>
           <td class="num py-1.5 pr-3 align-top">{money(cost)}{#if credit !== cost}<div class="label">{money(credit)} credit</div>{/if}</td></tr>
         {/each}
        </tbody></Table.Root>{:else}<p class="label pb-2 pl-9">No costs in this group.</p>{/if}

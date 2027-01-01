@@ -50,11 +50,18 @@ pub struct Here {
     method: Method,
     path: String,
     who: Mutex<Option<Who>>,
+    /// How many milliseconds of its time the server waited for the rest of the request, which a slow line sends late.
+    wait: AtomicU64,
 }
 
 impl Here {
     pub fn new(start: Instant, method: &Method, path: &str) -> Arc<Here> {
-        Arc::new(Here { start, method: method.clone(), path: path.to_string(), who: Mutex::new(None) })
+        Arc::new(Here { start, method: method.clone(), path: path.to_string(), who: Mutex::new(None), wait: AtomicU64::new(0) })
+    }
+
+    /// waited notes how long the request's body took to arrive.
+    pub fn waited(&self, took: Duration) {
+        self.wait.store(took.as_millis() as u64, Ordering::Relaxed);
     }
 }
 
@@ -87,6 +94,11 @@ pub fn identify(tid: &str, uid: &str, name: &str, role: &str) {
 /// elapsed_ms is how long the request being answered has taken so far, in milliseconds; None outside a request.
 pub fn elapsed_ms() -> Option<i64> {
     REQ.try_with(|h| h.start.elapsed().as_millis() as i64).ok()
+}
+
+/// wait_ms is how much of that time the server waited for the request itself to arrive; 0 outside a request.
+pub fn wait_ms() -> i64 {
+    REQ.try_with(|h| h.wait.load(Ordering::Relaxed) as i64).unwrap_or(0)
 }
 
 /// One request as guard::global saw it.
@@ -122,6 +134,7 @@ pub fn record(a: &A, here: &Here, s: Seen) {
         route: if s.route == path { String::new() } else { bound(s.route, 200) },
         status: s.status as i64,
         ms: s.took.as_millis() as i64,
+        wait_ms: here.wait.load(Ordering::Relaxed) as i64,
         ip: s.ip.to_string(),
         user_agent: bound(s.agent, 256),
         request_id: s.req_id.to_string(),
@@ -152,6 +165,8 @@ struct Line<'a> {
     route: &'a str,
     status: i64,
     ms: i64,
+    #[serde(skip_serializing_if = "none")]
+    wait_ms: i64,
     #[serde(skip_serializing_if = "str::is_empty")]
     ip: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
@@ -159,6 +174,10 @@ struct Line<'a> {
     request_id: &'a str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     master: bool,
+}
+
+fn none(n: &i64) -> bool {
+    *n == 0
 }
 
 /// A day's file and how long it is.
@@ -186,6 +205,7 @@ fn write_lines(dir: &std::path::Path, batch: &[ReqLog], files: &mut Files) {
             route: &e.route,
             status: e.status,
             ms: e.ms,
+            wait_ms: e.wait_ms,
             ip: &e.ip,
             agent: &e.user_agent,
             request_id: &e.request_id,

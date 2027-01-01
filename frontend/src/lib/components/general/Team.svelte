@@ -1,6 +1,6 @@
 <script lang="ts">
  import { untrack } from 'svelte';
- import { KeyRound, Pencil, Plus, Trash2, UserCheck, UserPlus, UserX } from '@lucide/svelte';
+ import { HardDriveUpload, KeyRound, Pencil, Plus, Trash2, UserCheck, UserPlus, UserX } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
  import * as Table from '$lib/components/ui/table';
@@ -14,7 +14,7 @@
  import TableMenu from './TableMenu.svelte';
  import { api, type Reply } from '$lib/api';
  import { areaNeeds, areas, levelOf, permsText, type Role, type RoleLevel } from '$lib/roles';
- import { hasFeature, kindFeatures, roleLabel, type User } from '$lib/types';
+ import { bytes, hasFeature, kindFeatures, roleLabel, type User } from '$lib/types';
  import { patterns, title } from '$lib/validate';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Team: who signs in to the company, what each may open, and the company's own roles. The owner is the company's main account: it
@@ -31,15 +31,21 @@
  const builtIn:[string,string,string][]=[['staff','Staff','Customers, estimates, orders'],['accountant','Accountant','Customers, invoices, payments, expenses'],['manager','Manager','All business modules'],['viewer','Viewer','Read only'],['admin','Administrator','Business and team']];
  const opens=(u:User)=>u.role==='owner'?'Everything. The main account: nobody can change or remove it':u.role.includes('{')?permsText(u.role.split('{')[1].replace('}','').split(',')):builtIn.find(x=>x[0]===u.role)?.[2]??'';
  const canChange=(u:User)=>u.role!=='owner'&&u.id!==current.id&&(current.role==='owner'||u.role!=='admin');
+ // ----- upload limit: how much of Storage and the CAD Designer a member's own files may fill; blank is no limit of their own. The company's
+ // limit holds for everybody beside it, and the owner has only that one. -----
+ let limitFor=$state<User|null>(null);let limitMb=$state<number|null>();
+ const setLimit=(u:User)=>{limitFor=u;limitMb=u.uploadMb||undefined};
+ const limitText=(u:User)=>u.uploadMb?`${bytes(u.uploadedBytes??0)} of ${bytes(u.uploadMb*1048576)}`:`${bytes(u.uploadedBytes??0)}, no limit`;
+ async function saveLimit(e:SubmitEvent){e.preventDefault();const u=limitFor;if(u&&await run(()=>store.setUser(u,{uploadMb:limitMb||0})))limitFor=null}
  // Right-click a member (long-press on a phone) for the same choices.
- const menu=(u:User)=>canChange(u)?[{label:'New password',icon:KeyRound,disabled:busy,run:()=>{passwordFor=u}},{label:u.active?'Deactivate':'Activate',icon:u.active?UserX:UserCheck,danger:u.active,disabled:busy,run:()=>toggle(u)}]:[];
+ const menu=(u:User)=>canChange(u)?[{label:'Upload limit',icon:HardDriveUpload,disabled:busy,run:()=>setLimit(u)},{label:'New password',icon:KeyRound,disabled:busy,run:()=>{passwordFor=u}},{label:u.active?'Deactivate':'Activate',icon:u.active?UserX:UserCheck,danger:u.active,disabled:busy,run:()=>toggle(u)}]:[];
  const toggle=(u:User)=>void run(()=>store.setUser(u,{active:!u.active}));
  async function setRole(u:User,e:Event&{currentTarget:HTMLSelectElement}){const el=e.currentTarget;if(!await run(()=>store.setUser(u,{role:el.value})))el.value=u.roleId||u.role}
  // ----- adding a member, and a new password for one -----
  let addOpen=$state(false);let passwordFor=$state<User|null>(null);
  const text=(f:FormData,k:string)=>String(f.get(k)??'');
  async function add(e:SubmitEvent){e.preventDefault();const f=new FormData(e.currentTarget as HTMLFormElement);
-  if(await run(()=>store.addUser({name:text(f,'name'),email:text(f,'email'),username:text(f,'username').trim().toLowerCase(),password:text(f,'password'),role:text(f,'role')})))addOpen=false}
+  if(await run(()=>store.addUser({name:text(f,'name'),email:text(f,'email'),username:text(f,'username').trim().toLowerCase(),password:text(f,'password'),role:text(f,'role'),uploadMb:Number(text(f,'uploadMb'))||0})))addOpen=false}
  async function reset(e:SubmitEvent){e.preventDefault();const u=passwordFor,f=new FormData(e.currentTarget as HTMLFormElement);if(u&&await run(()=>api(`/team/${u.id}/password`,'POST',{password:text(f,'password')})))passwordFor=null}
  // ----- a role of the company's own -----
  let editing=$state<{id:string;name:string;about:string;perms:string[]}|null>(null);let deleting=$state<Role|null>(null);
@@ -66,14 +72,15 @@
  </div>
  <Tabs.Content value="members" class="mt-3 grid gap-3">
   <p class="label">The API checks permissions on every request. Deactivated members lose access at once; a changed role opens its pages at once.</p>
-  <TableMenu rows={users} {menu} class="overflow-x-auto rounded-lg border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Member</th><th>Role</th><th>Opens</th><th>Status</th><th></th></tr></thead><tbody>
+  <TableMenu rows={users} {menu} class="overflow-x-auto rounded-lg border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Member</th><th>Role</th><th>Opens</th><th>Files kept</th><th>Status</th><th></th></tr></thead><tbody>
    {#each users as u,i (u.id)}<tr data-menu={i}>
     <td><div class="font-medium" translate="no">{u.name}{u.id===current.id?' (you)':''}</div><div class="label" translate="no">{u.email}{u.username?` · ${u.username}`:' · no username yet'}</div></td>
     <td class="min-w-40">{#if canChange(u)}<NativeSelect size="sm" aria-label={`Role of ${u.name}`} value={u.roleId||u.role} disabled={busy} onchange={e=>setRole(u,e)}>{#each builtIn.filter(x=>x[0]!=='admin'||current.role==='owner') as [value,label] (value)}<option {value}>{label}</option>{/each}{#each roles as r (r.id)}<option value={r.id}>{r.name}</option>{/each}</NativeSelect>{:else}<span class="capitalize">{u.role==='owner'?`Owner · main account${u.root?' · root':''}`:roleLabel(u.role)}</span>{/if}</td>
     <td class="max-w-72 whitespace-normal">{opens(u)}</td>
+    <td class="whitespace-nowrap tabular-nums">{#if canChange(u)}<Button variant="link" class={['h-auto p-0 font-normal',u.uploadMb&&(u.uploadedBytes??0)>=u.uploadMb*1048576?'text-destructive':'text-foreground']} title="Change the upload limit" disabled={busy} onclick={()=>setLimit(u)}>{limitText(u)}</Button>{:else}{u.role==='owner'?bytes(u.uploadedBytes??0):limitText(u)}{/if}</td>
     <td><Status value={u.active?'active':'inactive'}/></td>
     <td>{#if canChange(u)}<div class="flex justify-end gap-1.5"><Button variant="outline" size="sm" disabled={busy} onclick={()=>passwordFor=u}>New password</Button><Button variant="outline" size="sm" disabled={busy} onclick={()=>toggle(u)}>{u.active?'Deactivate':'Activate'}</Button></div>{/if}</td>
-   </tr>{:else}{#if !loaded}{#each {length:3} as _,i (i)}<tr><td colspan="5"><Skeleton class="h-10 w-full"/></td></tr>{/each}{/if}{/each}
+   </tr>{:else}{#if !loaded}{#each {length:3} as _,i (i)}<tr><td colspan="6"><Skeleton class="h-10 w-full"/></td></tr>{/each}{/if}{/each}
   </tbody></Table.Root></TableMenu>
  </Tabs.Content>
  <Tabs.Content value="roles" class="mt-3 grid gap-3">
@@ -95,7 +102,15 @@
   <label class="grid gap-1.5"><span class="label">Username (they sign in with it; it cannot change later)</span><Input name="username" required pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="off" placeholder="ramesh.patel" title="3–30 letters, numbers, dots, hyphens or underscores"/></label>
   <label class="grid gap-1.5"><span class="label">Role</span><NativeSelect class="w-full" name="role">{@render roleOptions(current.role==='owner')}</NativeSelect></label>
   <label class="grid gap-1.5"><span class="label">Initial password (8–72 characters)</span><Input name="password" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
+  <label class="grid gap-1.5"><span class="label">Upload limit in MB (optional)</span><Input name="uploadMb" type="number" inputmode="numeric" min="1" max="1048576" step="1" placeholder="No limit of their own"/></label>
   <Button type="submit" disabled={busy}>{busy?'Adding…':'Add member'}</Button>
+ </form></Dialog.Content></Dialog.Root>
+
+<Dialog.Root bind:open={()=>!!limitFor,v=>{if(!v)limitFor=null}}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Upload limit for {limitFor?.name}</Dialog.Title><Dialog.Description>How much their own files may fill in Storage and the CAD Designer. Files they have already stay, even above the limit; they only cannot add more. Photos on products and bills do not count.</Dialog.Description></Dialog.Header>
+ <form class="grid gap-4" onsubmit={saveLimit}>
+  <label class="grid gap-1.5"><span class="label">Limit in MB (1024 MB is 1 GB); blank: no limit of their own</span><Input type="number" inputmode="numeric" min="0" max="1048576" step="1" placeholder="No limit of their own" bind:value={limitMb}/></label>
+  <p class="label tabular-nums">Their files take {bytes(limitFor?.uploadedBytes??0)} now.</p>
+  <Button type="submit" disabled={busy}>Save limit</Button>
  </form></Dialog.Content></Dialog.Root>
 
 <Dialog.Root bind:open={()=>!!passwordFor,v=>{if(!v)passwordFor=null}}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>New password for {passwordFor?.name}</Dialog.Title><Dialog.Description>They are signed out on every device, and their M-Pins are removed. Share the new password with them privately.</Dialog.Description></Dialog.Header>

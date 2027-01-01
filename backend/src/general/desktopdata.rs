@@ -18,6 +18,7 @@ use serde_json::{json, Map, Value};
 use crate::auth::{can_read, AuthedActor};
 use crate::general::apis;
 use crate::general::handlers::AppState;
+use crate::general::ledger::rate_milli_of;
 use crate::mdl::{Company, Record};
 use crate::ops::{ist_now, AppErr};
 use crate::general::records_ext::gstr;
@@ -102,6 +103,11 @@ pub fn money(paise: i64) -> String {
 }
 fn rs(paise: i64) -> String {
     if paise == 0 { String::new() } else { money(paise) }
+}
+/// rate writes a rate whole to its third decimal where it has one (₹4.252), as the app does; blank for none.
+fn rate(paise: i64, milli: i64) -> String {
+    let m = rate_milli_of(paise, milli);
+    if m % 10 == 0 { rs(m / 10) } else { format!("{}{}", money(m / 10), m.unsigned_abs() % 10) }
 }
 fn grams(mg: i64) -> String {
     format!("{:.3} g", mg.unsigned_abs() as f64 / 1000.0)
@@ -303,7 +309,7 @@ fn product_vars(m: &mut Map<String, Value>, p: &Record) {
     put(m, "pieces", if pieces == 0 { String::new() } else { pieces.to_string() });
     put(m, "size", "");
     put(m, "mark", "");
-    put(m, "price", rs(p.retail.as_ref().map(|r| r.rate_paise).filter(|v| *v > 0).unwrap_or(p.sale_rate_paise)));
+    put(m, "price", p.retail.as_ref().map(|r| rate(r.rate_paise, r.rate_milli)).filter(|v| !v.is_empty()).unwrap_or_else(|| rs(p.sale_rate_paise)));
     put(m, "minStock", wt(p.min_stock_mg));
     put(m, "image", p.images.first().map(|i| format!("/api/images/{i}")).unwrap_or_default());
     put(m, "images", p.images.iter().map(|i| format!("/api/images/{i}")).collect::<Vec<_>>());
@@ -400,7 +406,7 @@ fn bill_vars(m: &mut Map<String, Value>, kind: &str, r: &Record, co: &Company, r
                 "no": (i + 1).to_string(), "description": desc, "hsn": l.hsn, "metal": l.metal.to_string(), "touch": pct(l.touch_bps),
                 "weight": wt(l.weight_mg), "bagWeight": wt(l.bag_weight_mg), "less": wt(l.bag_weight_mg + l.samples(true)), "netWeight": wt(l.net_weight_mg),
                 "net": wt(l.net_weight_mg), "wastage": pct(l.wastage_bps), "fine": wt(l.fine_mg), "pieces": if l.pieces == 0 { String::new() } else { l.pieces.to_string() },
-                "rate": rs(l.rate_paise), "making": rs(l.discount_paise), "amount": rs(l.amount_paise), "tax": rs(l.tax_paise), "rack": l.rack_name, "note": l.note,
+                "rate": rate(l.rate_paise, l.rate_milli), "making": rs(l.discount_paise), "amount": rs(l.amount_paise), "tax": rs(l.tax_paise), "rack": l.rack_name, "note": l.note,
             })
         })
         .collect();
@@ -494,7 +500,7 @@ fn payment_vars(m: &mut Map<String, Value>, r: &Record, recs: &Records) {
     }
     put(m, "cutFine", wt(r.cut_fine_mg));
     put(m, "cutAmount", rs(r.cut_paise));
-    put(m, "parts", r.parts.iter().map(|p| json!({ "kind": p.mode, "method": p.method, "amount": rs(p.amount_paise), "fine": wt(p.fine_mg), "weight": wt(p.weight_mg), "touch": pct(p.touch_bps), "rate": rs(p.rate_paise) })).collect::<Vec<_>>());
+    put(m, "parts", r.parts.iter().map(|p| json!({ "kind": p.mode, "method": p.method, "amount": rs(p.amount_paise), "fine": wt(p.fine_mg), "weight": wt(p.weight_mg), "touch": pct(p.touch_bps), "rate": rate(p.rate_paise, p.rate_milli) })).collect::<Vec<_>>());
     if let Some(b) = &r.balance {
         put(m, "balanceBefore", owed(b.before_paise, money));
         put(m, "balanceAfter", owed(b.after_paise, money));
@@ -525,7 +531,7 @@ fn work_vars(m: &mut Map<String, Value>, kind: &str, r: &Record, co: &Company, r
     put(m, "fine", wt(r.fine_mg));
     let pcs: i64 = r.piece_rows.iter().map(|p| p.pieces).sum();
     put(m, "pieces", if pcs == 0 { String::new() } else { pcs.to_string() });
-    put(m, "rate", rs(r.rate_paise));
+    put(m, "rate", rate(r.rate_paise, r.rate_milli));
     put(m, "amount", money(r.amount_paise));
     let items: Vec<Value> = r
         .work_items
@@ -560,10 +566,18 @@ fn row_of(kind: &str, r: &Record) -> Value {
                 "total": money(total), "paid": money(r.paid_paise), "due": money((total - r.paid_paise).max(0)), "notes": r.notes,
             })
         }
-        "payments" | "wages" | "expenses" => json!({
-            "id": r.id, "number": r.code, "qrCode": qr, "date": date_label(&r.date), "direction": if r.direction == "paid" { "Paid" } else { "Received" },
-            "amount": money(r.amount_paise), "fine": wt(r.fine_mg), "weight": wt(r.weight_mg), "rate": money(r.rate_paise), "method": r.method, "category": r.category, "notes": r.notes,
-        }),
+        "payments" | "wages" | "expenses" => {
+            // A payment shows the one rate that all its fine cuts share; its third decimal is kept in those rows alone.
+            let cuts: Vec<_> = r.parts.iter().filter(|p| r.rate_paise != 0 && p.mode == "cut").collect();
+            let cut_rate = match cuts.split_first() {
+                Some((p, rest)) if p.rate_kg_paise == 0 && rest.iter().all(|x| x.rate_milli == p.rate_milli) => rate(p.rate_paise, p.rate_milli),
+                _ => money(r.rate_paise),
+            };
+            json!({
+                "id": r.id, "number": r.code, "qrCode": qr, "date": date_label(&r.date), "direction": if r.direction == "paid" { "Paid" } else { "Received" },
+                "amount": money(r.amount_paise), "fine": wt(r.fine_mg), "weight": wt(r.weight_mg), "rate": cut_rate, "method": r.method, "category": r.category, "notes": r.notes,
+            })
+        }
         "works" => json!({
             "id": r.id, "number": r.code, "qrCode": qr, "date": date_label(&r.date), "status": status(&r.status), "weight": wt(r.weight_mg),
             "returnWeight": wt(r.return_mg), "netWeight": wt(r.net_mg), "fine": wt(r.fine_mg), "amount": money(r.amount_paise), "notes": r.notes,

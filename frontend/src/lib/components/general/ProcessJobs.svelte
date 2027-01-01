@@ -12,7 +12,7 @@
  import TableMenu from './TableMenu.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { pageMemory } from '$lib/router.svelte';
- import { money, processJobs, processStatuses, processTemplate, rateBasis, rateText, selfCustomer, selfLabel, type ProcessRow, type ProcessStatus, type ProcessJob as Job, processPill as pill } from '$lib/types';
+ import { money, processJobs, processStatuses, processTemplate, rateBasis, rateText, hasRates, selfCustomer, selfLabel, type ProcessRow, type ProcessStatus, type ProcessJob as Job, type StepRates, processPill as pill } from '$lib/types';
 
  let { store, rows, writable, customer = '' }: { store: WorkspaceStore; rows: ProcessRow[]; writable: boolean; customer?: string } = $props();
  // Come back to (Back), the list stands as it was left.
@@ -23,7 +23,7 @@
  let adding = $state(false); let addFor = $state<{ customer: string; product: string; job?: Job }>({ customer: '', product: '' });
  const customerName = (id: string) => id === selfCustomer ? selfLabel : store.near.find(r => r.kind === 'customers' && r.id === id)?.name ?? '';
  const employee = (id: string) => store.near.find(r => r.kind === 'employees' && r.id === id)?.name ?? '';
- const detail = (p: { templateId?: string; ratePaise?: number; pieceRatePaise?: number }) => [processTemplate(store.company, p)?.name, p.ratePaise || p.pieceRatePaise ? rateText(rateBasis(store.company, p), p.ratePaise, p.pieceRatePaise) : ''].filter(Boolean).join(' · ');
+ const detail = (p: StepRates & { templateId?: string }) => [processTemplate(store.company, p)?.name, hasRates(p) ? rateText(rateBasis(store.company, p), p) : ''].filter(Boolean).join(' · ');
  let jobs = $derived(processJobs(rows, store.company, store.near));
  let parties = $derived([...new Set(jobs.map(j => j.customerId).filter(id => id && id !== selfCustomer))].map(id => ({ id, name: customerName(id) || 'A removed customer' })).sort((a, b) => a.name.localeCompare(b.name)));
 

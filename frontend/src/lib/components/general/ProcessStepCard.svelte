@@ -39,7 +39,7 @@
   <div class="min-w-0">
    <div class="flex flex-wrap items-center gap-2"><span class={['size-2.5 shrink-0 rounded-full', dot[step.status]]}></span><span class="font-mono text-xs text-muted-foreground">Step {place} · {step.code}</span>{#if tpl}<Badge variant="secondary">{tpl.name}</Badge>{:else}<span class="label">No template · a price for the step</span>{/if}</div>
    <h3 class="mt-0.5 text-lg font-semibold">{step.name}</h3>
-   <p class="label tabular-nums">{own ? 'Worth' : 'Customer'} {rateText(f.basis, step.ratePaise, step.pieceRatePaise)}</p>
+   <p class="label tabular-nums">{own ? 'Worth' : 'Customer'} {rateText(f.basis, step)}</p>
    {#if step.status === 'done'}<p class="label">{step.completedAt ? `Done ${dateLabel(step.completedAt.slice(0, 10))}` : 'Done'}{#if works.find(w => w.id === step.workId)} · by work <a class="hover:underline" href={`/works/${step.workId}`}>{works.find(w => w.id === step.workId)?.code}</a>{/if}</p>{/if}
   </div>
   {#if writable}<div class="no-print flex flex-wrap items-center gap-1">

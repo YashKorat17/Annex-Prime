@@ -574,7 +574,11 @@ pub async fn global(State(a): State<A>, req: Request, next: Next) -> Response {
         // A small body is taken in before the request takes a lane, so senders of slow bodies hold up only themselves.
         let body = if admitted && method != Method::GET && method != Method::HEAD && limit <= SMALL_BODY {
             let Some(_sending) = Sending::start(&ip, known) else { break 'answer busy() };
-            match tokio::time::timeout(BODY_WAIT, axum::body::to_bytes(body, limit)).await {
+            let asked = Instant::now();
+            let read = tokio::time::timeout(BODY_WAIT, axum::body::to_bytes(body, limit)).await;
+            // What a slow line took of the request's time is logged apart from the server's own work.
+            here.waited(asked.elapsed());
+            match read {
                 Ok(Ok(b)) => {
                     if let Some(o) = &mut once {
                         o.2 = b.clone();
